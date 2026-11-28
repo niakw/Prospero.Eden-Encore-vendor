@@ -60,6 +60,10 @@ assert "rasterizer->ReleaseFences(" not in ampere_wait
 assert "ReadCoherentNativeSemaphore(dma_pusher, address)" in ampere_wait
 
 # Generic NS2 frame ownership: CPU-authored GPFIFO words are copied at
+# SubmitGPFIFO without any per-title runtime exception. Empty snapshots are
+# live-fetched only when a real native GPU dependency orders their producer
+# before consumption.
+assert "0x040074a01bf12000" not in native_nvhost
 # SubmitGPFIFO, but a CPU/unknown semaphore release invalidates those copies.
 # GPU-retired releases retain them and expose in-flight producer state to VI2.
 for token in (
@@ -77,8 +81,10 @@ for token in (
     "dma_pusher.NativeSnapshotEpoch()",
     "memory_manager->IsMemoryDirty(",
     "memory_manager->ReadBlockUnsafe(",
-    "const bool defer_empty = channel_state->program_id == 0x040074a01bf12000ULL;",
-    "const bool empty = defer_empty && std::all_of(",
+    "const bool wait_ordered =",
+    "entries.native_syncpoint_wait.has_value()",
+    "(i != 0 && static_cast<bool>(command.sync))",
+    "const bool empty = wait_ordered && std::all_of(",
     "return word.argument == 0;",
     "entries.submitted_valid[i] = !empty;",
 ):

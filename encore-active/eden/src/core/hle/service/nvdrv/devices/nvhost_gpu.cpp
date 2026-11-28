@@ -1248,11 +1248,13 @@ NvResult nvhost_gpu::SubmitGPFIFOImpl(IoctlSubmitGpfifo& params, Tegra::CommandL
         }
         entries.snapshot_epoch =
             channel_state->payload->dma_pusher.NativeSnapshotEpoch();
-        // Eglantine fc8d2a94: Bananza can submit an all-zero startup
-        // entry before its producer fills it. Preserve populated snapshots,
-        // but route these empty entries through the existing coherent read
-        // at execution, after the submission's wait dependency.
-        const bool defer_empty = channel_state->program_id == 0x040074a01bf12000ULL;
+        // Eglantine fc8d2a94 exposed a real producer/consumer race: a
+        // native command span can still be all zeroes at SubmitGPFIFO and be
+        // populated before execution. Do not title-gate that behaviour.
+        // Defer an empty snapshot only when execution is ordered behind a
+        // proven GPU dependency: either the authenticated submit wait, or an
+        // inter-list sync on a later entry. Without such ordering, preserve
+        // the zero snapshot so guest ring reuse cannot substitute a later frame.
         std::size_t word_offset = 0;
         for (std::size_t i = 0; i < entries.command_lists.size(); ++i) {
             const auto& command = entries.command_lists[i];
@@ -1267,7 +1269,10 @@ NvResult nvhost_gpu::SubmitGPFIFOImpl(IoctlSubmitGpfifo& params, Tegra::CommandL
                         command.addr,
                         entries.submitted_words.data() + word_offset, bytes);
                     const auto* first = entries.submitted_words.data() + word_offset;
-                    const bool empty = defer_empty && std::all_of(
+                    const bool wait_ordered =
+                        entries.native_syncpoint_wait.has_value() ||
+                        (i != 0 && static_cast<bool>(command.sync));
+                    const bool empty = wait_ordered && std::all_of(
                         first, first + words, [](const Tegra::CommandHeader& word) {
                             return word.argument == 0;
                         });
