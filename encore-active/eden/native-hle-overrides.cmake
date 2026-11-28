@@ -143,3 +143,41 @@ endforeach()
 
 unset(_encore_thread_root)
 unset(_encore_sync_root)
+
+
+# Final canonical override selection. The immutable sources/ tree defines the
+# upstream target graph; when an existing target TU has a same-relative-path
+# maintained implementation in encore-active, that maintained TU is the only
+# runtime owner. Defer this pass until the enclosing headless CMake directory
+# has applied its narrower reviewed replacements, so it cannot pre-empt them.
+function(encore_select_active_existing_sources target_name subtree)
+    if(NOT TARGET ${target_name})
+        return()
+    endif()
+    set(active_root "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/src/${subtree}")
+    if(NOT EXISTS "${active_root}")
+        return()
+    endif()
+    get_target_property(active_target_sources ${target_name} SOURCES)
+    if(NOT active_target_sources)
+        return()
+    endif()
+    file(GLOB_RECURSE active_same_path_cpp CONFIGURE_DEPENDS "${active_root}/*.cpp")
+    set(active_replaced_count 0)
+    foreach(active_cpp IN LISTS active_same_path_cpp)
+        file(RELATIVE_PATH active_relative "${active_root}" "${active_cpp}")
+        list(FIND active_target_sources "${active_relative}" active_relative_index)
+        if(NOT active_relative_index EQUAL -1)
+            list(REMOVE_ITEM active_target_sources "${active_relative}")
+            list(APPEND active_target_sources "${active_cpp}")
+            math(EXPR active_replaced_count "${active_replaced_count} + 1")
+        endif()
+    endforeach()
+    set_property(TARGET ${target_name} PROPERTY SOURCES "${active_target_sources}")
+    message(STATUS "Encore canonical active override: ${target_name} replaced ${active_replaced_count} same-path TUs")
+endfunction()
+
+if(PS5_NATIVE)
+    cmake_language(DEFER CALL encore_select_active_existing_sources core core)
+    cmake_language(DEFER CALL encore_select_active_existing_sources hid_core hid_core)
+endif()

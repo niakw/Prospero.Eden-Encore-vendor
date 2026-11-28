@@ -39,8 +39,13 @@ Result ResolveDocumentContentPath(Core::System& system, ResolvedDocumentContentP
         if (!slot) {
             continue;
         }
+        if (*slot != FileSys::ContentProviderUnionSlot::SysNAND &&
+            *slot != FileSys::ContentProviderUnionSlot::UserNAND &&
+            *slot != FileSys::ContentProviderUnionSlot::SDMC) {
+            continue;
+        }
         const auto* cache =
-            dynamic_cast<const FileSys::RegisteredCache*>(cp.GetSlotProvider(*slot));
+            static_cast<const FileSys::RegisteredCache*>(cp.GetSlotProvider(*slot));
         if (!cache) {
             continue;
         }

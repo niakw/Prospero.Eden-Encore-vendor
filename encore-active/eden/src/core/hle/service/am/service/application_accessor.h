@@ -47,8 +47,7 @@ private:
     Result AreAnyLibraryAppletsLeft(Out<bool> out_is_any_left);
     Result GetApplicationId(Out<u64> out_application_id);
     Result GetApplicationLaunchProperty(Out<Glue::ApplicationLaunchProperty> out_launch_property);
-    Result GetApplicationLaunchRequestInfo(
-                            OutArray<Common::UUID, BufferAttr_HipcMapAlias> out_user_ids);
+    Result GetApplicationLaunchRequestInfo(Out<ApplicationLaunchRequestInfo> out_launch_request_info);
     Result SetApplicationAttribute(InBuffer<BufferAttr_HipcMapAlias> attribute);
     Result HasSaveDataAccessPermission(Out<bool> out_has_permission, u64 application_id);
     Result RequestForApplicationToGetForeground();
@@ -56,8 +55,6 @@ private:
     Result GetNsRightsEnvironmentHandle(Out<u64> out_handle);
     Result GetDesirableUids(Out<s32> out_count,
                             OutArray<Common::UUID, BufferAttr_HipcMapAlias> out_user_ids);
-    Result SetApplicationAttribute(InBuffer<BufferAttr_HipcMapAlias> attribute);
-    Result HasSaveDataAccessPermission(Out<bool> out_has_permission, u64 application_id);
     Result PushToFriendInvitationStorageChannel(SharedPointer<IStorage> storage);
     Result PushToNotificationStorageChannel(SharedPointer<IStorage> storage);
     Result RequestApplicationSoftReset();

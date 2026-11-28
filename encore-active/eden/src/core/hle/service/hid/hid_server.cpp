@@ -85,12 +85,12 @@ IHidServer::IHidServer(Core::System& system_, std::shared_ptr<ResourceManager> r
         {70, C<&IHidServer::SetSixAxisSensorFusionParameters>, "SetSixAxisSensorFusionParameters"},
         {71, C<&IHidServer::GetSixAxisSensorFusionParameters>, "GetSixAxisSensorFusionParameters"},
         {72, C<&IHidServer::ResetSixAxisSensorFusionParameters>, "ResetSixAxisSensorFusionParameters"},
-        {73, C<&IHidServer::SetAccelerometerParameters>, "SetAccelerometerParameters"},
-        {74, C<&IHidServer::GetAccelerometerParameters>, "GetAccelerometerParameters"},
-        {75, C<&IHidServer::ResetAccelerometerParameters>, "ResetAccelerometerParameters"},
-        {76, C<&IHidServer::SetAccelerometerPlayMode>, "SetAccelerometerPlayMode"},
-        {77, C<&IHidServer::GetAccelerometerPlayMode>, "GetAccelerometerPlayMode"},
-        {78, C<&IHidServer::ResetAccelerometerPlayMode>, "ResetAccelerometerPlayMode"},
+        {73, nullptr, "SetAccelerometerParameters"},
+        {74, nullptr, "GetAccelerometerParameters"},
+        {75, nullptr, "ResetAccelerometerParameters"},
+        {76, nullptr, "SetAccelerometerPlayMode"},
+        {77, nullptr, "GetAccelerometerPlayMode"},
+        {78, nullptr, "ResetAccelerometerPlayMode"},
         {79, C<&IHidServer::SetGyroscopeZeroDriftMode>, "SetGyroscopeZeroDriftMode"},
         {80, C<&IHidServer::GetGyroscopeZeroDriftMode>, "GetGyroscopeZeroDriftMode"},
         {81, C<&IHidServer::ResetGyroscopeZeroDriftMode>, "ResetGyroscopeZeroDriftMode"},
@@ -154,18 +154,18 @@ IHidServer::IHidServer(Core::System& system_, std::shared_ptr<ResourceManager> r
         {305, C<&IHidServer::StopSevenSixAxisSensor>, "StopSevenSixAxisSensor"},
         {306, C<&IHidServer::InitializeSevenSixAxisSensor>, "InitializeSevenSixAxisSensor"},
         {307, C<&IHidServer::FinalizeSevenSixAxisSensor>, "FinalizeSevenSixAxisSensor"},
-        {308, C<&IHidServer::SetSevenSixAxisSensorFusionStrength>, "SetSevenSixAxisSensorFusionStrength"},
-        {309, C<&IHidServer::GetSevenSixAxisSensorFusionStrength>, "GetSevenSixAxisSensorFusionStrength"},
+        {308, nullptr, "SetSevenSixAxisSensorFusionStrength"},
+        {309, nullptr, "GetSevenSixAxisSensorFusionStrength"},
         {310, C<&IHidServer::ResetSevenSixAxisSensorTimestamp>, "ResetSevenSixAxisSensorTimestamp"},
         {320, &IHidServer::StubReplyZeroed, "EnableNpadImu"}, //21.0.0+
         {321, &IHidServer::StubReplyZeroed, "DisableNpadImu"}, //21.0.0+
         {400, C<&IHidServer::IsUsbFullKeyControllerEnabled>, "IsUsbFullKeyControllerEnabled"},
-        {401, C<&IHidServer::EnableUsbFullKeyController>, "EnableUsbFullKeyController"},
-        {402, C<&IHidServer::IsUsbFullKeyControllerConnected>, "IsUsbFullKeyControllerConnected"},
-        {403, C<&IHidServer::HasBattery>, "HasBattery"},
-        {404, C<&IHidServer::HasLeftRightBattery>, "HasLeftRightBattery"},
-        {405, C<&IHidServer::GetNpadInterfaceType>, "GetNpadInterfaceType"},
-        {406, C<&IHidServer::GetNpadLeftRightInterfaceType>, "GetNpadLeftRightInterfaceType"},
+        {401, nullptr, "EnableUsbFullKeyController"},
+        {402, nullptr, "IsUsbFullKeyControllerConnected"},
+        {403, nullptr, "HasBattery"},
+        {404, nullptr, "HasLeftRightBattery"},
+        {405, nullptr, "GetNpadInterfaceType"},
+        {406, nullptr, "GetNpadLeftRightInterfaceType"},
         {407, &IHidServer::StubReplyZeroed, "GetNpadOfHighestBatteryLevel"},
         {408, nullptr, "GetNpadOfHighestBatteryLevelForJoyRight"},
         {500, C<&IHidServer::GetPalmaConnectionHandle>, "GetPalmaConnectionHandle"},
@@ -364,9 +364,8 @@ Result IHidServer::ActivateKeyboard(ClientAppletResourceUserId aruid) {
     R_RETURN(GetResourceManager()->GetKeyboard()->Activate(aruid.pid));
 }
 
-Result IHidServer::SendKeyboardLockKeyEvent(u32 flags, ClientAppletResourceUserId aruid) {
-    LOG_DEBUG(Service_HID, "called, flags={:#x}, applet_resource_user_id={}", flags, aruid.pid);
-    system.HIDCore().GetEmulatedDevices()->ApplyKeyboardLockKeyEvents(flags);
+Result IHidServer::SendKeyboardLockKeyEvent(u32 flags) {
+    LOG_WARNING(Service_HID, "(STUBBED) called. flags={}", flags);
     R_SUCCEED();
 }
 
@@ -564,71 +563,6 @@ Result IHidServer::ResetSixAxisSensorFusionParameters(Core::HID::SixAxisSensorHa
     R_TRY(GetResourceManager()->GetSixAxis()->SetSixAxisFusionParameters(sixaxis_handle,
                                                                          fusion_parameters));
     R_RETURN(GetResourceManager()->GetSixAxis()->SetSixAxisFusionEnabled(sixaxis_handle, true));
-}
-
-Result IHidServer::SetAccelerometerParameters(
-    Core::HID::SixAxisSensorHandle sixaxis_handle, AccelerometerParameters parameters,
-    ClientAppletResourceUserId aruid) {
-    LOG_DEBUG(Service_HID,
-              "called, npad_type={}, npad_id={}, device_index={}, x={}, y={}, "
-              "applet_resource_user_id={}",
-              sixaxis_handle.npad_type, sixaxis_handle.npad_id, sixaxis_handle.device_index,
-              parameters.x, parameters.y, aruid.pid);
-    accelerometer_parameters = parameters;
-    R_SUCCEED();
-}
-
-Result IHidServer::GetAccelerometerParameters(
-    Out<AccelerometerParameters> out_parameters, Core::HID::SixAxisSensorHandle sixaxis_handle,
-    ClientAppletResourceUserId aruid) {
-    LOG_DEBUG(Service_HID,
-              "called, npad_type={}, npad_id={}, device_index={}, applet_resource_user_id={}",
-              sixaxis_handle.npad_type, sixaxis_handle.npad_id, sixaxis_handle.device_index,
-              aruid.pid);
-    *out_parameters = accelerometer_parameters;
-    R_SUCCEED();
-}
-
-Result IHidServer::ResetAccelerometerParameters(Core::HID::SixAxisSensorHandle sixaxis_handle,
-                                                ClientAppletResourceUserId aruid) {
-    LOG_DEBUG(Service_HID,
-              "called, npad_type={}, npad_id={}, device_index={}, applet_resource_user_id={}",
-              sixaxis_handle.npad_type, sixaxis_handle.npad_id, sixaxis_handle.device_index,
-              aruid.pid);
-    accelerometer_parameters = {};
-    R_SUCCEED();
-}
-
-Result IHidServer::SetAccelerometerPlayMode(Core::HID::SixAxisSensorHandle sixaxis_handle,
-                                            u32 play_mode, ClientAppletResourceUserId aruid) {
-    LOG_DEBUG(Service_HID,
-              "called, npad_type={}, npad_id={}, device_index={}, play_mode={}, "
-              "applet_resource_user_id={}",
-              sixaxis_handle.npad_type, sixaxis_handle.npad_id, sixaxis_handle.device_index,
-              play_mode, aruid.pid);
-    accelerometer_play_mode = play_mode;
-    R_SUCCEED();
-}
-
-Result IHidServer::GetAccelerometerPlayMode(Out<u32> out_play_mode,
-                                            Core::HID::SixAxisSensorHandle sixaxis_handle,
-                                            ClientAppletResourceUserId aruid) {
-    LOG_DEBUG(Service_HID,
-              "called, npad_type={}, npad_id={}, device_index={}, applet_resource_user_id={}",
-              sixaxis_handle.npad_type, sixaxis_handle.npad_id, sixaxis_handle.device_index,
-              aruid.pid);
-    *out_play_mode = accelerometer_play_mode;
-    R_SUCCEED();
-}
-
-Result IHidServer::ResetAccelerometerPlayMode(Core::HID::SixAxisSensorHandle sixaxis_handle,
-                                              ClientAppletResourceUserId aruid) {
-    LOG_DEBUG(Service_HID,
-              "called, npad_type={}, npad_id={}, device_index={}, applet_resource_user_id={}",
-              sixaxis_handle.npad_type, sixaxis_handle.npad_id, sixaxis_handle.device_index,
-              aruid.pid);
-    accelerometer_play_mode = 0;
-    R_SUCCEED();
 }
 
 Result IHidServer::SetGyroscopeZeroDriftMode(Core::HID::SixAxisSensorHandle sixaxis_handle,
@@ -1325,18 +1259,18 @@ Result IHidServer::ActivateConsoleSixAxisSensor(ClientAppletResourceUserId aruid
 Result IHidServer::StartConsoleSixAxisSensor(
     Core::HID::ConsoleSixAxisSensorHandle console_sixaxis_handle,
     ClientAppletResourceUserId aruid) {
-    LOG_DEBUG(Service_HID, "called, handle=({}, {}), applet_resource_user_id={}",
-              console_sixaxis_handle.unknown_1, console_sixaxis_handle.unknown_2, aruid.pid);
-    GetResourceManager()->GetConsoleSixAxis()->StartSampling(aruid.pid);
+    LOG_WARNING(Service_HID,
+                "(STUBBED) called, unknown_1={}, unknown_2={}, applet_resource_user_id={}",
+                console_sixaxis_handle.unknown_1, console_sixaxis_handle.unknown_2, aruid.pid);
     R_SUCCEED();
 }
 
 Result IHidServer::StopConsoleSixAxisSensor(
     Core::HID::ConsoleSixAxisSensorHandle console_sixaxis_handle,
     ClientAppletResourceUserId aruid) {
-    LOG_DEBUG(Service_HID, "called, handle=({}, {}), applet_resource_user_id={}",
-              console_sixaxis_handle.unknown_1, console_sixaxis_handle.unknown_2, aruid.pid);
-    GetResourceManager()->GetConsoleSixAxis()->StopSampling(aruid.pid);
+    LOG_WARNING(Service_HID,
+                "(STUBBED) called, unknown_1={}, unknown_2={}, applet_resource_user_id={}",
+                console_sixaxis_handle.unknown_1, console_sixaxis_handle.unknown_2, aruid.pid);
     R_SUCCEED();
 }
 
@@ -1352,11 +1286,13 @@ Result IHidServer::ActivateSevenSixAxisSensor(ClientAppletResourceUserId aruid) 
 }
 
 Result IHidServer::StartSevenSixAxisSensor(ClientAppletResourceUserId aruid) {
-    R_RETURN(GetResourceManager()->GetSevenSixAxis()->StartSampling(aruid.pid));
+    LOG_WARNING(Service_HID, "(STUBBED) called, applet_resource_user_id={}", aruid.pid);
+    R_SUCCEED();
 }
 
 Result IHidServer::StopSevenSixAxisSensor(ClientAppletResourceUserId aruid) {
-    R_RETURN(GetResourceManager()->GetSevenSixAxis()->StopSampling(aruid.pid));
+    LOG_WARNING(Service_HID, "(STUBBED) called, applet_resource_user_id={}", aruid.pid);
+    R_SUCCEED();
 }
 
 Result IHidServer::InitializeSevenSixAxisSensor(ClientAppletResourceUserId aruid, u64 t_mem_1_size,
@@ -1364,36 +1300,21 @@ Result IHidServer::InitializeSevenSixAxisSensor(ClientAppletResourceUserId aruid
                                                 InCopyHandle<Kernel::KTransferMemory> t_mem_1,
                                                 InCopyHandle<Kernel::KTransferMemory> t_mem_2) {
     LOG_WARNING(Service_HID,
-                "called, t_mem_1_size={:#08x}, t_mem_2_size={:#08x}, "
-                "applet_resource_user_id={}",
+                "called, t_mem_1_size={:#08x}, t_mem_2_size={:#08x}, applet_resource_user_id={}",
                 t_mem_1_size, t_mem_2_size, aruid.pid);
-
-    R_UNLESS(t_mem_1_size == 0x1000 && t_mem_2_size == 0x7F000, Kernel::ResultInvalidSize);
     R_UNLESS(t_mem_1.Get() && t_mem_2.Get(), Kernel::ResultInvalidHandle);
-
-    // Preserve the console resource activation, but do not sample before Start.
+    R_UNLESS(t_mem_1_size == 0x1000 && t_mem_2_size == 0x7F000, Kernel::ResultInvalidSize);
+    R_UNLESS(t_mem_1->GetSize() == 0x1000 && t_mem_2->GetSize() == 0x7F000,
+             Kernel::ResultInvalidSize);
     R_TRY(GetResourceManager()->GetConsoleSixAxis()->Activate());
     R_TRY(GetResourceManager()->GetSevenSixAxis()->Activate());
-    R_RETURN(GetResourceManager()->GetSevenSixAxis()->InitializeTransferMemory(
-        aruid.pid, t_mem_1.Get(), t_mem_2.Get()));
-}
-
-Result IHidServer::FinalizeSevenSixAxisSensor(ClientAppletResourceUserId aruid) {
-    R_RETURN(GetResourceManager()->GetSevenSixAxis()->FinalizeTransferMemory(aruid.pid));
-}
-
-Result IHidServer::SetSevenSixAxisSensorFusionStrength(
-    f32 strength, ClientAppletResourceUserId aruid) {
-    LOG_DEBUG(Service_HID, "called, strength={}, applet_resource_user_id={}", strength, aruid.pid);
-    seven_six_axis_sensor_fusion_strength = strength;
+    GetResourceManager()->GetSevenSixAxis()->SetTransferMemoryAddress(
+        t_mem_1->GetSourceAddress(), t_mem_1->GetOwner());
     R_SUCCEED();
 }
 
-Result IHidServer::GetSevenSixAxisSensorFusionStrength(
-    Out<f32> out_strength, ClientAppletResourceUserId aruid) {
-    *out_strength = seven_six_axis_sensor_fusion_strength;
-    LOG_DEBUG(Service_HID, "called, strength={}, applet_resource_user_id={}", *out_strength,
-              aruid.pid);
+Result IHidServer::FinalizeSevenSixAxisSensor(ClientAppletResourceUserId aruid) {
+    LOG_WARNING(Service_HID, "(STUBBED) called, applet_resource_user_id={}", aruid.pid);
     R_SUCCEED();
 }
 
@@ -1404,59 +1325,11 @@ Result IHidServer::ResetSevenSixAxisSensorTimestamp(ClientAppletResourceUserId a
     R_SUCCEED();
 }
 
-Result IHidServer::IsUsbFullKeyControllerEnabled(Out<bool> out_is_enabled) {
-    LOG_DEBUG(Service_HID, "called, enabled={}", usb_full_key_controller_enabled);
-
-    *out_is_enabled = usb_full_key_controller_enabled;
+Result IHidServer::IsUsbFullKeyControllerEnabled(Out<bool> out_is_enabled,
+                                                 ClientAppletResourceUserId aruid) {
+    LOG_WARNING(Service_HID, "(STUBBED) called, applet_resource_user_id={}", aruid.pid);
+    *out_is_enabled = false;
     R_SUCCEED();
-}
-
-Result IHidServer::EnableUsbFullKeyController(bool is_enabled) {
-    LOG_DEBUG(Service_HID, "called, is_enabled={}", is_enabled);
-
-    usb_full_key_controller_enabled = is_enabled;
-    R_SUCCEED();
-}
-
-Result IHidServer::IsUsbFullKeyControllerConnected(Out<bool> out_is_connected,
-                                                    Core::HID::NpadIdType npad_id) {
-    LOG_DEBUG(Service_HID, "called, npad_id={}", npad_id);
-
-    R_RETURN(GetResourceManager()->GetNpad()->IsUsbFullKeyControllerConnected(
-        npad_id, *out_is_connected));
-}
-
-Result IHidServer::HasBattery(Out<bool> out_has_battery, Core::HID::NpadIdType npad_id) {
-    LOG_DEBUG(Service_HID, "called, npad_id={}", npad_id);
-
-    R_RETURN(GetResourceManager()->GetNpad()->HasBattery(npad_id, *out_has_battery));
-}
-
-Result IHidServer::HasLeftRightBattery(Out<bool> out_has_left_battery,
-                                       Out<bool> out_has_right_battery,
-                                       Core::HID::NpadIdType npad_id) {
-    LOG_DEBUG(Service_HID, "called, npad_id={}", npad_id);
-
-    R_RETURN(GetResourceManager()->GetNpad()->HasLeftRightBattery(
-        npad_id, *out_has_left_battery, *out_has_right_battery));
-}
-
-Result IHidServer::GetNpadInterfaceType(
-    Out<Core::HID::NpadInterfaceType> out_interface_type, Core::HID::NpadIdType npad_id) {
-    LOG_DEBUG(Service_HID, "called, npad_id={}", npad_id);
-
-    R_RETURN(GetResourceManager()->GetNpad()->GetNpadInterfaceType(
-        npad_id, *out_interface_type));
-}
-
-Result IHidServer::GetNpadLeftRightInterfaceType(
-    Out<Core::HID::NpadInterfaceType> out_left_interface_type,
-    Out<Core::HID::NpadInterfaceType> out_right_interface_type,
-    Core::HID::NpadIdType npad_id) {
-    LOG_DEBUG(Service_HID, "called, npad_id={}", npad_id);
-
-    R_RETURN(GetResourceManager()->GetNpad()->GetNpadLeftRightInterfaceType(
-        npad_id, *out_left_interface_type, *out_right_interface_type));
 }
 
 Result IHidServer::GetPalmaConnectionHandle(Out<Palma::PalmaConnectionHandle> out_handle,

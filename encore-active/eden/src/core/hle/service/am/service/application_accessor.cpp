@@ -170,8 +170,13 @@ Result IApplicationAccessor::TerminateAllLibraryApplets() {
 
     for (const auto& child_applet : child_applets) {
         child_applet->process->Terminate();
-        std::scoped_lock lk{child_applet->lock};
-        child_applet->terminate_result = AM::ResultLibraryAppletTerminated;
+        {
+            std::scoped_lock lk{child_applet->lock};
+            child_applet->terminate_result = AM::ResultLibraryAppletTerminated;
+        }
+        if (child_applet->frontend) {
+            child_applet->frontend->RequestExit();
+        }
     }
 
     R_SUCCEED();
@@ -249,66 +254,6 @@ Result IApplicationAccessor::HasSaveDataAccessPermission(
     *out_has_permission = application_id == current_application_id;
     LOG_DEBUG(Service_AM, "called, application_id={:016X}, current={:016X}, allowed={}",
               application_id, current_application_id, *out_has_permission);
-    R_SUCCEED();
-}
-
-Result IApplicationAccessor::TerminateAllLibraryApplets() {
-    LOG_INFO(Service_AM, "called");
-    std::list<std::shared_ptr<Applet>> child_applets;
-    {
-        std::scoped_lock lk{m_applet->lock};
-        child_applets = m_applet->child_applets;
-    }
-    for (const auto& child_applet : child_applets) {
-        {
-            std::scoped_lock lk{child_applet->lock};
-            child_applet->process->Terminate();
-            child_applet->terminate_result = AM::ResultLibraryAppletTerminated;
-        }
-        if (child_applet->frontend) {
-            child_applet->frontend->RequestExit();
-        }
-    }
-    R_SUCCEED();
-}
-
-Result IApplicationAccessor::AreAnyLibraryAppletsLeft(Out<bool> out_is_any_left) {
-    LOG_DEBUG(Service_AM, "called");
-    std::scoped_lock lk{m_applet->lock};
-    *out_is_any_left = !m_applet->child_applets.empty();
-    R_SUCCEED();
-}
-
-Result IApplicationAccessor::GetApplicationId(Out<u64> out_application_id) {
-    LOG_DEBUG(Service_AM, "called");
-    *out_application_id = m_applet->program_id;
-    R_SUCCEED();
-}
-
-Result IApplicationAccessor::GetApplicationLaunchProperty(
-    Out<Glue::ApplicationLaunchProperty> out_launch_property) {
-    LOG_DEBUG(Service_AM, "called");
-    R_RETURN(system.GetARPManager().GetLaunchProperty(out_launch_property.Get(),
-                                                      m_applet->program_id));
-}
-
-Result IApplicationAccessor::GetDesirableUids(
-    Out<s32> out_count, OutArray<Common::UUID, BufferAttr_HipcMapAlias> out_user_ids) {
-    LOG_DEBUG(Service_AM, "(STUBBED) called");
-    *out_count = 0;
-    R_SUCCEED();
-}
-
-Result IApplicationAccessor::SetApplicationAttribute(
-    InBuffer<BufferAttr_HipcMapAlias> attribute) {
-    LOG_WARNING(Service_AM, "(STUBBED) called, size={}", attribute.size());
-    R_SUCCEED();
-}
-
-Result IApplicationAccessor::HasSaveDataAccessPermission(Out<bool> out_has_permission,
-                                                         u64 application_id) {
-    LOG_DEBUG(Service_AM, "(STUBBED) called, application_id={:016X}", application_id);
-    *out_has_permission = true;
     R_SUCCEED();
 }
 

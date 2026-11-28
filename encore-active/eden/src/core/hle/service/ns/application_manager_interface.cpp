@@ -844,8 +844,13 @@ Result IApplicationManagerInterface::GetApplicationContentPath(
         if (!slot.has_value()) {
             continue;
         }
+        if (*slot != FileSys::ContentProviderUnionSlot::SysNAND &&
+            *slot != FileSys::ContentProviderUnionSlot::UserNAND &&
+            *slot != FileSys::ContentProviderUnionSlot::SDMC) {
+            continue;
+        }
         const auto* cache =
-            dynamic_cast<const FileSys::RegisteredCache*>(cp.GetSlotProvider(*slot));
+            static_cast<const FileSys::RegisteredCache*>(cp.GetSlotProvider(*slot));
         if (cache == nullptr) {
             continue;
         }
@@ -899,10 +904,15 @@ Result IApplicationManagerInterface::ResolveApplicationContentPath(ContentPath c
             record_type == FileSys::ContentRecordType::HtmlDocument) {
             R_SUCCEED();
         }
-        const auto* cache =
-            dynamic_cast<const FileSys::RegisteredCache*>(cp.GetSlotProvider(*slot));
-        if (cache != nullptr && cache->GetRegisteredContentPath(title_id, record_type).has_value()) {
-            R_SUCCEED();
+        if (*slot == FileSys::ContentProviderUnionSlot::SysNAND ||
+            *slot == FileSys::ContentProviderUnionSlot::UserNAND ||
+            *slot == FileSys::ContentProviderUnionSlot::SDMC) {
+            const auto* cache =
+                static_cast<const FileSys::RegisteredCache*>(cp.GetSlotProvider(*slot));
+            if (cache != nullptr &&
+                cache->GetRegisteredContentPath(title_id, record_type).has_value()) {
+                R_SUCCEED();
+            }
         }
     }
     R_RETURN(AM::ResultApplicationRecordNotFound);

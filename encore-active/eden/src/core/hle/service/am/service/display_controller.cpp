@@ -81,52 +81,47 @@ Result IDisplayController::UpdateCallerAppletCaptureImage() {
 
 Result IDisplayController::GetLastForegroundCaptureImageEx(
     Out<bool> out_was_written, OutBuffer<BufferAttr_HipcMapAlias> out_image_data) {
-    LOG_DEBUG(Service_AM, "called");
-    R_RETURN(applet->display_layer_manager.ReadAppletCaptureBuffer(
-        out_was_written, out_image_data, VI::CaptureKind::LastForeground));
+    (void)out_image_data;
+    *out_was_written = false;
+    LOG_WARNING(Service_AM, "capture image read unavailable: no maintained shared-buffer read backend");
+    R_THROW(ResultUnknown);
 }
 
 Result IDisplayController::GetLastApplicationCaptureImageEx(
     Out<bool> out_was_written, OutBuffer<BufferAttr_HipcMapAlias> out_image_data) {
-    LOG_DEBUG(Service_AM, "called");
-    R_RETURN(applet->display_layer_manager.ReadAppletCaptureBuffer(
-        out_was_written, out_image_data, VI::CaptureKind::LastApplication));
+    (void)out_image_data;
+    *out_was_written = false;
+    LOG_WARNING(Service_AM, "capture image read unavailable: no maintained shared-buffer read backend");
+    R_THROW(ResultUnknown);
 }
 
 Result IDisplayController::GetCallerAppletCaptureImageEx(
     Out<bool> out_was_written, OutBuffer<BufferAttr_HipcMapAlias> out_image_data) {
-    LOG_DEBUG(Service_AM, "called");
-    R_RETURN(applet->display_layer_manager.ReadAppletCaptureBuffer(
-        out_was_written, out_image_data, VI::CaptureKind::CallerApplet));
+    (void)out_image_data;
+    *out_was_written = false;
+    LOG_WARNING(Service_AM, "capture image read unavailable: no maintained shared-buffer read backend");
+    R_THROW(ResultUnknown);
 }
 
 Result IDisplayController::TakeScreenShotOfOwnLayer(bool screenshot_permitted,
                                                     s32 fbshare_layer_index) {
-    LOG_DEBUG(Service_AM, "called, screenshot_permitted={} buffer={}", screenshot_permitted,
-              fbshare_layer_index);
-    R_RETURN(applet->display_layer_manager.WriteAppletCaptureBufferToSlot(
-        fbshare_layer_index, screenshot_permitted));
+    LOG_WARNING(Service_AM, "capture slot write unavailable, permitted={} slot={}",
+                screenshot_permitted, fbshare_layer_index);
+    R_THROW(ResultUnknown);
 }
 
 Result IDisplayController::TakeScreenShotOfOwnLayerEx(
     bool screenshot_permitted, bool immediately, s32 fbshare_layer_index) {
-    LOG_DEBUG(Service_AM,
-              "called, screenshot_permitted={} immediately={} buffer={}",
-              screenshot_permitted, immediately, fbshare_layer_index);
-
-    // Horizon routes cmd28 through the same capture path as cmd8 and only adds the
-    // immediate/deferred policy bit. Encore's PS5 capture backend is synchronous, so both
-    // policies currently converge on the same real slot write.
-    R_RETURN(applet->display_layer_manager.WriteAppletCaptureBufferToSlot(
-        fbshare_layer_index, screenshot_permitted));
+    LOG_WARNING(Service_AM, "capture slot write unavailable, permitted={} immediate={} slot={}",
+                screenshot_permitted, immediately, fbshare_layer_index);
+    R_THROW(ResultUnknown);
 }
 
 Result IDisplayController::CopyBetweenCaptureBuffers(s32 dst_fbshare_layer_index,
                                                      s32 src_fbshare_layer_index) {
-    LOG_DEBUG(Service_AM, "called, dst={} src={}", dst_fbshare_layer_index,
-              src_fbshare_layer_index);
-    R_RETURN(applet->display_layer_manager.CopyAppletCaptureBuffer(
-        dst_fbshare_layer_index, src_fbshare_layer_index));
+    LOG_WARNING(Service_AM, "capture slot copy unavailable, dst={} src={}",
+                dst_fbshare_layer_index, src_fbshare_layer_index);
+    R_THROW(ResultUnknown);
 }
 
 Result IDisplayController::ClearCaptureBuffer(bool unknown0, s32 fbshare_layer_index, u32 color) {
@@ -160,17 +155,17 @@ Result IDisplayController::RejectLegacyCaptureBufferAcquire() {
 
 Result IDisplayController::ReleaseLastApplicationCaptureBuffer() {
     LOG_DEBUG(Service_AM, "called; no legacy capture buffer is acquired on HOS 23");
-    R_THROW(ResultBufferNotAcquired);
+    R_THROW(ResultUnknown);
 }
 
 Result IDisplayController::ReleaseLastForegroundCaptureBuffer() {
     LOG_DEBUG(Service_AM, "called; no legacy capture buffer is acquired on HOS 23");
-    R_THROW(ResultBufferNotAcquired);
+    R_THROW(ResultUnknown);
 }
 
 Result IDisplayController::ReleaseCallerAppletCaptureBuffer() {
     LOG_DEBUG(Service_AM, "called; no legacy capture buffer is acquired on HOS 23");
-    R_THROW(ResultBufferNotAcquired);
+    R_THROW(ResultUnknown);
 }
 
 Result IDisplayController::ReleaseLastForegroundCaptureSharedBuffer() {
