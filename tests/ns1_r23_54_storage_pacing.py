@@ -7,7 +7,7 @@ root=r/"encore-active/eden"
 pins={
 "src/core/hle/service/filesystem/fsp/fs_i_storage.cpp":"3513150b1a39297207bc16ccaadec8f1a8fdeb96",
 "include/core/hle/service/filesystem/fsp/fs_i_storage.h":"26dbf4505aa00ac17967e2f1bd6c32a2e856bc78",
-"src/core/hle/service/service.cpp":"e388765fb2cf372adc01c2c3ec174955659ccc2a",
+"src/core/hle/service/service.cpp":"bc293c4f0b404f790f3dabc421c3fcb048fb542a",
 "include/core/hle/service/service.h":"b871694b3b865465ec8e08e358d6799449092498",
 }
 for path, expected in pins.items():
@@ -21,7 +21,8 @@ service_header=(root/"include/core/hle/service/service.h").read_text()
 assert "IsSafeOptionalNoOp(" in service_owner
 assert "Kernel::ResultNotImplemented" in service_owner
 assert "IsNx2PlaceholderCaller(ctx, service_name)" in service_owner
-assert "process->GetProgramId() >> 56" in service_owner
+assert "process->IsSwitch2()" in service_owner
+assert "GetProgramId() >> 56" not in service_owner
 assert "void ServiceFrameworkBase::StubReplyZeroed(" in service_owner
 assert "void ServiceFrameworkBase::StubReplyEvent(" in service_owner
 assert "void ServiceFrameworkBase::StubReplyInterface(" in service_owner
