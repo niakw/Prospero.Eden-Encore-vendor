@@ -2538,8 +2538,7 @@ void Call(Core::System& system, u32 imm) {
     // interval. This is not an NVDRV mapping or a GPU synchronization job:
     // it only accepts a validated attribute for memory already held by the
     // current guest process. The existing NS1 SVC dispatcher remains exact.
-    if (imm == 0x80 && process.Is64Bit() &&
-        Eden::NS2::SvcTrace::IsActive(process.GetProcessId()) &&
+    if (imm == 0x80 && process.Is64Bit() && process.IsSwitch2() &&
         Settings::values.memory_layout_mode.GetValue() == Settings::MemoryLayout::Memory_12Gb) {
         const u64 address = GetArg64(args, 0);
         const u64 size = GetArg64(args, 1);
