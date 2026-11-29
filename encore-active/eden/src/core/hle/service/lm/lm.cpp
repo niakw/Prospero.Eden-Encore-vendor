@@ -183,9 +183,9 @@ private:
         //
         // Keep that exact NS1 reply; only a positively classified NS2
         // KProcess gets the upstream's fully initialized placeholder.
-        // No process metadata is changed and no guessed guest data is read.
+        // Generation comes from the effective NPDM stored on KProcess.
         const auto* process = ctx.GetThread().GetOwnerProcess();
-        if (process && (process->GetProgramId() >> 56) == 0x04) {
+        if (process && process->IsSwitch2()) {
             StubReplyZeroed(ctx);
             return;
         }
