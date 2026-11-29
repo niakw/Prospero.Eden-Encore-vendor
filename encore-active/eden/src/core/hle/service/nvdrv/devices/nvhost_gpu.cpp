@@ -1250,11 +1250,11 @@ NvResult nvhost_gpu::SubmitGPFIFOImpl(IoctlSubmitGpfifo& params, Tegra::CommandL
             channel_state->payload->dma_pusher.NativeSnapshotEpoch();
         // Eglantine fc8d2a94 exposed a real producer/consumer race: a
         // native command span can still be all zeroes at SubmitGPFIFO and be
-        // populated before execution. Do not title-gate that behaviour.
-        // Defer an empty snapshot only when execution is ordered behind a
-        // proven GPU dependency: either the authenticated submit wait, or an
-        // inter-list sync on a later entry. Without such ordering, preserve
-        // the zero snapshot so guest ring reuse cannot substitute a later frame.
+        // populated before execution. An all-zero pushbuffer contains no
+        // meaningful submitted command stream to preserve, so keep it on the
+        // hardware-like execution-time fetch path for every native title.
+        // Populated snapshots remain immutable and still protect against
+        // consuming a later frame after guest ring reuse.
         std::size_t word_offset = 0;
         for (std::size_t i = 0; i < entries.command_lists.size(); ++i) {
             const auto& command = entries.command_lists[i];
@@ -1269,10 +1269,7 @@ NvResult nvhost_gpu::SubmitGPFIFOImpl(IoctlSubmitGpfifo& params, Tegra::CommandL
                         command.addr,
                         entries.submitted_words.data() + word_offset, bytes);
                     const auto* first = entries.submitted_words.data() + word_offset;
-                    const bool wait_ordered =
-                        entries.native_syncpoint_wait.has_value() ||
-                        (i != 0 && static_cast<bool>(command.sync));
-                    const bool empty = wait_ordered && std::all_of(
+                    const bool empty = std::all_of(
                         first, first + words, [](const Tegra::CommandHeader& word) {
                             return word.argument == 0;
                         });
