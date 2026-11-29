@@ -6,19 +6,50 @@ import subprocess
 import tempfile
 
 root = Path(__file__).resolve().parents[1]
-active = (root / "encore-active/eden/src/core/hle/kernel/svc_types.h").read_text()
+active = (root / "sources/eden/src/core/hle/kernel/svc_types.h").read_text()
 shadow = (root / "encore-active/eden/src/core/hle/kernel/svc_types.h").read_text()
 svc = (root / "encore-active/eden/src/core/hle/kernel/svc.cpp").read_text()
 
 permission = "    PermissionLocked = (1 << 4),\n"
 wait32 = "    WaitIfEqual = 2,\n"
 assert active.count(permission) == active.count(wait32) == 1
+info28 = "    AliasRegionExtraSize = 28,\n"
+ns2_info = """    AliasRegionExtraSize = 28,
+
+    // Switch 2 kernels: VAMM / remote-region virtual address range. The graphics SDK maps
+    // physical pages into this range; the physical remote-memory allowance is separate.
+    Nx2RegionAddress = 29,
+    Nx2RegionSize = 30,
+
+    // Switch 2 kernels: remote-memory allowance and current usage. On base-PS5 Encore
+    // these protocol values are exposed as zero unless a title-specific, host-qualified
+    // physical policy exists; answering the query must not invent guest RAM.
+    Nx2RemoteMemorySize = 31,
+    Nx2RemoteMemoryUsed = 32,
+
+    // Switch 2 kernels: page granule queried by the SDK during VAMM / RELRO setup.
+    Nx2VammSize = 33,
+
+    TransferMemoryHint = 34,
+    AddressSpaceSize = 36,
+
+    ShadowStackRegionAddress = 37,
+    ShadowStackRegionSize = 38,
+"""
+assert active.count(info28) == 1
 expected = active.replace(
+    "// SPDX-FileCopyrightText: Copyright 2025 Eden Emulator Project",
+    "// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project",
+    1,
+).replace(
     permission,
     permission + "    GpuAccessible = (1 << 5), // NS2 SVC 0x80; preserve maintained NS1 source ABI\n",
 ).replace(
     wait32,
     wait32 + "    WaitIfEqual64 = 3, // 8-byte aligned compare, no truncated upper word\n",
+).replace(
+    info28,
+    ns2_info,
 )
 assert shadow == expected, "gpu_access_svc svc_types.h drifted from maintained Eden backport"
 assert "if (imm == 0x80 && process.Is64Bit() && process.IsSwitch2()" in svc
