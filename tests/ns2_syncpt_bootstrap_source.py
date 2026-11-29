@@ -647,6 +647,19 @@ for forbidden in (
     "WaitForBananzaPresentFence",
 ):
     assert forbidden not in _vi2, forbidden
+# Present word 8 is a flags field. Preserve the reviewed base value 3,
+# accept only the upstream-proven vertical-origin bit 18, and carry it to
+# BufferQueue as FlipV. Never regress to an exact p[8] == 3 gate.
+assert "p[8]==3" not in _vi2
+for marker in (
+    "constexpr u32 PresentBaseFlags = 3;",
+    "constexpr u32 PresentFlipVFlag = 1U << 18;",
+    "(present_flags&~PresentFlipVFlag)==PresentBaseFlags",
+    "android::BufferTransformFlags::FlipV",
+    "input.transform =",
+):
+    assert marker in _vi2, marker
+
 for marker in (
     "bool WaitForPresentFence(",
     "m_context.CreateEvent(\"nx2:vi2 present fence\")",

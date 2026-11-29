@@ -55,6 +55,7 @@
 #include "core/hle/kernel/k_synchronization_object.h"
 #include "core/hle/kernel/k_transfer_memory.h"
 #include "core/hle/service/nvnflinger/buffer_queue_producer.h"
+#include "core/hle/service/nvnflinger/buffer_transform_flags.h"
 #include "core/hle/service/nvnflinger/ui/graphic_buffer.h"
 #include "core/hle/service/vi/application_display_service.h"
 #include "core/hle/service/vi/container.h"
@@ -1399,8 +1400,15 @@ private:
                         const u32 outw=(p[7]&0xffffU)+1;
                         const u32 outh=(p[7]>>16)+1;
                         result=Kernel::ResultNotImplemented;
-                        if(p[6]==0&&p[8]==3&&pref[4]==7&&
-                            pref[6]==1&&outw<=width&&outh<=height){
+                        // Native present word 8 is a flags field. Keep the reviewed
+                        // base contract (3) fail-closed, while accepting the SDK's
+                        // proven vertical-origin bit without any title-specific path.
+                        constexpr u32 PresentBaseFlags = 3;
+                        constexpr u32 PresentFlipVFlag = 1U << 18;
+                        const u32 present_flags = p[8];
+                        if(p[6]==0&&
+                            (present_flags&~PresentFlipVFlag)==PresentBaseFlags&&
+                            pref[4]==7&&pref[6]==1&&outw<=width&&outh<=height){
                             const u32 fence=~p[22];
                             auto& nv=img->module->GetContainer();
                             result=Kernel::ResultInvalidCombination;
@@ -1515,6 +1523,15 @@ private:
                                         input.crop={0,0,static_cast<s32>(outw),
                                             static_cast<s32>(outh)};
                                         input.swap_interval=static_cast<s32>(GraphicsSupervisorProtocol::DecodePresentSwapInterval(p[12]));
+                                        // QueueBuffer carries Android transform bits unchanged
+                                        // (except InverseDisplay). Translate only the reviewed
+                                        // native VI2 vertical-origin flag to FlipV.
+                                        input.transform =
+                                            (present_flags&PresentFlipVFlag)!=0
+                                                ? static_cast<android::NativeWindowTransform>(
+                                                      static_cast<u32>(
+                                                          android::BufferTransformFlags::FlipV))
+                                                : android::NativeWindowTransform::None;
                                         input.fence=android::Fence::NoFence();
                                         if(fence!=~u32{0}){
                                             input.fence.num_fences=1;
