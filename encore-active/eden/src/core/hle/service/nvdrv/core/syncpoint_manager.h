@@ -89,6 +89,15 @@ public:
     u32 UpdateMin(u32 id);
 
     /**
+     * @brief Complete submitted channel increments that were dropped by device teardown.
+     *
+     * Call only after the channel worker is stopped, so nothing can increment this
+     * syncpoint concurrently. Each Host1x bank is advanced only for a bounded
+     * shortfall, preserving unrelated/wrapped values.
+     */
+    u32 CompleteSyncpoint(u32 id);
+
+    /**
      * @brief Frees the usage of a syncpoint.
      */
     void FreeSyncpoint(u32 id);
