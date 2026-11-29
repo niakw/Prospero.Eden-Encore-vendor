@@ -525,7 +525,7 @@ assert video_publish.index("syncpoints.IncrementGuest(m_syncpoint);") < video_pu
 
 # Decoder/VIC teardown must not strand a submitted fence when StopDevice
 # drops queued CDMA words. This is the bounded Lichii #2622 completion
-# semantics, selected through the canonical same-path active core override.
+# semantics, selected through the explicit native H05 syncpoint owner.
 nvdrv_sync_h=(R/"encore-active/eden/src/core/hle/service/nvdrv/core/syncpoint_manager.h").read_text()
 nvdrv_sync_cpp=(R/"encore-active/eden/src/core/hle/service/nvdrv/core/syncpoint_manager.cpp").read_text()
 nvdec_close=(R/"encore-active/eden/src/core/hle/service/nvdrv/devices/nvhost_nvdec.cpp").read_text()
@@ -540,7 +540,14 @@ for marker in ("constexpr u32 MaxShortfall = 1U << 16;",
 for close in (nvdec_close, vic_close):
     assert close.index("host1x.StopDevice(") < close.index(
         "syncpoint_manager.CompleteSyncpoint(channel_syncpoint);")
-assert "cmake_language(DEFER CALL encore_select_active_existing_sources core core)" in active_cmake
+for marker in (
+    'set(_encore_h05_source',
+    'core/hle/service/nvdrv/core/syncpoint_manager.cpp',
+    'list(REMOVE_ITEM _encore_h05_sources "hle/service/nvdrv/core/syncpoint_manager.cpp")',
+    'list(APPEND _encore_h05_sources "${_encore_h05_source}")',
+):
+    assert marker in active_cmake, marker
+assert "encore_select_active_existing_sources" not in active_cmake
 
 # libounce gsvOpenSync: one living child per authenticated root.
 syncpt_open=cpp.split("void IGraphicsSupervisor::OpenSyncptSession(HLERequestContext& ctx) {",1)[1].split("\n}",1)[0]
