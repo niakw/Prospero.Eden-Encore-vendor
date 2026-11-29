@@ -15,7 +15,27 @@ def remove_native_gpu_teardown_fix(source: str, relative: str) -> str:
         return source
     # Remove the current NS2 post-load process trace only from the
     # historical source reconstruction (not the compiled runtime).
-    ns2_process_trace_block = "        // Standalone ExeFS registers NS2 SVC tracing in its loader; other\n        // admitted NS2 containers (NUP/NX/NSP/XCI) do not necessarily use\n        // that loader. The post-load process owner is the common, safe gate.\n        // Never attach a trace on an unsuccessful load or an NS1 title.\n        if (is_ns2_program && process && process->GetProcessId() != 0 &&\n            !Eden::NS2::SvcTrace::IsActive(process->GetProcessId())) {\n            Eden::NS2::SvcTrace::Register(process->GetProcessId());\n        }\n#ifdef PS5_NATIVE\n        // Provenance for the *actual* loaded KProcess, including NUP.\n        // active=0 on a classified NS2 title is a source bug to investigate,\n        // not proof that the guest executed zero SVC instructions.\n        std::fprintf(stderr,\n                     \"EDEN_NS2_PROCESS_TRACE pid=%llu classified=%u active=%u\\n\",\n                     static_cast<unsigned long long>(process ? process->GetProcessId() : 0),\n                     static_cast<unsigned>(is_ns2_program),\n                     static_cast<unsigned>(process &&\n                         Eden::NS2::SvcTrace::IsActive(process->GetProcessId())));\n#endif\n\n"
+    ns2_process_trace_block = r"""        // Standalone ExeFS registers NS2 SVC tracing in its loader; other
+        // admitted NS2 containers (NUP/NX/NSP/XCI) do not necessarily use
+        // that loader. After a successful load, the KProcess generation comes
+        // from the effective NPDM and is authoritative even if the pre-kernel
+        // container probe could not classify the launch.
+        const bool loaded_is_ns2 = process && process->IsSwitch2();
+        if (loaded_is_ns2 && process->GetProcessId() != 0 &&
+            !Eden::NS2::SvcTrace::IsActive(process->GetProcessId())) {
+            Eden::NS2::SvcTrace::Register(process->GetProcessId());
+        }
+#ifdef PS5_NATIVE
+        // Provenance for the actual loaded KProcess, including NUP.
+        std::fprintf(stderr,
+                     "EDEN_NS2_PROCESS_TRACE pid=%llu classified=%u active=%u\n",
+                     static_cast<unsigned long long>(process ? process->GetProcessId() : 0),
+                     static_cast<unsigned>(loaded_is_ns2),
+                     static_cast<unsigned>(process &&
+                         Eden::NS2::SvcTrace::IsActive(process->GetProcessId())));
+#endif
+
+"""
     assert source.count(ns2_process_trace_block) == 1, ("NS2 process trace", relative)
     source = source.replace(ns2_process_trace_block, "", 1)
     # The NS2 diagnostic also added one include. Historical blob checks
