@@ -1222,11 +1222,11 @@ namespace {
 // priority guest thread run on the requesting core before the reply wakes
 // its higher-priority client. Host HLE is otherwise too instantaneous, so
 // a newly started guest worker may see its caller's reused stack frame.
-// Restrict the small hardware-like window to genuine NS2 program IDs on
-// the native PS5 runtime: NS1 (including FC27) keeps the existing timings.
+// Restrict the small hardware-like window to a process whose effective NPDM
+// classified it as NS2: NS1 (including FC27) keeps the existing timings.
 void AllowNs2PeerBeforeHleReply(KernelCore& kernel, KThread* client_thread) {
     const auto* process = client_thread->GetOwnerProcess();
-    if (!process || (process->GetProgramId() >> 56) != 0x04) {
+    if (!process || !process->IsSwitch2()) {
         return;
     }
     const s32 core = client_thread->GetActiveCore();
