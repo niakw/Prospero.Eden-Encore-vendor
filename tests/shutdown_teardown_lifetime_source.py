@@ -21,7 +21,7 @@ def remove_native_gpu_teardown_fix(source: str, relative: str) -> str:
         // that loader. After a successful load, the KProcess generation comes
         // from the effective NPDM and is authoritative even if the pre-kernel
         // container probe could not classify the launch.
-        const bool loaded_is_ns2 = process && process->IsSwitch2();
+        const bool loaded_is_ns2 = process && process->GetHandle() && process->GetHandle()->IsSwitch2();
         if (loaded_is_ns2 && process->GetProcessId() != 0 &&
             !Eden::NS2::SvcTrace::IsActive(process->GetProcessId())) {
             Eden::NS2::SvcTrace::Register(process->GetProcessId());
