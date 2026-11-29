@@ -18,6 +18,7 @@
 #include "core/hle/service/pctl/parental_control_service.h"
 #include "core/hle/service/pctl/pctl_results.h"
 #include "core/hle/service/psc/time/system_clock.h"
+#include "core/hle/service/sm/sm.h"
 
 namespace Service::PCTL {
 
