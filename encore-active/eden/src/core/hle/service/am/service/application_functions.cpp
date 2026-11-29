@@ -539,21 +539,8 @@ Result IApplicationFunctions::EndBlockingHomeButton() {
 }
 
 Result IApplicationFunctions::NotifyRunning(Out<bool> out_became_running) {
-    LOG_DEBUG(Service_AM, "called");
-
-    bool became_running{};
-    {
-        std::scoped_lock lk{m_applet->lock};
-        became_running = !m_applet->is_process_running;
-        m_applet->is_process_running = true;
-    }
-
-    *out_became_running = became_running;
-
-    if (auto* window_system = system.GetAppletManager().GetWindowSystem()) {
-        window_system->RequestUpdate();
-    }
-
+    LOG_WARNING(Service_AM, "(STUBBED) called");
+    *out_became_running = true;
     R_SUCCEED();
 }
 
