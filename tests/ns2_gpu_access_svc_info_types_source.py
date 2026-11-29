@@ -8,6 +8,7 @@ import tempfile
 root = Path(__file__).resolve().parents[1]
 active = (root / "encore-active/eden/src/core/hle/kernel/svc_types.h").read_text()
 shadow = (root / "encore-active/eden/src/core/hle/kernel/svc_types.h").read_text()
+svc = (root / "encore-active/eden/src/core/hle/kernel/svc.cpp").read_text()
 
 permission = "    PermissionLocked = (1 << 4),\n"
 wait32 = "    WaitIfEqual = 2,\n"
@@ -20,6 +21,12 @@ expected = active.replace(
     wait32 + "    WaitIfEqual64 = 3, // 8-byte aligned compare, no truncated upper word\n",
 )
 assert shadow == expected, "gpu_access_svc svc_types.h drifted from maintained Eden backport"
+assert "if (imm == 0x80 && process.Is64Bit() && process.IsSwitch2()" in svc
+svc80 = svc.split("if (imm == 0x80 && process.Is64Bit() && process.IsSwitch2()", 1)[1].split(
+    "} else if (process.Is64Bit())", 1
+)[0]
+assert "SvcTrace::IsActive" not in svc80, "diagnostic trace must not gate svc 0x80 runtime semantics"
+
 for marker in (
     "Nx2RegionAddress = 29",
     "Nx2RegionSize = 30",
@@ -58,4 +65,4 @@ with tempfile.TemporaryDirectory(prefix="ns2-gpu-svc-types-") as td:
         timeout=90,
     )
     subprocess.run([str(exe)], check=True, timeout=30)
-print("NS2_GPU_ACCESS_SVC_INFO_TYPES_PASS getinfo=29,30,31,32,33 gpu_attr=0x20 wait64=3 remote_protocol=complete")
+print("NS2_GPU_ACCESS_SVC_INFO_TYPES_PASS getinfo=29,30,31,32,33 gpu_attr=0x20 wait64=3 process_generation_gate=1 trace_independent=1 remote_protocol=complete")
