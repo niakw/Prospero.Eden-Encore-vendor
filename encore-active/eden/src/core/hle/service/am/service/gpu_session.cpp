@@ -230,26 +230,20 @@ void IGpuSession::AcquireWorker(HLERequestContext& ctx) {
     if (GP::IsAcquireWorker(command)) {
         result = Kernel::ResultInvalidState;
         if (m_worker) {
-            // libounce gsvGpuOpenWorker requests a HIPC MOVE descriptor for
-            // TIPC 22. Keep one service-owned KClientSession reference so the
-            // shared worker remains valid for teardown/repeated acquisition;
-            // WriteToOutgoingCommandBuffer consumes only the extra reference.
-            if (m_worker->Open(kernel))
+            // GPU TIPC 22 returns a COPY client-session handle, as in
+            // Lichii's ReturnRawSession. Retain the service-owned reference;
+            // the outgoing guest handle gets its own reference at IPC write.
+            // Do not Open/Close the worker for a COPY descriptor.
+            try {
+                ctx.AddCopyObject(m_worker);
                 result = ResultSuccess;
+            } catch (const std::bad_alloc&) {
+                result = Kernel::ResultOutOfResource;
+            }
         }
     }
     if (result.IsSuccess()) {
-        // AddMoveObject can allocate. Roll back its transfer reference while
-        // preserving the service-owned worker on a failed MOVE publication.
-        try {
-            ctx.AddMoveObject(m_worker);
-        } catch (const std::bad_alloc&) {
-            m_worker->Close(kernel);
-            result = Kernel::ResultOutOfResource;
-        }
-    }
-    if (result.IsSuccess()) {
-        IPC::ResponseBuilder rb{ctx, 2, 0, 1};
+        IPC::ResponseBuilder rb{ctx, 2, 1, 0};
         rb.Push(result.raw);
     } else {
         IPC::ResponseBuilder rb{ctx, 2};
@@ -295,23 +289,21 @@ void IGpuSession::GetNotificationEvent(HLERequestContext& ctx) {
             result = Kernel::ResultOutOfResource;
         }
     }
-    // libounce gsvGpuCreateSlotEvent requests a HIPC MOVE descriptor for
-    // TIPC 12. ServiceContext later closes its original readable reference;
-    // retain that owner and move an explicitly opened transfer reference.
-    if (result.IsSuccess() && !readable->Open(kernel))
-        result = Kernel::ResultInvalidState;
+    // Upstream Lichii/Eglantine returns a COPY event descriptor for gpu TIPC
+    // 12. The service continues owning the KReadableEvent; the IPC writer
+    // opens a separate handle in the guest process. A MOVE descriptor would
+    // close the source owner's reference and can invalidate later slot waits.
+    // Stage the copied object before advertising success; OOM must never
+    // publish a missing handle.
     if (result.IsSuccess()) {
-        // The event remains owned by the service. A failed MOVE publication
-        // must close only the extra readable-event transfer reference.
         try {
-            ctx.AddMoveObject(readable);
+            ctx.AddCopyObject(readable);
         } catch (const std::bad_alloc&) {
-            readable->Close(kernel);
             result = Kernel::ResultOutOfResource;
         }
     }
     if (result.IsSuccess()) {
-        IPC::ResponseBuilder rb{ctx, 2, 0, 1};
+        IPC::ResponseBuilder rb{ctx, 2, 1, 0};
         rb.Push(result.raw);
     } else {
         IPC::ResponseBuilder rb{ctx, 2};
