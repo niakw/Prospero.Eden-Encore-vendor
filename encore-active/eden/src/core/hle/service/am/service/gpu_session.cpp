@@ -201,8 +201,20 @@ void IGpuSession::RequestWorker(HLERequestContext& ctx) {
     Result result = Kernel::ResultInvalidCombination;
     const auto index = GP::DecodeEventIndex(command, 0x25);
     if (index) {
-        result = Kernel::ResultInvalidState;
-        if (m_shared->events[*index]) {
+        // Lichii nx2:gsv TIPC 21 creates/signals the requested notification
+        // even when TIPC 12 did not previously open that same event ID.
+        // A legal Start followed by AcquireWorker must not fail solely
+        // because the guest requested a different notification index.
+        auto*& event = m_shared->events[*index];
+        if (!event) {
+            try {
+                event = m_shared->event_context.CreateEvent("GpuNotification");
+            } catch (const std::bad_alloc&) {
+                // Nothing published: no worker or success handle on OOM.
+            }
+        }
+        result = event ? Kernel::ResultInvalidState : Kernel::ResultOutOfResource;
+        if (event) {
             if (m_worker) {
                 result = ResultSuccess;
             } else {
@@ -215,7 +227,7 @@ void IGpuSession::RequestWorker(HLERequestContext& ctx) {
                     result = Kernel::ResultOutOfResource;
                 }
             }
-            if (result.IsSuccess()) m_shared->events[*index]->Signal(kernel);
+            if (result.IsSuccess()) event->Signal(kernel);
         }
     }
     IPC::ResponseBuilder rb{ctx, 2};
