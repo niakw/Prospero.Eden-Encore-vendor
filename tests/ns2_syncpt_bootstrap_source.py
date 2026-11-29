@@ -139,21 +139,24 @@ assert writer.index("for (auto& object : outgoing_copy_objects)") < writer.index
     "for (auto& object : outgoing_move_objects)")
 assert "object->Close(kernel);" in writer.split(
     "for (auto& object : outgoing_move_objects)", 1)[1].split("cmd_buf[current_offset++] = handle;", 1)[0]
-# Sync child command 22 also moves the readable slot event. Unlike a
-# child KSession, the service must keep its original event reference so it can
-# arm/signal/cancel the same slot later; therefore one extra transfer ref is
-# opened and consumed by the HLE move serializer.
+# Sync child command 22 returns a COPY readable slot event. The
+# SyncptSession retains the original KReadableEvent for subsequent signals;
+# the guest gets a separate handle without an extra source Open/Close.
 sync_slot=cpp.split("void GetSlotEvent(HLERequestContext& ctx) {",1)[1].split(
     "\n    }\n    void RequestSlotEvent",1)[0]
 for needle in (
-    "readable->Open(system.Kernel())",
-    "ctx.AddMoveObject(readable);",
-    "readable->Close(system.Kernel());",
-    "IPC::ResponseBuilder rb{ctx, 2, 0, 1};",
+    "ctx.AddCopyObject(readable);",
+    "IPC::ResponseBuilder rb{ctx, 2, 1, 0};",
+    "catch (const std::bad_alloc&)",
+    "Kernel::ResultOutOfResource.raw",
 ):
     assert needle in sync_slot,needle
-assert "PushCopyObjects" not in sync_slot
-assert "IPC::ResponseBuilder rb{ctx, 2, 1, 0};" not in sync_slot
+for needle in ("ctx.AddMoveObject(readable);", "readable->Open(system.Kernel())",
+               "readable->Close(system.Kernel());",
+               "IPC::ResponseBuilder rb{ctx, 2, 0, 1};"):
+    assert needle not in sync_slot,needle
+assert sync_slot.index("ctx.AddCopyObject(readable);") < sync_slot.index(
+    "IPC::ResponseBuilder rb{ctx, 2, 1, 0};")
 
 for marker in ("ValuesOffset = 0x40","RoSummaryOffset = 0x1040","RoBitsOffset = 0x1100",
                "RwBitsOffset = 0x100","PollInterval{std::chrono::microseconds{500}}"):
