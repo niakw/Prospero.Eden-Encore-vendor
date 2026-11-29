@@ -170,7 +170,7 @@ private:
     }
 
     static Result ValidatePath(
-        const InLargeData<ResolverPath, BufferAttr_HipcPointer>& path) {
+        InLargeData<ResolverPath, BufferAttr_HipcPointer> path) {
         R_UNLESS(IsPathValid(*path), ResultInvalidPath);
         R_SUCCEED();
     }
@@ -224,7 +224,7 @@ private:
     }
 
     Result RedirectProgramPath(
-        const InLargeData<ResolverPath, BufferAttr_HipcPointer>& path, u64 program_id) {
+        InLargeData<ResolverPath, BufferAttr_HipcPointer> path, u64 program_id) {
         R_TRY(ValidatePath(path));
         SetRedirection(program_redirects, program_id, 0, *path);
         R_SUCCEED();
@@ -243,7 +243,7 @@ private:
     }
 
     Result RedirectApplicationControlPath(
-        const InLargeData<ResolverPath, BufferAttr_HipcPointer>& path, u64 program_id,
+        InLargeData<ResolverPath, BufferAttr_HipcPointer> path, u64 program_id,
         u64 owner_id) {
         R_TRY(ValidatePath(path));
         SetRedirection(control_redirects, program_id, owner_id, *path);
@@ -251,7 +251,7 @@ private:
     }
 
     Result RedirectApplicationHtmlDocumentPath(
-        const InLargeData<ResolverPath, BufferAttr_HipcPointer>& path, u64 program_id,
+        InLargeData<ResolverPath, BufferAttr_HipcPointer> path, u64 program_id,
         u64 owner_id) {
         R_TRY(ValidatePath(path));
         SetRedirection(html_redirects, program_id, owner_id, *path);
@@ -265,7 +265,7 @@ private:
     }
 
     Result RedirectApplicationLegalInformationPath(
-        const InLargeData<ResolverPath, BufferAttr_HipcPointer>& path, u64 program_id,
+        InLargeData<ResolverPath, BufferAttr_HipcPointer> path, u64 program_id,
         u64 owner_id) {
         R_TRY(ValidatePath(path));
         SetRedirection(legal_redirects, program_id, owner_id, *path);
@@ -284,7 +284,7 @@ private:
     }
 
     Result RedirectApplicationProgramPath(
-        const InLargeData<ResolverPath, BufferAttr_HipcPointer>& path, u64 program_id,
+        InLargeData<ResolverPath, BufferAttr_HipcPointer> path, u64 program_id,
         u64 owner_id) {
         R_TRY(ValidatePath(path));
         SetRedirection(program_redirects, program_id, owner_id, *path);
@@ -340,14 +340,14 @@ private:
     }
 
     Result RedirectProgramPathForDebug(
-        const InLargeData<ResolverPath, BufferAttr_HipcPointer>& path, u64 program_id) {
+        InLargeData<ResolverPath, BufferAttr_HipcPointer> path, u64 program_id) {
         R_TRY(ValidatePath(path));
         SetRedirection(debug_program_redirects, program_id, 0, *path);
         R_SUCCEED();
     }
 
     Result RedirectApplicationProgramPathForDebug(
-        const InLargeData<ResolverPath, BufferAttr_HipcPointer>& path, u64 program_id,
+        InLargeData<ResolverPath, BufferAttr_HipcPointer> path, u64 program_id,
         u64 owner_id) {
         R_TRY(ValidatePath(path));
         SetRedirection(debug_program_redirects, program_id, owner_id, *path);
@@ -653,7 +653,7 @@ public:
         // clang-format off
         static const FunctionInfo functions[] = {
             {0, &IAddOnContentLocationResolver::RejectUnavailableGuestPath, "ResolveAddOnContentPath"},
-            {1, D<&IAddOnContentLocationResolver::RegisterAddOnContentStorage>, "RegisterAddOnContentStorage"},
+            {1, &IAddOnContentLocationResolver::RegisterAddOnContentStorage, "RegisterAddOnContentStorage"},
             {2, D<&IAddOnContentLocationResolver::UnregisterAllAddOnContentPath>, "UnregisterAllAddOnContentPath"},
             {3, D<&IAddOnContentLocationResolver::RefreshApplicationAddOnContent>, "RefreshApplicationAddOnContent"},
             {4, D<&IAddOnContentLocationResolver::UnregisterApplicationAddOnContent>, "UnregisterApplicationAddOnContent"},
@@ -678,8 +678,20 @@ private:
         rb.Push(IPC::ResultNotSupported);
     }
 
-    Result RegisterAddOnContentStorage(u64 data_id, u64 application_id,
-                                       FileSys::StorageId storage_id) {
+    void RegisterAddOnContentStorage(HLERequestContext& ctx) {
+        IPC::RequestParser rp{ctx};
+        const auto data_id = rp.Pop<u64>();
+
+        u64 application_id{};
+        FileSys::StorageId storage_id{};
+        if constexpr (HLE::ApiVersion::HOS_VERSION_MAJOR >= 9) {
+            application_id = rp.Pop<u64>();
+            storage_id = static_cast<FileSys::StorageId>(rp.Pop<u8>());
+        } else {
+            storage_id = static_cast<FileSys::StorageId>(rp.Pop<u8>());
+        }
+
+        Result result = ResultSuccess;
         const auto it = std::find_if(registered_storages.begin(), registered_storages.end(),
                                      [data_id](const StorageEntry& entry) {
                                          return entry.data_id == data_id;
@@ -687,13 +699,14 @@ private:
         if (it != registered_storages.end()) {
             it->owner_application_id = application_id;
             it->storage_id = storage_id;
-            R_SUCCEED();
+        } else if (registered_storages.size() >= MaxRegisteredStorages) {
+            result = ResultTooManyRegisteredPaths;
+        } else {
+            registered_storages.push_back(StorageEntry{data_id, application_id, storage_id});
         }
 
-        R_UNLESS(registered_storages.size() < MaxRegisteredStorages,
-                 ResultTooManyRegisteredPaths);
-        registered_storages.push_back(StorageEntry{data_id, application_id, storage_id});
-        R_SUCCEED();
+        IPC::ResponseBuilder rb{ctx, 2};
+        rb.Push(result);
     }
 
     Result UnregisterAllAddOnContentPath() {
@@ -1483,11 +1496,21 @@ private:
             return std::nullopt;
         }
 
-        const auto& extended = cnmt->GetExtendedHeader();
+        // The packaged CNMT header stores its extended-header byte count in table_offset.
+        // Atmosphere names the same field PackagedContentMetaHeader::extended_header_size.
+        // Reuse the packaged bytes emitted by this baseline instead of depending on a newer
+        // CNMT accessor that is not present in the selected Eden source.
+        const auto packaged = cnmt->Serialize();
+        const auto extended_size = static_cast<std::size_t>(cnmt->GetHeader().table_offset);
+        if (extended_size > std::numeric_limits<u16>::max() ||
+            packaged.size() < sizeof(FileSys::CNMTHeader) + extended_size) {
+            return std::nullopt;
+        }
+        const auto* const extended_data = packaged.data() + sizeof(FileSys::CNMTHeader);
+
         const auto& records = cnmt->GetContentRecords();
         const auto& meta_records = cnmt->GetMetaRecords();
-        if (extended.size() > std::numeric_limits<u16>::max() ||
-            meta_records.size() > std::numeric_limits<u16>::max()) {
+        if (meta_records.size() > std::numeric_limits<u16>::max()) {
             return std::nullopt;
         }
 
@@ -1511,12 +1534,12 @@ private:
         }
 
         const ContentMetaHeader normal_header{
-            static_cast<u16>(extended.size()), static_cast<u16>(infos.size()),
+            static_cast<u16>(extended_size), static_cast<u16>(infos.size()),
             static_cast<u16>(meta_records.size()), cnmt->GetHeader().attributes,
             cnmt->GetHeader().reserved};
 
         const auto total_size =
-            sizeof(ContentMetaHeader) + extended.size() + infos.size() * sizeof(ContentInfo) +
+            sizeof(ContentMetaHeader) + extended_size + infos.size() * sizeof(ContentInfo) +
             meta_records.size() * sizeof(ContentMetaInfo);
         std::vector<u8> value(total_size);
         std::size_t offset = 0;
@@ -1527,7 +1550,7 @@ private:
             offset += size;
         };
         append(&normal_header, sizeof(normal_header));
-        append(extended.data(), extended.size());
+        append(extended_data, extended_size);
         append(infos.data(), infos.size() * sizeof(ContentInfo));
         for (const auto& record : meta_records) {
             const ContentMetaInfo info{record.title_id, record.title_version, record.type,
