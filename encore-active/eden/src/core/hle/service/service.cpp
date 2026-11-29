@@ -113,9 +113,9 @@ bool IsNx2PlaceholderCaller(Service::HLERequestContext& ctx,
         return true;
     }
     const auto* process = ctx.GetThread().GetOwnerProcess();
-    // Eden's pre-NS2 KProcess has no IsSwitch2() field. An NPDM-confirmed
-    // 04xxxxxxxxxxxxxx program ID is the exact NS2 platform family.
-    return process != nullptr && (process->GetProgramId() >> 56) == 0x04;
+    // Use the generation carried by the effective NPDM-loaded process. Do not
+    // infer platform generation from a game/program-id prefix.
+    return process != nullptr && process->IsSwitch2();
 }
 
 void FillNx2StubWords(IPC::ResponseBuilder& rb) {
