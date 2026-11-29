@@ -43,11 +43,11 @@ for current, historical, expected_count in typed_receipts:
     active = active.replace(current, historical)
 print("NS2_KPROCESS_TYPED_ADDRESS_RECEIPT_PASS", "operands=5", "api=GetInteger")
 
-# The current production owner must no longer carry Lichii #1773's unmerged
-# generation-dependent page-table ABI. Keep the older dce3adbc memory budget
-# isolated from page-table geometry.
-assert "bool is_switch2" not in active
-assert "m_is_switch2 =" not in active
+# Keep Lichii #1773's unmerged generation-dependent page-table ABI absent.
+# A process-local generation bit is now intentionally retained: it is populated
+# from the effective NPDM and consumed by HLE/SM without changing page-table geometry.
+assert "const bool is_switch2 = metadata.IsSwitch2();" in active
+assert "m_is_switch2 = is_switch2;" in active
 assert "aslr_space_start, metadata.IsSwitch2())" not in active
 assert "aslr_space_start, is_switch2" not in active
 assert active.count("metadata.IsSwitch2()") == 1
@@ -59,9 +59,9 @@ def blob(text: str) -> str:
 block = """    // Upstream Eglantine/Lichii dce3adbc: Switch 2 applications size
     // nninitStartup heap from total memory, which exceeds the ordinary
     // 64-bit heap region. Count the alias region too, bounded by the
-    // process resource limit. This changes no KProcess class layout and
-    // is inert for Switch 1 metadata.
-    if (metadata.IsSwitch2()) {
+    // process resource limit. The generation bit occupies the existing
+    // KProcess bitfield byte and is inert for Switch 1 metadata.
+    if (m_is_switch2) {
         m_max_process_memory =
             m_page_table.GetHeapRegionSize() + m_page_table.GetAliasRegionSize();
     }
@@ -71,8 +71,7 @@ block = """    // Upstream Eglantine/Lichii dce3adbc: Switch 2 applications size
 assert active.count(block) == 1
 assert base.count(block) == 0
 assert active.count("metadata.IsSwitch2()") == 1
-assert "m_is_switch2" not in active
-assert "IsSwitch2() const" not in active
+assert "m_is_switch2 = is_switch2;" in active
 
 stack_receipt = """#if defined(PS5_NATIVE)
         // Fatal guest PC=4 reports on PS5 showed SP in a state=0 region.
@@ -123,6 +122,12 @@ assert "stack_top - 16" in run
 assert "initial_context.sp" in run and "initial_context.pc" in run
 
 restored = active.replace(stack_receipt, "", 1).replace(context_receipt, "", 1)
+restored = restored.replace(
+    "    // Preserve the generation decoded from the effective NPDM on the process itself.\n"
+    "    // This is the same process-level source of truth used by Lichii/Eglantine and\n"
+    "    // avoids inferring Switch 2 from a title-id prefix in HLE services.\n"
+    "    const bool is_switch2 = metadata.IsSwitch2();\n\n", "", 1)
+restored = restored.replace("    m_is_switch2 = is_switch2;\n", "", 1)
 restored = restored.replace(block, "", 1)
 
 # This test was originally written against the dedicated ns2-runtime owner.
@@ -143,8 +148,8 @@ assert blob(base) == "f338b293eb5feadceed8948b89ba0b77dcd17c26"
 method = active.split("Result KProcess::LoadFromMetadata(", 1)[1].split(
     "\nvoid KProcess::LoadModule(", 1
 )[0]
-assert method.index("this->Initialize(") < method.index("metadata.IsSwitch2()")
-assert method.index("metadata.IsSwitch2()") < method.index("InitializeInterfaces(kernel)")
+assert method.index("metadata.IsSwitch2()") < method.index("this->Initialize(")
+assert method.index("m_is_switch2 = is_switch2;") < method.index("InitializeInterfaces(kernel)")
 assert method.count("GetHeapRegionSize() + m_page_table.GetAliasRegionSize()") == 1
 
-print("NS2_KPROCESS_MEMORY_BUDGET_SOURCE_PASS upstream=dce3adbc alias64_parity=1 no_1773=1 abi_layout_unchanged=1 stack_receipt=1 thread_context_receipt=1")
+print("NS2_KPROCESS_MEMORY_BUDGET_SOURCE_PASS upstream=dce3adbc alias64_parity=1 no_1773_page_table_abi=1 process_generation=1 stack_receipt=1 thread_context_receipt=1")
