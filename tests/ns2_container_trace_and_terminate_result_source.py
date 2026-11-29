@@ -13,7 +13,7 @@ sm=(R/"encore-active/eden/src/core/hle/service/sm/sm.cpp").read_text()
 block=core.split("        // Create the application process",1)[1].split(
     '        if (app_loader->ReadProgramId(',1)[0]
 for tok in ("if (load_result != Loader::ResultStatus::Success)",
-            "if (!app_loader)", "const bool loaded_is_ns2 = process && process->IsSwitch2();",
+            "if (!app_loader)", "const bool loaded_is_ns2 = process && process->GetHandle() && process->GetHandle()->IsSwitch2();",
             "loaded_is_ns2 && process->GetProcessId() != 0",
             "!Eden::NS2::SvcTrace::IsActive(process->GetProcessId())",
             "Eden::NS2::SvcTrace::Register(process->GetProcessId());",
