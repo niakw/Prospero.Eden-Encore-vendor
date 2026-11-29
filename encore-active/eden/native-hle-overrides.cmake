@@ -99,6 +99,16 @@ if(PS5_NATIVE)
     unset(_encore_h05_source)
     unset(_encore_h05_header_root)
 
+    # NVDEC/VIC close must complete the channel syncpoint after StopDevice.
+    # Keep these two reviewed retirement owners explicitly selected; they
+    # previously depended on the retired broad same-path source sweep.
+    encore_replace_core_source(
+        "hle/service/nvdrv/devices/nvhost_nvdec.cpp"
+        "core/hle/service/nvdrv/devices/nvhost_nvdec.cpp")
+    encore_replace_core_source(
+        "hle/service/nvdrv/devices/nvhost_vic.cpp"
+        "core/hle/service/nvdrv/devices/nvhost_vic.cpp")
+
     # Unified native Friend/GameChat owner. The canonical active pair keeps
     # all inherited NS1 IServiceCreator commands and adds the reviewed NS2
     # chat:u / daemon-suspend-session ABI. The active include root above makes

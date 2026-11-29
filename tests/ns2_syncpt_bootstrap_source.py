@@ -547,6 +547,11 @@ for marker in (
     'list(APPEND _encore_h05_sources "${_encore_h05_source}")',
 ):
     assert marker in active_cmake, marker
+for owner in ("nvhost_nvdec.cpp", "nvhost_vic.cpp"):
+    assert (
+        f'"hle/service/nvdrv/devices/{owner}"' in active_cmake and
+        f'"core/hle/service/nvdrv/devices/{owner}"' in active_cmake
+    ), owner
 assert "encore_select_active_existing_sources" not in active_cmake
 
 # libounce gsvOpenSync: one living child per authenticated root.
