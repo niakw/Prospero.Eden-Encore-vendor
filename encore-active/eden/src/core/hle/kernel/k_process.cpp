@@ -230,6 +230,7 @@ Result KProcess::Initialize(KernelCore& kernel, const Svc::CreateProcessParamete
     m_main_thread_handle_addr = 0;
     m_code_size = params.code_num_pages * PageSize;
     m_is_application = True(params.flags & Svc::CreateProcessFlag::IsApplication);
+    m_is_switch2 = false;
 
     // Set thread fields.
     for (size_t i = 0; i < Core::Hardware::NUM_CPU_CORES; i++) {
@@ -1311,18 +1312,24 @@ Result KProcess::LoadFromMetadata(KernelCore& kernel, const FileSys::ProgramMeta
     static_assert(sizeof(params.name) <= sizeof(name));
     std::memcpy(params.name.data(), name.data(), sizeof(params.name));
 
+    // Preserve the generation decoded from the effective NPDM on the process itself.
+    // This is the same process-level source of truth used by Lichii/Eglantine and
+    // avoids inferring Switch 2 from a title-id prefix in HLE services.
+    const bool is_switch2 = metadata.IsSwitch2();
+
     // Initialize for application process.
     R_TRY(this->Initialize(kernel, params, metadata.GetKernelCapabilities(), res_limit, pool, aslr_space_start));
 
     // Assign remaining properties.
     m_ideal_core_id = metadata.GetMainThreadCore();
+    m_is_switch2 = is_switch2;
 
     // Upstream Eglantine/Lichii dce3adbc: Switch 2 applications size
     // nninitStartup heap from total memory, which exceeds the ordinary
     // 64-bit heap region. Count the alias region too, bounded by the
-    // process resource limit. This changes no KProcess class layout and
-    // is inert for Switch 1 metadata.
-    if (metadata.IsSwitch2()) {
+    // process resource limit. The generation bit occupies the existing
+    // KProcess bitfield byte and is inert for Switch 1 metadata.
+    if (m_is_switch2) {
         m_max_process_memory =
             m_page_table.GetHeapRegionSize() + m_page_table.GetAliasRegionSize();
     }
