@@ -16,6 +16,7 @@
 namespace Kernel { class KProcess; class KEvent; class KClientSession; }
 namespace Service::Nvidia { class Module; namespace Devices { class nvhost_as_gpu; } }
 namespace Service::AM {
+class IGpuWorker;
 class IGpuSession final : public ServiceFramework<IGpuSession> {
 public:
     IGpuSession(Core::System& system, std::shared_ptr<Nvidia::Module> module,
@@ -47,9 +48,12 @@ private:
     std::shared_ptr<Nvidia::Module> m_module;
     std::shared_ptr<GpuWorkerSharedState> m_shared;
     Kernel::KProcess* const m_process;
-    Kernel::KClientSession* m_worker{};
-    // Device identities live in GpuWorkerSharedState so moved worker
-    // handles retain the same validated NVDRV object after this session dies.
+    // Keep the worker implementation, not a KClientSession creator reference.
+    // TIPC 22 creates a fresh raw KSession and MOVEs that client endpoint to
+    // the guest; retaining a consumed KClientSession here would double-close.
+    std::shared_ptr<IGpuWorker> m_worker;
+    // Device identities live in GpuWorkerSharedState so worker sessions retain
+    // the same validated NVDRV objects after this parent session dies.
 
 };
 } // namespace Service::AM

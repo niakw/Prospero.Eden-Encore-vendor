@@ -78,9 +78,9 @@ IGpuSession::IGpuSession(Core::System& system_,
     RegisterHandlersTipc(functions);
 }
 IGpuSession::~IGpuSession() {
-    if (m_worker) m_worker->Close(kernel);
-    // Drop our shared reference while the process is still alive. Any guest
-    // worker client continues holding the process and the NVDRV FD owner.
+    // Destroy our handler reference while KProcess/System/GPU are still alive.
+    // Guest worker KSessions retain their own shared handler reference.
+    m_worker.reset();
     m_shared.reset();
     m_process->Close(kernel);
 }
@@ -201,33 +201,22 @@ void IGpuSession::RequestWorker(HLERequestContext& ctx) {
     Result result = Kernel::ResultInvalidCombination;
     const auto index = GP::DecodeEventIndex(command, 0x25);
     if (index) {
-        // Lichii nx2:gsv TIPC 21 creates/signals the requested notification
-        // even when TIPC 12 did not previously open that same event ID.
-        // A legal Start followed by AcquireWorker must not fail solely
-        // because the guest requested a different notification index.
-        auto*& event = m_shared->events[*index];
-        if (!event) {
-            try {
-                event = m_shared->event_context.CreateEvent("GpuNotification");
-            } catch (const std::bad_alloc&) {
-                // Nothing published: no worker or success handle on OOM.
-            }
-        }
-        result = event ? Kernel::ResultInvalidState : Kernel::ResultOutOfResource;
-        if (event) {
+        // SwitchBrew GpuSession 21 requires an EventId previously created by
+        // command 12. Do not manufacture an event for an unknown slot.
+        result = Kernel::ResultInvalidState;
+        if (m_shared->events[*index]) {
             if (m_worker) {
                 result = ResultSuccess;
             } else {
                 try {
-                    auto handler = std::make_shared<IGpuWorker>(
+                    m_worker = std::make_shared<IGpuWorker>(
                         system, m_module, m_process, m_shared);
-                    result = CreateWorkerKernelSession(
-                        system, ctx, std::move(handler), &m_worker);
+                    result = ResultSuccess;
                 } catch (const std::bad_alloc&) {
                     result = Kernel::ResultOutOfResource;
                 }
             }
-            if (result.IsSuccess()) event->Signal(kernel);
+            if (result.IsSuccess()) m_shared->events[*index]->Signal(kernel);
         }
     }
     IPC::ResponseBuilder rb{ctx, 2};
@@ -239,23 +228,27 @@ void IGpuSession::AcquireWorker(HLERequestContext& ctx) {
     const auto* packet = ctx.CommandBuffer();
     const std::array<GP::U32, 2> command{packet[0], packet[1]};
     Result result = Kernel::ResultInvalidCombination;
+    Kernel::KClientSession* client{};
     if (GP::IsAcquireWorker(command)) {
         result = Kernel::ResultInvalidState;
         if (m_worker) {
-            // GPU TIPC 22 returns a COPY client-session handle, as in
-            // Lichii's ReturnRawSession. Retain the service-owned reference;
-            // the outgoing guest handle gets its own reference at IPC write.
-            // Do not Open/Close the worker for a COPY descriptor.
-            try {
-                ctx.AddCopyObject(m_worker);
-                result = ResultSuccess;
-            } catch (const std::bad_alloc&) {
-                result = Kernel::ResultOutOfResource;
-            }
+            // libounce gsvGpuOpenWorker requests HIPC MOVE for command 22.
+            // Create a fresh KSession served by the retained worker handler,
+            // matching Lichii ReturnRawSession semantics without retaining a
+            // consumed KClientSession creator reference.
+            result = CreateWorkerKernelSession(system, ctx, m_worker, &client);
         }
     }
     if (result.IsSuccess()) {
-        IPC::ResponseBuilder rb{ctx, 2, 1, 0};
+        try {
+            ctx.AddMoveObject(client);
+        } catch (const std::bad_alloc&) {
+            client->Close(kernel);
+            result = Kernel::ResultOutOfResource;
+        }
+    }
+    if (result.IsSuccess()) {
+        IPC::ResponseBuilder rb{ctx, 2, 0, 1};
         rb.Push(result.raw);
     } else {
         IPC::ResponseBuilder rb{ctx, 2};

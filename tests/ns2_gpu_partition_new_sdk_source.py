@@ -56,9 +56,10 @@ assert "ResultSuccess" not in opaque_body
 assert "ctx.CommandBuffer()" not in opaque_body
 assert "ctx.AddMoveObject(" not in opaque_body
 
-# The verified Lichii GPU-session event (12) and worker (22) contracts
-# publish HIPC COPY handles. The service keeps its own event/session reference
-# so repeated slot notifications and worker acquisitions remain valid.
+# GPU TIPC 12 returns a COPY event because the service retains/signals it.
+# GPU TIPC 22 is different: libounce requests HIPC MOVE for the KUserWorker
+# session. Keep the worker handler, create a fresh raw KSession for each 22,
+# and move that client endpoint to the guest.
 get_event=cpp.split("void IGpuSession::GetNotificationEvent(HLERequestContext& ctx) {",1)[1].split(
     "\n}\n\nstd::shared_ptr<Nvidia::Devices::nvhost_as_gpu>",1)[0]
 for needle in ("IPC::ResponseBuilder rb{ctx, 2, 1, 0};",
@@ -71,17 +72,25 @@ for needle in ("ctx.AddMoveObject(readable);", "readable->Open(kernel)",
     assert needle not in get_event, needle
 assert get_event.index("ctx.AddCopyObject(readable);") < get_event.index(
     "IPC::ResponseBuilder rb{ctx, 2, 1, 0};")
+request_worker=cpp.split("void IGpuSession::RequestWorker(HLERequestContext& ctx) {",1)[1].split(
+    "\n}\n\nvoid IGpuSession::AcquireWorker",1)[0]
+assert "if (m_shared->events[*index])" in request_worker
+assert "event_context.CreateEvent" not in request_worker
+assert "m_worker = std::make_shared<IGpuWorker>" in request_worker
+assert "CreateWorkerKernelSession" not in request_worker
 acquire=cpp.split("void IGpuSession::AcquireWorker(HLERequestContext& ctx) {",1)[1].split(
     "\n}\n\nvoid IGpuSession::GetNotificationRange",1)[0]
-for needle in ("IPC::ResponseBuilder rb{ctx, 2, 1, 0};",
-               "ctx.AddCopyObject(m_worker);", "catch (const std::bad_alloc&)",
+for needle in ("CreateWorkerKernelSession(system, ctx, m_worker, &client);",
+               "ctx.AddMoveObject(client);",
+               "IPC::ResponseBuilder rb{ctx, 2, 0, 1};",
+               "client->Close(kernel);",
+               "catch (const std::bad_alloc&)",
                "result = Kernel::ResultOutOfResource;"):
     assert needle in acquire, needle
-for needle in ("ctx.AddMoveObject(m_worker);", "m_worker->Open(kernel)",
-               "m_worker->Close(kernel);", "IPC::ResponseBuilder rb{ctx, 2, 0, 1};"):
+for needle in ("ctx.AddCopyObject(m_worker);", "ctx.AddCopyObject(client);",
+               "m_worker->Open(kernel)", "m_worker->Close(kernel)",
+               "IPC::ResponseBuilder rb{ctx, 2, 1, 0};"):
     assert needle not in acquire, needle
-assert acquire.index("ctx.AddCopyObject(m_worker);") < acquire.index(
-    "IPC::ResponseBuilder rb{ctx, 2, 1, 0};")
 # The true HLE COPY writer installs a separate guest handle without closing
 # the source object. The MOVE writer remains separate and closes the source.
 hle=(R/"sources/eden/src/core/hle/service/hle_ipc.cpp").read_text()
