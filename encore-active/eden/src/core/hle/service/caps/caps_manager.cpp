@@ -79,6 +79,9 @@ Result AlbumManager::GetAlbumFileCount(u64& out_count, AlbumStorage storage, u8 
 }
 
 Result AlbumManager::GetAlbumFileSize(u64& out_size, const AlbumFileId& file_id) const {
+    if (file_id.storage > AlbumStorage::Sd) {
+        return ResultInvalidStorage;
+    }
     if (!is_mounted) {
         return ResultIsNotMounted;
     }
