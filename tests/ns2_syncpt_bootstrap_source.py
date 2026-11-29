@@ -520,6 +520,25 @@ video_publish=video.split("m_available.erase(ready);",1)[1].split("m_ready->SetR
 assert video_publish.index("syncpoints.IncrementGuest(m_syncpoint);") < video_publish.index(
     "syncpoints.IncrementHost(m_syncpoint);")
 
+# Decoder/VIC teardown must not strand a submitted fence when StopDevice
+# drops queued CDMA words. This is the bounded Lichii #2622 completion
+# semantics, selected through the canonical same-path active core override.
+nvdrv_sync_h=(R/"encore-active/eden/src/core/hle/service/nvdrv/core/syncpoint_manager.h").read_text()
+nvdrv_sync_cpp=(R/"encore-active/eden/src/core/hle/service/nvdrv/core/syncpoint_manager.cpp").read_text()
+nvdec_close=(R/"encore-active/eden/src/core/hle/service/nvdrv/devices/nvhost_nvdec.cpp").read_text()
+vic_close=(R/"encore-active/eden/src/core/hle/service/nvdrv/devices/nvhost_vic.cpp").read_text()
+active_cmake=(R/"encore-active/eden/native-hle-overrides.cmake").read_text()
+assert "u32 CompleteSyncpoint(u32 id);" in nvdrv_sync_h
+for marker in ("constexpr u32 MaxShortfall = 1U << 16;",
+               "GetGuestSyncpointValue(id)", "IncrementGuest(id)",
+               "GetHostSyncpointValue(id)", "IncrementHost(id)",
+               "return UpdateMin(id);"):
+    assert marker in nvdrv_sync_cpp, marker
+for close in (nvdec_close, vic_close):
+    assert close.index("host1x.StopDevice(") < close.index(
+        "syncpoint_manager.CompleteSyncpoint(channel_syncpoint);")
+assert "cmake_language(DEFER CALL encore_select_active_existing_sources core core)" in active_cmake
+
 # libounce gsvOpenSync: one living child per authenticated root.
 syncpt_open=cpp.split("void IGraphicsSupervisor::OpenSyncptSession(HLERequestContext& ctx) {",1)[1].split("\n}",1)[0]
 assert "std::weak_ptr<ServiceFrameworkBase> m_syncpt_session;" in hdr
