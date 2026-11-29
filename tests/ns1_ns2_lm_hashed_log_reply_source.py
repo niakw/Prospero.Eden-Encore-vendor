@@ -17,20 +17,20 @@ start = selected.index("    void TransmitHashedLog(HLERequestContext& ctx) {")
 end = selected.index("    u64 ReadLeb128(", start)
 fn = selected[start:end]
 for token in ("ctx.GetThread().GetOwnerProcess()",
-              "(process->GetProgramId() >> 56) == 0x04",
+              "process->IsSwitch2()",
               "StubReplyZeroed(ctx);",
               "IPC::ResponseBuilder rb{ctx, 2};",
               "rb.Push(ResultSuccess);"):
     assert token in fn, token
 assert fn.index("StubReplyZeroed(ctx);") < fn.index("IPC::ResponseBuilder rb{ctx, 2};")
-assert selected.index("GetProgramId() >> 56") > selected.index("void TransmitHashedLog")
+assert "GetProgramId() >> 56" not in selected
 code = """
 #include <cassert>
 #include <cstdint>
 #include <vector>
 using u64 = std::uint64_t;
 static constexpr int ResultSuccess = 0;
-struct Process { u64 id; u64 GetProgramId() const { return id; } };
+struct Process { bool switch2; bool IsSwitch2() const { return switch2; } };
 struct Thread { const Process* process; const Process* GetOwnerProcess() const { return process; } };
 struct HLERequestContext {
     Thread thread;
@@ -54,7 +54,7 @@ struct ILogger {
 };
 int main() {
     ILogger logger;
-    Process ns1{0x0100000000000001ULL}, ns2{0x0400000000000001ULL};
+    Process ns1{false}, ns2{true};
     HLERequestContext one{Thread{&ns1}}, two{Thread{&ns2}}, unknown{Thread{nullptr}};
     logger.TransmitHashedLog(one);
     logger.TransmitHashedLog(two);
