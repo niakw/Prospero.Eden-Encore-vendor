@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstring>
 
+#include "core/hle/service/am/am_results.h"
 #include "common/settings.h"
 #include "core/core.h"
 #include "core/file_sys/common_funcs.h"

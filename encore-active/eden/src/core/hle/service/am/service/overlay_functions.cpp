@@ -273,7 +273,7 @@ namespace Service::AM {
         // waiters can continue instead of blocking on an unrendered warning.
         LOG_DEBUG(Service_AM, "called, showing={}", showing);
         if (!showing) {
-            m_applet->health_warning_disappeared_system_event.Signal();
+            m_applet->health_warning_disappeared_system_event.Signal(system.Kernel());
         }
         R_SUCCEED();
     }

@@ -617,11 +617,6 @@ Result IApplicationFunctions::SetDelayTimeToAbortOnGpuError(u64 delay_ns) {
     R_SUCCEED();
 }
 
-Result IApplicationFunctions::SendServerMaintenanceOverlayNotification() {
-    LOG_DEBUG(Service_AM, "called (no maintenance-overlay backend)");
-    R_SUCCEED();
-}
-
 void IApplicationFunctions::GetLaunchRequiredVersion(HLERequestContext& ctx) {
     IPC::RequestParser rp{ctx};
     [[maybe_unused]] const auto request = rp.PopRaw<std::array<u8, 0x10>>();

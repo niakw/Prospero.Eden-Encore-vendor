@@ -7,6 +7,7 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <memory>
 #include <vector>
 #include "core/file_sys/fs_save_data_types.h"
@@ -109,9 +110,18 @@ private:
                                     FileSys::SaveDataAttribute save_struct, u128 uid);
     Result CreateSaveDataFileSystemBySystemSaveDataId(
         FileSys::SaveDataAttribute save_struct, FileSys::SaveDataCreationInfo save_create_struct);
-    Result CreateSaveDataFileSystemWithHashSalt(
-        FileSys::SaveDataAttribute attribute, FileSys::SaveDataCreationInfo creation_info,
-        FileSys::SaveDataMetaInfo meta_info, FileSys::HashSalt hash_salt);
+    // Command 35 uses declaration-order raw data, not sorted CMIF arguments.
+    struct SaveDataWithHashSaltRequest {
+        FileSys::SaveDataAttribute attribute;
+        FileSys::SaveDataCreationInfo creation_info;
+        FileSys::SaveDataMetaInfo meta_info;
+        FileSys::HashSalt hash_salt;
+    };
+    static_assert(offsetof(SaveDataWithHashSaltRequest, creation_info) == 0x40);
+    static_assert(offsetof(SaveDataWithHashSaltRequest, meta_info) == 0x80);
+    static_assert(offsetof(SaveDataWithHashSaltRequest, hash_salt) == 0x90);
+    static_assert(sizeof(SaveDataWithHashSaltRequest) == 0xb0);
+    Result CreateSaveDataFileSystemWithHashSalt(const SaveDataWithHashSaltRequest& request);
     Result CreateSaveDataFileSystemWithCreationInfo2(
         FileSys::SaveDataCreationInfo2 save_data_creation_info);
     Result IsExFatSupported(Out<bool> out_is_supported);

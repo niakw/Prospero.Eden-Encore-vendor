@@ -805,7 +805,7 @@ Result IApplicationManagerInterface::ListApplicationRecordContentMeta(
     append(FileSys::GetUpdateTitleID(real_id), FileSys::TitleType::Update,
            FileSys::ContentRecordType::Program);
     const auto aocs =
-        cp.ListEntriesFilter(FileSys::TitleType::AOC, FileSys::ContentRecordType::Data);
+        cp.ListEntriesFilter(FileSys::TitleType::AOC, FileSys::ContentRecordType::Data, {});
     for (const auto& entry : aocs) {
         if (FileSys::GetBaseTitleID(entry.title_id) == real_id) {
             append(entry.title_id, FileSys::TitleType::AOC, FileSys::ContentRecordType::Data);
@@ -971,7 +971,7 @@ Result IApplicationManagerInterface::GetApplicationRecordUpdateSystemEvent(
 Result IApplicationManagerInterface::GetApplicationShellEvent(
     OutCopyHandle<Kernel::KReadableEvent> out_event) {
     LOG_DEBUG(Service_NS, "called");
-    application_shell_event.Clear();
+    application_shell_event.Clear(system.Kernel());
     *out_event = application_shell_event.GetHandle();
     R_SUCCEED();
 }
@@ -1301,7 +1301,7 @@ Result IApplicationManagerInterface::LaunchLibraryApplet(Out<u64> out_process_id
                  *applet_id != AM::AppletId::OverlayDisplay,
              ResultUnknown);
 
-    for (const auto& process : system.Kernel().GetProcessList()) {
+    for (auto& process : system.Kernel().GetProcessList()) {
         R_UNLESS(process->GetProgramId() != program_id, ResultUnknown);
     }
 
@@ -1335,7 +1335,7 @@ Result IApplicationManagerInterface::TerminateLibraryApplet(u64 program_id) {
                  *applet_id != AM::AppletId::OverlayDisplay,
              ResultUnknown);
 
-    for (const auto& process : system.Kernel().GetProcessList()) {
+    for (auto& process : system.Kernel().GetProcessList()) {
         if (process->GetProgramId() == program_id) {
             R_RETURN(process->Terminate(system.Kernel()));
         }
@@ -1351,7 +1351,7 @@ Result IApplicationManagerInterface::LaunchOverlayApplet(Out<u64> out_process_id
     R_UNLESS(window_system != nullptr, ResultUnknown);
     R_UNLESS(window_system->GetOverlayDisplayApplet() == nullptr, ResultUnknown);
 
-    for (const auto& process : system.Kernel().GetProcessList()) {
+    for (auto& process : system.Kernel().GetProcessList()) {
         R_UNLESS(process->GetProgramId() != OverlayProgramId, ResultUnknown);
     }
 
@@ -1380,7 +1380,7 @@ Result IApplicationManagerInterface::LaunchSystemApplet(Out<u64> out_process_id)
     constexpr u64 QLaunchProgramId = static_cast<u64>(AM::AppletProgramId::QLaunch);
     LOG_INFO(Service_NS, "called, program_id={:016X}", QLaunchProgramId);
 
-    for (const auto& process : system.Kernel().GetProcessList()) {
+    for (auto& process : system.Kernel().GetProcessList()) {
         R_UNLESS(process->GetProgramId() != QLaunchProgramId, ResultUnknown);
     }
 
@@ -1413,7 +1413,7 @@ Result IApplicationManagerInterface::TerminateSystemApplet(u64 program_id) {
     LOG_DEBUG(Service_NS, "called, program_id={:016X}", program_id);
     R_UNLESS(program_id == QLaunchProgramId, ResultUnknown);
 
-    for (const auto& process : system.Kernel().GetProcessList()) {
+    for (auto& process : system.Kernel().GetProcessList()) {
         if (process->GetProgramId() == program_id) {
             R_RETURN(process->Terminate(system.Kernel()));
         }

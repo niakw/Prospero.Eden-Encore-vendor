@@ -6,6 +6,7 @@
 
 #include <fmt/format.h>
 
+#include "core/hle/kernel/k_transfer_memory.h"
 #include "common/hex_util.h"
 #include "core/core.h"
 #include "core/frontend/applets/error.h"

@@ -15,6 +15,7 @@
 #include <utility>
 #include <vector>
 
+#include "core/file_sys/common_funcs.h"
 #include "common/assert.h"
 #include "common/common_types.h"
 #include "common/hex_util.h"
@@ -613,8 +614,10 @@ Result FSP_SRV::CreateSaveDataFileSystemBySystemSaveDataId(
 }
 
 Result FSP_SRV::CreateSaveDataFileSystemWithHashSalt(
-    FileSys::SaveDataAttribute attribute, FileSys::SaveDataCreationInfo creation_info,
-    FileSys::SaveDataMetaInfo meta_info, FileSys::HashSalt hash_salt) {
+    const SaveDataWithHashSaltRequest& request) {
+    const auto& attribute = request.attribute;
+    const auto& creation_info = request.creation_info;
+    const auto& meta_info = request.meta_info;
     LOG_DEBUG(Service_FS,
               "called, attribute={}, space_id={}, size={:#x}, journal={:#x}, meta_size={:#x}",
               attribute.DebugInfo(), creation_info.space_id, creation_info.size,

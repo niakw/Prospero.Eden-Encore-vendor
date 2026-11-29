@@ -224,10 +224,14 @@ Result ISystemLocalCommunicationService::Connect(
                                    static_cast<u16>(connect_data.local_communication_version)));
 }
 
-Result ISystemLocalCommunicationService::ConnectPrivate(
-    const SecurityConfig& security_config, const SecurityParameter& security_parameter,
-    const UserConfig& user_config, s32 local_communication_version, ConnectOption option,
-    const NetworkConfig& network_config) {
+Result ISystemLocalCommunicationService::ConnectPrivate(const ConnectPrivateRequest& request) {
+    const auto& security_config = request.security_config;
+    SecurityParameter security_parameter{};
+    std::memcpy(&security_parameter, request.security_parameter.data(), sizeof(security_parameter));
+    const auto& user_config = request.user_config;
+    const auto local_communication_version = request.local_communication_version;
+    const auto option = request.option;
+    const auto& network_config = request.network_config;
     LOG_INFO(Service_LDN,
              "called, security_mode={}, local_communication_version={}, channel={}",
              security_config.security_mode, local_communication_version, network_config.channel);

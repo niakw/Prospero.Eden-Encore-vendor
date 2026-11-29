@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "core/hle/service/ldn/connect_private_request.h"
 #include "core/hle/service/cmif_types.h"
 #include "core/hle/service/kernel_helpers.h"
 #include "core/hle/service/ldn/lan_discovery.h"
@@ -52,10 +53,7 @@ private:
     Result CloseStation();
     Result Connect(const ConnectNetworkData& connect_data,
                    InLargeData<NetworkInfo, BufferAttr_HipcPointer> network_info);
-    Result ConnectPrivate(const SecurityConfig& security_config,
-                          const SecurityParameter& security_parameter,
-                          const UserConfig& user_config, s32 local_communication_version,
-                          ConnectOption option, const NetworkConfig& network_config);
+    Result ConnectPrivate(const ConnectPrivateRequest& request);
 
     Result Disconnect();
     Result InitializeSystem(ClientProcessId aruid);

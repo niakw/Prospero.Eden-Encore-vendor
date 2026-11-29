@@ -13,6 +13,7 @@
 #include <optional>
 #include <vector>
 
+#include "core/hle/service/cmif_serialization.h"
 #include "core/core.h"
 #include "core/file_sys/registered_cache.h"
 #include "core/file_sys/romfs_factory.h"

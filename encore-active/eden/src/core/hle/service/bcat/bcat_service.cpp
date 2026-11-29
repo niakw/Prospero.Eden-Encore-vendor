@@ -36,30 +36,30 @@ IBcatService::IBcatService(Core::System& system_, BcatBackend& backend_, u64 pro
         static const FunctionInfo functions[] = {
             {10100, D<&IBcatService::RequestSyncDeliveryCache>, "RequestSyncDeliveryCache"},
             {10101, D<&IBcatService::RequestSyncDeliveryCacheWithDirectoryName>, "RequestSyncDeliveryCacheWithDirectoryName"},
-            {10200, &IBcatService::RejectUnavailableDeliveryTask, "CancelSyncDeliveryCacheRequest"}},
+            {10200, &IBcatService::RejectUnavailableDeliveryTask, "CancelSyncDeliveryCacheRequest"},
             {20100, &IBcatService::RejectUnavailableDeliveryTask, "RequestSyncDeliveryCacheWithApplicationId"},
             {20101, &IBcatService::RejectUnavailableDeliveryTask, "RequestSyncDeliveryCacheWithApplicationIdAndDirectoryName"},
-            {20300, &IBcatService::RejectUnavailableDeliveryTask, "GetDeliveryCacheStorageUpdateNotifier"}},
-            {20301, &IBcatService::RejectUnavailableDeliveryTask, "RequestSuspendDeliveryTask"}},
-            {20400, &IBcatService::RejectUnavailableDeliveryTask, "RegisterSystemApplicationDeliveryTask"}},
-            {20401, &IBcatService::RejectUnavailableDeliveryTask, "UnregisterSystemApplicationDeliveryTask"}},
-            {20410, &IBcatService::RejectUnavailableDeliveryTask, "SetSystemApplicationDeliveryTaskTimer"}},
+            {20300, &IBcatService::RejectUnavailableDeliveryTask, "GetDeliveryCacheStorageUpdateNotifier"},
+            {20301, &IBcatService::RejectUnavailableDeliveryTask, "RequestSuspendDeliveryTask"},
+            {20400, &IBcatService::RejectUnavailableDeliveryTask, "RegisterSystemApplicationDeliveryTask"},
+            {20401, &IBcatService::RejectUnavailableDeliveryTask, "UnregisterSystemApplicationDeliveryTask"},
+            {20410, &IBcatService::RejectUnavailableDeliveryTask, "SetSystemApplicationDeliveryTaskTimer"},
             {30100, D<&IBcatService::SetPassphrase>, "SetPassphrase"},
-            {30101, &IBcatService::RejectUnavailableDeliveryTask, "Unknown30101"}}, //2.0.0-2.3.0
-            {30102, &IBcatService::RejectUnavailableDeliveryTask, "Unknown30102"}}, //2.0.0-2.3.0
-            {30200, &IBcatService::RejectUnavailableDeliveryTask, "RegisterDeliveryTask"}},
-            {30201, &IBcatService::RejectUnavailableDeliveryTask, "UnregisterDeliveryTask"}},
-            {30202, &IBcatService::RejectUnavailableDeliveryTask, "BlockDeliveryTask"}},
-            {30203, &IBcatService::RejectUnavailableDeliveryTask, "UnblockDeliveryTask"}},
-            {30210, &IBcatService::RejectUnavailableDeliveryTask, "SetDeliveryTaskTimer"}},
+            {30101, &IBcatService::RejectUnavailableDeliveryTask, "Unknown30101"}, //2.0.0-2.3.0
+            {30102, &IBcatService::RejectUnavailableDeliveryTask, "Unknown30102"}, //2.0.0-2.3.0
+            {30200, &IBcatService::RejectUnavailableDeliveryTask, "RegisterDeliveryTask"},
+            {30201, &IBcatService::RejectUnavailableDeliveryTask, "UnregisterDeliveryTask"},
+            {30202, &IBcatService::RejectUnavailableDeliveryTask, "BlockDeliveryTask"},
+            {30203, &IBcatService::RejectUnavailableDeliveryTask, "UnblockDeliveryTask"},
+            {30210, &IBcatService::RejectUnavailableDeliveryTask, "SetDeliveryTaskTimer"},
             {30300, D<&IBcatService::RegisterSystemApplicationDeliveryTasks>, "RegisterSystemApplicationDeliveryTasks"},
-            {90100, &IBcatService::RejectUnavailableDeliveryTask, "GetDeliveryTaskList"}},
-            {90101, &IBcatService::RejectUnavailableDeliveryTask, "GetDeliveryTaskListForSystem"}}, //11.0.0+
-            {90200, &IBcatService::RejectUnavailableDeliveryTask, "GetDeliveryList"}},
+            {90100, &IBcatService::RejectUnavailableDeliveryTask, "GetDeliveryTaskList"},
+            {90101, &IBcatService::RejectUnavailableDeliveryTask, "GetDeliveryTaskListForSystem"}, //11.0.0+
+            {90200, &IBcatService::RejectUnavailableDeliveryTask, "GetDeliveryList"},
             {90201, D<&IBcatService::ClearDeliveryCacheStorage>, "ClearDeliveryCacheStorage"},
-            {90202, &IBcatService::RejectUnavailableDeliveryTask, "ClearDeliveryTaskSubscriptionStatus"}},
-            {90300, &IBcatService::RejectUnavailableDeliveryTask, "GetPushNotificationLog"}},
-            {90301, &IBcatService::RejectUnavailableDeliveryTask, "GetDeliveryCacheStorageUsage"}}, //11.0.0+
+            {90202, &IBcatService::RejectUnavailableDeliveryTask, "ClearDeliveryTaskSubscriptionStatus"},
+            {90300, &IBcatService::RejectUnavailableDeliveryTask, "GetPushNotificationLog"},
+            {90301, &IBcatService::RejectUnavailableDeliveryTask, "GetDeliveryCacheStorageUsage"}, //11.0.0+
         };
     // clang-format on
     RegisterHandlers(functions);

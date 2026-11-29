@@ -103,7 +103,7 @@ std::vector<ApplicationContentMetaStatus> BuildApplicationContentMetaStatuses(
            FileSys::ContentRecordType::Program);
 
     const auto aocs =
-        cp.ListEntriesFilter(FileSys::TitleType::AOC, FileSys::ContentRecordType::Data);
+        cp.ListEntriesFilter(FileSys::TitleType::AOC, FileSys::ContentRecordType::Data, {});
     for (const auto& entry : aocs) {
         if (FileSys::GetBaseTitleID(entry.title_id) == real_id) {
             append(entry.title_id, FileSys::TitleType::AOC, FileSys::ContentRecordType::Data);

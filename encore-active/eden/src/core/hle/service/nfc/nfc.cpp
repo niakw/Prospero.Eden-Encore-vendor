@@ -20,7 +20,7 @@ class IUser final : public NfcInterface {
 public:
     explicit IUser(Core::System& system_) : NfcInterface(system_, "NFC::IUser", BackendType::Nfc) {
         // clang-format off
-        static const FunctionInfo functions[] = {
+        static const FunctionInfoTyped<IUser> functions[] = {
             {0, &NfcInterface::Initialize, "InitializeOld"},
             {1, &NfcInterface::Finalize, "FinalizeOld"},
             {2, &NfcInterface::GetState, "GetStateOld"},
@@ -63,7 +63,7 @@ public:
     explicit ISystem(Core::System& system_)
         : NfcInterface{system_, "NFC::ISystem", BackendType::Nfc} {
         // clang-format off
-        static const FunctionInfo functions[] = {
+        static const FunctionInfoTyped<ISystem> functions[] = {
             {0, &NfcInterface::Initialize, "InitializeOld"},
             {1, &NfcInterface::Finalize, "FinalizeOld"},
             {2, &NfcInterface::GetState, "GetStateOld"},
@@ -139,9 +139,9 @@ public:
     explicit IAm(Core::System& system_) : ServiceFramework{system_, "NFC::IAm"} {
         // clang-format off
         static const FunctionInfo functions[] = {
-            {0, &IAm::AcceptAppletLifecycle, "Initialize",
-            {1, &IAm::AcceptAppletLifecycle, "Finalize",
-            {2, &IAm::AcceptAppletLifecycle, "NotifyForegroundApplet",
+            {0, &IAm::AcceptAppletLifecycle, "Initialize"},
+            {1, &IAm::AcceptAppletLifecycle, "Finalize"},
+            {2, &IAm::AcceptAppletLifecycle, "NotifyForegroundApplet"},
         };
         // clang-format on
 

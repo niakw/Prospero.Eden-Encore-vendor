@@ -4,6 +4,7 @@
 // SPDX-FileCopyrightText: Copyright 2024 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include "core/hle/service/sm/sm.h"
 #include "core/hle/api_version.h"
 #include "core/hle/result.h"
 #include "core/hle/service/am/applet.h"

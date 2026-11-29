@@ -8,7 +8,7 @@ namespace Service::Fatal {
 
 Fatal_P::Fatal_P(std::shared_ptr<Module> module_, Core::System& system_)
     : Interface(std::move(module_), system_, "fatal:p") {
-    static const FunctionInfo functions[] = {
+    static const FunctionInfoTyped<Fatal_P> functions[] = {
         {0, &Fatal_P::RejectUnavailableFatalProcessState, "GetFatalEvent"},
         {10, &Fatal_P::RejectUnavailableFatalProcessState, "GetFatalContext"},
     };
