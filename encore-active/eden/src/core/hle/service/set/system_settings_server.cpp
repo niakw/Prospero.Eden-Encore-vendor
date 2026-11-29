@@ -600,8 +600,8 @@ Result ISystemSettingsServer::GetAudioVolume(Out<std::array<u8, 0x8>> out_volume
     R_SUCCEED();
 }
 
-Result ISystemSettingsServer::SetAudioVolume(u32 device,
-                                                  const std::array<u8, 0x8>& volume) {
+Result ISystemSettingsServer::SetAudioVolume(const std::array<u8, 0x8>& volume,
+                                                  u32 device) {
     switch (device) {
     case 0:
         m_system_settings.audio_volume_type0 = volume;
