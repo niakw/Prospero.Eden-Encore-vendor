@@ -11,6 +11,7 @@ No console/runtime claim is made by this source check.
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+owners = (ROOT / "encore-active/eden/native-hle-overrides.cmake").read_text()
 fixed = (ROOT / "encore-active/eden/src/video_core/renderer_vulkan/fixed_pipeline_state.cpp").read_text()
 pinned = (ROOT / "sources/eden/src/common/thread_worker.h").read_text()
 active = (ROOT / "encore-active/eden/src/common/thread_worker.h").read_text()
@@ -49,6 +50,11 @@ clear_wait = nvctrl.split("NvResult nvhost_ctrl::IocCtrlClearEventWait", 1)[1].s
     "\nKernel::KEvent* nvhost_ctrl::QueryEvent", 1)[0]
 assert "if (!event.registered)" in clear_wait
 assert clear_wait.index("if (!event.registered)") < clear_wait.index("event.kevent->Clear")
+assert '"hle/service/nvdrv/devices/nvhost_ctrl.cpp"' in owners
+assert '"core/hle/service/nvdrv/devices/nvhost_ctrl.cpp"' in owners
+assert '"host1x/codecs/h264.cpp"' in owners
+assert '"video_core/host1x/codecs/h264.cpp"' in owners
+assert "encore_replace_video_source" in owners
 
 assert "(std::min)(size_t{layer.acquire_fence.num_fences}, layer.acquire_fence.fences.size())" in nvdisp
 for method, zero in (("GetProgressiveOffsets", "return {0, 0};"),
