@@ -118,6 +118,39 @@ if(PS5_NATIVE)
     encore_replace_core_source(
         "hle/service/friend/friend_interface.cpp" "core/hle/service/friend/friend_interface.cpp")
 
+    # Explicit same-path HLE owners proven ABI-incompatible with the active
+    # header set by native build run 46329077745 (engine a61c3d7).  Keep this
+    # list narrow: the retired blanket same-path sweep regressed FC27 by
+    # activating unrelated maintained files merely because they existed.
+    # Each entry below failed to compile as upstream .cpp + Encore header;
+    # selecting the matching maintained TU restores one declaration/definition
+    # owner without changing any other same-path source.
+    foreach(_encore_native_hle_owner IN ITEMS
+            "hle/service/btm/btm_system_core.cpp"
+            "hle/service/filesystem/fsp/fs_i_file.cpp"
+            "hle/service/filesystem/fsp/fs_i_filesystem.cpp"
+            "hle/service/filesystem/fsp/fs_i_save_data_info_reader.cpp"
+            "hle/service/glue/notif.cpp"
+            "hle/service/hid/hid.cpp"
+            "hle/service/hid/irs.cpp"
+            "hle/service/ldn/system_local_communication_service.cpp"
+            "hle/service/ns/content_management_interface.cpp"
+            "hle/service/ns/query_service.cpp"
+            "hle/service/psc/ovln/receiver_service.cpp"
+            "hle/service/psc/ovln/receiver.cpp"
+            "hle/service/psc/ovln/sender_service.cpp"
+            "hle/service/psc/ovln/sender.cpp"
+            "hle/service/psc/psc.cpp"
+            "hle/service/ptm/psm.cpp"
+            "hle/service/set/system_settings_server.cpp"
+            "hle/service/vi/application_display_service.cpp"
+            "hle/service/vi/service_creator.cpp")
+        encore_replace_core_source(
+            "${_encore_native_hle_owner}"
+            "core/${_encore_native_hle_owner}")
+    endforeach()
+    unset(_encore_native_hle_owner)
+
     # PS5 NS2 startup: bounded HLE IPC wake fairness, independently
     # source-ported from Lichii 9757e3b1 (Mario Tennis Fever 0/5 -> 8/8).
     # A real process-generation check in the C++ owner avoids touching
