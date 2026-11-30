@@ -1,18 +1,19 @@
-# encore-active/ — overrides finaux Eden Encore
+# encore-active/ — arbre source final Eden Encore
 
-encore-active/ est l'unique arbre de code maintenu par Eden Encore dans le vendor.
+`encore-active/` est l'unique arbre de code maintenu par Eden Encore dans le vendor. Pour la dépendance Eden, `encore-active/eden` est désormais **source-complet** : il contient chaque fichier de `sources/eden` au même chemin relatif, plus les overrides et ajouts Encore.
 
 ## Contrat de propriété
 
-1. Toute modification locale d'une dépendance de `sources/` vit ici.
-2. Toute nouvelle source, header, CMake, ressource runtime, stub, shim, table de complétude, adaptation NS1/NS2 ou adaptation PS5 propre à Eden Encore vit ici.
-3. Le nom de dépendance doit rester le même que dans `sources/`.
-4. Lorsqu'un fichier upstream existe, son override conserve exactement le même chemin relatif.
-5. Lorsqu'un fichier est nouveau et n'existe pas upstream, il est créé au chemin logique qu'il aurait dans cette dépendance. L'absence d'un fichier de base dans `sources/` n'interdit jamais sa présence dans `encore-active/`.
-6. Lorsqu'un fichier existe ici et dans `sources/`, le build sélectionne la version `encore-active/`, jamais une copie modifiée de `sources/`.
-7. Un seul owner actif est autorisé pour un chemin logique donné. Les anciennes racines fonctionnelles ne doivent pas rester simultanément sélectionnables après migration.
-8. Un stub, shim, fallback, placeholder ABI, table IPC, source de complétude ou fichier actuellement non utilisé ne doit pas être supprimé uniquement parce qu'il n'a pas d'équivalent upstream ou de consommateur immédiat. Sa suppression exige une preuve séparée qu'il est réellement obsolète et sans rôle de compatibilité, de complétude ou de sélection future.
-9. Une amélioration d'un fichier canonique plus récent est prioritaire sur une ancienne copie historique. Une migration ne doit jamais restaurer aveuglément une ancienne version par-dessus un owner canonique plus récent.
+1. Pour Eden, tout fichier de `sources/eden` doit aussi exister au même chemin sous `encore-active/eden`. Le build Eden utilise exclusivement `encore-active/eden`; `sources/eden` sert uniquement de provenance/oracle figé.
+2. Toute modification locale d'une dépendance de `sources/` vit ici.
+3. Toute nouvelle source, header, CMake, ressource runtime, stub, shim, table de complétude, adaptation NS1/NS2 ou adaptation PS5 propre à Eden Encore vit ici.
+4. Le nom de dépendance doit rester le même que dans `sources/`.
+5. Lorsqu'un fichier upstream existe, son override conserve exactement le même chemin relatif.
+6. Lorsqu'un fichier est nouveau et n'existe pas upstream, il est créé au chemin logique qu'il aurait dans cette dépendance. L'absence d'un fichier de base dans `sources/` n'interdit jamais sa présence dans `encore-active/`.
+7. Lorsqu'un fichier existe ici et dans `sources/`, le build sélectionne la version `encore-active/`, jamais une copie modifiée de `sources/`.
+8. Un seul owner actif est autorisé pour un chemin logique donné. Les anciennes racines fonctionnelles ne doivent pas rester simultanément sélectionnables après migration.
+9. Un stub, shim, fallback, placeholder ABI, table IPC, source de complétude ou fichier actuellement non utilisé ne doit pas être supprimé uniquement parce qu'il n'a pas d'équivalent upstream ou de consommateur immédiat. Sa suppression exige une preuve séparée qu'il est réellement obsolète et sans rôle de compatibilité, de complétude ou de sélection future.
+10. Une amélioration d'un fichier canonique plus récent est prioritaire sur une ancienne copie historique. Une migration ne doit jamais restaurer aveuglément une ancienne version par-dessus un owner canonique plus récent.
 
 Exemple :
 
@@ -67,4 +68,4 @@ Les anciennes racines fonctionnelles `ns2-runtime`, `eden-vulkan` et `amd-fsr31`
 
 Ces anciennes racines sont désormais interdites par la gate de layout et ne doivent jamais être recréées. La cible finale est atteinte : même dépendance, même chemin logique, un seul owner actif, aucun contenu supprimé faute d'équivalent upstream.
 
-`sources/` est la dépendance figée. `encore-active/` est notre version finale.
+`sources/` est la dépendance figée de référence. `encore-active/eden` est le miroir source-complet et **l'unique Eden compilable**; aucun fallback build vers `sources/eden` n'est autorisé.

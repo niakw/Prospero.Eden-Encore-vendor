@@ -24,7 +24,7 @@ Exemple de nouveau fichier propre à Encore :
 - aucun fichier requis dans `sources/eden/src/video_core/` ;
 - création directe de `encore-active/eden/src/video_core/ns2_feature_stub.cpp`.
 
-Le build peut lire `sources/` comme base, mais lorsqu'un owner correspondant existe dans `encore-active/`, l'owner actif doit être celui de `encore-active/`.
+Pour Eden, le build **ne lit plus `sources/eden` comme base** : chaque fichier est miroité sous `encore-active/eden`, qui est l'unique arbre Eden compilable. `sources/eden` reste disponible uniquement pour la provenance, les comparaisons et les oracles historiques. Les autres dépendances tierces de `sources/` conservent leur contrat propre.
 
 ## Mise à jour manuelle d'une dépendance
 

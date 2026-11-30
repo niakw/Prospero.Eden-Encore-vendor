@@ -23,7 +23,7 @@ sources_readme = (SOURCES / "README.md").read_text(encoding="utf-8")
 active_readme = (ACTIVE / "README.md").read_text(encoding="utf-8")
 for marker in ("vendor upstream pur et figé", "même chemin relatif"):
     assert marker in sources_readme, ("sources contract drift", marker)
-for marker in ("arbre de code maintenu", "exactement le même chemin relatif", "un seul owner actif"):
+for marker in ("arbre source final", "source-complet", "unique Eden compilable"):
     assert marker in active_readme, ("encore-active contract drift", marker)
 
 def git_tree_dirs(path: str) -> set[str]:
@@ -58,6 +58,20 @@ for retired in retired_roots:
     assert retired not in active_roots, ("retired active root reintroduced", retired)
 
 active_files = git_tree_files("encore-active")
+
+# Eden is source-complete: every frozen upstream path must exist at the same
+# relative path in encore-active/eden. This makes encore-active the only Eden
+# tree the native build ever needs; sources/eden is provenance/oracle only.
+source_eden_files = git_tree_files("sources/eden")
+active_eden_files = git_tree_files("encore-active/eden")
+missing_active_eden = source_eden_files - active_eden_files
+assert not missing_active_eden, (
+    "encore-active/eden is not source-complete",
+    sorted(missing_active_eden)[:50],
+)
+assert "CMakeLists.txt" in active_eden_files
+assert "src/CMakeLists.txt" in active_eden_files
+
 for retired_prefix in ("eden-core/src/", "eden-core/include/"):
     assert not any(path.startswith(retired_prefix) for path in active_files), (
         "retired active subtree reintroduced", retired_prefix
@@ -133,9 +147,12 @@ assert not legacy_consumer_refs, (
 print(
     "VENDOR_SOURCE_LAYOUT_PASS",
     "sources=frozen_dependency_namespace",
-    "active=only_maintained_override_namespace",
+    "active=maintained_namespace",
+    "eden_active=source_complete_only_build_tree",
     f"source_roots={len(source_roots)}",
     f"active_roots={len(active_roots)}",
     "migration_debt_roots=0",
     f"active_consumers={len(consumer_paths)}",
+    f"eden_source_files={len(source_eden_files)}",
+    f"eden_active_files={len(active_eden_files)}",
 )
