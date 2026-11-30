@@ -166,6 +166,7 @@ core/hle/service/usb/usb.cpp
 core/hle/service/vi/application_display_service.cpp
 core/hle/service/vi/conductor.cpp
 core/hle/service/vi/service_creator.cpp
+core/hle/service/vi/vi.cpp
 core/hle/service/wlan/wlan.cpp
 core/internal_network/network.cpp
 core/internal_network/network_interface.cpp
