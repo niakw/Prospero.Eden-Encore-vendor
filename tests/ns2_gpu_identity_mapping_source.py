@@ -524,7 +524,8 @@ assert "UsesNativeAbi(fd) && !NativeEpochCurrent(fd)" in fd_event
 
 gsv=(R/"encore-active/eden/src/core/hle/service/am/service/graphics_supervisor.cpp").read_text()
 open_gpu=gsv.split("void IGraphicsSupervisor::OpenGpuSession(HLERequestContext& ctx) {",1)[1].split("\n}",1)[0]
-assert "std::make_shared<IGpuSession>(system, module, m_process)" in open_gpu
+assert "GraphicsSupervisorProtocol::DecodeGpuSessionVersion(packet)" in open_gpu
+assert "std::make_shared<IGpuSession>(system, module, m_process, *gpu_session_version)" in open_gpu
 assert "catch (const std::bad_alloc&)" in open_gpu
 assert "result = Kernel::ResultOutOfResource;" in open_gpu
 

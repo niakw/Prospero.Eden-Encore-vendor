@@ -132,18 +132,10 @@ public:
         // Remote-memory 497 is the native SDK20+ form. The firmware-19
         // 496 carries a COPY TransferMemory handle and an additional size.
         // Its guest handle/owner/bounds are checked by the HLE dispatcher.
-        U64 version{};
-        if (packet.size() >= 4 && packet[0] == 16+497 && packet[1] == 2) {
-            version = U64{packet[2]} | (U64{packet[3]} << 32);
-        } else if (const auto transfer =
-                       GraphicsSupervisorProtocol::DecodeGpuTransferSession(packet)) {
-            version = transfer->version;
-        } else {
-            return Status::InvalidPacket;
-        }
+        const auto version = GraphicsSupervisorProtocol::DecodeGpuSessionVersion(packet);
         // Firmware 19.0.0 documents version 2; later SDK captures include
         // version 4 (Eglantine #574). Preserve both observed ABI versions.
-        if (version != 2 && version != 4)
+        if (!version || (*version != 2 && *version != 4))
             return Status::InvalidPacket;
         return phase==Phase::Ready && module_available
             ? Status::Success : Status::InvalidState;

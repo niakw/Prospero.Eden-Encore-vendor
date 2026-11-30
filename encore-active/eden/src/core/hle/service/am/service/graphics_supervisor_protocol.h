@@ -388,6 +388,17 @@ DecodeGpuTransferSession(std::span<const u32> packet) noexcept {
     return GpuTransferSessionRequest{packet[3], version, size};
 }
 
+[[nodiscard]] constexpr std::optional<u64>
+DecodeGpuSessionVersion(std::span<const u32> packet) noexcept {
+    if (packet.size() >= 4 && packet[0] == 16 + 497 && packet[1] == 2) {
+        return u64{packet[2]} | (u64{packet[3]} << 32);
+    }
+    if (const auto transfer = DecodeGpuTransferSession(packet)) {
+        return transfer->version;
+    }
+    return std::nullopt;
+}
+
 constexpr u64 NativeMemorySupportedFeatureMask = 0x2ULL;
 [[nodiscard]] constexpr u64 GrantNativeMemoryFeatures(u64 requested,
                                                        bool nvdrv_available) noexcept {

@@ -20,7 +20,7 @@ class IGpuWorker;
 class IGpuSession final : public ServiceFramework<IGpuSession> {
 public:
     IGpuSession(Core::System& system, std::shared_ptr<Nvidia::Module> module,
-                Kernel::KProcess* process);
+                Kernel::KProcess* process, u64 protocol_version);
     Result RegisterAddressSpace(u32 id);
     // Only a registered guest AS from this KProcess may be consumed by GSV.
     [[nodiscard]] std::shared_ptr<Nvidia::Devices::nvhost_as_gpu>
@@ -48,7 +48,12 @@ private:
     std::shared_ptr<Nvidia::Module> m_module;
     std::shared_ptr<GpuWorkerSharedState> m_shared;
     Kernel::KProcess* const m_process;
-    // Keep the worker implementation, not a KClientSession creator reference.
+    const u64 m_protocol_version;
+    // Firmware-19 GPU-session ABI v2 creates one worker KSession at TIPC 21
+    // and transfers references to that same client endpoint at TIPC 22.
+    Kernel::KClientSession* m_legacy_worker{};
+    // ABI v4 keeps the worker implementation and creates a fresh raw session
+    // for each TIPC 22, matching the later SDK / Lichii contract.
     // TIPC 22 creates a fresh raw KSession and MOVEs that client endpoint to
     // the guest; retaining a consumed KClientSession here would double-close.
     std::shared_ptr<IGpuWorker> m_worker;

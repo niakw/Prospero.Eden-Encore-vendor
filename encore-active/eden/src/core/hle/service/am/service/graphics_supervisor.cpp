@@ -2619,7 +2619,11 @@ void IGraphicsSupervisor::OpenGpuSession(HLERequestContext& ctx) {
     // Only actual NVDRV service modules can back address-space FD creation.
     const auto source = system.ServiceManager().GetService<Nvidia::NVDRV>("nvdrv:s", true);
     const auto module = source ? source->GetModule() : nullptr;
-    Result result = TranslateBootstrap(m_bootstrap.CanOpenGpuSession(packet, module != nullptr));
+    const auto gpu_session_version =
+        GraphicsSupervisorProtocol::DecodeGpuSessionVersion(packet);
+    Result result = gpu_session_version
+        ? TranslateBootstrap(m_bootstrap.CanOpenGpuSession(packet, module != nullptr))
+        : Kernel::ResultInvalidCombination;
     if (result.IsSuccess() && ctx.GetCommand() == 496) {
         // A TransferMemory work buffer is borrowed for the legacy GPU
         // session. HLE owns the real address spaces through NvCore, not the
@@ -2645,7 +2649,8 @@ void IGraphicsSupervisor::OpenGpuSession(HLERequestContext& ctx) {
             // Allocate the weak-owner slot BEFORE publishing a kernel session.
             // A later vector growth failure must not orphan that client handle.
             m_gpu_sessions.reserve(m_gpu_sessions.size() + 1);
-            auto handler = std::make_shared<IGpuSession>(system, module, m_process);
+            auto handler =
+                std::make_shared<IGpuSession>(system, module, m_process, *gpu_session_version);
             result = CreateMetadataSession(system, ctx, handler, &client);
             if (result.IsSuccess()) {
                 m_gpu_sessions.emplace_back(handler);

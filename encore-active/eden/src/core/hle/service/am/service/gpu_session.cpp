@@ -39,10 +39,10 @@ namespace GP = GpuSessionProtocol;
 
 IGpuSession::IGpuSession(Core::System& system_,
                          std::shared_ptr<Nvidia::Module> module,
-                         Kernel::KProcess* process)
+                         Kernel::KProcess* process, u64 protocol_version)
     : ServiceFramework{system_, "IGpuSession"}, m_module{std::move(module)},
       m_shared{std::make_shared<GpuWorkerSharedState>(system_, m_module, process)},
-      m_process{process} {
+      m_process{process}, m_protocol_version{protocol_version} {
     m_process->Open(kernel);
     static const FunctionInfo functions[] = {
         {0, &IGpuSession::Handshake, "Handshake"},
@@ -78,8 +78,13 @@ IGpuSession::IGpuSession(Core::System& system_,
     RegisterHandlersTipc(functions);
 }
 IGpuSession::~IGpuSession() {
-    // Destroy our handler reference while KProcess/System/GPU are still alive.
-    // Guest worker KSessions retain their own shared handler reference.
+    // ABI v2 retains the creator client reference while guest handles consume
+    // only explicitly opened transfer references.
+    if (m_legacy_worker) {
+        m_legacy_worker->Close(kernel);
+        m_legacy_worker = nullptr;
+    }
+    // ABI v4 guest worker KSessions retain their own shared handler reference.
     m_worker.reset();
     m_shared.reset();
     m_process->Close(kernel);
@@ -201,19 +206,33 @@ void IGpuSession::RequestWorker(HLERequestContext& ctx) {
     Result result = Kernel::ResultInvalidCombination;
     const auto index = GP::DecodeEventIndex(command, 0x25);
     if (index) {
-        // SwitchBrew GpuSession 21 requires an EventId previously created by
-        // command 12. Do not manufacture an event for an unknown slot.
+        // Both observed ABIs require a notification created by command 12.
         result = Kernel::ResultInvalidState;
         if (m_shared->events[*index]) {
-            if (m_worker) {
-                result = ResultSuccess;
-            } else {
-                try {
-                    m_worker = std::make_shared<IGpuWorker>(
-                        system, m_module, m_process, m_shared);
+            if (m_protocol_version == 2) {
+                if (m_legacy_worker) {
                     result = ResultSuccess;
-                } catch (const std::bad_alloc&) {
-                    result = Kernel::ResultOutOfResource;
+                } else {
+                    try {
+                        auto handler = std::make_shared<IGpuWorker>(
+                            system, m_module, m_process, m_shared);
+                        result = CreateWorkerKernelSession(
+                            system, ctx, std::move(handler), &m_legacy_worker);
+                    } catch (const std::bad_alloc&) {
+                        result = Kernel::ResultOutOfResource;
+                    }
+                }
+            } else {
+                if (m_worker) {
+                    result = ResultSuccess;
+                } else {
+                    try {
+                        m_worker = std::make_shared<IGpuWorker>(
+                            system, m_module, m_process, m_shared);
+                        result = ResultSuccess;
+                    } catch (const std::bad_alloc&) {
+                        result = Kernel::ResultOutOfResource;
+                    }
                 }
             }
             if (result.IsSuccess()) m_shared->events[*index]->Signal(kernel);
@@ -231,11 +250,16 @@ void IGpuSession::AcquireWorker(HLERequestContext& ctx) {
     Kernel::KClientSession* client{};
     if (GP::IsAcquireWorker(command)) {
         result = Kernel::ResultInvalidState;
-        if (m_worker) {
-            // libounce gsvGpuOpenWorker requests HIPC MOVE for command 22.
-            // Create a fresh KSession served by the retained worker handler,
-            // matching Lichii ReturnRawSession semantics without retaining a
-            // consumed KClientSession creator reference.
+        if (m_protocol_version == 2) {
+            // Firmware-19 ABI: TIPC 21 created the worker KSession. Keep its
+            // creator reference and MOVE only an explicitly opened transfer ref.
+            client = m_legacy_worker;
+            if (client && client->Open(kernel)) {
+                result = ResultSuccess;
+            }
+        } else if (m_worker) {
+            // Later ABI: TIPC 22 returns a fresh raw session served by the
+            // retained handler, matching Lichii's ReturnRawSession semantics.
             result = CreateWorkerKernelSession(system, ctx, m_worker, &client);
         }
     }
@@ -243,6 +267,7 @@ void IGpuSession::AcquireWorker(HLERequestContext& ctx) {
         try {
             ctx.AddMoveObject(client);
         } catch (const std::bad_alloc&) {
+            // v2 closes the extra Open above; v4 closes the fresh creator ref.
             client->Close(kernel);
             result = Kernel::ResultOutOfResource;
         }
@@ -294,22 +319,34 @@ void IGpuSession::GetNotificationEvent(HLERequestContext& ctx) {
             result = Kernel::ResultOutOfResource;
         }
     }
-    // Upstream Lichii/Eglantine returns a COPY event descriptor for gpu TIPC
-    // 12. The service continues owning the KReadableEvent; the IPC writer
-    // opens a separate handle in the guest process. A MOVE descriptor would
-    // close the source owner's reference and can invalidate later slot waits.
-    // Stage the copied object before advertising success; OOM must never
-    // publish a missing handle.
+    // GSV GPU-session ABI v2 (firmware 19) transfers an explicitly opened
+    // MOVE reference. ABI v4 uses the later COPY event contract observed by
+    // Lichii/Eglantine. In both cases the service keeps its original event.
+    if (result.IsSuccess() && m_protocol_version == 2 && !readable->Open(kernel)) {
+        result = Kernel::ResultInvalidState;
+    }
     if (result.IsSuccess()) {
         try {
-            ctx.AddCopyObject(readable);
+            if (m_protocol_version == 2) {
+                ctx.AddMoveObject(readable);
+            } else {
+                ctx.AddCopyObject(readable);
+            }
         } catch (const std::bad_alloc&) {
+            if (m_protocol_version == 2) {
+                readable->Close(kernel);
+            }
             result = Kernel::ResultOutOfResource;
         }
     }
     if (result.IsSuccess()) {
-        IPC::ResponseBuilder rb{ctx, 2, 1, 0};
-        rb.Push(result.raw);
+        if (m_protocol_version == 2) {
+            IPC::ResponseBuilder rb{ctx, 2, 0, 1};
+            rb.Push(result.raw);
+        } else {
+            IPC::ResponseBuilder rb{ctx, 2, 1, 0};
+            rb.Push(result.raw);
+        }
     } else {
         IPC::ResponseBuilder rb{ctx, 2};
         rb.Push(result.raw);

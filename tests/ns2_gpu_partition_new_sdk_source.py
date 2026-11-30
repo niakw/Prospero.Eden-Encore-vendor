@@ -56,39 +56,36 @@ assert "ResultSuccess" not in opaque_body
 assert "ctx.CommandBuffer()" not in opaque_body
 assert "ctx.AddMoveObject(" not in opaque_body
 
-# GPU TIPC 12 returns a COPY event because the service retains/signals it.
-# GPU TIPC 22 is different: libounce requests HIPC MOVE for the KUserWorker
-# session. Keep the worker handler, create a fresh raw KSession for each 22,
-# and move that client endpoint to the guest.
+# GSV 497/496 already carries a GPU-session protocol version. Do not flatten
+# firmware-19 ABI v2 and the later ABI v4 into one handle-transport contract.
+assert "DecodeGpuSessionVersion" in proto
+assert "const u64 m_protocol_version;" in hdr
+assert "Kernel::KClientSession* m_legacy_worker{};" in hdr
 get_event=cpp.split("void IGpuSession::GetNotificationEvent(HLERequestContext& ctx) {",1)[1].split(
     "\n}\n\nstd::shared_ptr<Nvidia::Devices::nvhost_as_gpu>",1)[0]
-for needle in ("IPC::ResponseBuilder rb{ctx, 2, 1, 0};",
-               "ctx.AddCopyObject(readable);",
+for needle in ("m_protocol_version == 2", "readable->Open(kernel)",
+               "ctx.AddMoveObject(readable);", "ctx.AddCopyObject(readable);",
+               "IPC::ResponseBuilder rb{ctx, 2, 0, 1};",
+               "IPC::ResponseBuilder rb{ctx, 2, 1, 0};",
                "catch (const std::bad_alloc&)",
                "result = Kernel::ResultOutOfResource;"):
     assert needle in get_event, needle
-for needle in ("ctx.AddMoveObject(readable);", "readable->Open(kernel)",
-               "readable->Close(kernel);", "IPC::ResponseBuilder rb{ctx, 2, 0, 1};"):
-    assert needle not in get_event, needle
-assert get_event.index("ctx.AddCopyObject(readable);") < get_event.index(
-    "IPC::ResponseBuilder rb{ctx, 2, 1, 0};")
 request_worker=cpp.split("void IGpuSession::RequestWorker(HLERequestContext& ctx) {",1)[1].split(
     "\n}\n\nvoid IGpuSession::AcquireWorker",1)[0]
-assert "if (m_shared->events[*index])" in request_worker
+for needle in ("if (m_shared->events[*index])", "m_protocol_version == 2",
+               "CreateWorkerKernelSession(", "&m_legacy_worker",
+               "m_worker = std::make_shared<IGpuWorker>"):
+    assert needle in request_worker, needle
 assert "event_context.CreateEvent" not in request_worker
-assert "m_worker = std::make_shared<IGpuWorker>" in request_worker
-assert "CreateWorkerKernelSession" not in request_worker
 acquire=cpp.split("void IGpuSession::AcquireWorker(HLERequestContext& ctx) {",1)[1].split(
     "\n}\n\nvoid IGpuSession::GetNotificationRange",1)[0]
-for needle in ("CreateWorkerKernelSession(system, ctx, m_worker, &client);",
-               "ctx.AddMoveObject(client);",
-               "IPC::ResponseBuilder rb{ctx, 2, 0, 1};",
-               "client->Close(kernel);",
-               "catch (const std::bad_alloc&)",
+for needle in ("m_protocol_version == 2", "client = m_legacy_worker",
+               "client->Open(kernel)", "CreateWorkerKernelSession(system, ctx, m_worker, &client);",
+               "ctx.AddMoveObject(client);", "IPC::ResponseBuilder rb{ctx, 2, 0, 1};",
+               "client->Close(kernel);", "catch (const std::bad_alloc&)",
                "result = Kernel::ResultOutOfResource;"):
     assert needle in acquire, needle
 for needle in ("ctx.AddCopyObject(m_worker);", "ctx.AddCopyObject(client);",
-               "m_worker->Open(kernel)", "m_worker->Close(kernel)",
                "IPC::ResponseBuilder rb{ctx, 2, 1, 0};"):
     assert needle not in acquire, needle
 # The true HLE COPY writer installs a separate guest handle without closing
