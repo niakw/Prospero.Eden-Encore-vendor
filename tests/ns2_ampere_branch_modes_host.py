@@ -81,6 +81,37 @@ int main() {
     assert(regular_capture.Observe(neutral,1)==ProgramCaptureState::Result::Continue);
     assert(regular_capture.Observe(EXIT,2)==ProgramCaptureState::Result::Continue);
 
+    // BRA.DIV mode 2 falls through in the lowerer and therefore must not
+    // extend capture to its encoded (unexecuted) target.
+    Instruction div_capture{{0x00007947, 0x12, 0x03800000, 0}};
+    ProgramCaptureState div_state;
+    assert(div_state.Observe(div_capture,0)==ProgramCaptureState::Result::Continue);
+    assert(div_state.Observe(EXIT,1)==ProgramCaptureState::Result::Complete);
+
+    // Out-of-line code after EXIT may close at the canonical self-branch.
+    const Instruction NOP{{0x00007918, 0, 0, 0}};
+    const Instruction SELF{{0x00007947, 0xfffffff0, 0x0383ffff, 0}};
+    const std::array<Instruction,6> out_of_line{{
+        {{0x00000947, 0x20, 0x03800000, 0}},
+        NOP, EXIT, NOP,
+        {{0x00007947, 0xffffffc0, 0x0383ffff, 0}},
+        SELF,
+    }};
+    ProgramCaptureState tail_capture;
+    for (unsigned i=0;i<5;++i)
+        assert(tail_capture.Observe(out_of_line[i],i)==ProgramCaptureState::Result::Continue);
+    assert(tail_capture.Observe(out_of_line[5],5)==ProgramCaptureState::Result::Complete);
+    const auto tail_lowered=LowerToMaxwell(out_of_line);
+    assert(tail_lowered);
+
+    // BRX programs wait for the self-branch rather than closing on an
+    // intermediate EXIT. The checked capture path resolves the table next.
+    Instruction brx{{0x00007949, 0xfffffff0, 0x0383ffff, 0}};
+    ProgramCaptureState brx_capture;
+    assert(brx_capture.Observe(brx,0)==ProgramCaptureState::Result::Continue);
+    assert(brx_capture.Observe(EXIT,1)==ProgramCaptureState::Result::Continue);
+    assert(brx_capture.Observe(SELF,2)==ProgramCaptureState::Result::Complete);
+
     std::cout << "conv=" << taken.instructions.size()
               << " div=" << dropped.instructions.size()
               << " bra=" << normal.instructions.size()
@@ -103,4 +134,4 @@ with tempfile.TemporaryDirectory(prefix="ns2-ampere-branch-mode-") as td:
     r=subprocess.run([str(p/"test")],text=True,capture_output=True,timeout=30)
     if r.returncode:
         raise RuntimeError("Ampere branch-mode harness failed:\n"+r.stdout+r.stderr)
-print("NS2_AMPERE_BRANCH_MODES_HOST_PASS conv=branch div=fallthrough ordinary=branch noinc_capture=forward ps5=unverified")
+print("NS2_AMPERE_BRANCH_MODES_HOST_PASS conv=branch div=fallthrough ordinary=branch noinc_capture=forward capture_end=self_branch ps5=unverified")

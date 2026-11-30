@@ -126,6 +126,8 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
     std::vector<u32> call_targets;
     std::vector<u32> call_links;
     bool main_exited = false;
+    bool exit_seen = false;
+    s64 last_reconvergence_target = 0;
     std::optional<u32> at_exit_target;
     bool uses_uniform_bank = false;
     bool uses_extended_uniform_bank = false;
@@ -4828,6 +4830,9 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
                 break;
             }
             if (opcode == 0x945) {
+                last_reconvergence_target =
+                    (std::max)(last_reconvergence_target,
+                               s64{index + 1} * 16 + static_cast<s32>(insn.words[1]));
                 if (barrier_tokens.size() >= 16U ||
                     std::find(barrier_tokens.begin(), barrier_tokens.end(), insn.Bits(16, 4)) != barrier_tokens.end() ||
                     insn.Bits(12, 4) != 7) return fail(index, "native nested reconvergence token");
@@ -4844,6 +4849,15 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
             }
             const s64 target = s64{index} * 16 + 16 + relative;
             if (target < 0 || target % 16) return fail(index, "native branch destination alignment");
+            if (opcode == 0x947 && target == s64{index} * 16 &&
+                native_predicate == 7 && branch_predicate == (u64{7} << 16) &&
+                (has_indirect_branch ||
+                 (exit_seen && last_reconvergence_target <= target &&
+                  std::ranges::none_of(relocations, [index](const Relocation& relocation) {
+                      return relocation.target > index;
+                  })))) {
+                return finish(index);
+            }
             relocations.push_back({static_cast<u32>(result.instructions.size()), target / 16});
             emit(opcode == 0x947 ? 0xe24000000000000fULL | branch_predicate :
                  !barrier_sync_scopes.back() ? 0xe2a000000007000fULL :
@@ -4867,6 +4881,7 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
             emit(0xe30000000000000fULL |
                  (exit_condition == 7 ? predicate : u64{exit_condition} << 16));
             if (native_predicate != 7 || exit_condition != 7) break;
+            exit_seen = true;
             // Threads that exit inside a reconvergence scope just leave it; the other paths still
             // reach its BSYNC, so keep lowering instead of finishing here.
             if (!barrier_tokens.empty()) break;

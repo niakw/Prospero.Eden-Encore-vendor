@@ -27,36 +27,62 @@ public:
             }
         }
         const u32 opcode = instruction.Bits(0, 12);
+        const bool unconditional = instruction.Bits(12, 4) == 7;
         if (opcode == 0x944 || opcode == 0x947 || opcode == 0x945) {
-            const u64 raw = instruction.words[1] | (u64{instruction.words[2] & 0x3ffff} << 32);
-            // BRA.DIV (bit 91 and a uniform register) carries two mode bits below its word offset.
-            const bool divergence = opcode == 0x947 && (instruction.words[2] & ~0x3ffffU) == 0x0b800000U &&
-                                    (instruction.words[1] & 3) == 3;
+            // BRA stores its convergence mode in the low two bits of the
+            // relative word. Those bits are not part of the byte offset.
+            const u64 raw =
+                (instruction.words[1] & (opcode == 0x947 ? ~3U : ~0U)) |
+                (u64{instruction.words[2] & 0x3ffff} << 32);
             const s64 relative = opcode == 0x945 ? static_cast<s32>(instruction.words[1])
-                                                : (static_cast<s64>(raw << 14) >> 14) - (divergence ? 3 : 0);
+                                                : static_cast<s64>(raw << 14) >> 14;
             const s64 target = s64{index} * 16 + 16 + relative;
             if (target < 0 || target % 16 || target >= MaximumInstructions * 16)
                 return Result::InvalidTarget;
+            // The lowerer deliberately falls through BRA.DIV mode 2. Capture
+            // must not chase a target that execution will never take.
+            const bool diverged_only =
+                opcode == 0x947 && instruction.Bits(32, 2) == 2;
             // CALL.REL.NOINC (bit 86) pushes no return address. The native
             // compiler uses it as a forward transfer; waiting for a RET makes
             // capture run into the following shader and eventually reject it.
             const bool noinc_call =
                 opcode == 0x944 && (instruction.words[2] & 0x400000U) != 0;
-            if (opcode == 0x944 && !noinc_call &&
-                instruction.Bits(12, 4) == 7) {
+            if (opcode == 0x944 && !noinc_call && unconditional) {
                 last_call_target =
                     std::max(last_call_target, static_cast<u32>(target / 16));
-            } else {
+            } else if (!diverged_only) {
                 last_forward_target =
                     std::max(last_forward_target, static_cast<u32>(target / 16));
             }
+            // Native compilers close jump-table programs and some out-of-line
+            // blocks with an unconditional branch to themselves. Once every
+            // direct target has been covered, that branch is the end marker.
+            if (opcode == 0x947 && unconditional && !diverged_only &&
+                instruction.Bits(87, 4) == 7 && target == s64{index} * 16 &&
+                (computed_branch ||
+                 (exit_seen && index >= last_forward_target &&
+                  index >= last_call_target))) {
+                return Result::Complete;
+            }
         }
-        if (opcode == 0x94d && instruction.Bits(12, 4) == 7 && instruction.Bits(87, 4) == 7 &&
-            !instruction.Bits(84, 2) && index >= last_forward_target) {
+        const bool unconditional_exit =
+            opcode == 0x94d && unconditional && instruction.Bits(87, 4) == 7 &&
+            !instruction.Bits(84, 2);
+        exit_seen |= unconditional_exit;
+        if (opcode == 0x949 || opcode == 0x958) {
+            computed_branch = true;
+        }
+        // A BRX/BRXU capture closes on its canonical self-branch, not on an
+        // earlier EXIT whose later targets are supplied by the jump table.
+        if (computed_branch) {
+            return Result::Continue;
+        }
+        if (unconditional_exit && index >= last_forward_target) {
             if (!last_call_target) return Result::Complete;
             main_exited = true;
         }
-        if (opcode == 0x950 && instruction.Bits(12, 4) == 7 && main_exited &&
+        if (opcode == 0x950 && unconditional && main_exited &&
             index >= last_call_target && index >= last_forward_target)
             return Result::Complete;
         return Result::Continue;
@@ -67,6 +93,8 @@ private:
     u32 last_call_target{};
     u32 last_forward_target{};
     bool main_exited{};
+    bool computed_branch{};
+    bool exit_seen{};
 };
 
 // A BRX selects among its blocks through a constant-buffer table, so the furthest block can lie past the first
