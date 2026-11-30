@@ -28,32 +28,6 @@ void Controller::ConvertCurrentObjectToDomain(HLERequestContext& ctx) {
     rb.Push<u32>(1); // Converted sessions start with 1 request handler
 }
 
-void Controller::CopyFromCurrentDomain(HLERequestContext& ctx) {
-    LOG_DEBUG(Service, "called");
-
-    auto manager = ctx.GetManager();
-    IPC::RequestParser rp{ctx};
-    const u32 object_id = rp.Pop<u32>();
-
-    if (!manager || !manager->IsDomain() || object_id == 0 ||
-        object_id > manager->DomainHandlerCount()) {
-        IPC::ResponseBuilder rb{ctx, 2};
-        rb.Push(ResultUnknown);
-        return;
-    }
-
-    auto handler = manager->DomainHandler(object_id - 1).lock();
-    if (!handler) {
-        IPC::ResponseBuilder rb{ctx, 2};
-        rb.Push(ResultUnknown);
-        return;
-    }
-
-    IPC::ResponseBuilder rb{ctx, 2, 0, 1, IPC::ResponseBuilder::Flags::AlwaysMoveHandles};
-    rb.Push(ResultSuccess);
-    ctx.AddMoveInterface(std::move(handler));
-}
-
 void Controller::CloneCurrentObject(HLERequestContext& ctx) {
     LOG_DEBUG(Service, "called");
 
@@ -140,7 +114,7 @@ void Controller::SetPointerBufferSize(HLERequestContext& ctx) {
 Controller::Controller(Core::System& system_) : ServiceFramework{system_, "IpcController"} {
     static const FunctionInfo functions[] = {
         {0, &Controller::ConvertCurrentObjectToDomain, "ConvertCurrentObjectToDomain"},
-        {1, &Controller::CopyFromCurrentDomain, "CopyFromCurrentDomain"},
+        {1, nullptr, "CopyFromCurrentDomain"},
         {2, &Controller::CloneCurrentObject, "CloneCurrentObject"},
         {3, &Controller::QueryPointerBufferSize, "QueryPointerBufferSize"},
         {4, &Controller::CloneCurrentObjectEx, "CloneCurrentObjectEx"},

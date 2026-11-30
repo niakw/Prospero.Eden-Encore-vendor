@@ -5,7 +5,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "core/hle/service/cmif_serialization.h"
-#include "core/hle/service/ipc_helpers.h"
 #include "core/hle/service/olsc/daemon_controller.h"
 
 namespace Service::OLSC {
@@ -21,19 +20,14 @@ IDaemonController::IDaemonController(Core::System& system_)
         {4, D<&IDaemonController::RunTransferTaskAutonomyRegistration>, "RunTransferTaskAutonomyRegistration"},
         {5, D<&IDaemonController::GetGlobalAutoDownloadSetting>, "GetGlobalAutoDownloadSetting"}, // 11.0.0+
         {6, D<&IDaemonController::SetGlobalAutoDownloadSetting>, "SetGlobalAutoDownloadSetting"}, // 11.0.0+
-        {10, &IDaemonController::RejectUnsupportedRemoteSaveCommand, "CreateForbiddenSaveDataInidication"},
+        {10, nullptr, "CreateForbiddenSaveDataInidication"},
         {11, D<&IDaemonController::StopAutonomyTaskExecution>, "StopAutonomyTaskExecution"},
         {12, D<&IDaemonController::GetAutonomyTaskStatus>, "GetAutonomyTaskStatus"},
-        {13, &IDaemonController::RejectUnsupportedRemoteSaveCommand, "Unknown13_20_0_0_Plus"}, // 20.0.0+
+        {13, nullptr, "Unknown13_20_0_0_Plus"}, // 20.0.0+
     };
     // clang-format on
 
     RegisterHandlers(functions);
-}
-
-void IDaemonController::RejectUnsupportedRemoteSaveCommand(HLERequestContext& ctx) {
-    IPC::ResponseBuilder rb{ctx, 2};
-    rb.Push(IPC::ResultNotSupported);
 }
 
 IDaemonController::~IDaemonController() = default;

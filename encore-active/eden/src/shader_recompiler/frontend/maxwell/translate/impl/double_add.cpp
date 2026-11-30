@@ -21,6 +21,10 @@ void DADD(TranslatorVisitor& v, u64 insn, const IR::F64& src_b) {
         BitField<48, 1, u64> neg_a;
         BitField<49, 1, u64> abs_b;
     } const dadd{insn};
+    if (dadd.cc != 0) {
+        throw NotImplementedException("DADD CC");
+    }
+
     const IR::F64 src_a{v.D(dadd.src_a_reg)};
     const IR::F64 op_a{v.ir.FPAbsNeg(src_a, dadd.abs_a != 0, dadd.neg_a != 0)};
     const IR::F64 op_b{v.ir.FPAbsNeg(src_b, dadd.abs_b != 0, dadd.neg_b != 0)};
@@ -31,15 +35,7 @@ void DADD(TranslatorVisitor& v, u64 insn, const IR::F64& src_b) {
         .fmz_mode = IR::FmzMode::None,
     };
 
-    const IR::F64 value{v.ir.FPAdd(op_a, op_b, control)};
-    v.D(dadd.dest_reg, value);
-    if (dadd.cc != 0) {
-        // Maxwell floating .CC updates only Z/N from the ordered result-vs-zero
-        // relation. Carry/overflow are preserved.
-        const IR::F64 zero{v.ir.Imm64(0.0)};
-        v.SetZFlag(v.ir.FPEqual(value, zero));
-        v.SetSFlag(v.ir.FPLessThan(value, zero));
-    }
+    v.D(dadd.dest_reg, v.ir.FPAdd(op_a, op_b, control));
 }
 } // Anonymous namespace
 

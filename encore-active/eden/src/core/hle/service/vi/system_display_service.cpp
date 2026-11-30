@@ -6,11 +6,9 @@
 
 #include "common/settings.h"
 #include "core/hle/service/cmif_serialization.h"
-#include "core/hle/service/ipc_helpers.h"
 #include "core/hle/service/vi/container.h"
 #include "core/hle/service/vi/system_display_service.h"
 #include "core/hle/service/vi/vi_types.h"
-#include "core/hle/service/vi/vi_results.h"
 
 namespace Service::VI {
 
@@ -19,86 +17,59 @@ ISystemDisplayService::ISystemDisplayService(Core::System& system_,
     : ServiceFramework{system_, "ISystemDisplayService"}, m_container{std::move(container)} {
     // clang-format off
     static const FunctionInfo functions[] = {
-        {1200, C<&ISystemDisplayService::GetZOrderCountMin>, "GetZOrderCountMin"},
-        {1202, C<&ISystemDisplayService::GetZOrderCountMax>, "GetZOrderCountMax"},
-        {1203, C<&ISystemDisplayService::GetDisplayLogicalResolution>, "GetDisplayLogicalResolution"},
-        {1204, &ISystemDisplayService::RejectUnsupportedSystemDisplayCommand, "SetDisplayMagnification"},
-        {2201, &ISystemDisplayService::RejectUnsupportedSystemDisplayCommand, "SetLayerPosition"},
-        {2203, &ISystemDisplayService::RejectUnsupportedSystemDisplayCommand, "SetLayerSize"},
+        {1200, nullptr, "GetZOrderCountMin"},
+        {1202, nullptr, "GetZOrderCountMax"},
+        {1203, nullptr, "GetDisplayLogicalResolution"},
+        {1204, nullptr, "SetDisplayMagnification"},
+        {2201, nullptr, "SetLayerPosition"},
+        {2203, nullptr, "SetLayerSize"},
         {2204, C<&ISystemDisplayService::GetLayerZ>, "GetLayerZ"},
         {2205, C<&ISystemDisplayService::SetLayerZ>, "SetLayerZ"},
         {2207, C<&ISystemDisplayService::SetLayerVisibility>, "SetLayerVisibility"},
-        {2209, &ISystemDisplayService::RejectUnsupportedSystemDisplayCommand, "SetLayerAlpha"},
-        {2210, &ISystemDisplayService::RejectUnsupportedSystemDisplayCommand, "SetLayerPositionAndSize"},
-        {2312, &ISystemDisplayService::RejectUnsupportedSystemDisplayCommand, "CreateStrayLayer"},
-        {2400, &ISystemDisplayService::RejectUnsupportedSystemDisplayCommand, "OpenIndirectLayer"},
-        {2401, &ISystemDisplayService::RejectUnsupportedSystemDisplayCommand, "CloseIndirectLayer"},
-        {2402, &ISystemDisplayService::RejectUnsupportedSystemDisplayCommand, "FlipIndirectLayer"},
+        {2209, nullptr, "SetLayerAlpha"},
+        {2210, nullptr, "SetLayerPositionAndSize"},
+        {2312, nullptr, "CreateStrayLayer"},
+        {2400, nullptr, "OpenIndirectLayer"},
+        {2401, nullptr, "CloseIndirectLayer"},
+        {2402, nullptr, "FlipIndirectLayer"},
         {3000, C<&ISystemDisplayService::ListDisplayModes>, "ListDisplayModes"},
-        {3001, &ISystemDisplayService::RejectUnsupportedSystemDisplayCommand, "ListDisplayRgbRanges"},
-        {3002, &ISystemDisplayService::RejectUnsupportedSystemDisplayCommand, "ListDisplayContentTypes"},
+        {3001, nullptr, "ListDisplayRgbRanges"},
+        {3002, nullptr, "ListDisplayContentTypes"},
         {3200, C<&ISystemDisplayService::GetDisplayMode>, "GetDisplayMode"},
-        {3201, &ISystemDisplayService::RejectUnsupportedSystemDisplayCommand, "SetDisplayMode"},
-        {3202, &ISystemDisplayService::RejectDisplayUnderscan, "GetDisplayUnderscan"},
-        {3203, &ISystemDisplayService::RejectDisplayUnderscan, "SetDisplayUnderscan"},
-        {3204, &ISystemDisplayService::RejectUnsupportedSystemDisplayCommand, "GetDisplayContentType"},
-        {3205, &ISystemDisplayService::RejectUnsupportedSystemDisplayCommand, "SetDisplayContentType"},
-        {3206, &ISystemDisplayService::RejectUnsupportedSystemDisplayCommand, "GetDisplayRgbRange"},
-        {3207, &ISystemDisplayService::RejectUnsupportedSystemDisplayCommand, "SetDisplayRgbRange"},
-        {3208, &ISystemDisplayService::RejectUnsupportedSystemDisplayCommand, "GetDisplayCmuMode"},
-        {3209, &ISystemDisplayService::RejectUnsupportedSystemDisplayCommand, "SetDisplayCmuMode"},
-        {3210, &ISystemDisplayService::RejectUnsupportedSystemDisplayCommand, "GetDisplayContrastRatio"},
-        {3211, &ISystemDisplayService::RejectUnsupportedSystemDisplayCommand, "SetDisplayContrastRatio"},
-        {3214, &ISystemDisplayService::RejectUnsupportedSystemDisplayCommand, "GetDisplayGamma"},
-        {3215, &ISystemDisplayService::RejectUnsupportedSystemDisplayCommand, "SetDisplayGamma"},
-        {3216, &ISystemDisplayService::RejectUnsupportedSystemDisplayCommand, "GetDisplayCmuLuma"},
-        {3217, &ISystemDisplayService::RejectUnsupportedSystemDisplayCommand, "SetDisplayCmuLuma"},
-        {3218, &ISystemDisplayService::RejectUnsupportedSystemDisplayCommand, "SetDisplayCrcMode"},
-        {6013, &ISystemDisplayService::RejectUnsupportedSystemDisplayCommand, "GetLayerPresentationSubmissionTimestamps"},
+        {3201, nullptr, "SetDisplayMode"},
+        {3202, nullptr, "GetDisplayUnderscan"},
+        {3203, nullptr, "SetDisplayUnderscan"},
+        {3204, nullptr, "GetDisplayContentType"},
+        {3205, nullptr, "SetDisplayContentType"},
+        {3206, nullptr, "GetDisplayRgbRange"},
+        {3207, nullptr, "SetDisplayRgbRange"},
+        {3208, nullptr, "GetDisplayCmuMode"},
+        {3209, nullptr, "SetDisplayCmuMode"},
+        {3210, nullptr, "GetDisplayContrastRatio"},
+        {3211, nullptr, "SetDisplayContrastRatio"},
+        {3214, nullptr, "GetDisplayGamma"},
+        {3215, nullptr, "SetDisplayGamma"},
+        {3216, nullptr, "GetDisplayCmuLuma"},
+        {3217, nullptr, "SetDisplayCmuLuma"},
+        {3218, nullptr, "SetDisplayCrcMode"},
+        {6013, nullptr, "GetLayerPresentationSubmissionTimestamps"},
         {8225, C<&ISystemDisplayService::GetSharedBufferMemoryHandleId>, "GetSharedBufferMemoryHandleId"},
-        {8250, &ISystemDisplayService::RejectUnsupportedSystemDisplayCommand, "OpenSharedLayer"},
-        {8251, &ISystemDisplayService::RejectUnsupportedSystemDisplayCommand, "CloseSharedLayer"},
-        {8252, &ISystemDisplayService::RejectUnsupportedSystemDisplayCommand, "ConnectSharedLayer"},
-        {8253, &ISystemDisplayService::RejectUnsupportedSystemDisplayCommand, "DisconnectSharedLayer"},
+        {8250, C<&ISystemDisplayService::OpenSharedLayer>, "OpenSharedLayer"},
+        {8251, nullptr, "CloseSharedLayer"},
+        {8252, C<&ISystemDisplayService::ConnectSharedLayer>, "ConnectSharedLayer"},
+        {8253, nullptr, "DisconnectSharedLayer"},
         {8254, C<&ISystemDisplayService::AcquireSharedFrameBuffer>, "AcquireSharedFrameBuffer"},
         {8255, C<&ISystemDisplayService::PresentSharedFrameBuffer>, "PresentSharedFrameBuffer"},
         {8256, C<&ISystemDisplayService::GetSharedFrameBufferAcquirableEvent>, "GetSharedFrameBufferAcquirableEvent"},
-        {8257, &ISystemDisplayService::RejectUnsupportedSystemDisplayCommand, "FillSharedFrameBufferColor"},
+        {8257, nullptr, "FillSharedFrameBufferColor"},
         {8258, C<&ISystemDisplayService::CancelSharedFrameBuffer>, "CancelSharedFrameBuffer"},
-        {9000, &ISystemDisplayService::RejectUnsupportedSystemDisplayCommand, "GetDp2hdmiController"},
+        {9000, nullptr, "GetDp2hdmiController"},
     };
     // clang-format on
     RegisterHandlers(functions);
 }
 
 ISystemDisplayService::~ISystemDisplayService() = default;
-
-Result ISystemDisplayService::GetZOrderCountMin(Out<s64> out_min, u64 display_id) {
-    LOG_DEBUG(Service_VI, "called, display_id={}", display_id);
-    *out_min = 1;
-    R_SUCCEED();
-}
-
-Result ISystemDisplayService::GetZOrderCountMax(Out<s64> out_max, u64 display_id) {
-    LOG_DEBUG(Service_VI, "called, display_id={}", display_id);
-    *out_max = 255;
-    R_SUCCEED();
-}
-
-Result ISystemDisplayService::GetDisplayLogicalResolution(Out<s32> out_width, Out<s32> out_height,
-                                                          u64 display_id) {
-    LOG_DEBUG(Service_VI, "called, display_id={}", display_id);
-
-    if (Settings::IsDockedMode()) {
-        *out_width = static_cast<s32>(DisplayResolution::DockedWidth);
-        *out_height = static_cast<s32>(DisplayResolution::DockedHeight);
-    } else {
-        *out_width = static_cast<s32>(DisplayResolution::UndockedWidth);
-        *out_height = static_cast<s32>(DisplayResolution::UndockedHeight);
-    }
-
-    R_SUCCEED();
-}
 
 Result ISystemDisplayService::GetLayerZ(Out<u64> out_z_value, u64 layer_id) {
     LOG_DEBUG(Service_VI, "called. layer_id={}", layer_id);
@@ -128,12 +99,9 @@ Result ISystemDisplayService::ListDisplayModes(
     LOG_WARNING(Service_VI, "(STUBBED) called, display_id={}", display_id);
 
     if (!out_display_modes.empty()) {
-        const bool docked = Settings::IsDockedMode();
         out_display_modes[0] = {
-            .width = static_cast<u32>(docked ? DisplayResolution::DockedWidth
-                                             : DisplayResolution::UndockedWidth),
-            .height = static_cast<u32>(docked ? DisplayResolution::DockedHeight
-                                              : DisplayResolution::UndockedHeight),
+            .width = 1920,
+            .height = 1080,
             .refresh_rate = 60.f,
             .unknown = {},
         };
@@ -160,18 +128,6 @@ Result ISystemDisplayService::GetDisplayMode(Out<DisplayMode> out_display_mode, 
     out_display_mode->unknown = 0;
 
     R_SUCCEED();
-}
-
-void ISystemDisplayService::RejectUnsupportedSystemDisplayCommand(HLERequestContext& ctx) {
-    LOG_WARNING(Service_VI, "unsupported system-display command {}", ctx.GetCommand());
-    IPC::ResponseBuilder rb{ctx, 2};
-    rb.Push(ResultNotSupported);
-}
-
-void ISystemDisplayService::RejectDisplayUnderscan(HLERequestContext& ctx) {
-    LOG_DEBUG(Service_VI, "underscan is unsupported by retail display output");
-    IPC::ResponseBuilder rb{ctx, 2};
-    rb.Push(ResultNotSupported);
 }
 
 Result ISystemDisplayService::GetSharedBufferMemoryHandleId(

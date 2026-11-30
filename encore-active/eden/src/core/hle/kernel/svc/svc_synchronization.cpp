@@ -85,14 +85,11 @@ Result WaitSynchronization(Core::System& system, int32_t* out_index, u64 user_ha
     // Convert the timeout from nanoseconds to ticks.
     s64 timeout;
     if (timeout_ns > 0) {
-        s64 absolute{};
-        if (__builtin_add_overflow(system.Kernel().HardwareTimer().GetTick(), s64{timeout_ns},
-                                   &absolute) ||
-            __builtin_add_overflow(absolute, s64{2}, &absolute) || absolute <= 0) {
-            timeout = (std::numeric_limits<s64>::max)();
-        } else {
-            timeout = absolute;
-        }
+        u64 ticks = system.Kernel().HardwareTimer().GetTick();
+        ticks += timeout_ns;
+        ticks += 2;
+
+        timeout = ticks;
     } else {
         timeout = timeout_ns;
     }

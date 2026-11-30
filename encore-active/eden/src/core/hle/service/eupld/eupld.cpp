@@ -6,7 +6,6 @@
 #include "core/hle/service/eupld/eupld.h"
 #include "core/hle/service/server_manager.h"
 #include "core/hle/service/service.h"
-#include "core/hle/service/ipc_helpers.h"
 
 namespace Service::EUPLD {
 
@@ -15,23 +14,16 @@ public:
     explicit ErrorUploadContext(Core::System& system_) : ServiceFramework{system_, "eupld:c"} {
         // clang-format off
         static const FunctionInfo functions[] = {
-            {0, &ErrorUploadContext::RejectUnavailableNintendoOnline, "SetUrl"},
-            {1, &ErrorUploadContext::RejectUnavailableNintendoOnline, "ImportCrt"},
-            {2, &ErrorUploadContext::RejectUnavailableNintendoOnline, "ImportPki"},
-            {3, &ErrorUploadContext::RejectUnavailableNintendoOnline, "SetAutoUpload"},
-            {4, &ErrorUploadContext::RejectUnavailableNintendoOnline, "GetAutoUpload"},
+            {0, nullptr, "SetUrl"},
+            {1, nullptr, "ImportCrt"},
+            {2, nullptr, "ImportPki"},
+            {3, nullptr, "SetAutoUpload"},
+            {4, nullptr, "GetAutoUpload"},
         };
         // clang-format on
 
         RegisterHandlers(functions);
     }
-
-    // Encore NS1: unavailable Nintendo online backend; explicit error, never fake success.
-    void RejectUnavailableNintendoOnline(HLERequestContext& ctx) {
-        IPC::ResponseBuilder rb{ctx, 2};
-        rb.Push(ResultUnknown);
-    }
-
 };
 
 class ErrorUploadRequest final : public ServiceFramework<ErrorUploadRequest> {
@@ -39,24 +31,17 @@ public:
     explicit ErrorUploadRequest(Core::System& system_) : ServiceFramework{system_, "eupld:r"} {
         // clang-format off
         static const FunctionInfo functions[] = {
-            {0, &ErrorUploadRequest::RejectUnavailableNintendoOnline, "Initialize"},
-            {1, &ErrorUploadRequest::RejectUnavailableNintendoOnline, "UploadAll"},
-            {2, &ErrorUploadRequest::RejectUnavailableNintendoOnline, "UploadSelected"},
-            {3, &ErrorUploadRequest::RejectUnavailableNintendoOnline, "GetUploadStatus"},
-            {4, &ErrorUploadRequest::RejectUnavailableNintendoOnline, "CancelUpload"},
-            {5, &ErrorUploadRequest::RejectUnavailableNintendoOnline, "GetResult"},
+            {0, nullptr, "Initialize"},
+            {1, nullptr, "UploadAll"},
+            {2, nullptr, "UploadSelected"},
+            {3, nullptr, "GetUploadStatus"},
+            {4, nullptr, "CancelUpload"},
+            {5, nullptr, "GetResult"},
         };
         // clang-format on
 
         RegisterHandlers(functions);
     }
-
-    // Encore NS1: unavailable Nintendo online backend; explicit error, never fake success.
-    void RejectUnavailableNintendoOnline(HLERequestContext& ctx) {
-        IPC::ResponseBuilder rb{ctx, 2};
-        rb.Push(ResultUnknown);
-    }
-
 };
 
 void LoopProcess(Core::System& system) {

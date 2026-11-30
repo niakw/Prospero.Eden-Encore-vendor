@@ -5,7 +5,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "core/hle/service/caps/caps.h"
-#include "core/hle/service/ipc_helpers.h"
 #include "core/hle/service/caps/caps_a.h"
 #include "core/hle/service/caps/caps_c.h"
 #include "core/hle/service/caps/caps_manager.h"
@@ -24,18 +23,12 @@ public:
     explicit IDecoderControlService(Core::System& system_) : ServiceFramework{system_, "grc:d"} {
         // clang-format off
         static const FunctionInfo functions[] = {
-            {3001, &IDecoderControlService::RejectUnavailableJpegControl, "DecodeJpeg"},
-            {4001, &IDecoderControlService::RejectUnavailableJpegControl, "ShrinkJpeg"},
-            {4002, &IDecoderControlService::RejectUnavailableJpegControl, "ShrinkJpegEx"},
+            {3001, nullptr, "DecodeJpeg"},
+            {4001, nullptr, "ShrinkJpeg"},
+            {4002, nullptr, "ShrinkJpegEx"},
         };
         // clang-format on
         RegisterHandlers(functions);
-    }
-
-private:
-    void RejectUnavailableJpegControl(HLERequestContext& ctx) {
-        IPC::ResponseBuilder rb{ctx, 2};
-        rb.Push(IPC::ResultNotSupported);
     }
 };
 

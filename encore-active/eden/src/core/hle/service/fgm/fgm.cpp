@@ -19,21 +19,15 @@ public:
     explicit IRequest(Core::System& system_) : ServiceFramework{system_, "IRequest"} {
         // clang-format off
         static const FunctionInfo functions[] = {
-            {0, &IRequest::RejectUnavailableClockRequest, "Initialize"},
-            {1, &IRequest::RejectUnavailableClockRequest, "Set"},
-            {2, &IRequest::RejectUnavailableClockRequest, "Get"},
-            {3, &IRequest::RejectUnavailableClockRequest, "Cancel"},
+            {0, nullptr, "Initialize"},
+            {1, nullptr, "Set"},
+            {2, nullptr, "Get"},
+            {3, nullptr, "Cancel"},
         };
         // clang-format on
 
         RegisterHandlers(functions);
     }
-private:
-    void RejectUnavailableClockRequest(HLERequestContext& ctx) {
-        IPC::ResponseBuilder rb{ctx, 2};
-        rb.Push(ResultUnknown);
-    }
-
 };
 
 class FGM final : public ServiceFramework<FGM> {
@@ -58,6 +52,20 @@ private:
     }
 };
 
+class FGM_DBG final : public ServiceFramework<FGM_DBG> {
+public:
+    explicit FGM_DBG(Core::System& system_) : ServiceFramework{system_, "fgm:dbg"} {
+        // clang-format off
+        static const FunctionInfo functions[] = {
+            {0, nullptr, "Initialize"},
+            {1, nullptr, "Read"},
+            {2, nullptr, "Cancel"},
+        };
+        // clang-format on
+
+        RegisterHandlers(functions);
+    }
+};
 
 void LoopProcess(Core::System& system) {
     auto server_manager = std::make_unique<ServerManager>(system);
@@ -65,6 +73,7 @@ void LoopProcess(Core::System& system) {
     server_manager->RegisterNamedService("fgm", std::make_shared<FGM>(system, "fgm"));
     server_manager->RegisterNamedService("fgm:0", std::make_shared<FGM>(system, "fgm:0"));
     server_manager->RegisterNamedService("fgm:9", std::make_shared<FGM>(system, "fgm:9"));
+    server_manager->RegisterNamedService("fgm:dbg", std::make_shared<FGM_DBG>(system));
     ServerManager::RunServer(std::move(server_manager));
 }
 

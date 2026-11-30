@@ -20,7 +20,7 @@ class IUser final : public NfcInterface {
 public:
     explicit IUser(Core::System& system_) : NfcInterface(system_, "NFC::IUser", BackendType::Nfc) {
         // clang-format off
-        static const FunctionInfoTyped<IUser> functions[] = {
+        static const FunctionInfo functions[] = {
             {0, &NfcInterface::Initialize, "InitializeOld"},
             {1, &NfcInterface::Finalize, "FinalizeOld"},
             {2, &NfcInterface::GetState, "GetStateOld"},
@@ -41,21 +41,13 @@ public:
             {1000, &NfcInterface::ReadMifare, "ReadMifare"},
             {1001, &NfcInterface::WriteMifare ,"WriteMifare"},
             {1300, &NfcInterface::SendCommandByPassThrough, "SendCommandByPassThrough"},
-            {1301, &IUser::AcceptSessionlessPassThrough, "KeepPassThroughSession"},
-            {1302, &IUser::AcceptSessionlessPassThrough, "ReleasePassThroughSession"},
+            {1301, nullptr, "KeepPassThroughSession"},
+            {1302, nullptr, "ReleasePassThroughSession"},
         };
         // clang-format on
 
         RegisterHandlers(functions);
     }
-private:
-    void AcceptSessionlessPassThrough(HLERequestContext& ctx) {
-        // SendCommandByPassThrough already carries no persistent session state
-        // in the current NFC backend, so keep/release are successful bookkeeping.
-        IPC::ResponseBuilder rb{ctx, 2};
-        rb.Push(ResultSuccess);
-    }
-
 };
 
 class ISystem final : public NfcInterface {
@@ -63,7 +55,7 @@ public:
     explicit ISystem(Core::System& system_)
         : NfcInterface{system_, "NFC::ISystem", BackendType::Nfc} {
         // clang-format off
-        static const FunctionInfoTyped<ISystem> functions[] = {
+        static const FunctionInfo functions[] = {
             {0, &NfcInterface::Initialize, "InitializeOld"},
             {1, &NfcInterface::Finalize, "FinalizeOld"},
             {2, &NfcInterface::GetState, "GetStateOld"},
@@ -83,25 +75,17 @@ public:
             {411, &NfcInterface::AttachActivateEvent, "AttachActivateEvent"},
             {412, &NfcInterface::AttachDeactivateEvent, "AttachDeactivateEvent"},
             {500, &NfcInterface::SetNfcEnabled, "SetNfcEnabled"},
-            {510, &NfcInterface::UnsupportedDebugCommand, "OutputTestWave"},
+            {510, nullptr, "OutputTestWave"},
             {1000, &NfcInterface::ReadMifare, "ReadMifare"},
             {1001, &NfcInterface::WriteMifare, "WriteMifare"},
             {1300, &NfcInterface::SendCommandByPassThrough, "SendCommandByPassThrough"},
-            {1301, &ISystem::AcceptSessionlessPassThrough, "KeepPassThroughSession"},
-            {1302, &ISystem::AcceptSessionlessPassThrough, "ReleasePassThroughSession"},
+            {1301, nullptr, "KeepPassThroughSession"},
+            {1302, nullptr, "ReleasePassThroughSession"},
         };
         // clang-format on
 
         RegisterHandlers(functions);
     }
-private:
-    void AcceptSessionlessPassThrough(HLERequestContext& ctx) {
-        // SendCommandByPassThrough already carries no persistent session state
-        // in the current NFC backend, so keep/release are successful bookkeeping.
-        IPC::ResponseBuilder rb{ctx, 2};
-        rb.Push(ResultSuccess);
-    }
-
 };
 
 // MFInterface has an unique interface but it's identical to NfcInterface so we can keep the code
@@ -139,21 +123,14 @@ public:
     explicit IAm(Core::System& system_) : ServiceFramework{system_, "NFC::IAm"} {
         // clang-format off
         static const FunctionInfo functions[] = {
-            {0, &IAm::AcceptAppletLifecycle, "Initialize"},
-            {1, &IAm::AcceptAppletLifecycle, "Finalize"},
-            {2, &IAm::AcceptAppletLifecycle, "NotifyForegroundApplet"},
+            {0, nullptr, "Initialize"},
+            {1, nullptr, "Finalize"},
+            {2, nullptr, "NotifyForegroundApplet"},
         };
         // clang-format on
 
         RegisterHandlers(functions);
     }
-private:
-    void AcceptAppletLifecycle(HLERequestContext& ctx) {
-        // No separate NFC applet lifecycle state is required by the shared backend.
-        IPC::ResponseBuilder rb{ctx, 2};
-        rb.Push(ResultSuccess);
-    }
-
 };
 
 class NFC_AM final : public ServiceFramework<NFC_AM> {

@@ -22,6 +22,10 @@ void FMNMX(TranslatorVisitor& v, u64 insn, const IR::F32& src_b) {
         BitField<49, 1, u64> abs_b;
     } const fmnmx{insn};
 
+    if (fmnmx.cc) {
+        throw NotImplementedException("FMNMX CC");
+    }
+
     const IR::U1 pred{v.ir.GetPred(fmnmx.pred)};
     const IR::F32 op_a{v.ir.FPAbsNeg(v.F(fmnmx.src_a_reg), fmnmx.abs_a != 0, fmnmx.negate_a != 0)};
     const IR::F32 op_b{v.ir.FPAbsNeg(src_b, fmnmx.abs_b != 0, fmnmx.negate_b != 0)};
@@ -38,15 +42,7 @@ void FMNMX(TranslatorVisitor& v, u64 insn, const IR::F32& src_b) {
         std::swap(min, max);
     }
 
-    const IR::F32 value{v.ir.Select(pred, min, max)};
-    v.F(fmnmx.dest_reg, value);
-    if (fmnmx.cc) {
-        // The selector runs first; .CC observes the selected final min/max
-        // result and updates only Z/N while preserving C/O.
-        const IR::F32 zero{v.ir.Imm32(0.0f)};
-        v.SetZFlag(v.ir.FPEqual(value, zero));
-        v.SetSFlag(v.ir.FPLessThan(value, zero));
-    }
+    v.F(fmnmx.dest_reg, IR::F32{v.ir.Select(pred, min, max)});
 }
 } // Anonymous namespace
 

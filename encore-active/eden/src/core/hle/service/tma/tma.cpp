@@ -21,17 +21,9 @@ public:
         : ServiceFramework{system_, "htc:tenv"}
     {
         static const FunctionInfo functions[] = {
-            {0, &HTC_TENV::RejectUnavailableHostEnvironment, "GetServiceInterface"},
+            {0, nullptr, "GetServiceInterface"},
         };
         RegisterHandlers(functions);
-    }
-
-private:
-    void RejectUnavailableHostEnvironment(HLERequestContext& ctx) {
-        // htc:tenv is a target-manager host connection service. There is no
-        // Nintendo development-host environment attached to the PS5 runtime.
-        IPC::ResponseBuilder rb{ctx, 2};
-        rb.Push(IPC::ResultNotSupported);
     }
 };
 

@@ -54,11 +54,8 @@ private:
 
         const auto cpu_overclock_enabled = rp.Pop<bool>();
 
-        // Horizon exposes this as a hardware overclock request. Encore has no guest CPU clock
-        // domain to mutate on PS5, so the request is intentionally accepted without changing
-        // host clocks. IsCpuOverclockEnabled therefore remains false.
-        LOG_DEBUG(Service_APM, "Ignoring guest CPU overclock request: enabled={}",
-                  cpu_overclock_enabled);
+        LOG_WARNING(Service_APM, "(STUBBED) called, cpu_overclock_enabled={}",
+                    cpu_overclock_enabled);
 
         IPC::ResponseBuilder rb{ctx, 2};
         rb.Push(ResultSuccess);
@@ -96,9 +93,7 @@ void APM::GetPerformanceMode(HLERequestContext& ctx) {
 }
 
 void APM::IsCpuOverclockEnabled(HLERequestContext& ctx) {
-    // No guest CPU overclock domain is exposed by Encore. This is an intentional emulation
-    // policy rather than an unimplemented hardware query.
-    LOG_DEBUG(Service_APM, "Guest CPU overclock is not exposed on this platform");
+    LOG_WARNING(Service_APM, "(STUBBED) called");
 
     IPC::ResponseBuilder rb{ctx, 3};
     rb.Push(ResultSuccess);
@@ -109,25 +104,18 @@ APM_Sys::APM_Sys(Core::System& system_, Controller& controller_)
     : ServiceFramework{system_, "apm:sys"}, controller{controller_} {
     // clang-format off
     static const FunctionInfo functions[] = {
-        {0, &APM_Sys::RejectUnsupportedSystemPolicy, "RequestPerformanceMode"},
+        {0, nullptr, "RequestPerformanceMode"},
         {1, &APM_Sys::GetPerformanceEvent, "GetPerformanceEvent"},
-        {2, &APM_Sys::RejectUnsupportedSystemPolicy, "GetThrottlingState"},
-        {3, &APM_Sys::RejectUnsupportedSystemPolicy, "GetLastThrottlingState"},
-        {4, &APM_Sys::RejectUnsupportedSystemPolicy, "ClearLastThrottlingState"},
-        {5, &APM_Sys::RejectUnsupportedSystemPolicy, "LoadAndApplySettings"},
+        {2, nullptr, "GetThrottlingState"},
+        {3, nullptr, "GetLastThrottlingState"},
+        {4, nullptr, "ClearLastThrottlingState"},
+        {5, nullptr, "LoadAndApplySettings"},
         {6, &APM_Sys::SetCpuBoostMode, "SetCpuBoostMode"},
         {7, &APM_Sys::GetCurrentPerformanceConfiguration, "GetCurrentPerformanceConfiguration"},
     };
     // clang-format on
 
     RegisterHandlers(functions);
-}
-
-void APM_Sys::RejectUnsupportedSystemPolicy(HLERequestContext& ctx) {
-    // Encore exposes performance configuration/boost state but does not emulate
-    // Horizon's system throttling policy engine.
-    IPC::ResponseBuilder rb{ctx, 2};
-    rb.Push(IPC::ResultNotSupported);
 }
 
 APM_Sys::~APM_Sys() = default;

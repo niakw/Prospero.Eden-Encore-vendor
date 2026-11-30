@@ -7,8 +7,6 @@
 #include "common/hex_util.h"
 #include "common/string_util.h"
 #include "core/core.h"
-#include "core/hle/result.h"
-#include "core/hle/service/ipc_helpers.h"
 #include "core/file_sys/errors.h"
 #include "core/hle/service/bcat/backend/backend.h"
 #include "core/hle/service/bcat/bcat_result.h"
@@ -36,41 +34,36 @@ IBcatService::IBcatService(Core::System& system_, BcatBackend& backend_, u64 pro
         static const FunctionInfo functions[] = {
             {10100, D<&IBcatService::RequestSyncDeliveryCache>, "RequestSyncDeliveryCache"},
             {10101, D<&IBcatService::RequestSyncDeliveryCacheWithDirectoryName>, "RequestSyncDeliveryCacheWithDirectoryName"},
-            {10200, &IBcatService::RejectUnavailableDeliveryTask, "CancelSyncDeliveryCacheRequest"},
-            {20100, &IBcatService::RejectUnavailableDeliveryTask, "RequestSyncDeliveryCacheWithApplicationId"},
-            {20101, &IBcatService::RejectUnavailableDeliveryTask, "RequestSyncDeliveryCacheWithApplicationIdAndDirectoryName"},
-            {20300, &IBcatService::RejectUnavailableDeliveryTask, "GetDeliveryCacheStorageUpdateNotifier"},
-            {20301, &IBcatService::RejectUnavailableDeliveryTask, "RequestSuspendDeliveryTask"},
-            {20400, &IBcatService::RejectUnavailableDeliveryTask, "RegisterSystemApplicationDeliveryTask"},
-            {20401, &IBcatService::RejectUnavailableDeliveryTask, "UnregisterSystemApplicationDeliveryTask"},
-            {20410, &IBcatService::RejectUnavailableDeliveryTask, "SetSystemApplicationDeliveryTaskTimer"},
+            {10200, nullptr, "CancelSyncDeliveryCacheRequest"},
+            {20100, nullptr, "RequestSyncDeliveryCacheWithApplicationId"},
+            {20101, nullptr, "RequestSyncDeliveryCacheWithApplicationIdAndDirectoryName"},
+            {20300, nullptr, "GetDeliveryCacheStorageUpdateNotifier"},
+            {20301, nullptr, "RequestSuspendDeliveryTask"},
+            {20400, nullptr, "RegisterSystemApplicationDeliveryTask"},
+            {20401, nullptr, "UnregisterSystemApplicationDeliveryTask"},
+            {20410, nullptr, "SetSystemApplicationDeliveryTaskTimer"},
             {30100, D<&IBcatService::SetPassphrase>, "SetPassphrase"},
-            {30101, &IBcatService::RejectUnavailableDeliveryTask, "Unknown30101"}, //2.0.0-2.3.0
-            {30102, &IBcatService::RejectUnavailableDeliveryTask, "Unknown30102"}, //2.0.0-2.3.0
-            {30200, &IBcatService::RejectUnavailableDeliveryTask, "RegisterDeliveryTask"},
-            {30201, &IBcatService::RejectUnavailableDeliveryTask, "UnregisterDeliveryTask"},
-            {30202, &IBcatService::RejectUnavailableDeliveryTask, "BlockDeliveryTask"},
-            {30203, &IBcatService::RejectUnavailableDeliveryTask, "UnblockDeliveryTask"},
-            {30210, &IBcatService::RejectUnavailableDeliveryTask, "SetDeliveryTaskTimer"},
+            {30101, nullptr, "Unknown30101"}, //2.0.0-2.3.0
+            {30102, nullptr, "Unknown30102"}, //2.0.0-2.3.0
+            {30200, nullptr, "RegisterBackgroundDeliveryTask"},
+            {30201, nullptr, "UnregisterBackgroundDeliveryTask"},
+            {30202, nullptr, "BlockDeliveryTask"},
+            {30203, nullptr, "UnblockDeliveryTask"},
+            {30210, nullptr, "SetDeliveryTaskTimer"},
             {30300, D<&IBcatService::RegisterSystemApplicationDeliveryTasks>, "RegisterSystemApplicationDeliveryTasks"},
-            {90100, &IBcatService::RejectUnavailableDeliveryTask, "GetDeliveryTaskList"},
-            {90101, &IBcatService::RejectUnavailableDeliveryTask, "GetDeliveryTaskListForSystem"}, //11.0.0+
-            {90200, &IBcatService::RejectUnavailableDeliveryTask, "GetDeliveryList"},
+            {90100, nullptr, "GetDeliveryTaskList"},
+            {90101, nullptr, "GetDeliveryTaskListForSystem"}, //11.0.0+
+            {90200, nullptr, "GetDeliveryList"},
             {90201, D<&IBcatService::ClearDeliveryCacheStorage>, "ClearDeliveryCacheStorage"},
-            {90202, &IBcatService::RejectUnavailableDeliveryTask, "ClearDeliveryTaskSubscriptionStatus"},
-            {90300, &IBcatService::RejectUnavailableDeliveryTask, "GetPushNotificationLog"},
-            {90301, &IBcatService::RejectUnavailableDeliveryTask, "GetDeliveryCacheStorageUsage"}, //11.0.0+
+            {90202, nullptr, "ClearDeliveryTaskSubscriptionStatus"},
+            {90300, nullptr, "GetPushNotificationLog"},
+            {90301, nullptr, "GetDeliveryCacheStorageUsage"}, //11.0.0+
         };
     // clang-format on
     RegisterHandlers(functions);
 }
 
 IBcatService::~IBcatService() = default;
-
-void IBcatService::RejectUnavailableDeliveryTask(HLERequestContext& ctx) {
-    IPC::ResponseBuilder rb{ctx, 2};
-    rb.Push(ResultUnknown);
-}
 
 Result IBcatService::RequestSyncDeliveryCache(
     OutInterface<IDeliveryCacheProgressService> out_interface) {
@@ -117,9 +110,7 @@ Result IBcatService::SetPassphrase(u64 application_id,
 }
 
 Result IBcatService::RegisterSystemApplicationDeliveryTasks() {
-    // Encore synchronizes BCAT only on explicit requests and has no Horizon background delivery
-    // scheduler for system applications. Registration is therefore an intentional no-op.
-    LOG_DEBUG(Service_BCAT, "System application delivery-task registration ignored");
+    LOG_WARNING(Service_BCAT, "(STUBBED) called");
     R_SUCCEED();
 }
 

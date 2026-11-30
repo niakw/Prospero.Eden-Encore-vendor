@@ -22,34 +22,18 @@ SystemManager::~SystemManager() {
     Stop();
 }
 
-void SystemManager::StartRendererUnsafe() {
-    if (!renderer_started) {
-        audio_renderer.Start();
-        renderer_started = true;
-    }
-}
-
-void SystemManager::StopRendererUnsafe() {
-    if (renderer_started) {
-        audio_renderer.Stop();
-        renderer_started = false;
-    }
-}
-
 void SystemManager::InitializeUnsafe() {
     if (!active) {
-        StartRendererUnsafe();
         active = true;
+        audio_renderer.Start();
         thread = std::jthread([this](std::stop_token stop_token) {
             Common::SetCurrentThreadName("AudioRenderSystemManager");
             Common::SetCurrentThreadPriority(Common::ThreadPriority::High);
             while (active && !stop_token.stop_requested()) {
-                std::scoped_lock render_cycle{render_cycle_mutex};
                 {
                     std::scoped_lock l{mutex1};
-                    for (auto system : systems) {
+                    for (auto system : systems)
                         system->SendCommandToDsp();
-                    }
                 }
                 audio_renderer.Signal();
                 audio_renderer.Wait();
@@ -58,29 +42,13 @@ void SystemManager::InitializeUnsafe() {
     }
 }
 
-void SystemManager::StopUnsafe() {
+void SystemManager::Stop() {
     if (active) {
         active = false;
         thread.request_stop();
         thread.join();
+        audio_renderer.Stop();
     }
-    StopRendererUnsafe();
-}
-
-void SystemManager::Stop() {
-    std::scoped_lock l2{mutex2};
-    StopUnsafe();
-}
-
-void SystemManager::ExecuteManual(System& system) {
-    // Block automatic renderer lifetime transitions while this explicit frame is in flight.
-    std::scoped_lock l2{mutex2};
-    StartRendererUnsafe();
-
-    std::scoped_lock render_cycle{render_cycle_mutex};
-    system.SendCommandToDsp();
-    audio_renderer.Signal();
-    audio_renderer.Wait();
 }
 
 bool SystemManager::Add(System& system_) {
@@ -89,16 +57,12 @@ bool SystemManager::Add(System& system_) {
         LOG_ERROR(Service_Audio, "Maximum AudioRenderer Systems active, cannot add more!");
         return false;
     }
-
-    bool start_worker{};
     {
         std::scoped_lock l{mutex1};
-        start_worker = systems.empty();
-        systems.push_back(&system_);
+        if (systems.empty())
+            InitializeUnsafe();
     }
-    if (start_worker) {
-        InitializeUnsafe();
-    }
+    systems.push_back(&system_);
     return true;
 }
 
@@ -112,9 +76,8 @@ bool SystemManager::Remove(System& system_) {
         }
     }
 
-    if (systems.empty()) {
-        StopUnsafe();
-    }
+    if (systems.empty())
+        Stop();
     return true;
 }
 

@@ -15,9 +15,8 @@ ICradleFirmwareUpdater::ICradleFirmwareUpdater(Core::System& system_)
         {1, D<&ICradleFirmwareUpdater::FinishUpdate>, "FinishUpdate"},
         {2, D<&ICradleFirmwareUpdater::GetCradleDeviceInfo>, "GetCradleDeviceInfo"},
         {3, D<&ICradleFirmwareUpdater::GetCradleDeviceInfoChangeEvent>, "GetCradleDeviceInfoChangeEvent"},
-        {4, D<&ICradleFirmwareUpdater::RejectUpdateDeviceStatusChangeEvent>,
-         "GetUpdateDeviceStatusChangeEvent"},
-        {5, D<&ICradleFirmwareUpdater::RejectUpdateProgress2>, "GetUpdateProgress2"},
+        {4, nullptr, "GetUpdateProgressInfo"},
+        {5, nullptr, "GetLastInternalResult"},
 
     };
     // clang-format on
@@ -26,20 +25,6 @@ ICradleFirmwareUpdater::ICradleFirmwareUpdater(Core::System& system_)
 }
 
 ICradleFirmwareUpdater::~ICradleFirmwareUpdater() = default;
-
-
-Result ICradleFirmwareUpdater::RejectUpdateDeviceStatusChangeEvent(
-    Out<CradleUpdateDeviceStatusChangeInfo> out_info) {
-    (void)out_info;
-    LOG_WARNING(Service_AM,
-                "GetUpdateDeviceStatusChangeEvent rejected: no Switch cradle firmware backend");
-    R_THROW(ResultUnknown);
-}
-
-Result ICradleFirmwareUpdater::RejectUpdateProgress2() {
-    LOG_WARNING(Service_AM, "GetUpdateProgress2 rejected: no Switch cradle firmware backend");
-    R_THROW(ResultUnknown);
-}
 
 Result ICradleFirmwareUpdater::StartUpdate() {
     LOG_WARNING(Service_AM, "(STUBBED) called");

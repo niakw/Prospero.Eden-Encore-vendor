@@ -4,7 +4,6 @@
 // SPDX-FileCopyrightText: Copyright 2020 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-#include "core/hle/service/ipc_helpers.h"
 #include "core/hle/service/olsc/olsc.h"
 #include "core/hle/service/olsc/olsc_service_for_application.h"
 #include "core/hle/service/olsc/olsc_service_for_system_service.h"
@@ -19,15 +18,9 @@ public:
         : ServiceFramework{system_, "spbg:sp"}
     {
         static const FunctionInfo functions[] = {
-            { 100, &ISProfileBgAgentForSystemProcess::RejectUnsupportedBgAgent, "OpenBgAgentController" },
+            { 100, nullptr, "OpenBgAgentController" },
         };
         RegisterHandlers(functions);
-    }
-
-private:
-    void RejectUnsupportedBgAgent(HLERequestContext& ctx) {
-        IPC::ResponseBuilder rb{ctx, 2};
-        rb.Push(IPC::ResultNotSupported);
     }
 };
 

@@ -27,11 +27,11 @@ IAllSystemAppletProxiesService::IAllSystemAppletProxiesService(Core::System& sys
         {201, D<&IAllSystemAppletProxiesService::OpenLibraryAppletProxy>, "OpenLibraryAppletProxy"},
         {300, D<&IAllSystemAppletProxiesService::OpenOverlayAppletProxy>, "OpenOverlayAppletProxy"},
         {350, D<&IAllSystemAppletProxiesService::OpenSystemApplicationProxy>, "OpenSystemApplicationProxy"},
-        {400, D<&IAllSystemAppletProxiesService::RejectDebugOnlyCommand>, "CreateSelfLibraryAppletCreatorForDevelop"},
-        {410, D<&IAllSystemAppletProxiesService::RejectDebugOnlyCommand>, "GetSystemAppletControllerForDebug"},
+        {400, nullptr, "CreateSelfLibraryAppletCreatorForDevelop"},
+        {410, nullptr, "GetSystemAppletControllerForDebug"},
         {450, D<&IAllSystemAppletProxiesService::GetSystemProcessCommonFunctions>, "GetSystemProcessCommonFunctions"}, // 19.0.0+
         {460, D<&IAllSystemAppletProxiesService::GetAppletAlternativeFunctions>, "GetAppletAlternativeFunctions"}, // 20.0.0+
-        {1000, D<&IAllSystemAppletProxiesService::RejectDebugOnlyCommand>, "GetDebugFunctions"},
+        {1000, nullptr, "GetDebugFunctions"},
     };
     // clang-format on
 
@@ -39,11 +39,6 @@ IAllSystemAppletProxiesService::IAllSystemAppletProxiesService(Core::System& sys
 }
 
 IAllSystemAppletProxiesService::~IAllSystemAppletProxiesService() = default;
-
-Result IAllSystemAppletProxiesService::RejectDebugOnlyCommand() {
-    LOG_WARNING(Service_AM, "Rejected debug/develop applet proxy command on release runtime");
-    R_RETURN(ResultUnknown);
-}
 
 Result IAllSystemAppletProxiesService::OpenSystemAppletProxy(
     Out<SharedPointer<ISystemAppletProxy>> out_system_applet_proxy, ClientProcessId pid,
@@ -55,9 +50,8 @@ Result IAllSystemAppletProxiesService::OpenSystemAppletProxy(
             system, applet, process_handle.Get(), m_window_system);
         R_SUCCEED();
     } else {
-        // Match the application-proxy retry contract while the process has not
-        // yet been registered as an applet.
-        R_THROW(Result(ErrorModule::AM, 201));
+        UNIMPLEMENTED();
+        R_THROW(ResultUnknown);
     }
 }
 
@@ -72,9 +66,8 @@ Result IAllSystemAppletProxiesService::OpenLibraryAppletProxy(
             system, applet, process_handle.Get(), m_window_system);
         R_SUCCEED();
     } else {
-        // Match the application-proxy retry contract while the process has not
-        // yet been registered as an applet.
-        R_THROW(Result(ErrorModule::AM, 201));
+        UNIMPLEMENTED();
+        R_THROW(ResultUnknown);
     }
 }
 
@@ -88,9 +81,8 @@ Result IAllSystemAppletProxiesService::OpenOverlayAppletProxy(
             system, applet, process_handle.Get(), m_window_system);
         R_SUCCEED();
     } else {
-        // Match the application-proxy retry contract while the process has not
-        // yet been registered as an applet.
-        R_THROW(Result(ErrorModule::AM, 201));
+        UNIMPLEMENTED();
+        R_THROW(ResultUnknown);
     }
 }
 

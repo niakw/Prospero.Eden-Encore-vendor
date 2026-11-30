@@ -22,8 +22,8 @@ public:
     explicit ISession(Core::System& system_) : ServiceFramework{system_, "ISession"} {
         // clang-format off
         static const FunctionInfo functions[] = {
-            {0, &ISession::RejectUnsupportedThermalControl, "GetTemperatureRange"},
-            {2, &ISession::RejectUnsupportedThermalControl, "SetMeasurementMode"},
+            {0, nullptr, "GetTemperatureRange"},
+            {2, nullptr, "SetMeasurementMode"},
             {4, &ISession::GetTemperature, "GetTemperature"},
         };
         // clang-format on
@@ -39,20 +39,14 @@ private:
         rb.Push(ResultSuccess);
         rb.Push(temperature);
     }
-private:
-    void RejectUnsupportedThermalControl(HLERequestContext& ctx) {
-        IPC::ResponseBuilder rb{ctx, 2};
-        rb.Push(IPC::ResultNotSupported);
-    }
-
 };
 
 TS::TS(Core::System& system_) : ServiceFramework{system_, "ts"} {
     // clang-format off
     static const FunctionInfo functions[] = {
-        {0, &TS::RejectUnsupportedThermalControl, "GetTemperatureRange"},
+        {0, nullptr, "GetTemperatureRange"},
         {1, &TS::GetTemperature, "GetTemperature"},
-        {2, &TS::RejectUnsupportedThermalControl, "SetMeasurementMode"},
+        {2, nullptr, "SetMeasurementMode"},
         {3, &TS::GetTemperatureMilliC, "GetTemperatureMilliC"},
         {4, &TS::OpenSession, "OpenSession"},
     };
@@ -61,21 +55,13 @@ TS::TS(Core::System& system_) : ServiceFramework{system_, "ts"} {
     RegisterHandlers(functions);
 }
 
-void TS::RejectUnsupportedThermalControl(HLERequestContext& ctx) {
-    IPC::ResponseBuilder rb{ctx, 2};
-    rb.Push(IPC::ResultNotSupported);
-}
-
 TS::~TS() = default;
 
 void TS::GetTemperature(HLERequestContext& ctx) {
     IPC::RequestParser rp{ctx};
     const auto location{rp.PopEnum<Location>()};
 
-    // Do not expose PS5 host thermals as Switch sensor readings. Use stable nominal guest values.
     const s32 temperature = location == Location::Internal ? 35 : 20;
-    LOG_DEBUG(Service_PTM, "Returning synthetic thermal reading location={} temperature={}C",
-              static_cast<u8>(location), temperature);
 
     IPC::ResponseBuilder rb{ctx, 3};
     rb.Push(ResultSuccess);
@@ -87,8 +73,6 @@ void TS::GetTemperatureMilliC(HLERequestContext& ctx) {
     const auto location{rp.PopEnum<Location>()};
 
     const s32 temperature = location == Location::Internal ? 35000 : 20000;
-    LOG_DEBUG(Service_PTM, "Returning synthetic thermal reading location={} temperature={}mC",
-              static_cast<u8>(location), temperature);
 
     IPC::ResponseBuilder rb{ctx, 3};
     rb.Push(ResultSuccess);

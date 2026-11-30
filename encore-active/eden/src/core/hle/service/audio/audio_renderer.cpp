@@ -4,7 +4,6 @@
 // SPDX-FileCopyrightText: Copyright 2024 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-#include "audio_core/audio_render_manager.h"
 #include "core/hle/service/audio/audio_renderer.h"
 #include "core/hle/service/cmif_serialization.h"
 
@@ -33,10 +32,9 @@ IAudioRenderer::IAudioRenderer(Core::System& system_, Manager& manager_,
         {8, D<&IAudioRenderer::SetRenderingTimeLimit>, "SetRenderingTimeLimit"},
         {9, D<&IAudioRenderer::GetRenderingTimeLimit>, "GetRenderingTimeLimit"},
         {10, D<&IAudioRenderer::RequestUpdateAuto>, "RequestUpdateAuto"}, //3.0.0+
-        {11, D<&IAudioRenderer::ExecuteAudioRendererRendering>, "ExecuteAudioRendererRendering"}, //3.0.0+
+        {11, nullptr, "ExecuteAudioRendererRendering"}, //3.0.0+
         {12, D<&IAudioRenderer::SetVoiceDropParameter>, "SetVoiceDropParameter"}, //15.0.0+
         {13, D<&IAudioRenderer::GetVoiceDropParameter>, "GetVoiceDropParameter"}, //15.0.0+
-        {14, D<&IAudioRenderer::SetAsyncMemoryPoolControlEnabled>, "SetAsyncMemoryPoolControlEnabled"}, //23.0.0+
     };
     // clang-format on
     RegisterHandlers(functions);
@@ -126,23 +124,6 @@ Result IAudioRenderer::SetRenderingTimeLimit(u32 rendering_time_limit) {
 Result IAudioRenderer::GetRenderingTimeLimit(Out<u32> out_rendering_time_limit) {
     LOG_DEBUG(Service_Audio, "called");
     *out_rendering_time_limit = impl->GetSystem().GetRenderingTimeLimit();
-    R_SUCCEED();
-}
-
-Result IAudioRenderer::ExecuteAudioRendererRendering() {
-    auto& renderer_system = impl->GetSystem();
-    R_UNLESS(renderer_system.GetExecutionMode() == AudioCore::ExecutionMode::Manual &&
-                 renderer_system.GetRenderingDevice() == 1,
-             Audio::ResultNotSupported);
-
-    manager.GetSystemManager().ExecuteManual(renderer_system);
-    R_SUCCEED();
-}
-
-Result IAudioRenderer::SetAsyncMemoryPoolControlEnabled(bool enabled) {
-    // HOS 23 exposes this control, but the retail CPU renderer accepts it as a
-    // successful no-op. Encore has no separate asynchronous memory-pool backend.
-    LOG_DEBUG(Service_Audio, "called, enabled={}", enabled);
     R_SUCCEED();
 }
 

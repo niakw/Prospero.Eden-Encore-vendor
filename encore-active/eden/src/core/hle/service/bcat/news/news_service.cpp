@@ -7,7 +7,6 @@
 #include "core/hle/service/bcat/news/news_service.h"
 #include "core/hle/service/bcat/news/news_storage.h"
 #include "core/hle/service/cmif_serialization.h"
-#include "core/hle/service/ipc_helpers.h"
 
 #include <cstring>
 
@@ -24,13 +23,13 @@ INewsService::INewsService(Core::System& system_) : ServiceFramework{system_, "I
         {30200, D<&INewsService::IsSystemUpdateRequired>, "IsSystemUpdateRequired"},
         {30201, D<&INewsService::IsSystemUpdateRequired>, "Unknown30201"}, //8.0.0+ (stub)
         {30210, D<&INewsService::IsSystemUpdateRequired>, "Unknown30210"}, //10.0.0+ (stub)
-        {30300, &INewsService::RejectUnavailableNewsBackend, "RequestImmediateReception"},
-        {30400, &INewsService::RejectUnavailableNewsBackend, "DecodeArchiveFile"}, //3.0.0-18.1.0 (stub)
-        {30500, &INewsService::RejectUnavailableNewsBackend, "Unknown30500"}, //8.0.0+ (stub)
-        {30900, &INewsService::RejectUnavailableNewsBackend, "Unknown30900"}, //1.0.0 (stub)
-        {30901, &INewsService::RejectUnavailableNewsBackend, "Unknown30901"}, //1.0.0 (stub)
-        {30902, &INewsService::RejectUnavailableNewsBackend, "Unknown30902"}, //1.0.0 (stub)
-        {40100, &INewsService::RejectUnavailableNewsBackend, "SetSubscriptionStatus"},
+        {30300, nullptr, "RequestImmediateReception"},
+        {30400, nullptr, "DecodeArchiveFile"}, //3.0.0-18.1.0 (stub)
+        {30500, nullptr, "Unknown30500"}, //8.0.0+ (stub)
+        {30900, nullptr, "Unknown30900"}, //1.0.0 (stub)
+        {30901, nullptr, "Unknown30901"}, //1.0.0 (stub)
+        {30902, nullptr, "Unknown30902"}, //1.0.0 (stub)
+        {40100, nullptr, "SetSubscriptionStatus"},
         {40101, D<&INewsService::RequestAutoSubscription>, "RequestAutoSubscription"}, //3.0.0+
         {40200, D<&INewsService::ClearStorage>, "ClearStorage"},
         {40201, D<&INewsService::ClearSubscriptionStatusAll>, "ClearSubscriptionStatusAll"},
@@ -41,46 +40,33 @@ INewsService::INewsService(Core::System& system_) : ServiceFramework{system_, "I
     RegisterHandlers(functions);
 }
 
-void INewsService::RejectUnavailableNewsBackend(HLERequestContext& ctx) {
-    // Remote news reception/subscription/archive services require Nintendo infrastructure.
-    IPC::ResponseBuilder rb{ctx, 2};
-    rb.Push(ResultUnknown);
-}
-
 INewsService::~INewsService() = default;
 
 Result INewsService::PostLocalNews(InBuffer<BufferAttr_HipcAutoSelect> buffer_data) {
-    // Horizon local-news archive ingestion is not modeled; Encore exposes its own built-in/local
-    // NewsStorage instead. Acknowledge the guest request without fabricating parsed records.
-    LOG_DEBUG(Service_BCAT, "Local-news archive ignored, size={}", buffer_data.size());
+    LOG_WARNING(Service_BCAT, "(STUBBED) PostLocalNews size={}", buffer_data.size());
     R_SUCCEED();
 }
 
 Result INewsService::GetSubscriptionStatus(Out<u32> out_status,
                                            InBuffer<BufferAttr_HipcPointer> buffer_data) {
-    // No Nintendo news subscription backend exists; report the neutral unsubscribed state.
-    LOG_DEBUG(Service_BCAT, "Returning local-news subscription status, buffer_size={}",
-              buffer_data.size());
+    LOG_WARNING(Service_BCAT, "(STUBBED) called, buffer_size={}", buffer_data.size());
     *out_status = 0;
     R_SUCCEED();
 }
 
 Result INewsService::IsSystemUpdateRequired(Out<bool> out_is_system_update_required) {
-    // News service must not invent firmware-update requirements for the emulated guest.
+    LOG_WARNING(Service_BCAT, "(STUBBED) called");
     *out_is_system_update_required = false;
-    LOG_DEBUG(Service_BCAT, "No news-triggered system update required");
     R_SUCCEED();
 }
 
 Result INewsService::RequestAutoSubscription(u64 value) {
-    // Nintendo account/news subscriptions are outside Encore's local NewsStorage model.
-    LOG_DEBUG(Service_BCAT, "Auto-subscription request ignored, value={}", value);
+    LOG_WARNING(Service_BCAT, "(STUBBED) called");
     R_SUCCEED();
 }
 
 Result INewsService::SetPassphrase(InBuffer<BufferAttr_HipcPointer> buffer_data) {
-    // Passphrases protect Nintendo-delivered news archives; local Encore news is not encrypted.
-    LOG_DEBUG(Service_BCAT, "News passphrase ignored, size={}", buffer_data.size());
+    LOG_WARNING(Service_BCAT, "(STUBBED) SetPassphrase called size={}", buffer_data.size());
     R_SUCCEED();
 }
 
@@ -104,20 +90,18 @@ Result INewsService::GetTopicList(Out<s32> out_count, OutBuffer<BufferAttr_HipcM
 }
 
 Result INewsService::ClearStorage() {
-    LOG_DEBUG(Service_BCAT, "Clearing local news storage");
+    LOG_WARNING(Service_BCAT, "(STUBBED) called");
     NewsStorage::Instance().Clear();
     R_SUCCEED();
 }
 
 Result INewsService::ClearSubscriptionStatusAll() {
-    // Encore does not persist Nintendo subscription state, so there is no local state to clear.
-    LOG_DEBUG(Service_BCAT, "Subscription-status clear ignored (no persisted subscription state)");
+    LOG_WARNING(Service_BCAT, "(STUBBED) called");
     R_SUCCEED();
 }
 
 Result INewsService::GetNewsDatabaseDump() {
-    // Debug/export command: the guest ABI is accepted, but Encore has no Nintendo DB dump format.
-    LOG_DEBUG(Service_BCAT, "News database dump ignored (unsupported Nintendo dump format)");
+    LOG_WARNING(Service_BCAT, "(STUBBED) called");
     R_SUCCEED();
 }
 

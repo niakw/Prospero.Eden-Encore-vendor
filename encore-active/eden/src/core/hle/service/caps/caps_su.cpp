@@ -21,28 +21,21 @@ IScreenShotApplicationService::IScreenShotApplicationService(
     // clang-format off
     static const FunctionInfo functions[] = {
         {32, C<&IScreenShotApplicationService::SetShimLibraryVersion>, "SetShimLibraryVersion"},
-        {201, &IScreenShotApplicationService::RejectUnavailableCaptureVariant, "SaveScreenShot"},
+        {201, nullptr, "SaveScreenShot"},
         {203, C<&IScreenShotApplicationService::SaveScreenShotEx0>, "SaveScreenShotEx0"},
         {205, C<&IScreenShotApplicationService::SaveScreenShotEx1>, "SaveScreenShotEx1"},
-        {210, &IScreenShotApplicationService::RejectUnavailableCaptureVariant, "SaveScreenShotEx2"},
+        {210, nullptr, "SaveScreenShotEx2"},
     };
     // clang-format on
 
     RegisterHandlers(functions);
 }
 
-void IScreenShotApplicationService::RejectUnavailableCaptureVariant(HLERequestContext& ctx) {
-    IPC::ResponseBuilder rb{ctx, 2};
-    rb.Push(IPC::ResultNotSupported);
-}
-
 IScreenShotApplicationService::~IScreenShotApplicationService() = default;
 
 Result IScreenShotApplicationService::SetShimLibraryVersion(ShimLibraryVersion library_version, ClientAppletResourceUserId aruid) {
-    // The shim version is a client compatibility hint. Encore does not branch album/screenshot
-    // behavior on it, so consuming it successfully is an intentional no-op policy.
-    LOG_DEBUG(Service_Capture, "called. library_version={}, applet_resource_user_id={}",
-              library_version, aruid.pid);
+    LOG_WARNING(Service_Capture, "(STUBBED) called. library_version={}, applet_resource_user_id={}",
+                library_version, aruid.pid);
     R_SUCCEED();
 }
 

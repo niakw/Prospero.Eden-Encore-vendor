@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "core/hle/service/am/service/debug_functions.h"
-#include "core/hle/service/cmif_serialization.h"
 
 namespace Service::AM {
 
@@ -10,29 +9,29 @@ IDebugFunctions::IDebugFunctions(Core::System& system_)
     : ServiceFramework{system_, "IDebugFunctions"} {
     // clang-format off
     static const FunctionInfo functions[] = {
-        {0, D<&IDebugFunctions::RejectDebugOnlyCommand>, "NotifyMessageToHomeMenuForDebug"},
-        {1, D<&IDebugFunctions::RejectDebugOnlyCommand>, "OpenMainApplication"},
-        {10, D<&IDebugFunctions::RejectDebugOnlyCommand>, "PerformSystemButtonPressing"},
-        {20, D<&IDebugFunctions::RejectDebugOnlyCommand>, "InvalidateTransitionLayer"},
-        {30, D<&IDebugFunctions::RejectDebugOnlyCommand>, "RequestLaunchApplicationWithUserAndArgumentForDebug"},
-        {31, D<&IDebugFunctions::RejectDebugOnlyCommand>, "RequestLaunchApplicationByApplicationLaunchInfoForDebug"},
-        {40, D<&IDebugFunctions::RejectDebugOnlyCommand>, "GetAppletResourceUsageInfo"},
-        {50, D<&IDebugFunctions::RejectDebugOnlyCommand>, "AddSystemProgramIdAndAppletIdForDebug"},
-        {51, D<&IDebugFunctions::RejectDebugOnlyCommand>, "AddOperationConfirmedLibraryAppletIdForDebug"},
-        {100, D<&IDebugFunctions::RejectDebugOnlyCommand>, "SetCpuBoostModeForApplet"},
-        {101, D<&IDebugFunctions::RejectDebugOnlyCommand>, "CancelCpuBoostModeForApplet"},
-        {110, D<&IDebugFunctions::RejectDebugOnlyCommand>, "PushToAppletBoundChannelForDebug"},
-        {111, D<&IDebugFunctions::RejectDebugOnlyCommand>, "TryPopFromAppletBoundChannelForDebug"},
-        {120, D<&IDebugFunctions::RejectDebugOnlyCommand>, "AlarmSettingNotificationEnableAppEventReserve"},
-        {121, D<&IDebugFunctions::RejectDebugOnlyCommand>, "AlarmSettingNotificationDisableAppEventReserve"},
-        {122, D<&IDebugFunctions::RejectDebugOnlyCommand>, "AlarmSettingNotificationPushAppEventNotify"},
-        {130, D<&IDebugFunctions::RejectDebugOnlyCommand>, "FriendInvitationSetApplicationParameter"},
-        {131, D<&IDebugFunctions::RejectDebugOnlyCommand>, "FriendInvitationClearApplicationParameter"},
-        {132, D<&IDebugFunctions::RejectDebugOnlyCommand>, "FriendInvitationPushApplicationParameter"},
-        {140, D<&IDebugFunctions::RejectDebugOnlyCommand>, "RestrictPowerOperationForSecureLaunchModeForDebug"},
-        {200, D<&IDebugFunctions::RejectDebugOnlyCommand>, "CreateFloatingLibraryAppletAccepterForDebug"},
-        {300, D<&IDebugFunctions::RejectDebugOnlyCommand>, "TerminateAllRunningApplicationsForDebug"},
-        {900, D<&IDebugFunctions::RejectDebugOnlyCommand>, "GetGrcProcessLaunchedSystemEvent"},
+        {0, nullptr, "NotifyMessageToHomeMenuForDebug"},
+        {1, nullptr, "OpenMainApplication"},
+        {10, nullptr, "PerformSystemButtonPressing"},
+        {20, nullptr, "InvalidateTransitionLayer"},
+        {30, nullptr, "RequestLaunchApplicationWithUserAndArgumentForDebug"},
+        {31, nullptr, "RequestLaunchApplicationByApplicationLaunchInfoForDebug"},
+        {40, nullptr, "GetAppletResourceUsageInfo"},
+        {50, nullptr, "AddSystemProgramIdAndAppletIdForDebug"},
+        {51, nullptr, "AddOperationConfirmedLibraryAppletIdForDebug"},
+        {100, nullptr, "SetCpuBoostModeForApplet"},
+        {101, nullptr, "CancelCpuBoostModeForApplet"},
+        {110, nullptr, "PushToAppletBoundChannelForDebug"},
+        {111, nullptr, "TryPopFromAppletBoundChannelForDebug"},
+        {120, nullptr, "AlarmSettingNotificationEnableAppEventReserve"},
+        {121, nullptr, "AlarmSettingNotificationDisableAppEventReserve"},
+        {122, nullptr, "AlarmSettingNotificationPushAppEventNotify"},
+        {130, nullptr, "FriendInvitationSetApplicationParameter"},
+        {131, nullptr, "FriendInvitationClearApplicationParameter"},
+        {132, nullptr, "FriendInvitationPushApplicationParameter"},
+        {140, nullptr, "RestrictPowerOperationForSecureLaunchModeForDebug"},
+        {200, nullptr, "CreateFloatingLibraryAppletAccepterForDebug"},
+        {300, nullptr, "TerminateAllRunningApplicationsForDebug"},
+        {900, nullptr, "GetGrcProcessLaunchedSystemEvent"},
     };
     // clang-format on
 
@@ -40,10 +39,5 @@ IDebugFunctions::IDebugFunctions(Core::System& system_)
 }
 
 IDebugFunctions::~IDebugFunctions() = default;
-
-Result IDebugFunctions::RejectDebugOnlyCommand() {
-    LOG_WARNING(Service_AM, "Rejected IDebugFunctions command on release runtime");
-    R_RETURN(ResultUnknown);
-}
 
 } // namespace Service::AM

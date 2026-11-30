@@ -6,9 +6,7 @@
 
 #include "common/logging.h"
 #include "core/core.h"
-#include "core/hle/result.h"
 #include "core/hle/service/glue/bgtc.h"
-#include "core/hle/service/cmif_serialization.h"
 #include "core/hle/service/ipc_helpers.h"
 
 namespace Service::Glue {
@@ -36,22 +34,22 @@ void BGTC_T::OpenTaskService(HLERequestContext& ctx) {
 ITaskService::ITaskService(Core::System& system_) : ServiceFramework{system_, "ITaskService"} {
     // clang-format off
     static const FunctionInfo functions[] = {
-        {1, &ITaskService::RejectUnavailableBackgroundTask, "NotifyTaskStarting"},
-        {2, &ITaskService::RejectUnavailableBackgroundTask, "NotifyTaskFinished"},
-        {3, &ITaskService::RejectUnavailableBackgroundTask, "GetTriggerEvent"},
-        {4, D<&ITaskService::IsInHalfAwake>, "IsInHalfAwake"},
-        {5, &ITaskService::RejectUnavailableBackgroundTask, "NotifyClientName"},
-        {6, D<&ITaskService::IsInFullAwake>, "IsInFullAwake"},
-        {11, &ITaskService::RejectUnavailableBackgroundTask, "ScheduleTask"},
-        {12, &ITaskService::RejectUnavailableBackgroundTask, "GetScheduledTaskInterval"},
-        {13, &ITaskService::RejectUnavailableBackgroundTask, "UnscheduleTask"},
-        {14, &ITaskService::RejectUnavailableBackgroundTask, "GetScheduleEvent"},
-        {15, &ITaskService::RejectUnavailableBackgroundTask, "SchedulePeriodicTask"},
-        {16, &ITaskService::RejectUnavailableBackgroundTask, "Unknown16"},
-        {101, &ITaskService::RejectUnavailableBackgroundTask, "GetOperationMode"},
-        {102, D<&ITaskService::WillDisconnectNetworkWhenEnteringSleep>, "WillDisconnectNetworkWhenEnteringSleep"},
-        {103, D<&ITaskService::WillStayHalfAwakeInsteadSleep>, "WillStayHalfAwakeInsteadSleep"},
-        {200, &ITaskService::RejectUnavailableBackgroundTask, "Unknown200"},
+        {1, nullptr, "NotifyTaskStarting"},
+        {2, nullptr, "NotifyTaskFinished"},
+        {3, nullptr, "GetTriggerEvent"},
+        {4, nullptr, "IsInHalfAwake"},
+        {5, nullptr, "NotifyClientName"},
+        {6, nullptr, "IsInFullAwake"},
+        {11, nullptr, "ScheduleTask"},
+        {12, nullptr, "GetScheduledTaskInterval"},
+        {13, nullptr, "UnscheduleTask"},
+        {14, nullptr, "GetScheduleEvent"},
+        {15, nullptr, "SchedulePeriodicTask"},
+        {16, nullptr, "Unknown16"},
+        {101, nullptr, "GetOperationMode"},
+        {102, nullptr, "WillDisconnectNetworkWhenEnteringSleep"},
+        {103, nullptr, "WillStayHalfAwakeInsteadSleep"},
+        {200, nullptr, "Unknown200"},
     };
     // clang-format on
 
@@ -60,41 +58,14 @@ ITaskService::ITaskService(Core::System& system_) : ServiceFramework{system_, "I
 
 ITaskService::~ITaskService() = default;
 
-void ITaskService::RejectUnavailableBackgroundTask(HLERequestContext& ctx) {
-    IPC::ResponseBuilder rb{ctx, 2};
-    rb.Push(ResultUnknown);
-}
-
-// The running guest has no half-awake or suspended background execution mode.
-// Host PS5 sleep and its network policy are not controlled by BGTC.
-Result ITaskService::IsInHalfAwake(Out<bool> out_half_awake) {
-    *out_half_awake = false;
-    R_SUCCEED();
-}
-
-Result ITaskService::IsInFullAwake(Out<bool> out_full_awake) {
-    *out_full_awake = true;
-    R_SUCCEED();
-}
-
-Result ITaskService::WillDisconnectNetworkWhenEnteringSleep(Out<bool> out_disconnect) {
-    *out_disconnect = false;
-    R_SUCCEED();
-}
-
-Result ITaskService::WillStayHalfAwakeInsteadSleep(Out<bool> out_half_awake) {
-    *out_half_awake = false;
-    R_SUCCEED();
-}
-
 BGTC_SC::BGTC_SC(Core::System& system_) : ServiceFramework{system_, "bgtc:sc"} {
     // clang-format off
     static const FunctionInfo functions[] = {
-        {1, &BGTC_SC::RejectUnavailableStateControl, "GetState"},
-        {2, &BGTC_SC::RejectUnavailableStateControl, "GetStateChangedEvent"},
-        {3, &BGTC_SC::RejectUnavailableStateControl, "NotifyEnteringHalfAwake"},
-        {4, &BGTC_SC::RejectUnavailableStateControl, "NotifyLeavingHalfAwake"},
-        {5, &BGTC_SC::RejectUnavailableStateControl, "SetIsUsingSleepUnsupportedDevices"},
+        {1, nullptr, "GetState"},
+        {2, nullptr, "GetStateChangedEvent"},
+        {3, nullptr, "NotifyEnteringHalfAwake"},
+        {4, nullptr, "NotifyLeavingHalfAwake"},
+        {5, nullptr, "SetIsUsingSleepUnsupportedDevices"},
     };
     // clang-format on
 
@@ -102,10 +73,5 @@ BGTC_SC::BGTC_SC(Core::System& system_) : ServiceFramework{system_, "bgtc:sc"} {
 }
 
 BGTC_SC::~BGTC_SC() = default;
-
-void BGTC_SC::RejectUnavailableStateControl(HLERequestContext& ctx) {
-    IPC::ResponseBuilder rb{ctx, 2};
-    rb.Push(ResultUnknown);
-}
 
 } // namespace Service::Glue

@@ -46,57 +46,36 @@ private:
 ECTX_W::ECTX_W(Core::System& system_) : ServiceFramework{system_, "ectx:w"} {
     // clang-format off
     static const FunctionInfo functions[] = {
-        {0, &ECTX_W::CreateContextRegistrar, "CreateContextRegistrar"},
-        {1, &ECTX_W::RejectUnsupportedContextCommand, "CommitContext"},
-        {2, &ECTX_W::RejectUnsupportedContextCommand, "RemoveContext"},
+        {0, nullptr, "CreateContextRegistrar"},
+        {1, nullptr, "CommitContext"},
+        {2, nullptr, "RemoveContext"},
     };
     // clang-format on
     RegisterHandlers(functions);
 }
-void ECTX_W::CreateContextRegistrar(HLERequestContext& ctx) {
-    IPC::ResponseBuilder rb{ctx, 2, 0, 1};
-    rb.Push(ResultSuccess);
-    rb.PushIpcInterface<IContextRegistrar>(ctx, system);
-}
-
-void ECTX_W::RejectUnsupportedContextCommand(HLERequestContext& ctx) {
-    IPC::ResponseBuilder rb{ctx, 2};
-    rb.Push(IPC::ResultNotSupported);
-}
-
 ECTX_W::~ECTX_W() = default;
 
 ECTX_R::ECTX_R(Core::System& system_) : ServiceFramework{system_, "ectx:r"} {
     // clang-format off
     static const FunctionInfo functions[] = {
-        {0, &ECTX_R::RejectUnsupportedContextCommand, "GetContextInfo"},
-        {1, &ECTX_R::RejectUnsupportedContextCommand, "PullContext"},
-        {2, &ECTX_R::RejectUnsupportedContextCommand, "ListContextDescriptorWithResultForDebug"},
+        {0, nullptr, "GetContextInfo"},
+        {1, nullptr, "PullContext"},
+        {2, nullptr, "ListContextDescriptorWithResultForDebug"},
     };
     // clang-format on
     RegisterHandlers(functions);
 }
-void ECTX_R::RejectUnsupportedContextCommand(HLERequestContext& ctx) {
-    IPC::ResponseBuilder rb{ctx, 2};
-    rb.Push(IPC::ResultNotSupported);
-}
-
 ECTX_R::~ECTX_R() = default;
 
 ECTX_AW::ECTX_AW(Core::System& system_) : ServiceFramework{system_, "ectx:aw"} {
     // clang-format off
     static const FunctionInfo functions[] = {
         {0, &ECTX_AW::CreateContextRegistrar, "CreateContextRegistrar"},
-        {1, &ECTX_AW::RejectUnsupportedContextCommand, "CommitContext"},
+        {1, nullptr, "CommitContext"},
     };
     // clang-format on
 
     RegisterHandlers(functions);
-}
-
-void ECTX_AW::RejectUnsupportedContextCommand(HLERequestContext& ctx) {
-    IPC::ResponseBuilder rb{ctx, 2};
-    rb.Push(IPC::ResultNotSupported);
 }
 
 ECTX_AW::~ECTX_AW() = default;

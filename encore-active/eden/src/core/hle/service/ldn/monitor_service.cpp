@@ -3,7 +3,6 @@
 
 #include "core/hle/service/cmif_serialization.h"
 #include "core/hle/service/ldn/ldn_results.h"
-#include "core/hle/service/ipc_helpers.h"
 #include "core/hle/service/ldn/monitor_service.h"
 
 namespace Service::LDN {
@@ -13,11 +12,11 @@ IMonitorService::IMonitorService(Core::System& system_)
     // clang-format off
     static const FunctionInfo functions[] = {
         {0, C<&IMonitorService::GetStateForMonitor>, "GetStateForMonitor"},
-        {1, &IMonitorService::RejectUnsupportedMonitorQuery, "GetNetworkInfoForMonitor"},
-        {2, &IMonitorService::RejectUnsupportedMonitorQuery, "GetIpv4AddressForMonitor"},
-        {3, &IMonitorService::RejectUnsupportedMonitorQuery, "GetDisconnectReasonForMonitor"},
-        {4, &IMonitorService::RejectUnsupportedMonitorQuery, "GetSecurityParameterForMonitor"},
-        {5, &IMonitorService::RejectUnsupportedMonitorQuery, "GetNetworkConfigForMonitor"},
+        {1, nullptr, "GetNetworkInfoForMonitor"},
+        {2, nullptr, "GetIpv4AddressForMonitor"},
+        {3, nullptr, "GetDisconnectReasonForMonitor"},
+        {4, nullptr, "GetSecurityParameterForMonitor"},
+        {5, nullptr, "GetNetworkConfigForMonitor"},
         {100, C<&IMonitorService::InitializeMonitor>, "InitializeMonitor"},
         {101, C<&IMonitorService::FinalizeMonitor>, "FinalizeMonitor"},
     };
@@ -26,30 +25,21 @@ IMonitorService::IMonitorService(Core::System& system_)
     RegisterHandlers(functions);
 }
 
-void IMonitorService::RejectUnsupportedMonitorQuery(HLERequestContext& ctx) {
-    // Monitoring queries have no independent PS5 backend. Core LDN state,
-    // scan/connect/create-network services remain unchanged.
-    IPC::ResponseBuilder rb{ctx, 2};
-    rb.Push(IPC::ResultNotSupported);
-}
-
 IMonitorService::~IMonitorService() = default;
 
 Result IMonitorService::GetStateForMonitor(Out<State> out_state) {
-    LOG_DEBUG(Service_LDN, "called, state={}", state);
-    *out_state = state;
+    LOG_WARNING(Service_LDN, "(STUBBED) called");
+    *out_state = State::None;
     R_SUCCEED();
 }
 
 Result IMonitorService::InitializeMonitor() {
     LOG_INFO(Service_LDN, "called");
-    state = State::Initialized;
     R_SUCCEED();
 }
 
 Result IMonitorService::FinalizeMonitor() {
     LOG_INFO(Service_LDN, "called");
-    state = State::None;
     R_SUCCEED();
 }
 

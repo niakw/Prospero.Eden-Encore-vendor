@@ -101,14 +101,31 @@ private:
     }
 
     Result Request() {
-        LOG_WARNING(Service_NIM, "Nintendo shop request backend unavailable");
+        LOG_DEBUG(Service_NIM, "(STUBBED) called");
         CancelImpl();
+
+        error_code.store(0);
+        completion_event->Clear(system.Kernel());
+
         {
             std::scoped_lock lock{data_mutex};
             download_data.clear();
         }
-        completion_event->Clear(system.Kernel());
-        R_RETURN(IPC::ResultNotSupported);
+
+        worker = std::jthread([this](const std::stop_token& stop_token) {
+            if (stop_token.stop_requested()) {
+                error_code.store(1);
+            } else {
+                std::scoped_lock lock{data_mutex};
+                // Dummy JSON response, else it fails...
+                const std::string dummy_response = "{}";
+                download_data.assign(dummy_response.begin(), dummy_response.end());
+                error_code.store(0);
+            }
+            completion_event->Signal(system.Kernel());
+        });
+
+        R_SUCCEED();
     }
 
     Result Prepare(InArray<char, BufferAttr_HipcMapAlias> in_path, InArray<char, BufferAttr_HipcMapAlias> in_post) {
@@ -160,7 +177,7 @@ public:
 
 private:
     void CreateAccessorInterface(HLERequestContext& ctx) {
-        LOG_DEBUG(Service_NIM, "called");
+        LOG_WARNING(Service_NIM, "(STUBBED) called");
         IPC::ResponseBuilder rb{ctx, 2, 0, 1};
         rb.Push(ResultSuccess);
         rb.PushIpcInterface<IShopServiceAccessor>(ctx, system);
@@ -172,251 +189,234 @@ public:
     explicit NIM(Core::System& system_) : ServiceFramework{system_, "nim"} {
         // clang-format off
         static const FunctionInfo functions[] = {
-            {0, &NIM::RejectUnavailableNintendoOnline, "CreateSystemUpdateTask"},
-            {1, &NIM::RejectUnavailableNintendoOnline, "DestroySystemUpdateTask"},
-            {2, &NIM::RejectUnavailableNintendoOnline, "ListSystemUpdateTask"},
-            {3, &NIM::RejectUnavailableNintendoOnline, "RequestSystemUpdateTaskRun"},
-            {4, &NIM::RejectUnavailableNintendoOnline, "GetSystemUpdateTaskInfo"},
-            {5, &NIM::RejectUnavailableNintendoOnline, "CommitSystemUpdateTask"},
-            {6, &NIM::RejectUnavailableNintendoOnline, "CreateNetworkInstallTask"},
-            {7, &NIM::RejectUnavailableNintendoOnline, "DestroyNetworkInstallTask"},
-            {8, &NIM::RejectUnavailableNintendoOnline, "ListNetworkInstallTask"},
-            {9, &NIM::RejectUnavailableNintendoOnline, "RequestNetworkInstallTaskRun"},
-            {10, &NIM::RejectUnavailableNintendoOnline, "GetNetworkInstallTaskInfo"},
-            {11, &NIM::RejectUnavailableNintendoOnline, "CommitNetworkInstallTask"},
-            {12, &NIM::RejectUnavailableNintendoOnline, "RequestLatestSystemUpdateMeta"},
-            {14, &NIM::RejectUnavailableNintendoOnline, "ListApplicationNetworkInstallTask"},
-            {15, &NIM::RejectUnavailableNintendoOnline, "ListNetworkInstallTaskContentMeta"},
-            {16, &NIM::RejectUnavailableNintendoOnline, "RequestLatestVersion"},
-            {17, &NIM::RejectUnavailableNintendoOnline, "SetNetworkInstallTaskAttribute"},
-            {18, &NIM::RejectUnavailableNintendoOnline, "AddNetworkInstallTaskContentMeta"},
-            {19, &NIM::RejectUnavailableNintendoOnline, "GetDownloadedSystemDataPath"},
-            {20, &NIM::RejectUnavailableNintendoOnline, "CalculateNetworkInstallTaskRequiredSize"},
-            {21, &NIM::RejectUnavailableNintendoOnline, "IsExFatDriverIncluded"},
-            {22, &NIM::RejectUnavailableNintendoOnline, "GetBackgroundDownloadStressTaskInfo"},
-            {23, &NIM::RejectUnavailableNintendoOnline, "RequestDeviceAuthenticationToken"},
-            {24, &NIM::RejectUnavailableNintendoOnline, "RequestGameCardRegistrationStatus"},
-            {25, &NIM::RejectUnavailableNintendoOnline, "RequestRegisterGameCard"},
-            {26, &NIM::RejectUnavailableNintendoOnline, "RequestRegisterNotificationToken"},
-            {27, &NIM::RejectUnavailableNintendoOnline, "RequestDownloadTaskList"},
-            {28, &NIM::RejectUnavailableNintendoOnline, "RequestApplicationControl"},
-            {29, &NIM::RejectUnavailableNintendoOnline, "RequestLatestApplicationControl"},
-            {30, &NIM::RejectUnavailableNintendoOnline, "RequestVersionList"},
-            {31, &NIM::RejectUnavailableNintendoOnline, "CreateApplyDeltaTask"},
-            {32, &NIM::RejectUnavailableNintendoOnline, "DestroyApplyDeltaTask"},
-            {33, &NIM::RejectUnavailableNintendoOnline, "ListApplicationApplyDeltaTask"},
-            {34, &NIM::RejectUnavailableNintendoOnline, "RequestApplyDeltaTaskRun"},
-            {35, &NIM::RejectUnavailableNintendoOnline, "GetApplyDeltaTaskInfo"},
-            {36, &NIM::RejectUnavailableNintendoOnline, "ListApplyDeltaTask"},
-            {37, &NIM::RejectUnavailableNintendoOnline, "CommitApplyDeltaTask"},
-            {38, &NIM::RejectUnavailableNintendoOnline, "CalculateApplyDeltaTaskRequiredSize"},
-            {39, &NIM::RejectUnavailableNintendoOnline, "PrepareShutdown"},
-            {40, &NIM::RejectUnavailableNintendoOnline, "ListApplyDeltaTask"},
-            {41, &NIM::RejectUnavailableNintendoOnline, "ClearNotEnoughSpaceStateOfApplyDeltaTask"},
-            {42, &NIM::RejectUnavailableNintendoOnline, "CreateApplyDeltaTaskFromDownloadTask"},
-            {43, &NIM::RejectUnavailableNintendoOnline, "GetBackgroundApplyDeltaStressTaskInfo"},
-            {44, &NIM::RejectUnavailableNintendoOnline, "GetApplyDeltaTaskRequiredStorage"},
-            {45, &NIM::RejectUnavailableNintendoOnline, "CalculateNetworkInstallTaskContentsSize"},
-            {46, &NIM::RejectUnavailableNintendoOnline, "PrepareShutdownForSystemUpdate"},
-            {47, &NIM::RejectUnavailableNintendoOnline, "FindMaxRequiredApplicationVersionOfTask"},
-            {48, &NIM::RejectUnavailableNintendoOnline, "CommitNetworkInstallTaskPartially"},
-            {49, &NIM::RejectUnavailableNintendoOnline, "ListNetworkInstallTaskCommittedContentMeta"},
-            {50, &NIM::RejectUnavailableNintendoOnline, "ListNetworkInstallTaskNotCommittedContentMeta"},
-            {51, &NIM::RejectUnavailableNintendoOnline, "FindMaxRequiredSystemVersionOfTask"},
-            {52, &NIM::RejectUnavailableNintendoOnline, "GetNetworkInstallTaskErrorContext"},
-            {53, &NIM::RejectUnavailableNintendoOnline, "CreateLocalCommunicationReceiveApplicationTask"},
-            {54, &NIM::RejectUnavailableNintendoOnline, "DestroyLocalCommunicationReceiveApplicationTask"},
-            {55, &NIM::RejectUnavailableNintendoOnline, "ListLocalCommunicationReceiveApplicationTask"},
-            {56, &NIM::RejectUnavailableNintendoOnline, "RequestLocalCommunicationReceiveApplicationTaskRun"},
-            {57, &NIM::RejectUnavailableNintendoOnline, "GetLocalCommunicationReceiveApplicationTaskInfo"},
-            {58, &NIM::RejectUnavailableNintendoOnline, "CommitLocalCommunicationReceiveApplicationTask"},
-            {59, &NIM::RejectUnavailableNintendoOnline, "ListLocalCommunicationReceiveApplicationTaskContentMeta"},
-            {60, &NIM::RejectUnavailableNintendoOnline, "CreateLocalCommunicationSendApplicationTask"},
-            {61, &NIM::RejectUnavailableNintendoOnline, "RequestLocalCommunicationSendApplicationTaskRun"},
-            {62, &NIM::RejectUnavailableNintendoOnline, "GetLocalCommunicationReceiveApplicationTaskErrorContext"},
-            {63, &NIM::RejectUnavailableNintendoOnline, "GetLocalCommunicationSendApplicationTaskInfo"},
-            {64, &NIM::RejectUnavailableNintendoOnline, "DestroyLocalCommunicationSendApplicationTask"},
-            {65, &NIM::RejectUnavailableNintendoOnline, "GetLocalCommunicationSendApplicationTaskErrorContext"},
-            {66, &NIM::RejectUnavailableNintendoOnline, "CalculateLocalCommunicationReceiveApplicationTaskRequiredSize"},
-            {67, &NIM::RejectUnavailableNintendoOnline, "ListApplicationLocalCommunicationReceiveApplicationTask"},
-            {68, &NIM::RejectUnavailableNintendoOnline, "ListApplicationLocalCommunicationSendApplicationTask"},
-            {69, &NIM::RejectUnavailableNintendoOnline, "CreateLocalCommunicationReceiveSystemUpdateTask"},
-            {70, &NIM::RejectUnavailableNintendoOnline, "DestroyLocalCommunicationReceiveSystemUpdateTask"},
-            {71, &NIM::RejectUnavailableNintendoOnline, "ListLocalCommunicationReceiveSystemUpdateTask"},
-            {72, &NIM::RejectUnavailableNintendoOnline, "RequestLocalCommunicationReceiveSystemUpdateTaskRun"},
-            {73, &NIM::RejectUnavailableNintendoOnline, "GetLocalCommunicationReceiveSystemUpdateTaskInfo"},
-            {74, &NIM::RejectUnavailableNintendoOnline, "CommitLocalCommunicationReceiveSystemUpdateTask"},
-            {75, &NIM::RejectUnavailableNintendoOnline, "GetLocalCommunicationReceiveSystemUpdateTaskErrorContext"},
-            {76, &NIM::RejectUnavailableNintendoOnline, "CreateLocalCommunicationSendSystemUpdateTask"},
-            {77, &NIM::RejectUnavailableNintendoOnline, "RequestLocalCommunicationSendSystemUpdateTaskRun"},
-            {78, &NIM::RejectUnavailableNintendoOnline, "GetLocalCommunicationSendSystemUpdateTaskInfo"},
-            {79, &NIM::RejectUnavailableNintendoOnline, "DestroyLocalCommunicationSendSystemUpdateTask"},
-            {80, &NIM::RejectUnavailableNintendoOnline, "GetLocalCommunicationSendSystemUpdateTaskErrorContext"},
-            {81, &NIM::RejectUnavailableNintendoOnline, "ListLocalCommunicationSendSystemUpdateTask"},
-            {82, &NIM::RejectUnavailableNintendoOnline, "GetReceivedSystemDataPath"},
-            {83, &NIM::RejectUnavailableNintendoOnline, "CalculateApplyDeltaTaskOccupiedSize"},
-            {84, &NIM::RejectUnavailableNintendoOnline, "ReloadErrorSimulation"},
-            {85, &NIM::RejectUnavailableNintendoOnline, "ListNetworkInstallTaskContentMetaFromInstallMeta"},
-            {86, &NIM::RejectUnavailableNintendoOnline, "ListNetworkInstallTaskOccupiedSize"},
-            {87, &NIM::RejectUnavailableNintendoOnline, "RequestQueryAvailableELicenses"},
-            {88, &NIM::RejectUnavailableNintendoOnline, "RequestAssignELicenses"},
-            {89, &NIM::RejectUnavailableNintendoOnline, "RequestExtendELicenses"},
-            {90, &NIM::RejectUnavailableNintendoOnline, "RequestSyncELicenses"},
-            {91, &NIM::RejectUnavailableNintendoOnline, "Unknown91"}, //6.0.0-14.1.2
-            {92, &NIM::RejectUnavailableNintendoOnline, "Unknown92"}, //21.0.0+
-            {93, &NIM::RejectUnavailableNintendoOnline, "RequestReportActiveELicenses"},
-            {94, &NIM::RejectUnavailableNintendoOnline, "RequestReportActiveELicensesPassively"},
-            {95, &NIM::RejectUnavailableNintendoOnline, "RequestRegisterDynamicRightsNotificationToken"},
-            {96, &NIM::RejectUnavailableNintendoOnline, "RequestAssignAllDeviceLinkedELicenses"},
-            {97, &NIM::RejectUnavailableNintendoOnline, "RequestRevokeAllELicenses"},
-            {98, &NIM::RejectUnavailableNintendoOnline, "RequestPrefetchForDynamicRights"},
-            {99, &NIM::RejectUnavailableNintendoOnline, "CreateNetworkInstallTask"},
-            {100, &NIM::RejectUnavailableNintendoOnline, "ListNetworkInstallTaskRightsIds"},
-            {101, &NIM::RejectUnavailableNintendoOnline, "RequestDownloadETickets"},
-            {102, &NIM::RejectUnavailableNintendoOnline, "RequestQueryDownloadableContents"},
-            {103, &NIM::RejectUnavailableNintendoOnline, "DeleteNetworkInstallTaskContentMeta"},
-            {104, &NIM::RejectUnavailableNintendoOnline, "RequestIssueEdgeTokenForDebug"},
-            {105, &NIM::RejectUnavailableNintendoOnline, "RequestQueryAvailableELicenses2"},
-            {106, &NIM::RejectUnavailableNintendoOnline, "RequestAssignELicenses2"},
-            {107, &NIM::RejectUnavailableNintendoOnline, "GetNetworkInstallTaskStateCounter"},
-            {108, &NIM::RejectUnavailableNintendoOnline, "InvalidateDynamicRightsNaIdTokenCacheForDebug"},
-            {109, &NIM::RejectUnavailableNintendoOnline, "ListNetworkInstallTaskPartialInstallContentMeta"},
-            {110, &NIM::RejectUnavailableNintendoOnline, "ListNetworkInstallTaskRightsIdsFromIndex"},
-            {111, &NIM::RejectUnavailableNintendoOnline, "AddNetworkInstallTaskContentMetaForUser"},
-            {112, &NIM::RejectUnavailableNintendoOnline, "RequestAssignELicensesAndDownloadETickets"},
-            {113, &NIM::RejectUnavailableNintendoOnline, "RequestQueryAvailableCommonELicenses"},
-            {114, &NIM::RejectUnavailableNintendoOnline, "SetNetworkInstallTaskExtendedAttribute"},
-            {115, &NIM::RejectUnavailableNintendoOnline, "GetNetworkInstallTaskExtendedAttribute"},
-            {116, &NIM::RejectUnavailableNintendoOnline, "GetAllocatorInfo"},
-            {117, &NIM::RejectUnavailableNintendoOnline, "RequestQueryDownloadableContentsByApplicationId"},
-            {118, &NIM::RejectUnavailableNintendoOnline, "MarkNoDownloadRightsErrorResolved"},
-            {119, &NIM::RejectUnavailableNintendoOnline, "GetApplyDeltaTaskAllAppliedContentMeta"},
-            {120, &NIM::RejectUnavailableNintendoOnline, "PrioritizeNetworkInstallTask"},
-            {121, &NIM::RejectUnavailableNintendoOnline, "RequestQueryAvailableCommonELicenses2"},
-            {122, &NIM::RejectUnavailableNintendoOnline, "RequestAssignCommonELicenses"},
-            {123, &NIM::RejectUnavailableNintendoOnline, "RequestAssignCommonELicenses2"},
-            {124, &NIM::RejectUnavailableNintendoOnline, "IsNetworkInstallTaskFrontOfQueue"},
-            {125, &NIM::RejectUnavailableNintendoOnline, "PrioritizeApplyDeltaTask"},
-            {126, &NIM::RejectUnavailableNintendoOnline, "RerouteDownloadingPatch"},
-            {127, &NIM::RejectUnavailableNintendoOnline, "UnmarkNoDownloadRightsErrorResolved"},
-            {128, &NIM::RejectUnavailableNintendoOnline, "RequestContentsSize"},
-            {129, &NIM::RejectUnavailableNintendoOnline, "RequestContentsAuthorizationToken"},
-            {130, &NIM::RejectUnavailableNintendoOnline, "RequestCdnVendorDiscovery"},
-            {131, &NIM::RejectUnavailableNintendoOnline, "RefreshDebugAvailability"},
-            {132, &NIM::RejectUnavailableNintendoOnline, "ClearResponseSimulationEntry"},
-            {133, &NIM::RejectUnavailableNintendoOnline, "RegisterResponseSimulationEntry"},
-            {134, &NIM::RejectUnavailableNintendoOnline, "GetProcessedCdnVendors"},
-            {135, &NIM::RejectUnavailableNintendoOnline, "RefreshRuntimeBehaviorsForDebug"},
-            {136, &NIM::RejectUnavailableNintendoOnline, "RequestOnlineSubscriptionFreeTrialAvailability"},
-            {137, &NIM::RejectUnavailableNintendoOnline, "GetNetworkInstallTaskContentMetaCount"},
-            {138, &NIM::RejectUnavailableNintendoOnline, "RequestRevokeELicenses"},
-            {139, &NIM::RejectUnavailableNintendoOnline, "EnableNetworkConnectionToUseApplicationCore"},
-            {140, &NIM::RejectUnavailableNintendoOnline, "DisableNetworkConnectionToUseApplicationCore"},
-            {141, &NIM::RejectUnavailableNintendoOnline, "IsNetworkConnectionEnabledToUseApplicationCore"},
-            {142, &NIM::RejectUnavailableNintendoOnline, "RequestCheckSafeSystemVersion"},
-            {143, &NIM::RejectUnavailableNintendoOnline, "RequestApplicationIcon"},
-            {144, &NIM::RejectUnavailableNintendoOnline, "RequestDownloadIdbeIconFile"},
-            {147, &NIM::RejectUnavailableNintendoOnline, "Unknown147"}, //18.0.0+
-            {148, &NIM::RejectUnavailableNintendoOnline, "Unknown148"}, //18.0.0+
-            {150, &NIM::RejectUnavailableNintendoOnline, "Unknown150"}, //19.0.0+
-            {151, &NIM::RejectUnavailableNintendoOnline, "Unknown151"}, //20.0.0+
-            {152, &NIM::RejectUnavailableNintendoOnline, "Unknown152"}, //20.0.0+
-            {153, &NIM::RejectUnavailableNintendoOnline, "Unknown153"}, //20.0.0+
-            {154, &NIM::RejectUnavailableNintendoOnline, "Unknown154"}, //20.0.0+
-            {155, &NIM::RejectUnavailableNintendoOnline, "Unknown155"}, //20.0.0+
-            {156, &NIM::RejectUnavailableNintendoOnline, "Unknown156"}, //20.0.0+
-            {157, &NIM::RejectUnavailableNintendoOnline, "Unknown157"}, //20.0.0+
-            {158, &NIM::RejectUnavailableNintendoOnline, "Unknown158"}, //20.0.0+
-            {159, &NIM::RejectUnavailableNintendoOnline, "Unknown159"}, //20.0.0+
-            {160, &NIM::RejectUnavailableNintendoOnline, "Unknown160"}, //20.0.0+
-            {161, &NIM::RejectUnavailableNintendoOnline, "Unknown161"}, //20.0.0+
-            {162, &NIM::RejectUnavailableNintendoOnline, "Unknown162"}, //20.0.0+
-            {163, &NIM::RejectUnavailableNintendoOnline, "Unknown163"}, //20.0.0+
-            {164, &NIM::RejectUnavailableNintendoOnline, "Unknown164"}, //20.0.0+
-            {165, &NIM::RejectUnavailableNintendoOnline, "Unknown165"}, //20.0.0+
-            {166, &NIM::RejectUnavailableNintendoOnline, "Unknown166"}, //20.0.0+
-            {167, &NIM::RejectUnavailableNintendoOnline, "Unknown167"}, //20.0.0+
-            {168, &NIM::RejectUnavailableNintendoOnline, "Unknown168"}, //20.0.0+
-            {169, &NIM::RejectUnavailableNintendoOnline, "Unknown169"}, //20.0.0+
-            {170, &NIM::RejectUnavailableNintendoOnline, "Unknown170"}, //20.0.0+
-            {171, &NIM::RejectUnavailableNintendoOnline, "Unknown171"}, //20.0.0+
-            {172, &NIM::RejectUnavailableNintendoOnline, "Unknown172"}, //20.0.0+
-            {173, &NIM::RejectUnavailableNintendoOnline, "Unknown173"}, //20.0.0+
-            {174, &NIM::RejectUnavailableNintendoOnline, "Unknown174"}, //20.0.0+
-            {175, &NIM::RejectUnavailableNintendoOnline, "Unknown175"}, //20.0.0+
-            {176, &NIM::RejectUnavailableNintendoOnline, "Unknown176"}, //20.0.0+
-            {177, &NIM::RejectUnavailableNintendoOnline, "Unknown177"},
-            {178, &NIM::RejectUnavailableNintendoOnline, "Cmd178"},
-            {179, &NIM::RejectUnavailableNintendoOnline, "Cmd179"},
-            {180, &NIM::RejectUnavailableNintendoOnline, "Cmd180"},
-            {181, &NIM::RejectUnavailableNintendoOnline, "Cmd181"},
-            {183, &NIM::RejectUnavailableNintendoOnline, "Cmd183"},
-            {184, &NIM::RejectUnavailableNintendoOnline, "Cmd184"},
-            {185, &NIM::RejectUnavailableNintendoOnline, "Cmd185"}, //20.0.0+
-            {2000, &NIM::RejectUnavailableNintendoOnline, "Unknown2000"}, //20.0.0+
-            {2001, &NIM::RejectUnavailableNintendoOnline, "Unknown2001"}, //20.0.0+
-            {2002, &NIM::RejectUnavailableNintendoOnline, "Unknown2002"}, //20.0.0+
-            {2003, &NIM::RejectUnavailableNintendoOnline, "Unknown2003"}, //20.0.0+
-            {2004, &NIM::RejectUnavailableNintendoOnline, "Unknown2004"}, //20.0.0+
-            {2007, &NIM::RejectUnavailableNintendoOnline, "Unknown2007"}, //20.0.0+
-            {2011, &NIM::RejectUnavailableNintendoOnline, "Unknown2011"}, //20.0.0+
-            {2012, &NIM::RejectUnavailableNintendoOnline, "Unknown2012"}, //20.0.0+
-            {2013, &NIM::RejectUnavailableNintendoOnline, "Unknown2013"}, //20.0.0+
-            {2014, &NIM::RejectUnavailableNintendoOnline, "Unknown2014"}, //20.0.0+
-            {2015, &NIM::RejectUnavailableNintendoOnline, "Unknown2015"}, //20.0.0+
-            {2016, &NIM::RejectUnavailableNintendoOnline, "Unknown2016"}, //20.0.0+
-            {2017, &NIM::RejectUnavailableNintendoOnline, "Unknown2017"}, //20.0.0+
-            {2018, &NIM::RejectUnavailableNintendoOnline, "Unknown2018"}, //20.0.0+
-            {2019, &NIM::RejectUnavailableNintendoOnline, "Unknown2019"}, //20.0.0+
-            {2020, &NIM::RejectUnavailableNintendoOnline, "Unknown2020"}, //20.0.0+
-            {2021, &NIM::RejectUnavailableNintendoOnline, "Unknown2021"}, //20.0.0+
-            {2022, &NIM::RejectUnavailableNintendoOnline, "Unknown2022"}, //20.0.0+
-            {2023, &NIM::RejectUnavailableNintendoOnline, "Unknown2023"}, //20.0.0+
-            {2024, &NIM::RejectUnavailableNintendoOnline, "Unknown2024"}, //20.0.0+
-            {2025, &NIM::RejectUnavailableNintendoOnline, "Unknown2025"}, //20.0.0+
-            {2026, &NIM::RejectUnavailableNintendoOnline, "Unknown2026"}, //20.0.0+
-            {2027, &NIM::RejectUnavailableNintendoOnline, "Unknown2027"}, //20.0.0+
-            {2028, &NIM::RejectUnavailableNintendoOnline, "Unknown2028"}, //20.0.0+
-            {2029, &NIM::RejectUnavailableNintendoOnline, "Unknown2029"}, //20.0.0+
-            {2030, &NIM::RejectUnavailableNintendoOnline, "Unknown2030"}, //20.0.0+
-            {2031, &NIM::RejectUnavailableNintendoOnline, "Unknown2031"}, //20.0.0+
-            {2032, &NIM::RejectUnavailableNintendoOnline, "Unknown2032"}, //20.0.0+
-            {2033, &NIM::RejectUnavailableNintendoOnline, "Unknown2033"}, //20.0.0+
-            {2034, &NIM::RejectUnavailableNintendoOnline, "Unknown2034"}, //20.0.0+
-            {2035, &NIM::RejectUnavailableNintendoOnline, "Unknown2035"}, //20.0.0+
-            {2036, &NIM::RejectUnavailableNintendoOnline, "Unknown2036"}, //20.0.0+
-            {2037, &NIM::RejectUnavailableNintendoOnline, "Unknown2037"}, //20.0.0+
-            {2038, &NIM::RejectUnavailableNintendoOnline, "Unknown2038"}, //20.0.0+
-            {2039, &NIM::RejectUnavailableNintendoOnline, "Unknown2039"}, //20.0.0+
-            {2040, &NIM::RejectUnavailableNintendoOnline, "Unknown2040"}, //20.0.0+
-            {2041, &NIM::RejectUnavailableNintendoOnline, "Unknown2041"}, //20.0.0+
-            {2042, &NIM::RejectUnavailableNintendoOnline, "Unknown2042"}, //20.0.0+
-            {2043, &NIM::RejectUnavailableNintendoOnline, "Unknown2043"}, //20.0.0+
-            {2044, &NIM::RejectUnavailableNintendoOnline, "Unknown2044"}, //20.0.0+
-            {2045, &NIM::RejectUnavailableNintendoOnline, "Unknown2045"}, //20.0.0+
-            {2046, &NIM::RejectUnavailableNintendoOnline, "Unknown2046"}, //20.0.0+
-            {2047, &NIM::RejectUnavailableNintendoOnline, "Unknown2047"}, //20.0.0+
-            {2048, &NIM::RejectUnavailableNintendoOnline, "Unknown2048"}, //20.0.0+
-            {2049, &NIM::RejectUnavailableNintendoOnline, "Unknown2049"}, //20.0.0+
-            {2050, &NIM::RejectUnavailableNintendoOnline, "Unknown2050"}, //20.0.0+
-            {2051, &NIM::RejectUnavailableNintendoOnline, "Unknown2051"},
-            {2052, &NIM::RejectUnavailableNintendoOnline, "Cmd2052"},
-            {2053, &NIM::RejectUnavailableNintendoOnline, "Cmd2053"},
-            {2054, &NIM::RejectUnavailableNintendoOnline, "Cmd2045"}, //20.0.0+
-            {3000, &NIM::RejectUnavailableNintendoOnline, "RequestLatestApplicationIcon"}, //17.0.0+
-            {3001, &NIM::RejectUnavailableNintendoOnline, "RequestDownloadIdbeLatestIconFile"}, //17.0.0+
+            {0, nullptr, "CreateSystemUpdateTask"},
+            {1, nullptr, "DestroySystemUpdateTask"},
+            {2, nullptr, "ListSystemUpdateTask"},
+            {3, nullptr, "RequestSystemUpdateTaskRun"},
+            {4, nullptr, "GetSystemUpdateTaskInfo"},
+            {5, nullptr, "CommitSystemUpdateTask"},
+            {6, nullptr, "CreateNetworkInstallTask"},
+            {7, nullptr, "DestroyNetworkInstallTask"},
+            {8, nullptr, "ListNetworkInstallTask"},
+            {9, nullptr, "RequestNetworkInstallTaskRun"},
+            {10, nullptr, "GetNetworkInstallTaskInfo"},
+            {11, nullptr, "CommitNetworkInstallTask"},
+            {12, nullptr, "RequestLatestSystemUpdateMeta"},
+            {14, nullptr, "ListApplicationNetworkInstallTask"},
+            {15, nullptr, "ListNetworkInstallTaskContentMeta"},
+            {16, nullptr, "RequestLatestVersion"},
+            {17, nullptr, "SetNetworkInstallTaskAttribute"},
+            {18, nullptr, "AddNetworkInstallTaskContentMeta"},
+            {19, nullptr, "GetDownloadedSystemDataPath"},
+            {20, nullptr, "CalculateNetworkInstallTaskRequiredSize"},
+            {21, nullptr, "IsExFatDriverIncluded"},
+            {22, nullptr, "GetBackgroundDownloadStressTaskInfo"},
+            {23, nullptr, "RequestDeviceAuthenticationToken"},
+            {24, nullptr, "RequestGameCardRegistrationStatus"},
+            {25, nullptr, "RequestRegisterGameCard"},
+            {26, nullptr, "RequestRegisterNotificationToken"},
+            {27, nullptr, "RequestDownloadTaskList"},
+            {28, nullptr, "RequestApplicationControl"},
+            {29, nullptr, "RequestLatestApplicationControl"},
+            {30, nullptr, "RequestVersionList"},
+            {31, nullptr, "CreateApplyDeltaTask"},
+            {32, nullptr, "DestroyApplyDeltaTask"},
+            {33, nullptr, "ListApplicationApplyDeltaTask"},
+            {34, nullptr, "RequestApplyDeltaTaskRun"},
+            {35, nullptr, "GetApplyDeltaTaskInfo"},
+            {36, nullptr, "ListApplyDeltaTask"},
+            {37, nullptr, "CommitApplyDeltaTask"},
+            {38, nullptr, "CalculateApplyDeltaTaskRequiredSize"},
+            {39, nullptr, "PrepareShutdown"},
+            {40, nullptr, "ListApplyDeltaTask"},
+            {41, nullptr, "ClearNotEnoughSpaceStateOfApplyDeltaTask"},
+            {42, nullptr, "CreateApplyDeltaTaskFromDownloadTask"},
+            {43, nullptr, "GetBackgroundApplyDeltaStressTaskInfo"},
+            {44, nullptr, "GetApplyDeltaTaskRequiredStorage"},
+            {45, nullptr, "CalculateNetworkInstallTaskContentsSize"},
+            {46, nullptr, "PrepareShutdownForSystemUpdate"},
+            {47, nullptr, "FindMaxRequiredApplicationVersionOfTask"},
+            {48, nullptr, "CommitNetworkInstallTaskPartially"},
+            {49, nullptr, "ListNetworkInstallTaskCommittedContentMeta"},
+            {50, nullptr, "ListNetworkInstallTaskNotCommittedContentMeta"},
+            {51, nullptr, "FindMaxRequiredSystemVersionOfTask"},
+            {52, nullptr, "GetNetworkInstallTaskErrorContext"},
+            {53, nullptr, "CreateLocalCommunicationReceiveApplicationTask"},
+            {54, nullptr, "DestroyLocalCommunicationReceiveApplicationTask"},
+            {55, nullptr, "ListLocalCommunicationReceiveApplicationTask"},
+            {56, nullptr, "RequestLocalCommunicationReceiveApplicationTaskRun"},
+            {57, nullptr, "GetLocalCommunicationReceiveApplicationTaskInfo"},
+            {58, nullptr, "CommitLocalCommunicationReceiveApplicationTask"},
+            {59, nullptr, "ListLocalCommunicationReceiveApplicationTaskContentMeta"},
+            {60, nullptr, "CreateLocalCommunicationSendApplicationTask"},
+            {61, nullptr, "RequestLocalCommunicationSendApplicationTaskRun"},
+            {62, nullptr, "GetLocalCommunicationReceiveApplicationTaskErrorContext"},
+            {63, nullptr, "GetLocalCommunicationSendApplicationTaskInfo"},
+            {64, nullptr, "DestroyLocalCommunicationSendApplicationTask"},
+            {65, nullptr, "GetLocalCommunicationSendApplicationTaskErrorContext"},
+            {66, nullptr, "CalculateLocalCommunicationReceiveApplicationTaskRequiredSize"},
+            {67, nullptr, "ListApplicationLocalCommunicationReceiveApplicationTask"},
+            {68, nullptr, "ListApplicationLocalCommunicationSendApplicationTask"},
+            {69, nullptr, "CreateLocalCommunicationReceiveSystemUpdateTask"},
+            {70, nullptr, "DestroyLocalCommunicationReceiveSystemUpdateTask"},
+            {71, nullptr, "ListLocalCommunicationReceiveSystemUpdateTask"},
+            {72, nullptr, "RequestLocalCommunicationReceiveSystemUpdateTaskRun"},
+            {73, nullptr, "GetLocalCommunicationReceiveSystemUpdateTaskInfo"},
+            {74, nullptr, "CommitLocalCommunicationReceiveSystemUpdateTask"},
+            {75, nullptr, "GetLocalCommunicationReceiveSystemUpdateTaskErrorContext"},
+            {76, nullptr, "CreateLocalCommunicationSendSystemUpdateTask"},
+            {77, nullptr, "RequestLocalCommunicationSendSystemUpdateTaskRun"},
+            {78, nullptr, "GetLocalCommunicationSendSystemUpdateTaskInfo"},
+            {79, nullptr, "DestroyLocalCommunicationSendSystemUpdateTask"},
+            {80, nullptr, "GetLocalCommunicationSendSystemUpdateTaskErrorContext"},
+            {81, nullptr, "ListLocalCommunicationSendSystemUpdateTask"},
+            {82, nullptr, "GetReceivedSystemDataPath"},
+            {83, nullptr, "CalculateApplyDeltaTaskOccupiedSize"},
+            {84, nullptr, "ReloadErrorSimulation"},
+            {85, nullptr, "ListNetworkInstallTaskContentMetaFromInstallMeta"},
+            {86, nullptr, "ListNetworkInstallTaskOccupiedSize"},
+            {87, nullptr, "RequestQueryAvailableELicenses"},
+            {88, nullptr, "RequestAssignELicenses"},
+            {89, nullptr, "RequestExtendELicenses"},
+            {90, nullptr, "RequestSyncELicenses"},
+            {91, nullptr, "Unknown91"}, //6.0.0-14.1.2
+            {92, nullptr, "Unknown92"}, //21.0.0+
+            {93, nullptr, "RequestReportActiveELicenses"},
+            {94, nullptr, "RequestReportActiveELicensesPassively"},
+            {95, nullptr, "RequestRegisterDynamicRightsNotificationToken"},
+            {96, nullptr, "RequestAssignAllDeviceLinkedELicenses"},
+            {97, nullptr, "RequestRevokeAllELicenses"},
+            {98, nullptr, "RequestPrefetchForDynamicRights"},
+            {99, nullptr, "CreateNetworkInstallTask"},
+            {100, nullptr, "ListNetworkInstallTaskRightsIds"},
+            {101, nullptr, "RequestDownloadETickets"},
+            {102, nullptr, "RequestQueryDownloadableContents"},
+            {103, nullptr, "DeleteNetworkInstallTaskContentMeta"},
+            {104, nullptr, "RequestIssueEdgeTokenForDebug"},
+            {105, nullptr, "RequestQueryAvailableELicenses2"},
+            {106, nullptr, "RequestAssignELicenses2"},
+            {107, nullptr, "GetNetworkInstallTaskStateCounter"},
+            {108, nullptr, "InvalidateDynamicRightsNaIdTokenCacheForDebug"},
+            {109, nullptr, "ListNetworkInstallTaskPartialInstallContentMeta"},
+            {110, nullptr, "ListNetworkInstallTaskRightsIdsFromIndex"},
+            {111, nullptr, "AddNetworkInstallTaskContentMetaForUser"},
+            {112, nullptr, "RequestAssignELicensesAndDownloadETickets"},
+            {113, nullptr, "RequestQueryAvailableCommonELicenses"},
+            {114, nullptr, "SetNetworkInstallTaskExtendedAttribute"},
+            {115, nullptr, "GetNetworkInstallTaskExtendedAttribute"},
+            {116, nullptr, "GetAllocatorInfo"},
+            {117, nullptr, "RequestQueryDownloadableContentsByApplicationId"},
+            {118, nullptr, "MarkNoDownloadRightsErrorResolved"},
+            {119, nullptr, "GetApplyDeltaTaskAllAppliedContentMeta"},
+            {120, nullptr, "PrioritizeNetworkInstallTask"},
+            {121, nullptr, "RequestQueryAvailableCommonELicenses2"},
+            {122, nullptr, "RequestAssignCommonELicenses"},
+            {123, nullptr, "RequestAssignCommonELicenses2"},
+            {124, nullptr, "IsNetworkInstallTaskFrontOfQueue"},
+            {125, nullptr, "PrioritizeApplyDeltaTask"},
+            {126, nullptr, "RerouteDownloadingPatch"},
+            {127, nullptr, "UnmarkNoDownloadRightsErrorResolved"},
+            {128, nullptr, "RequestContentsSize"},
+            {129, nullptr, "RequestContentsAuthorizationToken"},
+            {130, nullptr, "RequestCdnVendorDiscovery"},
+            {131, nullptr, "RefreshDebugAvailability"},
+            {132, nullptr, "ClearResponseSimulationEntry"},
+            {133, nullptr, "RegisterResponseSimulationEntry"},
+            {134, nullptr, "GetProcessedCdnVendors"},
+            {135, nullptr, "RefreshRuntimeBehaviorsForDebug"},
+            {136, nullptr, "RequestOnlineSubscriptionFreeTrialAvailability"},
+            {137, nullptr, "GetNetworkInstallTaskContentMetaCount"},
+            {138, nullptr, "RequestRevokeELicenses"},
+            {139, nullptr, "EnableNetworkConnectionToUseApplicationCore"},
+            {140, nullptr, "DisableNetworkConnectionToUseApplicationCore"},
+            {141, nullptr, "IsNetworkConnectionEnabledToUseApplicationCore"},
+            {142, nullptr, "RequestCheckSafeSystemVersion"},
+            {143, nullptr, "RequestApplicationIcon"},
+            {144, nullptr, "RequestDownloadIdbeIconFile"},
+            {147, nullptr, "Unknown147"}, //18.0.0+
+            {148, nullptr, "Unknown148"}, //18.0.0+
+            {150, nullptr, "Unknown150"}, //19.0.0+
+            {151, nullptr, "Unknown151"}, //20.0.0+
+            {152, nullptr, "Unknown152"}, //20.0.0+
+            {153, nullptr, "Unknown153"}, //20.0.0+
+            {154, nullptr, "Unknown154"}, //20.0.0+
+            {155, nullptr, "Unknown155"}, //20.0.0+
+            {156, nullptr, "Unknown156"}, //20.0.0+
+            {157, nullptr, "Unknown157"}, //20.0.0+
+            {158, nullptr, "Unknown158"}, //20.0.0+
+            {159, nullptr, "Unknown159"}, //20.0.0+
+            {160, nullptr, "Unknown160"}, //20.0.0+
+            {161, nullptr, "Unknown161"}, //20.0.0+
+            {162, nullptr, "Unknown162"}, //20.0.0+
+            {163, nullptr, "Unknown163"}, //20.0.0+
+            {164, nullptr, "Unknown164"}, //20.0.0+
+            {165, nullptr, "Unknown165"}, //20.0.0+
+            {166, nullptr, "Unknown166"}, //20.0.0+
+            {167, nullptr, "Unknown167"}, //20.0.0+
+            {168, nullptr, "Unknown168"}, //20.0.0+
+            {169, nullptr, "Unknown169"}, //20.0.0+
+            {170, nullptr, "Unknown170"}, //20.0.0+
+            {171, nullptr, "Unknown171"}, //20.0.0+
+            {172, nullptr, "Unknown172"}, //20.0.0+
+            {173, nullptr, "Unknown173"}, //20.0.0+
+            {174, nullptr, "Unknown174"}, //20.0.0+
+            {175, nullptr, "Unknown175"}, //20.0.0+
+            {176, nullptr, "Unknown176"}, //20.0.0+
+            {177, nullptr, "Unknown177"}, //20.0.0+
+            {2000, nullptr, "Unknown2000"}, //20.0.0+
+            {2001, nullptr, "Unknown2001"}, //20.0.0+
+            {2002, nullptr, "Unknown2002"}, //20.0.0+
+            {2003, nullptr, "Unknown2003"}, //20.0.0+
+            {2004, nullptr, "Unknown2004"}, //20.0.0+
+            {2007, nullptr, "Unknown2007"}, //20.0.0+
+            {2011, nullptr, "Unknown2011"}, //20.0.0+
+            {2012, nullptr, "Unknown2012"}, //20.0.0+
+            {2013, nullptr, "Unknown2013"}, //20.0.0+
+            {2014, nullptr, "Unknown2014"}, //20.0.0+
+            {2015, nullptr, "Unknown2015"}, //20.0.0+
+            {2016, nullptr, "Unknown2016"}, //20.0.0+
+            {2017, nullptr, "Unknown2017"}, //20.0.0+
+            {2018, nullptr, "Unknown2018"}, //20.0.0+
+            {2019, nullptr, "Unknown2019"}, //20.0.0+
+            {2020, nullptr, "Unknown2020"}, //20.0.0+
+            {2021, nullptr, "Unknown2021"}, //20.0.0+
+            {2022, nullptr, "Unknown2022"}, //20.0.0+
+            {2023, nullptr, "Unknown2023"}, //20.0.0+
+            {2024, nullptr, "Unknown2024"}, //20.0.0+
+            {2025, nullptr, "Unknown2025"}, //20.0.0+
+            {2026, nullptr, "Unknown2026"}, //20.0.0+
+            {2027, nullptr, "Unknown2027"}, //20.0.0+
+            {2028, nullptr, "Unknown2028"}, //20.0.0+
+            {2029, nullptr, "Unknown2029"}, //20.0.0+
+            {2030, nullptr, "Unknown2030"}, //20.0.0+
+            {2031, nullptr, "Unknown2031"}, //20.0.0+
+            {2032, nullptr, "Unknown2032"}, //20.0.0+
+            {2033, nullptr, "Unknown2033"}, //20.0.0+
+            {2034, nullptr, "Unknown2034"}, //20.0.0+
+            {2035, nullptr, "Unknown2035"}, //20.0.0+
+            {2036, nullptr, "Unknown2036"}, //20.0.0+
+            {2037, nullptr, "Unknown2037"}, //20.0.0+
+            {2038, nullptr, "Unknown2038"}, //20.0.0+
+            {2039, nullptr, "Unknown2039"}, //20.0.0+
+            {2040, nullptr, "Unknown2040"}, //20.0.0+
+            {2041, nullptr, "Unknown2041"}, //20.0.0+
+            {2042, nullptr, "Unknown2042"}, //20.0.0+
+            {2043, nullptr, "Unknown2043"}, //20.0.0+
+            {2044, nullptr, "Unknown2044"}, //20.0.0+
+            {2045, nullptr, "Unknown2045"}, //20.0.0+
+            {2046, nullptr, "Unknown2046"}, //20.0.0+
+            {2047, nullptr, "Unknown2047"}, //20.0.0+
+            {2048, nullptr, "Unknown2048"}, //20.0.0+
+            {2049, nullptr, "Unknown2049"}, //20.0.0+
+            {2050, nullptr, "Unknown2050"}, //20.0.0+
+            {2051, nullptr, "Unknown2051"}, //20.0.0+
+            {3000, nullptr, "RequestLatestApplicationIcon"}, //17.0.0+
+            {3001, nullptr, "RequestDownloadIdbeLatestIconFile"}, //17.0.0+
         };
         // clang-format on
 
         RegisterHandlers(functions);
     }
-
-    // Encore NS1: unavailable Nintendo online backend; explicit error, never fake success.
-    void RejectUnavailableNintendoOnline(HLERequestContext& ctx) {
-        IPC::ResponseBuilder rb{ctx, 2};
-        rb.Push(ResultUnknown);
-    }
-
 };
 
 class NIM_ECA final : public ServiceFramework<NIM_ECA> {
@@ -425,9 +425,9 @@ public:
         // clang-format off
         static const FunctionInfo functions[] = {
             {0, &NIM_ECA::CreateServerInterface, "CreateServerInterface"},
-            {1, &NIM_ECA::UnsupportedDebugCommand, "RefreshDebugAvailability"},
-            {2, &NIM_ECA::UnsupportedDebugCommand, "ClearDebugResponse"},
-            {3, &NIM_ECA::UnsupportedDebugCommand, "RegisterDebugResponse"},
+            {1, nullptr, "RefreshDebugAvailability"},
+            {2, nullptr, "ClearDebugResponse"},
+            {3, nullptr, "RegisterDebugResponse"},
             {4, &NIM_ECA::IsLargeResourceAvailable, "IsLargeResourceAvailable"},
             {5, &NIM_ECA::CreateServerInterface2, "CreateServerInterface2"} // 17.0.0+
         };
@@ -437,14 +437,8 @@ public:
     }
 
 private:
-    void UnsupportedDebugCommand(HLERequestContext& ctx) {
-        LOG_WARNING(Service_NIM, "nim:eca debug-response command is not supported");
-        IPC::ResponseBuilder rb{ctx, 2};
-        rb.Push(IPC::ResultNotSupported);
-    }
-
     void CreateServerInterface(HLERequestContext& ctx) {
-        LOG_DEBUG(Service_NIM, "called");
+        LOG_DEBUG(Service_NIM, "(STUBBED) called");
         IPC::ResponseBuilder rb{ctx, 2, 0, 1};
         rb.Push(ResultSuccess);
         rb.PushIpcInterface<IShopServiceAccessServer>(ctx, system);
@@ -476,46 +470,39 @@ public:
     explicit NIM_SHP(Core::System& system_) : ServiceFramework{system_, "nim:shp"} {
         // clang-format off
         static const FunctionInfo functions[] = {
-            {0, &NIM_SHP::RejectUnavailableNintendoOnline, "RequestDeviceAuthenticationToken"},
-            {1, &NIM_SHP::RejectUnavailableNintendoOnline, "RequestCachedDeviceAuthenticationToken"},
-            {2, &NIM_SHP::RejectUnavailableNintendoOnline, "RequestEdgeToken"},
-            {3, &NIM_SHP::RejectUnavailableNintendoOnline, "RequestCachedEdgeToken"},
-            {100, &NIM_SHP::RejectUnavailableNintendoOnline, "RequestRegisterDeviceAccount"},
-            {101, &NIM_SHP::RejectUnavailableNintendoOnline, "RequestUnregisterDeviceAccount"},
-            {102, &NIM_SHP::RejectUnavailableNintendoOnline, "RequestDeviceAccountStatus"},
-            {103, &NIM_SHP::RejectUnavailableNintendoOnline, "GetDeviceAccountInfo"},
-            {104, &NIM_SHP::RejectUnavailableNintendoOnline, "RequestDeviceRegistrationInfo"},
-            {105, &NIM_SHP::RejectUnavailableNintendoOnline, "RequestTransferDeviceAccount"},
-            {106, &NIM_SHP::RejectUnavailableNintendoOnline, "RequestSyncRegistration"},
-            {107, &NIM_SHP::RejectUnavailableNintendoOnline, "IsOwnDeviceId"},
-            {200, &NIM_SHP::RejectUnavailableNintendoOnline, "RequestRegisterNotificationToken"},
-            {300, &NIM_SHP::RejectUnavailableNintendoOnline, "RequestUnlinkDevice"},
-            {301, &NIM_SHP::RejectUnavailableNintendoOnline, "RequestUnlinkDeviceIntegrated"},
-            {302, &NIM_SHP::RejectUnavailableNintendoOnline, "RequestLinkDevice"},
-            {303, &NIM_SHP::RejectUnavailableNintendoOnline, "HasDeviceLink"},
-            {304, &NIM_SHP::RejectUnavailableNintendoOnline, "RequestUnlinkDeviceAll"},
-            {305, &NIM_SHP::RejectUnavailableNintendoOnline, "RequestCreateVirtualAccount"},
-            {306, &NIM_SHP::RejectUnavailableNintendoOnline, "RequestDeviceLinkStatus"},
-            {400, &NIM_SHP::RejectUnavailableNintendoOnline, "GetAccountByVirtualAccount"},
-            {401, &NIM_SHP::RejectUnavailableNintendoOnline, "GetVirtualAccount"},
-            {500, &NIM_SHP::RejectUnavailableNintendoOnline, "RequestSyncTicketLegacy"},
-            {501, &NIM_SHP::RejectUnavailableNintendoOnline, "RequestDownloadTicket"},
-            {502, &NIM_SHP::RejectUnavailableNintendoOnline, "RequestDownloadTicketForPrepurchasedContents"},
-            {503, &NIM_SHP::RejectUnavailableNintendoOnline, "RequestSyncTicket"},
-            {504, &NIM_SHP::RejectUnavailableNintendoOnline, "RequestDownloadTicketForPrepurchasedContents2"},
-            {505, &NIM_SHP::RejectUnavailableNintendoOnline, "RequestDownloadTicketForPrepurchasedContentsForAccount"},
+            {0, nullptr, "RequestDeviceAuthenticationToken"},
+            {1, nullptr, "RequestCachedDeviceAuthenticationToken"},
+            {2, nullptr, "RequestEdgeToken"},
+            {3, nullptr, "RequestCachedEdgeToken"},
+            {100, nullptr, "RequestRegisterDeviceAccount"},
+            {101, nullptr, "RequestUnregisterDeviceAccount"},
+            {102, nullptr, "RequestDeviceAccountStatus"},
+            {103, nullptr, "GetDeviceAccountInfo"},
+            {104, nullptr, "RequestDeviceRegistrationInfo"},
+            {105, nullptr, "RequestTransferDeviceAccount"},
+            {106, nullptr, "RequestSyncRegistration"},
+            {107, nullptr, "IsOwnDeviceId"},
+            {200, nullptr, "RequestRegisterNotificationToken"},
+            {300, nullptr, "RequestUnlinkDevice"},
+            {301, nullptr, "RequestUnlinkDeviceIntegrated"},
+            {302, nullptr, "RequestLinkDevice"},
+            {303, nullptr, "HasDeviceLink"},
+            {304, nullptr, "RequestUnlinkDeviceAll"},
+            {305, nullptr, "RequestCreateVirtualAccount"},
+            {306, nullptr, "RequestDeviceLinkStatus"},
+            {400, nullptr, "GetAccountByVirtualAccount"},
+            {401, nullptr, "GetVirtualAccount"},
+            {500, nullptr, "RequestSyncTicketLegacy"},
+            {501, nullptr, "RequestDownloadTicket"},
+            {502, nullptr, "RequestDownloadTicketForPrepurchasedContents"},
+            {503, nullptr, "RequestSyncTicket"},
+            {504, nullptr, "RequestDownloadTicketForPrepurchasedContents2"},
+            {505, nullptr, "RequestDownloadTicketForPrepurchasedContentsForAccount"},
         };
         // clang-format on
 
         RegisterHandlers(functions);
     }
-
-    // Encore NS1: unavailable Nintendo online backend; explicit error, never fake success.
-    void RejectUnavailableNintendoOnline(HLERequestContext& ctx) {
-        IPC::ResponseBuilder rb{ctx, 2};
-        rb.Push(ResultUnknown);
-    }
-
 };
 
 class IEnsureNetworkClockAvailabilityService final
@@ -621,16 +608,17 @@ private:
         rb.PushIpcInterface<IEnsureNetworkClockAvailabilityService>(ctx, system);
     }
 
+    // TODO(ogniK): Do we need these?
     void SuspendAutonomicTimeCorrection(HLERequestContext& ctx) {
-        // Network-clock availability tasks complete synchronously in Encore, so there is no
-        // autonomous correction worker to suspend.
-        LOG_DEBUG(Service_NIM, "Autonomic time-correction suspend acknowledged (no worker)");
+        LOG_WARNING(Service_NIM, "(STUBBED) called");
+
         IPC::ResponseBuilder rb{ctx, 2};
         rb.Push(ResultSuccess);
     }
 
     void ResumeAutonomicTimeCorrection(HLERequestContext& ctx) {
-        LOG_DEBUG(Service_NIM, "Autonomic time-correction resume acknowledged (no worker)");
+        LOG_WARNING(Service_NIM, "(STUBBED) called");
+
         IPC::ResponseBuilder rb{ctx, 2};
         rb.Push(ResultSuccess);
     }
@@ -641,19 +629,12 @@ public:
     explicit NIM_ECAS(Core::System& system_) : ServiceFramework{system_, "nim:ecas"} {
         // clang-format off
         static const FunctionInfo functions[] = {
-            {0, &NIM_ECAS::RejectUnavailableNintendoOnline, "RegisterSpecialClient"},
-            {1, &NIM_ECAS::RejectUnavailableNintendoOnline, "UnregisterSpecialClient"},
+            {0, nullptr, "RegisterSpecialClient"},
+            {1, nullptr, "UnregisterSpecialClient"},
         };
         // clang-format on
         RegisterHandlers(functions);
     }
-
-    // Encore NS1: unavailable Nintendo online backend; explicit error, never fake success.
-    void RejectUnavailableNintendoOnline(HLERequestContext& ctx) {
-        IPC::ResponseBuilder rb{ctx, 2};
-        rb.Push(ResultUnknown);
-    }
-
 };
 
 void LoopProcess(Core::System& system) {

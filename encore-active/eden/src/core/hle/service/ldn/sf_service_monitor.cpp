@@ -3,7 +3,6 @@
 
 #include "core/hle/service/cmif_serialization.h"
 #include "core/hle/service/ldn/ldn_types.h"
-#include "core/hle/service/ipc_helpers.h"
 #include "core/hle/service/ldn/sf_service_monitor.h"
 
 namespace Service::LDN {
@@ -13,29 +12,22 @@ ISfServiceMonitor::ISfServiceMonitor(Core::System& system_)
     // clang-format off
         static const FunctionInfo functions[] = {
             {0, C<&ISfServiceMonitor::Initialize>, "Initialize"},
-            {256, &ISfServiceMonitor::RejectUnsupportedSfMonitorQuery, "AttachNetworkInterfaceStateChangeEvent"},
-            {264, &ISfServiceMonitor::RejectUnsupportedSfMonitorQuery, "GetNetworkInterfaceLastError"},
-            {272, &ISfServiceMonitor::RejectUnsupportedSfMonitorQuery, "GetRole"},
-            {280, &ISfServiceMonitor::RejectUnsupportedSfMonitorQuery, "GetAdvertiseData"},
-            {281, &ISfServiceMonitor::RejectUnsupportedSfMonitorQuery, "GetAdvertiseData2"},
+            {256, nullptr, "AttachNetworkInterfaceStateChangeEvent"},
+            {264, nullptr, "GetNetworkInterfaceLastError"},
+            {272, nullptr, "GetRole"},
+            {280, nullptr, "GetAdvertiseData"},
+            {281, nullptr, "GetAdvertiseData2"},
             {288, C<&ISfServiceMonitor::GetGroupInfo>, "GetGroupInfo"},
-            {296, &ISfServiceMonitor::RejectUnsupportedSfMonitorQuery, "GetGroupInfo2"},
-            {304, &ISfServiceMonitor::RejectUnsupportedSfMonitorQuery, "GetGroupOwner"},
-            {312, &ISfServiceMonitor::RejectUnsupportedSfMonitorQuery, "GetIpConfig"},
-            {320, &ISfServiceMonitor::RejectUnsupportedSfMonitorQuery, "GetLinkLevel"},
-            {328, &ISfServiceMonitor::RejectUnsupportedSfMonitorQuery, "AttachJoinEvent"},
-            {336, &ISfServiceMonitor::RejectUnsupportedSfMonitorQuery, "GetMembers"},
+            {296, nullptr, "GetGroupInfo2"},
+            {304, nullptr, "GetGroupOwner"},
+            {312, nullptr, "GetIpConfig"},
+            {320, nullptr, "GetLinkLevel"},
+            {328, nullptr, "AttachJoinEvent"},
+            {336, nullptr, "GetMembers"},
         };
     // clang-format on
 
     RegisterHandlers(functions);
-}
-
-void ISfServiceMonitor::RejectUnsupportedSfMonitorQuery(HLERequestContext& ctx) {
-    // Monitoring queries have no independent PS5 backend. Core LDN state,
-    // scan/connect/create-network services remain unchanged.
-    IPC::ResponseBuilder rb{ctx, 2};
-    rb.Push(IPC::ResultNotSupported);
 }
 
 ISfServiceMonitor::~ISfServiceMonitor() = default;

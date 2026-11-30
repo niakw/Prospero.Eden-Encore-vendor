@@ -3,8 +3,6 @@
 // SPDX-FileCopyrightText: Copyright 2024 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-#include <cstring>
-#include <limits>
 #include <memory>
 
 #include "core/core.h"
@@ -46,15 +44,15 @@ IUserLocalCommunicationService::IUserLocalCommunicationService(Core::System& sys
             {202, D<&IUserLocalCommunicationService::CreateNetwork>, "CreateNetwork"},
             {203, D<&IUserLocalCommunicationService::CreateNetworkPrivate>, "CreateNetworkPrivate"},
             {204, D<&IUserLocalCommunicationService::DestroyNetwork>, "DestroyNetwork"},
-            {205, D<&IUserLocalCommunicationService::Reject>, "Reject"},
+            {205, nullptr, "Reject"},
             {206, D<&IUserLocalCommunicationService::SetAdvertiseData>, "SetAdvertiseData"},
             {207, D<&IUserLocalCommunicationService::SetStationAcceptPolicy>, "SetStationAcceptPolicy"},
             {208, D<&IUserLocalCommunicationService::AddAcceptFilterEntry>, "AddAcceptFilterEntry"},
-            {209, D<&IUserLocalCommunicationService::ClearAcceptFilter>, "ClearAcceptFilter"},
+            {209, nullptr, "ClearAcceptFilter"},
             {300, D<&IUserLocalCommunicationService::OpenStation>, "OpenStation"},
             {301, D<&IUserLocalCommunicationService::CloseStation>, "CloseStation"},
             {302, D<&IUserLocalCommunicationService::Connect>, "Connect"},
-            {303, D<&IUserLocalCommunicationService::ConnectPrivate>, "ConnectPrivate"},
+            {303, nullptr, "ConnectPrivate"},
             {304, D<&IUserLocalCommunicationService::Disconnect>, "Disconnect"},
             {400, D<&IUserLocalCommunicationService::Initialize>, "Initialize"},
             {401, D<&IUserLocalCommunicationService::Finalize>, "Finalize"},
@@ -198,8 +196,7 @@ Result IUserLocalCommunicationService::SetProtocol(u32 protocol) {
 
 Result IUserLocalCommunicationService::SetWirelessControllerRestriction(
     WirelessControllerRestriction wireless_restriction) {
-    LOG_DEBUG(Service_LDN, "called, restriction={}", wireless_restriction);
-    // Compatibility no-op: guest LDN must not change the PS5 host radio policy.
+    LOG_WARNING(Service_LDN, "(STUBBED) called");
     R_SUCCEED();
 }
 
@@ -237,14 +234,6 @@ Result IUserLocalCommunicationService::DestroyNetwork() {
     R_RETURN(lan_discovery.DestroyNetwork());
 }
 
-Result IUserLocalCommunicationService::Reject(u32 node_id) {
-    // ldn_mitm and disabled-network clients accept Reject without a host-side action. Encore's
-    // LANDiscovery currently has no per-node rejection primitive, so keep the ABI explicit and
-    // preserve compatibility without fabricating a disconnect reason.
-    LOG_DEBUG(Service_LDN, "called, node_id={} (no per-node reject backend)", node_id);
-    R_SUCCEED();
-}
-
 Result IUserLocalCommunicationService::SetAdvertiseData(
     InBuffer<BufferAttr_HipcAutoSelect> buffer_data) {
     LOG_INFO(Service_LDN, "called");
@@ -253,18 +242,12 @@ Result IUserLocalCommunicationService::SetAdvertiseData(
 }
 
 Result IUserLocalCommunicationService::SetStationAcceptPolicy(AcceptPolicy accept_policy) {
-    LOG_DEBUG(Service_LDN, "called, policy={}", accept_policy);
-    // Match ldn_mitm's compatibility contract until LANDiscovery exposes admission filtering.
+    LOG_WARNING(Service_LDN, "(STUBBED) called");
     R_SUCCEED();
 }
 
 Result IUserLocalCommunicationService::AddAcceptFilterEntry(MacAddress mac_address) {
-    LOG_DEBUG(Service_LDN, "called (compatibility no-op)");
-    R_SUCCEED();
-}
-
-Result IUserLocalCommunicationService::ClearAcceptFilter() {
-    LOG_DEBUG(Service_LDN, "called (compatibility no-op)");
+    LOG_WARNING(Service_LDN, "(STUBBED) called");
     R_SUCCEED();
 }
 
@@ -291,26 +274,6 @@ Result IUserLocalCommunicationService::Connect(
 
     R_RETURN(lan_discovery.Connect(*network_info, connect_data.user_config,
                                    static_cast<u16>(connect_data.local_communication_version)));
-}
-
-Result IUserLocalCommunicationService::ConnectPrivate(const ConnectPrivateRequest& request) {
-    const auto& security_config = request.security_config;
-    SecurityParameter security_parameter{};
-    std::memcpy(&security_parameter, request.security_parameter.data(), sizeof(security_parameter));
-    const auto& user_config = request.user_config;
-    const auto local_communication_version = request.local_communication_version;
-    const auto option = request.option;
-    const auto& network_config = request.network_config;
-    LOG_INFO(Service_LDN,
-             "called, security_mode={}, local_communication_version={}, channel={}",
-             security_config.security_mode, local_communication_version, network_config.channel);
-
-    R_UNLESS(local_communication_version >= 0 &&
-                 local_communication_version <= std::numeric_limits<u16>::max(),
-             ResultBadInput);
-    R_RETURN(lan_discovery.ConnectPrivate(
-        security_config, security_parameter, user_config,
-        static_cast<u16>(local_communication_version), option, network_config));
 }
 
 Result IUserLocalCommunicationService::Disconnect() {

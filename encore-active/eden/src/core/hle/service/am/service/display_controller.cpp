@@ -16,35 +16,34 @@ IDisplayController::IDisplayController(Core::System& system_, std::shared_ptr<Ap
     : ServiceFramework{system_, "IDisplayController"}, applet(std::move(applet_)) {
     // clang-format off
     static const FunctionInfo functions[] = {
-        {0, D<&IDisplayController::RejectLegacyCaptureImage>, "GetLastForegroundCaptureImage"},
-        {1, D<&IDisplayController::UpdateLastForegroundCaptureImage>, "UpdateLastForegroundCaptureImage"},
-        {2, D<&IDisplayController::RejectLegacyCaptureImage>, "GetLastApplicationCaptureImage"},
-        {3, D<&IDisplayController::RejectLegacyCaptureImage>, "GetCallerAppletCaptureImage"},
-        {4, D<&IDisplayController::UpdateCallerAppletCaptureImage>, "UpdateCallerAppletCaptureImage"},
+        {0, nullptr, "GetLastForegroundCaptureImage"},
+        {1, nullptr, "UpdateLastForegroundCaptureImage"},
+        {2, nullptr, "GetLastApplicationCaptureImage"},
+        {3, nullptr, "GetCallerAppletCaptureImage"},
+        {4, nullptr, "UpdateCallerAppletCaptureImage"},
         {5, D<&IDisplayController::GetLastForegroundCaptureImageEx>, "GetLastForegroundCaptureImageEx"},
-        {6, D<&IDisplayController::GetLastApplicationCaptureImageEx>, "GetLastApplicationCaptureImageEx"},
+        {6, nullptr, "GetLastApplicationCaptureImageEx"},
         {7, D<&IDisplayController::GetCallerAppletCaptureImageEx>, "GetCallerAppletCaptureImageEx"},
         {8, D<&IDisplayController::TakeScreenShotOfOwnLayer>, "TakeScreenShotOfOwnLayer"},
-        {9, D<&IDisplayController::CopyBetweenCaptureBuffers>, "CopyBetweenCaptureBuffers"},
-        {10, D<&IDisplayController::RejectLegacyCaptureBufferAcquire>, "AcquireLastApplicationCaptureBuffer"},
-        {11, D<&IDisplayController::ReleaseLastApplicationCaptureBuffer>, "ReleaseLastApplicationCaptureBuffer"},
-        {12, D<&IDisplayController::RejectLegacyCaptureBufferAcquire>, "AcquireLastForegroundCaptureBuffer"},
-        {13, D<&IDisplayController::ReleaseLastForegroundCaptureBuffer>, "ReleaseLastForegroundCaptureBuffer"},
-        {14, D<&IDisplayController::RejectLegacyCaptureBufferAcquire>, "AcquireCallerAppletCaptureBuffer"},
-        {15, D<&IDisplayController::ReleaseCallerAppletCaptureBuffer>, "ReleaseCallerAppletCaptureBuffer"},
-        {16, D<&IDisplayController::RejectLegacyCaptureBufferAcquire>, "AcquireLastApplicationCaptureBufferEx"},
-        {17, D<&IDisplayController::RejectLegacyCaptureBufferAcquire>, "AcquireLastForegroundCaptureBufferEx"},
-        {18, D<&IDisplayController::RejectLegacyCaptureBufferAcquire>, "AcquireCallerAppletCaptureBufferEx"},
-        {19, &IDisplayController::StubReplyZeroed, "Unknown19"},
+        {9, nullptr, "CopyBetweenCaptureBuffers"},
+        {10, nullptr, "AcquireLastApplicationCaptureBuffer"},
+        {11, nullptr, "ReleaseLastApplicationCaptureBuffer"},
+        {12, nullptr, "AcquireLastForegroundCaptureBuffer"},
+        {13, nullptr, "ReleaseLastForegroundCaptureBuffer"},
+        {14, nullptr, "AcquireCallerAppletCaptureBuffer"},
+        {15, nullptr, "ReleaseCallerAppletCaptureBuffer"},
+        {16, nullptr, "AcquireLastApplicationCaptureBufferEx"},
+        {17, nullptr, "AcquireLastForegroundCaptureBufferEx"},
+        {18, nullptr, "AcquireCallerAppletCaptureBufferEx"},
         {20, D<&IDisplayController::ClearCaptureBuffer>, "ClearCaptureBuffer"},
-        {21, D<&IDisplayController::RejectClearAppletTransitionBuffer>, "ClearAppletTransitionBuffer"},
+        {21, nullptr, "ClearAppletTransitionBuffer"},
         {22, D<&IDisplayController::AcquireLastApplicationCaptureSharedBuffer>, "AcquireLastApplicationCaptureSharedBuffer"},
         {23, D<&IDisplayController::ReleaseLastApplicationCaptureSharedBuffer>, "ReleaseLastApplicationCaptureSharedBuffer"},
         {24, D<&IDisplayController::AcquireLastForegroundCaptureSharedBuffer>, "AcquireLastForegroundCaptureSharedBuffer"},
         {25, D<&IDisplayController::ReleaseLastForegroundCaptureSharedBuffer>, "ReleaseLastForegroundCaptureSharedBuffer"},
         {26, D<&IDisplayController::AcquireCallerAppletCaptureSharedBuffer>, "AcquireCallerAppletCaptureSharedBuffer"},
         {27, D<&IDisplayController::ReleaseCallerAppletCaptureSharedBuffer>, "ReleaseCallerAppletCaptureSharedBuffer"},
-        {28, D<&IDisplayController::TakeScreenShotOfOwnLayerEx>, "TakeScreenShotOfOwnLayerEx"},
+        {28, nullptr, "TakeScreenShotOfOwnLayerEx"},
     };
     // clang-format on
 
@@ -53,88 +52,29 @@ IDisplayController::IDisplayController(Core::System& system_, std::shared_ptr<Ap
 
 IDisplayController::~IDisplayController() = default;
 
-Result IDisplayController::RejectLegacyCaptureImage(
-    OutBuffer<BufferAttr_HipcMapAlias> out_image_data) {
-    LOG_DEBUG(Service_AM, "legacy capture-image command rejected, buffer_size={:#x}",
-              out_image_data.size());
-
-    // Horizon keeps cmds 0/2/3 as legacy stubs and returns an error. Do not alias them to the
-    // newer cmd5/6/7 CaptureImageEx path, which has different observable semantics.
-    R_THROW(ResultUnknown);
-}
-
-Result IDisplayController::UpdateLastForegroundCaptureImage() {
-    LOG_DEBUG(Service_AM, "called");
-    bool was_written{};
-    s32 layer_index{};
-    R_RETURN(applet->display_layer_manager.WriteAppletCaptureBuffer(
-        &was_written, &layer_index, VI::CaptureKind::LastForeground));
-}
-
-Result IDisplayController::UpdateCallerAppletCaptureImage() {
-    LOG_DEBUG(Service_AM, "called");
-    bool was_written{};
-    s32 layer_index{};
-    R_RETURN(applet->display_layer_manager.WriteAppletCaptureBuffer(
-        &was_written, &layer_index, VI::CaptureKind::CallerApplet));
-}
-
 Result IDisplayController::GetLastForegroundCaptureImageEx(
     Out<bool> out_was_written, OutBuffer<BufferAttr_HipcMapAlias> out_image_data) {
-    (void)out_image_data;
-    *out_was_written = false;
-    LOG_WARNING(Service_AM, "capture image read unavailable: no maintained shared-buffer read backend");
-    R_THROW(ResultUnknown);
-}
-
-Result IDisplayController::GetLastApplicationCaptureImageEx(
-    Out<bool> out_was_written, OutBuffer<BufferAttr_HipcMapAlias> out_image_data) {
-    (void)out_image_data;
-    *out_was_written = false;
-    LOG_WARNING(Service_AM, "capture image read unavailable: no maintained shared-buffer read backend");
-    R_THROW(ResultUnknown);
+    LOG_WARNING(Service_AM, "(STUBBED) called");
+    *out_was_written = true;
+    R_SUCCEED();
 }
 
 Result IDisplayController::GetCallerAppletCaptureImageEx(
     Out<bool> out_was_written, OutBuffer<BufferAttr_HipcMapAlias> out_image_data) {
-    (void)out_image_data;
-    *out_was_written = false;
-    LOG_WARNING(Service_AM, "capture image read unavailable: no maintained shared-buffer read backend");
-    R_THROW(ResultUnknown);
+    LOG_WARNING(Service_AM, "(STUBBED) called");
+    *out_was_written = true;
+    R_SUCCEED();
 }
 
-Result IDisplayController::TakeScreenShotOfOwnLayer(bool screenshot_permitted,
-                                                    s32 fbshare_layer_index) {
-    LOG_WARNING(Service_AM, "capture slot write unavailable, permitted={} slot={}",
-                screenshot_permitted, fbshare_layer_index);
-    R_THROW(ResultUnknown);
-}
-
-Result IDisplayController::TakeScreenShotOfOwnLayerEx(
-    bool screenshot_permitted, bool immediately, s32 fbshare_layer_index) {
-    LOG_WARNING(Service_AM, "capture slot write unavailable, permitted={} immediate={} slot={}",
-                screenshot_permitted, immediately, fbshare_layer_index);
-    R_THROW(ResultUnknown);
-}
-
-Result IDisplayController::CopyBetweenCaptureBuffers(s32 dst_fbshare_layer_index,
-                                                     s32 src_fbshare_layer_index) {
-    LOG_WARNING(Service_AM, "capture slot copy unavailable, dst={} src={}",
-                dst_fbshare_layer_index, src_fbshare_layer_index);
-    R_THROW(ResultUnknown);
+Result IDisplayController::TakeScreenShotOfOwnLayer(bool unknown0, s32 fbshare_layer_index) {
+    LOG_WARNING(Service_AM, "(STUBBED) called");
+    R_SUCCEED();
 }
 
 Result IDisplayController::ClearCaptureBuffer(bool unknown0, s32 fbshare_layer_index, u32 color) {
     LOG_DEBUG(Service_AM, "called, unknown0={} fbshare_layer_index={} color={:#x}", unknown0,
               fbshare_layer_index, color);
     R_RETURN(applet->display_layer_manager.ClearAppletCaptureBuffer(fbshare_layer_index, color));
-}
-
-Result IDisplayController::RejectClearAppletTransitionBuffer(u32 color) {
-    LOG_WARNING(Service_AM,
-                "ClearAppletTransitionBuffer rejected: transition buffer backend unavailable, color={:#x}",
-                color);
-    R_THROW(ResultUnknown);
 }
 
 Result IDisplayController::AcquireLastForegroundCaptureSharedBuffer(
@@ -144,34 +84,8 @@ Result IDisplayController::AcquireLastForegroundCaptureSharedBuffer(
         out_was_written, out_fbshare_layer_index, VI::CaptureKind::LastForeground));
 }
 
-Result IDisplayController::RejectLegacyCaptureBufferAcquire() {
-    LOG_DEBUG(Service_AM, "legacy capture-buffer acquisition rejected on modern Horizon contract");
-
-    // SwitchBrew documents cmds 10/12/14 as firmware stubs. On newer system versions the
-    // cmd16/17/18 TransferMemory variants also call an internal function that always errors.
-    // HOS 23 therefore must not expose the old 0x384000 TransferMemory path.
-    R_THROW(ResultUnknown);
-}
-
-Result IDisplayController::ReleaseLastApplicationCaptureBuffer() {
-    LOG_DEBUG(Service_AM, "called; no legacy capture buffer is acquired on HOS 23");
-    R_THROW(ResultUnknown);
-}
-
-Result IDisplayController::ReleaseLastForegroundCaptureBuffer() {
-    LOG_DEBUG(Service_AM, "called; no legacy capture buffer is acquired on HOS 23");
-    R_THROW(ResultUnknown);
-}
-
-Result IDisplayController::ReleaseCallerAppletCaptureBuffer() {
-    LOG_DEBUG(Service_AM, "called; no legacy capture buffer is acquired on HOS 23");
-    R_THROW(ResultUnknown);
-}
-
 Result IDisplayController::ReleaseLastForegroundCaptureSharedBuffer() {
-    LOG_DEBUG(Service_AM, "called; capture acquisition is synchronous and holds no persistent ownership");
-    // Encore's capture path copies the requested snapshot under SharedBufferManager::m_guard and
-    // releases that guard before Acquire* returns, so there is no persistent acquisition to release.
+    LOG_WARNING(Service_AM, "(STUBBED) called");
     R_SUCCEED();
 }
 
@@ -183,9 +97,7 @@ Result IDisplayController::AcquireCallerAppletCaptureSharedBuffer(
 }
 
 Result IDisplayController::ReleaseCallerAppletCaptureSharedBuffer() {
-    LOG_DEBUG(Service_AM, "called; capture acquisition is synchronous and holds no persistent ownership");
-    // Encore's capture path copies the requested snapshot under SharedBufferManager::m_guard and
-    // releases that guard before Acquire* returns, so there is no persistent acquisition to release.
+    LOG_WARNING(Service_AM, "(STUBBED) called");
     R_SUCCEED();
 }
 
@@ -197,9 +109,7 @@ Result IDisplayController::AcquireLastApplicationCaptureSharedBuffer(
 }
 
 Result IDisplayController::ReleaseLastApplicationCaptureSharedBuffer() {
-    LOG_DEBUG(Service_AM, "called; capture acquisition is synchronous and holds no persistent ownership");
-    // Encore's capture path copies the requested snapshot under SharedBufferManager::m_guard and
-    // releases that guard before Acquire* returns, so there is no persistent acquisition to release.
+    LOG_WARNING(Service_AM, "(STUBBED) called");
     R_SUCCEED();
 }
 

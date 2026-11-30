@@ -15,7 +15,7 @@ ISystemRootService::ISystemRootService(Core::System& system_, std::shared_ptr<Co
     : ServiceFramework{system_, "vi:s"}, m_container{std::move(container)} {
     static const FunctionInfo functions[] = {
         {1, C<&ISystemRootService::GetDisplayService>, "GetDisplayService"},
-        {3, C<&ISystemRootService::GetDisplayService>, "GetDisplayServiceWithProxyNameExchange"},
+        {3, nullptr, "GetDisplayServiceWithProxyNameExchange"},
     };
     RegisterHandlers(functions);
 }

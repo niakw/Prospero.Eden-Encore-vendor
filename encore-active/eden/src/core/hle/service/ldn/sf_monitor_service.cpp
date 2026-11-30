@@ -3,7 +3,6 @@
 
 #include "core/hle/service/cmif_serialization.h"
 #include "core/hle/service/ldn/ldn_types.h"
-#include "core/hle/service/ipc_helpers.h"
 #include "core/hle/service/ldn/sf_monitor_service.h"
 
 namespace Service::LDN {
@@ -14,18 +13,11 @@ ISfMonitorService::ISfMonitorService(Core::System& system_)
         static const FunctionInfo functions[] = {
             {0, C<&ISfMonitorService::Initialize>, "Initialize"},
             {288, C<&ISfMonitorService::GetGroupInfo>, "GetGroupInfo"},
-            {320, &ISfMonitorService::RejectUnsupportedSfMonitorQuery, "GetLinkLevel"},
+            {320, nullptr, "GetLinkLevel"},
         };
     // clang-format on
 
     RegisterHandlers(functions);
-}
-
-void ISfMonitorService::RejectUnsupportedSfMonitorQuery(HLERequestContext& ctx) {
-    // Monitoring queries have no independent PS5 backend. Core LDN state,
-    // scan/connect/create-network services remain unchanged.
-    IPC::ResponseBuilder rb{ctx, 2};
-    rb.Push(IPC::ResultNotSupported);
 }
 
 ISfMonitorService::~ISfMonitorService() = default;

@@ -20,6 +20,10 @@ void DFMA(TranslatorVisitor& v, u64 insn, const IR::F64& src_b, const IR::F64& s
         BitField<49, 1, u64> neg_c;
     } const dfma{insn};
 
+    if (dfma.cc != 0) {
+        throw NotImplementedException("DFMA CC");
+    }
+
     const IR::F64 src_a{v.D(dfma.src_a_reg)};
     const IR::F64 op_b{v.ir.FPAbsNeg(src_b, false, dfma.neg_b != 0)};
     const IR::F64 op_c{v.ir.FPAbsNeg(src_c, false, dfma.neg_c != 0)};
@@ -30,15 +34,7 @@ void DFMA(TranslatorVisitor& v, u64 insn, const IR::F64& src_b, const IR::F64& s
         .fmz_mode = IR::FmzMode::None,
     };
 
-    const IR::F64 value{v.ir.FPFma(src_a, op_b, op_c, control)};
-    v.D(dfma.dest_reg, value);
-    if (dfma.cc != 0) {
-        // Maxwell floating .CC updates only ordered Z/N from the fused result.
-        // Carry/overflow retain their previous state.
-        const IR::F64 zero{v.ir.Imm64(0.0)};
-        v.SetZFlag(v.ir.FPEqual(value, zero));
-        v.SetSFlag(v.ir.FPLessThan(value, zero));
-    }
+    v.D(dfma.dest_reg, v.ir.FPFma(src_a, op_b, op_c, control));
 }
 } // Anonymous namespace
 

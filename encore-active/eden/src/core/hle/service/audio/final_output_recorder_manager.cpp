@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "core/hle/service/audio/final_output_recorder_manager.h"
-#include "core/hle/service/ipc_helpers.h"
 
 namespace Service::Audio {
 
@@ -12,46 +11,31 @@ public:
         : ServiceFramework{system_, "IFinalOutputRecorder"} {
         // clang-format off
         static const FunctionInfo functions[] = {
-            {0, &IFinalOutputRecorder::RejectUnsupportedDevice, "GetFinalOutputRecorderState"},
-            {1, &IFinalOutputRecorder::RejectUnsupportedDevice, "Start"},
-            {2, &IFinalOutputRecorder::RejectUnsupportedDevice, "Stop"},
-            {3, &IFinalOutputRecorder::RejectUnsupportedDevice, "AppendFinalOutputRecorderBuffer"},
-            {4, &IFinalOutputRecorder::RejectUnsupportedDevice, "RegisterBufferEvent"},
-            {5, &IFinalOutputRecorder::RejectUnsupportedDevice, "GetReleasedFinalOutputRecorderBuffers"},
-            {6, &IFinalOutputRecorder::RejectUnsupportedDevice, "ContainsFinalOutputRecorderBuffer"},
-            {7, &IFinalOutputRecorder::RejectUnsupportedDevice, "GetFinalOutputRecorderBufferEndTime"},
-            {8, &IFinalOutputRecorder::RejectUnsupportedDevice, "AppendFinalOutputRecorderBufferAuto"},
-            {9, &IFinalOutputRecorder::RejectUnsupportedDevice, "GetReleasedFinalOutputRecorderBufferAuto"},
-            {10, &IFinalOutputRecorder::RejectUnsupportedDevice, "FlushFinalOutputRecorderBuffers"},
-            {11, &IFinalOutputRecorder::RejectUnsupportedDevice, "AttachWorkBuffer"},
+            {0, nullptr, "GetFinalOutputRecorderState"},
+            {1, nullptr, "Start"},
+            {2, nullptr, "Stop"},
+            {3, nullptr, "AppendFinalOutputRecorderBuffer"},
+            {4, nullptr, "RegisterBufferEvent"},
+            {5, nullptr, "GetReleasedFinalOutputRecorderBuffers"},
+            {6, nullptr, "ContainsFinalOutputRecorderBuffer"},
+            {7, nullptr, "GetFinalOutputRecorderBufferEndTime"},
+            {8, nullptr, "AppendFinalOutputRecorderBufferAuto"},
+            {9, nullptr, "GetReleasedFinalOutputRecorderBufferAuto"},
+            {10, nullptr, "FlushFinalOutputRecorderBuffers"},
+            {11, nullptr, "AttachWorkBuffer"},
         };
         // clang-format on
 
         RegisterHandlers(functions);
     }
-private:
-    void RejectUnsupportedDevice(HLERequestContext& ctx) {
-        // Missing physical Switch power/clock/capture peripheral on the PS5.
-        // Do not manufacture successful completion for guest requests.
-        IPC::ResponseBuilder rb{ctx, 2};
-        rb.Push(ResultUnknown);
-    }
-
 };
 
 IFinalOutputRecorderManager::IFinalOutputRecorderManager(Core::System& system_)
     : ServiceFramework{system_, "audrec:u"} {
     static const FunctionInfo functions[] = {
-        {0, &IFinalOutputRecorderManager::RejectUnsupportedDevice, "OpenFinalOutputRecorder"},
+        {0, nullptr, "OpenFinalOutputRecorder"},
     };
     RegisterHandlers(functions);
-}
-
-void IFinalOutputRecorderManager::RejectUnsupportedDevice(HLERequestContext& ctx) {
-    // No guest final-output recording backend. Playback continues through
-    // the existing audio rendering path without this optional capture device.
-    IPC::ResponseBuilder rb{ctx, 2};
-    rb.Push(ResultUnknown);
 }
 
 IFinalOutputRecorderManager::~IFinalOutputRecorderManager() = default;

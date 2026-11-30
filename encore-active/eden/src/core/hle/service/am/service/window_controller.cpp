@@ -15,7 +15,7 @@ IWindowController::IWindowController(Core::System& system_, std::shared_ptr<Appl
       m_window_system{window_system}, m_applet{std::move(applet)} {
     // clang-format off
     static const FunctionInfo functions[] = {
-        {0, D<&IWindowController::RejectCreateWindow>, "CreateWindow"},
+        {0, nullptr, "CreateWindow"},
         {1,  D<&IWindowController::GetAppletResourceUserId>, "GetAppletResourceUserId"},
         {2,  D<&IWindowController::GetAppletResourceUserIdOfCallerApplet>, "GetAppletResourceUserIdOfCallerApplet"},
         {10, D<&IWindowController::AcquireForegroundRights>, "AcquireForegroundRights"},
@@ -30,13 +30,6 @@ IWindowController::IWindowController(Core::System& system_, std::shared_ptr<Appl
 }
 
 IWindowController::~IWindowController() = default;
-
-Result IWindowController::RejectCreateWindow(u32 window_flags) {
-    LOG_WARNING(Service_AM,
-                "CreateWindow rejected to match Horizon stub behavior, window_flags={:#x}",
-                window_flags);
-    R_THROW(ResultUnknown);
-}
 
 Result IWindowController::GetAppletResourceUserId(Out<AppletResourceUserId> out_aruid) {
     LOG_INFO(Service_AM, "called");
@@ -81,13 +74,7 @@ Result IWindowController::SetAppletWindowVisibility(bool visible) {
 }
 
 Result IWindowController::SetAppletGpuTimeSlice(s64 time_slice) {
-    {
-        std::scoped_lock lk{m_applet->lock};
-        m_applet->applet_gpu_time_slice = time_slice;
-    }
-
-    // This is guest applet policy state, not a request to retune the PS5 host GPU scheduler.
-    LOG_DEBUG(Service_AM, "called, time_slice={}", time_slice);
+    LOG_WARNING(Service_AM, "(STUBBED) called, time_slice={}", time_slice);
     R_SUCCEED();
 }
 

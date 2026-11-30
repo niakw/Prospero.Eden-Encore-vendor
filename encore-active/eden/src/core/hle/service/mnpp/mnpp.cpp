@@ -46,23 +46,16 @@ public:
     explicit MNPP_SYS(Core::System& system_) : ServiceFramework{system_, "mnpp:sys"} {
         // clang-format off
         static const FunctionInfo functions[] = {
-            {0, &MNPP_SYS::RejectUnavailableMissionPlatform, "Cmd0"},
-            {10, &MNPP_SYS::RejectUnavailableMissionPlatform, "Cmd10"},
-            {100, &MNPP_SYS::RejectUnavailableMissionPlatform, "Cmd100"},
-            {200, &MNPP_SYS::RejectUnavailableMissionPlatform, "Cmd200"},
-            {300, &MNPP_SYS::RejectUnavailableMissionPlatform, "Cmd300"},
-            {400, &MNPP_SYS::RejectUnavailableMissionPlatform, "Cmd400"},
+            {0, nullptr, "Cmd0"},
+            {10, nullptr, "Cmd10"},
+            {100, nullptr, "Cmd100"},
+            {200, nullptr, "Cmd200"},
+            {300, nullptr, "Cmd300"},
+            {400, nullptr, "Cmd400"},
         };
         // clang-format on
         RegisterHandlers(functions);
     }
-private:
-    void RejectUnavailableMissionPlatform(HLERequestContext& ctx) {
-        // Nintendo mission/reporting backend is not available on PS5.
-        IPC::ResponseBuilder rb{ctx, 2};
-        rb.Push(ResultUnknown);
-    }
-
 };
 
 class MNPP_WEB final : public ServiceFramework<MNPP_WEB> {
@@ -70,22 +63,15 @@ public:
     explicit MNPP_WEB(Core::System& system_) : ServiceFramework{system_, "mnpp:web"} {
         // clang-format off
         static const FunctionInfo functions[] = {
-            {0, &MNPP_WEB::RejectUnavailableMissionPlatform, "Cmd0"},
-            {1, &MNPP_WEB::RejectUnavailableMissionPlatform, "Cmd1"},
-            {10, &MNPP_WEB::RejectUnavailableMissionPlatform, "Cmd10"},
-            {20, &MNPP_WEB::RejectUnavailableMissionPlatform, "Cmd20"},
-            {100, &MNPP_WEB::RejectUnavailableMissionPlatform, "Cmd100"},
+            {0, nullptr, "Cmd0"},
+            {1, nullptr, "Cmd1"},
+            {10, nullptr, "Cmd10"},
+            {20, nullptr, "Cmd20"},
+            {100, nullptr, "Cmd100"},
         };
         // clang-format on
         RegisterHandlers(functions);
     }
-private:
-    void RejectUnavailableMissionPlatform(HLERequestContext& ctx) {
-        // Nintendo mission/reporting backend is not available on PS5.
-        IPC::ResponseBuilder rb{ctx, 2};
-        rb.Push(ResultUnknown);
-    }
-
 };
 
 void LoopProcess(Core::System& system) {

@@ -2,46 +2,37 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "core/hle/service/hid/xcd.h"
-#include "core/hle/service/ipc_helpers.h"
 
 namespace Service::HID {
 
 XCD_SYS::XCD_SYS(Core::System& system_) : ServiceFramework{system_, "xcd:sys"} {
     // clang-format off
     static const FunctionInfo functions[] = {
-        {0, &XCD_SYS::UnsupportedPhysicalRailCommand, "GetDataFormat"},
-        {1, &XCD_SYS::UnsupportedPhysicalRailCommand, "SetDataFormat"},
-        {2, &XCD_SYS::UnsupportedPhysicalRailCommand, "GetMcuState"},
-        {3, &XCD_SYS::UnsupportedPhysicalRailCommand, "SetMcuState"},
-        {4, &XCD_SYS::UnsupportedPhysicalRailCommand, "GetMcuVersionForNfc"},
-        {5, &XCD_SYS::UnsupportedPhysicalRailCommand, "CheckNfcDevicePower"},
-        {10, &XCD_SYS::UnsupportedPhysicalRailCommand, "SetNfcEvent"},
-        {11, &XCD_SYS::UnsupportedPhysicalRailCommand, "GetNfcInfo"},
-        {12, &XCD_SYS::UnsupportedPhysicalRailCommand, "StartNfcDiscovery"},
-        {13, &XCD_SYS::UnsupportedPhysicalRailCommand, "StopNfcDiscovery"},
-        {14, &XCD_SYS::UnsupportedPhysicalRailCommand, "StartNtagRead"},
-        {15, &XCD_SYS::UnsupportedPhysicalRailCommand, "StartNtagWrite"},
-        {16, &XCD_SYS::UnsupportedPhysicalRailCommand, "SendNfcRawData"},
-        {17, &XCD_SYS::UnsupportedPhysicalRailCommand, "RegisterMifareKey"},
-        {18, &XCD_SYS::UnsupportedPhysicalRailCommand, "ClearMifareKey"},
-        {19, &XCD_SYS::UnsupportedPhysicalRailCommand, "StartMifareRead"},
-        {20, &XCD_SYS::UnsupportedPhysicalRailCommand, "StartMifareWrite"},
-        {101, &XCD_SYS::UnsupportedPhysicalRailCommand, "GetAwakeTriggerReasonForLeftRail"},
-        {102, &XCD_SYS::UnsupportedPhysicalRailCommand, "GetAwakeTriggerReasonForRightRail"},
-        {103, &XCD_SYS::UnsupportedPhysicalRailCommand, "GetAwakeTriggerBatteryLevelTransitionForLeftRail"},
-        {104, &XCD_SYS::UnsupportedPhysicalRailCommand, "GetAwakeTriggerBatteryLevelTransitionForRightRail"},
+        {0, nullptr, "GetDataFormat"},
+        {1, nullptr, "SetDataFormat"},
+        {2, nullptr, "GetMcuState"},
+        {3, nullptr, "SetMcuState"},
+        {4, nullptr, "GetMcuVersionForNfc"},
+        {5, nullptr, "CheckNfcDevicePower"},
+        {10, nullptr, "SetNfcEvent"},
+        {11, nullptr, "GetNfcInfo"},
+        {12, nullptr, "StartNfcDiscovery"},
+        {13, nullptr, "StopNfcDiscovery"},
+        {14, nullptr, "StartNtagRead"},
+        {15, nullptr, "StartNtagWrite"},
+        {16, nullptr, "SendNfcRawData"},
+        {17, nullptr, "RegisterMifareKey"},
+        {18, nullptr, "ClearMifareKey"},
+        {19, nullptr, "StartMifareRead"},
+        {20, nullptr, "StartMifareWrite"},
+        {101, nullptr, "GetAwakeTriggerReasonForLeftRail"},
+        {102, nullptr, "GetAwakeTriggerReasonForRightRail"},
+        {103, nullptr, "GetAwakeTriggerBatteryLevelTransitionForLeftRail"},
+        {104, nullptr, "GetAwakeTriggerBatteryLevelTransitionForRightRail"},
     };
     // clang-format on
 
     RegisterHandlers(functions);
-}
-
-void XCD_SYS::UnsupportedPhysicalRailCommand(HLERequestContext& ctx) {
-    // xcd:sys controls the Switch rail MCU/NFC hardware (NTag/Mifare and
-    // physical left/right rail wake state). Encore/PS5 has no such hardware
-    // backend; recognize the command but fail explicitly rather than faking it.
-    IPC::ResponseBuilder rb{ctx, 2};
-    rb.Push(IPC::ResultNotSupported);
 }
 
 XCD_SYS::~XCD_SYS() = default;

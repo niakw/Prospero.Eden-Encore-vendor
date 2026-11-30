@@ -86,18 +86,17 @@ Services::Services(std::shared_ptr<SM::ServiceManager>& sm, Core::System& system
     // Eventually we'd need a "heapless" solution so the overhead is nil - but again a good starting point
     // is removing all the cold clones ;)
 
-    // Audio and VI may be the last host workers touching ServiceManager
-    // and their dummy KThreads. Keep them joinable across shutdown.
-    audio_worker = kernel.RunOnHostCoreProcess("audio", [&system] { Audio::LoopProcess(system); });
+    // BEGONE cold clones of lambdas, for I have merged you all into a SINGLE lambda instead of
+    // spamming lambdas like it's some kind of lambda calculus class
     for (auto const& e : std::vector<std::pair<std::string_view, void (*)(Core::System&)>>{
+        {"audio",      &Audio::LoopProcess},
         {"FS",         &FileSystem::LoopProcess},
         {"ldn",        &LDN::LoopProcess},
         {"nvservices", &Nvidia::LoopProcess},
         {"bsdsocket",  &Sockets::LoopProcess},
     })
         kernel.RunOnHostCoreProcess(std::string(e.first), [&system, f = e.second] { f(system); }).detach();
-    vi_worker =
-        kernel.RunOnHostCoreProcess("vi", [&, token] { VI::LoopProcess(system, token); });
+    kernel.RunOnHostCoreProcess("vi",         [&, token] { VI::LoopProcess(system, token); }).detach();
     // Avoid cold clones of lambdas -- succintly
     for (auto const& e : std::vector<std::pair<std::string_view, void (*)(Core::System&)>>{
         {"sm",         &SM::LoopProcess},

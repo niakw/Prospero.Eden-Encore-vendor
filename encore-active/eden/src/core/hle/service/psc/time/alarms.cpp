@@ -171,18 +171,11 @@ ISteadyClockAlarm::ISteadyClockAlarm(Core::System& system_, Alarms& alarms, Alar
         {1,  &ISteadyClockAlarm::Enable, "Enable"},
         {2,  &ISteadyClockAlarm::Disable, "Disable"},
         {3,  &ISteadyClockAlarm::IsEnabled, "IsEnabled"},
-        {10, &ISteadyClockAlarm::AcceptWakeLockNoop, "CreateWakeLock"},
-        {11, &ISteadyClockAlarm::AcceptWakeLockNoop, "DestroyWakeLock"},
+        {10, nullptr, "CreateWakeLock"},
+        {11, nullptr, "DestroyWakeLock"},
     };
     // clang-format on
     RegisterHandlers(functions);
-}
-
-void ISteadyClockAlarm::AcceptWakeLockNoop(HLERequestContext& ctx) {
-    // Guest wake locks prevent Horizon sleep. Encore does not drive PS5 power
-    // state from guest alarms, so create/destroy are equivalent successful no-ops.
-    IPC::ResponseBuilder rb{ctx, 2};
-    rb.Push(ResultSuccess);
 }
 
 void ISteadyClockAlarm::GetAlarmEvent(HLERequestContext& ctx) {

@@ -17,22 +17,17 @@ IScreenShotService::IScreenShotService(Core::System& system_,
     : ServiceFramework{system_, "caps:ss"}, manager{album_manager} {
     // clang-format off
     static const FunctionInfo functions[] = {
-        {201, &IScreenShotService::RejectUnavailableCaptureVariant, "SaveScreenShot"},
-        {202, &IScreenShotService::RejectUnavailableCaptureVariant, "SaveEditedScreenShot"},
+        {201, nullptr, "SaveScreenShot"},
+        {202, nullptr, "SaveEditedScreenShot"},
         {203, C<&IScreenShotService::SaveScreenShotEx0>, "SaveScreenShotEx0"},
-        {204, &IScreenShotService::RejectUnavailableCaptureVariant, "SaveEditedScreenShotEx0"},
+        {204, nullptr, "SaveEditedScreenShotEx0"},
         {206, C<&IScreenShotService::SaveEditedScreenShotEx1>, "SaveEditedScreenShotEx1"},
-        {208, &IScreenShotService::RejectUnavailableCaptureVariant, "SaveScreenShotOfMovieEx1"},
-        {1000, &IScreenShotService::RejectUnavailableCaptureVariant, "Unknown1000"},
+        {208, nullptr, "SaveScreenShotOfMovieEx1"},
+        {1000, nullptr, "Unknown1000"},
     };
     // clang-format on
 
     RegisterHandlers(functions);
-}
-
-void IScreenShotService::RejectUnavailableCaptureVariant(HLERequestContext& ctx) {
-    IPC::ResponseBuilder rb{ctx, 2};
-    rb.Push(IPC::ResultNotSupported);
 }
 
 IScreenShotService::~IScreenShotService() = default;

@@ -266,7 +266,7 @@ void NfcInterface::WriteMifare(HLERequestContext& ctx) {
     memcpy(write_commands.data(), buffer.data(),
            number_of_commands * sizeof(MifareWriteBlockParameter));
 
-    LOG_INFO(Service_NFC, "called, device_handle={}, write_commands_size={}",
+    LOG_INFO(Service_NFC, "(STUBBED) called, device_handle={}, write_commands_size={}",
              device_handle, number_of_commands);
 
     auto result = GetManager()->WriteMifare(device_handle, write_commands);
@@ -311,12 +311,6 @@ std::shared_ptr<DeviceManager> NfcInterface::GetManager() {
 
 BackendType NfcInterface::GetBackendType() const {
     return backend_type;
-}
-
-void NfcInterface::UnsupportedDebugCommand(HLERequestContext& ctx) {
-    LOG_WARNING(Service_NFC, "NFC hardware test-wave output is not supported");
-    IPC::ResponseBuilder rb{ctx, 2};
-    rb.Push(IPC::ResultNotSupported);
 }
 
 Result NfcInterface::TranslateResultToServiceError(Result result) const {

@@ -4,10 +4,6 @@
 // SPDX-FileCopyrightText: Copyright 2024 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-#include <algorithm>
-#include <cstring>
-
-#include "core/file_sys/vfs/vfs_vector.h"
 #include "core/hle/service/bcat/bcat_result.h"
 #include "core/hle/service/bcat/delivery_cache_directory_service.h"
 #include "core/hle/service/bcat/delivery_cache_file_service.h"
@@ -28,17 +24,6 @@ IDeliveryCacheStorageService::IDeliveryCacheStorageService(Core::System& system_
     // clang-format on
 
     RegisterHandlers(functions);
-
-    // The root may also originate from a third-party BCAT backend. Do not
-    // publish an object whose first directory/file IPC call dereferences null.
-    if (!root) root = std::make_shared<FileSys::VectorVfsDirectory>();
-    for (const auto& directory : root->GetSubdirectories()) {
-        if (!directory) continue;
-        const std::string name = directory->GetName();
-        DirectoryName entry{};
-        std::memcpy(entry.data(), name.data(), (std::min)(entry.size() - 1, name.size()));
-        entries.push_back(entry);
-    }
 }
 
 IDeliveryCacheStorageService::~IDeliveryCacheStorageService() = default;
