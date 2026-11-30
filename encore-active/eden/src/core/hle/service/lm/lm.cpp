@@ -10,7 +10,10 @@
 #include "common/container/unordered_map.h"
 #include <boost/container_hash/hash.hpp>
 #include "common/logging.h"
+#include "core/hle/kernel/k_process.h"
+#include "core/hle/kernel/k_thread.h"
 #include "core/core.h"
+#include "core/hle/kernel/svc_results.h"
 #include "core/hle/service/ipc_helpers.h"
 #include "core/hle/service/lm/lm.h"
 #include "core/hle/service/server_manager.h"
@@ -91,13 +94,21 @@ public:
         static const FunctionInfo functions[] = {
             {0, &ILogger::Log, "Log"},
             {1, &ILogger::SetDestination, "SetDestination"},
-            {2, nullptr, "TransmitHashedLog"}, //20.0.0+
-            {3, nullptr, "DevNotify"}, //20.0.0+
+            {2, &ILogger::TransmitHashedLog, "TransmitHashedLog"}, //20.0.0+
+            {3, &ILogger::StubReplyZeroed, "DevNotify"}, //20.0.0+
+            {11, &ILogger::StubReplyInterface, "Unknown11"},
         };
         RegisterHandlers(functions);
     }
 
 private:
+    void AcceptRetailNoop(HLERequestContext& ctx) {
+        // nn::lm is stubbed on retail: modern logger extensions succeed without
+        // transmitting to TMA/UART when no retail logging backend is active.
+        IPC::ResponseBuilder rb{ctx, 2};
+        rb.Push(ResultSuccess);
+    }
+
     void Log(HLERequestContext& ctx) {
         std::size_t offset{};
         const auto data = ctx.ReadBuffer();
@@ -160,6 +171,24 @@ private:
         LOG_DEBUG(Service_LM, "called, destination={}", DestinationToString(log_destination));
         destination = log_destination;
 
+        IPC::ResponseBuilder rb{ctx, 2};
+        rb.Push(ResultSuccess);
+    }
+
+    void TransmitHashedLog(HLERequestContext& ctx) {
+        // Lichii nx2 and EglantinePS5 register an explicit zeroed stub for
+        // Switch 2's optional hashed diagnostic command. Encore previously
+        // left cmd 2 null: our shared service intentionally returned an
+        // NS1-compatible 2-word success via IsSafeOptionalNoOp.
+        //
+        // Keep that exact NS1 reply; only a positively classified NS2
+        // KProcess gets the upstream's fully initialized placeholder.
+        // Generation comes from the effective NPDM stored on KProcess.
+        const auto* process = ctx.GetThread().GetOwnerProcess();
+        if (process && process->IsSwitch2()) {
+            StubReplyZeroed(ctx);
+            return;
+        }
         IPC::ResponseBuilder rb{ctx, 2};
         rb.Push(ResultSuccess);
     }
@@ -363,12 +392,20 @@ public:
         : ServiceFramework{system_, "lm:get"}
     {
         static const FunctionInfo functions[] = {
-            {0, nullptr, "StartLogging"},
-            {1, nullptr, "StopLogging"},
-            {2, nullptr, "GetLog"},
-            {100, nullptr, "CreateDevNotificationReceiver"},
+            {0, &LM_GET::RejectUnsupportedGetterCommand, "StartLogging"},
+            {1, &LM_GET::RejectUnsupportedGetterCommand, "StopLogging"},
+            {2, &LM_GET::RejectUnsupportedGetterCommand, "GetLog"},
+            {100, &LM_GET::RejectUnsupportedGetterCommand, "CreateDevNotificationReceiver"},
         };
         RegisterHandlers(functions);
+    }
+
+private:
+    void RejectUnsupportedGetterCommand(HLERequestContext& ctx) {
+        LOG_DEBUG(Service_LM, "Rejecting unsupported lm:get command {}", ctx.GetCommand());
+
+        IPC::ResponseBuilder rb{ctx, 2};
+        rb.Push(Kernel::ResultNotImplemented);
     }
 };
 

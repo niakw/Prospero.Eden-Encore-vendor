@@ -16,9 +16,6 @@ void FADD(TranslatorVisitor& v, u64 insn, bool sat, bool cc, bool ftz, FpRoundin
         BitField<8, 8, IR::Reg> src_a;
     } const fadd{insn};
 
-    if (cc) {
-        throw NotImplementedException("FADD CC");
-    }
     const IR::F32 op_a{v.ir.FPAbsNeg(v.F(fadd.src_a), abs_a, neg_a)};
     const IR::F32 op_b{v.ir.FPAbsNeg(src_b, abs_b, neg_b)};
     IR::FpControl control{
@@ -31,6 +28,13 @@ void FADD(TranslatorVisitor& v, u64 insn, bool sat, bool cc, bool ftz, FpRoundin
         value = v.ir.FPSaturate(value);
     }
     v.F(fadd.dest_reg, value);
+    if (cc) {
+        // Maxwell floating .CC observes the final post-SAT value and updates
+        // only Z/N. Carry/overflow retain their previous state.
+        const IR::F32 zero{v.ir.Imm32(0.0f)};
+        v.SetZFlag(v.ir.FPEqual(value, zero));
+        v.SetSFlag(v.ir.FPLessThan(value, zero));
+    }
 }
 
 void FADD(TranslatorVisitor& v, u64 insn, const IR::F32& src_b) {

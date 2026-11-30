@@ -16,9 +16,6 @@ void FFMA(TranslatorVisitor& v, u64 insn, const IR::F32& src_b, const IR::F32& s
         BitField<8, 8, IR::Reg> src_a;
     } const ffma{insn};
 
-    if (cc) {
-        throw NotImplementedException("FFMA CC");
-    }
     const IR::F32 op_a{v.ir.FPAbsNeg(v.F(ffma.src_a), false, neg_a)};
     const IR::F32 op_b{v.ir.FPAbsNeg(src_b, false, neg_b)};
     const IR::F32 op_c{v.ir.FPAbsNeg(src_c, false, neg_c)};
@@ -41,6 +38,13 @@ void FFMA(TranslatorVisitor& v, u64 insn, const IR::F32& src_b, const IR::F32& s
         value = v.ir.FPSaturate(value);
     }
     v.F(ffma.dest_reg, value);
+    if (cc) {
+        // Maxwell floating .CC observes the final post-FMZ/SAT fused result
+        // and updates only Z/N. Carry/overflow retain their previous state.
+        const IR::F32 zero{v.ir.Imm32(0.0f)};
+        v.SetZFlag(v.ir.FPEqual(value, zero));
+        v.SetSFlag(v.ir.FPLessThan(value, zero));
+    }
 }
 
 void FFMA(TranslatorVisitor& v, u64 insn, const IR::F32& src_b, const IR::F32& src_c) {

@@ -4,10 +4,12 @@
 // SPDX-FileCopyrightText: Copyright 2023 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <limits>
 #include <mutex>
 
 #include <openssl/bio.h>
 #include <openssl/err.h>
+#include <openssl/pem.h>
 #include <openssl/ssl.h>
 #include <openssl/x509.h>
 
@@ -120,10 +122,6 @@ inline void LoadCaCertStore(SSL_CTX* ctx, const char* ca_cert, std::size_t size)
 class SSLConnectionBackendOpenSSL final : public SSLConnectionBackend {
 public:
     Result Init() {
-        // on bundled OpenSSL, load ca cert store
-#ifdef YUZU_BUNDLED_OPENSSL
-        LoadCaCertStore(ssl_ctx, kCert, sizeof(kCert));
-#endif
         std::call_once(one_time_init_flag, OneTimeInit);
 
         if (!one_time_init_success) {
@@ -157,18 +155,30 @@ public:
         socket = std::move(socket_in);
     }
 
-    Result SetHostName(const std::string& hostname) override {
+    Result SetHostName(const char* hostname) override {
         if (!skip_cert_verification) {
-            if (!SSL_set1_host(ssl, hostname.c_str())) {
+            if (!SSL_set1_host(ssl, hostname)) {
                 LOG_ERROR(Service_SSL, "SSL_set1_host({}) failed", hostname);
                 return CheckOpenSSLErrors();
             }
         }
-        if (!SSL_set_tlsext_host_name(ssl, hostname.c_str())) { // hostname for SNI
+        if (!SSL_set_tlsext_host_name(ssl, hostname)) { // hostname for SNI
             LOG_ERROR(Service_SSL, "SSL_set_tlsext_host_name({}) failed", hostname);
             return CheckOpenSSLErrors();
         }
-        return ResultSuccess;
+        R_SUCCEED();
+    }
+
+    Result GetHostName(std::span<u8> data, u32* out_size) override {
+        auto const peer_name = SSL_get0_peername(ssl);
+        if (peer_name == nullptr) {
+            LOG_ERROR(Service_SSL, "SSL_get0_peername()");
+            return CheckOpenSSLErrors();
+        }
+        auto const s = std::string{peer_name};
+        *out_size = u32(s.size());
+        std::memcpy(data.data(), s.data(), (std::min)(s.size(), data.size()));
+        R_SUCCEED();
     }
 
     void SetVerifyOption(u32 option) override {
@@ -182,6 +192,70 @@ public:
         } else {
             SSL_set_verify(ssl, SSL_VERIFY_PEER, nullptr);
         }
+    }
+
+    Result AddServerPki(u32 certificate_format, std::span<const u8> certificate) override {
+        R_UNLESS(!certificate.empty() &&
+                     certificate.size() <= static_cast<size_t>((std::numeric_limits<int>::max)()),
+                 ResultInvalidCertificateBufferSize);
+
+        if (verify_store == nullptr) {
+#ifdef YUZU_BUNDLED_OPENSSL
+            verify_store = CreateCaCertStore(kCert, sizeof(kCert));
+#else
+            verify_store = X509_STORE_new();
+#endif
+            if (verify_store == nullptr) {
+                LOG_ERROR(Service_SSL, "X509_STORE_new failed");
+                return CheckOpenSSLErrors();
+            }
+            if (X509_STORE_set_default_paths(verify_store) != 1 ||
+                SSL_set1_verify_cert_store(ssl, verify_store) != 1) {
+                LOG_ERROR(Service_SSL, "failed to install per-connection verification store");
+                return CheckOpenSSLErrors();
+            }
+        }
+
+        const auto add_certificate = [this](X509* x509) -> Result {
+            if (x509 == nullptr || X509_STORE_add_cert(verify_store, x509) != 1) {
+                ERR_clear_error();
+                R_THROW(ResultUnsupportedCertificate);
+            }
+            R_SUCCEED();
+        };
+
+        BIO* const mem =
+            BIO_new_mem_buf(certificate.data(), static_cast<int>(certificate.size()));
+        R_UNLESS(mem != nullptr, ResultInternalError);
+
+        if (certificate_format == 1) {
+            bool imported = false;
+            while (X509* const x509 = PEM_read_bio_X509(mem, nullptr, nullptr, nullptr)) {
+                const Result result = add_certificate(x509);
+                X509_free(x509);
+                if (R_FAILED(result)) {
+                    BIO_free(mem);
+                    R_RETURN(result);
+                }
+                imported = true;
+            }
+            ERR_clear_error();
+            BIO_free(mem);
+            R_UNLESS(imported, ResultUnsupportedCertificate);
+            R_SUCCEED();
+        }
+
+        if (certificate_format == 2) {
+            X509* const x509 = d2i_X509_bio(mem, nullptr);
+            BIO_free(mem);
+            R_UNLESS(x509 != nullptr, ResultUnsupportedCertificate);
+            const Result result = add_certificate(x509);
+            X509_free(x509);
+            R_RETURN(result);
+        }
+
+        BIO_free(mem);
+        R_THROW(ResultUnsupportedCertificate);
     }
 
     Result DoHandshake() override {
@@ -211,6 +285,22 @@ public:
     Result Read(size_t* out_size, std::span<u8> data) override {
         const int ret = SSL_read_ex(ssl, data.data(), data.size(), out_size);
         return HandleReturn("SSL_read_ex", out_size, ret);
+    }
+
+    Result Peek(size_t* out_size, std::span<u8> data) override {
+        // SSL_peek uses int length and returns the number of bytes actually
+        // observed. Reporting the requested size would copy stale IPC bytes.
+        const size_t wanted = (std::min)(data.size(), *out_size);
+        const int n = static_cast<int>((std::min)(wanted, size_t{0x7fffffff}));
+        *out_size = 0;
+        if (n == 0) {
+            R_SUCCEED();
+        }
+        const int ret = SSL_peek(ssl, data.data(), n);
+        if (ret > 0) {
+            *out_size = static_cast<size_t>(ret);
+        }
+        return HandleReturn("SSL_peek", out_size, ret);
     }
 
     Result Write(size_t* out_size, std::span<const u8> data) override {
@@ -263,12 +353,32 @@ public:
             out_certs->emplace_back(buf, buf + len);
             OPENSSL_free(buf);
         }
-        return ResultSuccess;
+        R_SUCCEED();
+    }
+
+    int Pending() override {
+        return SSL_pending(ssl);
+    }
+
+    Result SetRenegotiationMode(u32 mode) override {
+        if (mode == 0) {
+            SSL_CTX_set_options(ssl_ctx, SSL_OP_NO_RENEGOTIATION);
+        } else {
+            SSL_CTX_set_options(ssl_ctx, SSL_OP_ALLOW_CLIENT_RENEGOTIATION);
+        }
+        R_SUCCEED();
+    }
+
+    Result GetRenegotiationMode(u32* mode) override {
+        *mode = SSL_get_secure_renegotiation_support(ssl) ? 1 : 0;
+        R_SUCCEED();
     }
 
     ~SSLConnectionBackendOpenSSL() {
-        // this is null-tolerant:
+        // Both are null-tolerant. SSL_set1_verify_cert_store retains its own
+        // reference, while verify_store keeps the backend's reference.
         SSL_free(ssl);
+        X509_STORE_free(verify_store);
     }
 
     static void KeyLogCallback(const SSL* ssl, const char* line) {
@@ -346,6 +456,7 @@ public:
 
     SSL* ssl = nullptr;
     BIO* bio = nullptr;
+    X509_STORE* verify_store = nullptr;
     bool got_read_eof = false;
     bool skip_cert_verification = false;
 
@@ -403,6 +514,9 @@ void OneTimeInit() {
 
     SSL_CTX_set_verify(ssl_ctx, SSL_VERIFY_PEER, nullptr);
 
+#ifdef YUZU_BUNDLED_OPENSSL
+    LoadCaCertStore(ssl_ctx, kCert, sizeof(kCert));
+#endif
     if (!SSL_CTX_set_default_verify_paths(ssl_ctx)) {
         LOG_ERROR(Service_SSL, "SSL_CTX_set_default_verify_paths failed");
         CheckOpenSSLErrors();

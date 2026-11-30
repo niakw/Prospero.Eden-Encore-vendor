@@ -51,9 +51,6 @@ void FMUL(TranslatorVisitor& v, u64 insn, const IR::F32& src_b, FmzMode fmz_mode
         BitField<8, 8, IR::Reg> src_a;
     } const fmul{insn};
 
-    if (cc) {
-        throw NotImplementedException("FMUL CC");
-    }
     IR::F32 op_a{v.F(fmul.src_a)};
     if (scale != Scale::None) {
         if (fmz_mode != FmzMode::FTZ || fp_rounding != FpRounding::RN) {
@@ -81,6 +78,13 @@ void FMUL(TranslatorVisitor& v, u64 insn, const IR::F32& src_b, FmzMode fmz_mode
         value = v.ir.FPSaturate(value);
     }
     v.F(fmul.dest_reg, value);
+    if (cc) {
+        // Maxwell floating .CC observes the final post-FMZ/SAT value and
+        // updates only Z/N. Carry/overflow retain their previous state.
+        const IR::F32 zero{v.ir.Imm32(0.0f)};
+        v.SetZFlag(v.ir.FPEqual(value, zero));
+        v.SetSFlag(v.ir.FPLessThan(value, zero));
+    }
 }
 
 void FMUL(TranslatorVisitor& v, u64 insn, const IR::F32& src_b) {

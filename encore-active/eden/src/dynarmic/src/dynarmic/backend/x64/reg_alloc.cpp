@@ -84,7 +84,7 @@ void HostLocInfo::ReleaseAll() noexcept {
     is_scratch = false;
 }
 
-void HostLocInfo::AddValue(HostLoc loc, IR::Inst* inst) noexcept {
+void HostLocInfo::AddValue([[maybe_unused]] HostLoc loc, IR::Inst* inst) noexcept {
     if (is_set_last_use) {
         is_set_last_use = false;
         values.clear();
@@ -456,16 +456,29 @@ HostLoc RegAlloc::SelectARegister(std::bitset<32> desired_locations) const noexc
 }
 
 std::optional<HostLoc> RegAlloc::ValueLocation(const IR::Inst* value) const noexcept {
-    for (size_t i = 0; i < hostloc_info.size(); i++)
-        if (hostloc_info[i].ContainsValue(value)) {
-            //for (size_t j = 0; j < hostloc_info.size(); ++j)
-            //    ASSERT((i == j || !hostloc_info[j].ContainsValue(value)) && "duplicate defs");
-            return HostLoc(i);
+    // ProsperoEden: only locations that held values at the last scope end or changed since (no
+    // other one can hold a value), in upstream's ascending order (reg_alloc.cmake).
+    std::optional<HostLoc> found;
+    for (size_t word = 0; word < eden_live.size() && !found; ++word) {
+        for (u64 bits = eden_live[word] | eden_touched[word]; bits != 0; bits &= bits - 1) {
+            const size_t i = word * 64 + size_t(std::countr_zero(bits));
+            if (hostloc_info[i].ContainsValue(value)) {
+                found = HostLoc(i);
+                break;
+            }
         }
-    return std::nullopt;
+    }
+#ifdef EDEN_REGALLOC_VERIFY
+    std::optional<HostLoc> full;
+    for (size_t i = 0; i < hostloc_info.size() && !full; i++)
+        if (hostloc_info[i].ContainsValue(value))
+            full = HostLoc(i);
+    ASSERT(full == found);
+#endif
+    return found;
 }
 
-void RegAlloc::DefineValueImpl(BlockOfCode& code, IR::Inst* def_inst, HostLoc host_loc) noexcept {
+void RegAlloc::DefineValueImpl([[maybe_unused]] BlockOfCode& code, IR::Inst* def_inst, HostLoc host_loc) noexcept {
     ASSERT(!ValueLocation(def_inst) && "def_inst has already been defined");
     LocInfo(host_loc).AddValue(host_loc, def_inst);
     ASSERT(*ValueLocation(def_inst) == host_loc);
@@ -528,7 +541,7 @@ void RegAlloc::SpillRegister(BlockOfCode& code, HostLoc loc) noexcept {
     Move(code, new_loc, loc);
 }
 
-HostLoc RegAlloc::FindFreeSpill(bool is_xmm) const noexcept {
+HostLoc RegAlloc::FindFreeSpill([[maybe_unused]] bool is_xmm) const noexcept {
     // TODO(lizzie): Ok, Windows hates XMM spills, this means less perf for windows
     // but it's fine anyways. We can find other ways to cheat it later - but which?!?!
     // we should NOT save xmm each block entering... MAYBE xbyak has a bug on start/end?

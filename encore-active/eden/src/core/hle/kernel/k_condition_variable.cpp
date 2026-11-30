@@ -22,17 +22,28 @@ namespace Kernel {
 namespace {
 
 bool ReadFromUser(KernelCore& kernel, u32* out, KProcessAddress address) {
-    *out = GetCurrentMemory(kernel).Read32(GetInteger(address));
+    auto& memory = GetCurrentMemory(kernel);
+    if (!memory.IsValidVirtualAddressRange(address, sizeof(u32))) {
+        return false;
+    }
+    *out = memory.Read32(GetInteger(address));
     return true;
 }
 
 bool WriteToUser(KernelCore& kernel, KProcessAddress address, u32 val) {
-    GetCurrentMemory(kernel).Write32(GetInteger(address), val);
+    auto& memory = GetCurrentMemory(kernel);
+    if (!memory.IsValidVirtualAddressRange(address, sizeof(u32))) {
+        return false;
+    }
+    memory.Write32(GetInteger(address), val);
     return true;
 }
 
 bool UpdateLockAtomic(KernelCore& kernel, u32* out, KProcessAddress address, u32 if_zero,
                       u32 new_orr_mask) {
+    if (!GetCurrentMemory(kernel).IsValidVirtualAddressRange(address, sizeof(u32))) {
+        return false;
+    }
     auto& monitor = GetCurrentProcess(kernel).GetExclusiveMonitor();
     const auto current_core = kernel.CurrentPhysicalCoreIndex();
 
@@ -210,10 +221,8 @@ void KConditionVariable::SignalImpl(KernelCore& kernel, KThread* thread) {
         // KScopedInterruptDisable di;
 
         // TODO(bunnei): We should call CanAccessAtomic(..) here.
-        can_access = true;
-        if (can_access) {
-            UpdateLockAtomic(kernel, std::addressof(prev_tag), address, own_tag, Svc::HandleWaitMask);
-        }
+        can_access = UpdateLockAtomic(kernel, std::addressof(prev_tag), address,
+                                      own_tag, Svc::HandleWaitMask);
     }
 
     if (can_access) {
@@ -284,6 +293,24 @@ Result KConditionVariable::Wait(KProcessAddress addr, u64 key, u32 value, s64 ti
             R_THROW(ResultTerminationRequested);
         }
 
+        // A missing condition-variable key cannot publish the waiter flag.
+        // Reject it before handing off the guest mutex or entering a wait.
+        if (!GetCurrentMemory(m_system.Kernel()).IsValidVirtualAddressRange(key, sizeof(u32))) {
+            slp.CancelSleep();
+            R_THROW(ResultInvalidCurrentMemory);
+        }
+
+        // Publish the waiter flag before relinquishing mutex ownership.
+        // A failed write must not detach or wake the next mutex owner.
+        {
+            constexpr u32 HasWaiterFlag = 1;
+            if (!WriteToUser(m_system.Kernel(), key, HasWaiterFlag)) {
+                slp.CancelSleep();
+                R_THROW(ResultInvalidCurrentMemory);
+            }
+            std::atomic_thread_fence(std::memory_order_seq_cst);
+        }
+
         // Update the value and process for the next owner.
         {
             // Remove waiter thread.
@@ -302,13 +329,6 @@ Result KConditionVariable::Wait(KProcessAddress addr, u64 key, u32 value, s64 ti
 
                 // Wake up the next owner.
                 next_owner_thread->EndWait(m_system.Kernel(), ResultSuccess);
-            }
-
-            // Write to the cv key.
-            {
-                constexpr u32 HasWaiterFlag = 1;
-                WriteToUser(m_system.Kernel(), key, HasWaiterFlag);
-                std::atomic_thread_fence(std::memory_order_seq_cst);
             }
 
             // Write the value to userspace.

@@ -6,6 +6,7 @@
 
 #include "core/hle/service/am/service/audio_controller.h"
 #include "core/hle/service/cmif_serialization.h"
+#include "core/hle/service/ipc_helpers.h"
 
 namespace Service::AM {
 
@@ -18,11 +19,18 @@ IAudioController::IAudioController(Core::System& system_)
         {2, D<&IAudioController::GetLibraryAppletExpectedMasterVolume>, "GetLibraryAppletExpectedMasterVolume"},
         {3, D<&IAudioController::ChangeMainAppletMasterVolume>, "ChangeMainAppletMasterVolume"},
         {4, D<&IAudioController::SetTransparentVolumeRate>, "SetTransparentVolumeRate"},
-        {5, nullptr, "Unknown5"}, //20.0.0+
+        {5, &IAudioController::RejectUnknownHOS20AudioControl, "Unknown5"}, //20.0.0+
     };
     // clang-format on
 
     RegisterHandlers(functions);
+}
+
+void IAudioController::RejectUnknownHOS20AudioControl(HLERequestContext& ctx) {
+    // HOS 20.0.0+ defines cmd5 as 0x10 bytes of input and no output, but its
+    // semantics remain undocumented. Do not acknowledge an unknown state mutation.
+    IPC::ResponseBuilder rb{ctx, 2};
+    rb.Push(IPC::ResultNotSupported);
 }
 
 IAudioController::~IAudioController() = default;

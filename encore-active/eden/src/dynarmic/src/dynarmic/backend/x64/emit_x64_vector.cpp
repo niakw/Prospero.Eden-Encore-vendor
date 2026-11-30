@@ -217,7 +217,12 @@ void EmitX64::EmitVectorGetElement32(EmitContext& ctx, IR::Inst* inst) {
     ASSERT(args[1].IsImmediate());
     const u8 index = args[1].GetImmediateU8();
 
-    // TODO: DefineValue directly on Argument for index == 0
+    if (index == 0) {
+        // Scratch ownership preserves any still-live full vector.
+        const auto result = ctx.reg_alloc.UseScratchXmm(code, args[0]);
+        ctx.reg_alloc.DefineValue(code, inst, result);
+        return;
+    }
 
     const Xbyak::Reg32 dest = ctx.reg_alloc.ScratchGpr(code).cvt32();
 
@@ -239,11 +244,9 @@ void EmitX64::EmitVectorGetElement64(EmitContext& ctx, IR::Inst* inst) {
     const u8 index = args[1].GetImmediateU8();
 
     if (index == 0) {
-        // TODO: DefineValue directly on Argument for index == 0
-        const Xbyak::Reg64 dest = ctx.reg_alloc.ScratchGpr(code).cvt64();
-        auto const source = ctx.reg_alloc.UseXmm(code, args[0]);
-        code.movq(dest, source);
-        ctx.reg_alloc.DefineValue(code, inst, dest);
+        // Scratch ownership preserves any still-live full vector.
+        const auto result = ctx.reg_alloc.UseScratchXmm(code, args[0]);
+        ctx.reg_alloc.DefineValue(code, inst, result);
         return;
     }
 
@@ -903,7 +906,8 @@ void EmitX64::EmitVectorCountLeadingZeros16(EmitContext& ctx, IR::Inst* inst) {
         // then subtract 16-bit cuz of the zext32
         /*4*/ code.vpmovzxwd(tmp0.cvt256(), tmp0);
         /*4*/ code.vplzcntd(tmp0.cvt256(), tmp0.cvt256());
-        /*1*/ code.vpxor(tmp1, tmp1, tmp1);
+        // AVX-512 VPACKUSDW consumes low 128-bit halves; restore lanes 4-7.
+        /*3*/ code.vextracti128(tmp1, tmp0.cvt256(), 1);
         /*1*/ code.vpackusdw(tmp0, tmp0, tmp1);
         /*1*/ code.vpaddw(tmp0, tmp0, code.BConst<16>(xword, 65520));
         /*4*/ code.vzeroupper();
@@ -5139,9 +5143,9 @@ static bool VectorSignedSaturatedShiftLeftUnsigned(VectorArray<T>& dst, const Ve
     bool qc_flag = false;
     for (size_t i = 0; i < dst.size(); i++) {
         auto const element = data[i];
-        auto const shifted = U(element) << U(T(shift_amount));
+        U const shifted = U(U(element) << U(T(shift_amount)));
         auto const shifted_test = shifted >> U(T(shift_amount));
-        auto result = 0;
+        T result = 0;
         if (element > 0 && shifted_test != U(element))
             result = T((std::numeric_limits<U>::max)());
         if (element > 0 && shifted_test == U(element))

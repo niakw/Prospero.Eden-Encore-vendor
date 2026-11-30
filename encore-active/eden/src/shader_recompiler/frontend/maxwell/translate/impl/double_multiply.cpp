@@ -19,10 +19,6 @@ void DMUL(TranslatorVisitor& v, u64 insn, const IR::F64& src_b) {
         BitField<48, 1, u64> neg;
     } const dmul{insn};
 
-    if (dmul.cc != 0) {
-        throw NotImplementedException("DMUL CC");
-    }
-
     const IR::F64 src_a{v.ir.FPAbsNeg(v.D(dmul.src_a_reg), false, dmul.neg != 0)};
     const IR::FpControl control{
         .no_contraction = true,
@@ -30,7 +26,15 @@ void DMUL(TranslatorVisitor& v, u64 insn, const IR::F64& src_b) {
         .fmz_mode = IR::FmzMode::None,
     };
 
-    v.D(dmul.dest_reg, v.ir.FPMul(src_a, src_b, control));
+    const IR::F64 value{v.ir.FPMul(src_a, src_b, control)};
+    v.D(dmul.dest_reg, value);
+    if (dmul.cc != 0) {
+        // Maxwell floating .CC updates only Z/N from the ordered result-vs-zero
+        // relation. Carry/overflow are preserved.
+        const IR::F64 zero{v.ir.Imm64(0.0)};
+        v.SetZFlag(v.ir.FPEqual(value, zero));
+        v.SetSFlag(v.ir.FPLessThan(value, zero));
+    }
 }
 } // Anonymous namespace
 

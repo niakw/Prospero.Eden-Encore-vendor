@@ -7,6 +7,7 @@
 #include <memory>
 
 #include "common/logging.h"
+#include "core/hle/result.h"
 #include "core/hle/service/cmif_serialization.h"
 #include "core/hle/service/ipc_helpers.h"
 #include "core/hle/service/mii/mii.h"
@@ -48,8 +49,8 @@ public:
             {15, D<&IDatabaseService::DestroyFile>, "DestroyFile"},
             {16, D<&IDatabaseService::DeleteFile>, "DeleteFile"},
             {17, D<&IDatabaseService::Format>, "Format"},
-            {18, nullptr, "Import"},
-            {19, nullptr, "Export"},
+            {18, &IDatabaseService::RejectUnsupportedImportExport, "Import"},
+            {19, &IDatabaseService::RejectUnsupportedImportExport, "Export"},
             {20, D<&IDatabaseService::IsBrokenDatabaseWithClearFlag>, "IsBrokenDatabaseWithClearFlag"},
             {21, D<&IDatabaseService::GetIndex>, "GetIndex"},
             {22, D<&IDatabaseService::SetInterfaceVersion>, "SetInterfaceVersion"},
@@ -57,6 +58,8 @@ public:
             {24, D<&IDatabaseService::ConvertCoreDataToCharInfo>, "ConvertCoreDataToCharInfo"},
             {25, D<&IDatabaseService::ConvertCharInfoToCoreData>, "ConvertCharInfoToCoreData"},
             {26,  D<&IDatabaseService::Append>, "Append"},
+            {27, &IDatabaseService::StubReplyZeroed, "Unknown27"},
+            {28, &IDatabaseService::StubReplyZeroed, "Unknown28"},
         };
         // clang-format on
 
@@ -68,6 +71,11 @@ public:
     }
 
 private:
+    void RejectUnsupportedImportExport(HLERequestContext& ctx) {
+        IPC::ResponseBuilder rb{ctx, 2};
+        rb.Push(IPC::ResultNotSupported);
+    }
+
     Result IsUpdated(Out<bool> out_is_updated, SourceFlag source_flag) {
         LOG_DEBUG(Service_Mii, "called with source_flag={}", source_flag);
 
@@ -328,19 +336,19 @@ public:
         // clang-format off
         static const FunctionInfo functions[] = {
             {0, D<&IImageDatabaseService::Initialize>, "Initialize"},
-            {10, nullptr, "Reload"},
+            {10, D<&IImageDatabaseService::Reload>, "Reload"},
             {11, D<&IImageDatabaseService::GetCount>, "GetCount"},
-            {12, nullptr, "IsEmpty"},
-            {13, nullptr, "IsFull"},
-            {14, nullptr, "GetAttribute"},
-            {15, nullptr, "LoadImage"},
-            {16, nullptr, "AddOrUpdateImage"},
-            {17, nullptr, "DeleteImages"},
-            {100, nullptr, "DeleteFile"},
-            {101, nullptr, "DestroyFile"},
-            {102, nullptr, "ImportFile"},
-            {103, nullptr, "ExportFile"},
-            {104, nullptr, "ForceInitialize"},
+            {12, D<&IImageDatabaseService::IsEmpty>, "IsEmpty"},
+            {13, D<&IImageDatabaseService::IsFull>, "IsFull"},
+            {14, &IImageDatabaseService::RejectUnavailableImageFile, "GetAttribute"},
+            {15, &IImageDatabaseService::RejectUnavailableImageFile, "LoadImage"},
+            {16, &IImageDatabaseService::RejectUnavailableImageFile, "AddOrUpdateImage"},
+            {17, &IImageDatabaseService::RejectUnavailableImageFile, "DeleteImages"},
+            {100, &IImageDatabaseService::RejectUnavailableImageFile, "DeleteFile"},
+            {101, &IImageDatabaseService::RejectUnavailableImageFile, "DestroyFile"},
+            {102, &IImageDatabaseService::RejectUnavailableImageFile, "ImportFile"},
+            {103, &IImageDatabaseService::RejectUnavailableImageFile, "ExportFile"},
+            {104, &IImageDatabaseService::RejectUnavailableImageFile, "ForceInitialize"},
         };
         // clang-format on
 
@@ -348,17 +356,40 @@ public:
     }
 
 private:
-    Result Initialize() {
-        LOG_INFO(Service_Mii, "called");
+    void RejectUnavailableImageFile(HLERequestContext& ctx) {
+        IPC::ResponseBuilder rb{ctx, 2};
+        rb.Push(ResultUnknown);
+    }
 
+    Result Initialize() {
+        LOG_INFO(Service_Mii, "called (empty image database)");
+
+        // Encore does not expose the Horizon Mii image-file backend. Initializing an empty image
+        // database therefore has no host-side work to perform.
+        R_SUCCEED();
+    }
+
+    Result Reload() {
+        // No image-file backend is mounted, so reloading preserves the empty database.
+        LOG_DEBUG(Service_Mii, "Reloading empty Mii image database");
         R_SUCCEED();
     }
 
     Result GetCount(Out<u32> out_count) {
-        LOG_DEBUG(Service_Mii, "called");
-
+        // The image database is intentionally empty until an image-file backend exists.
         *out_count = 0;
+        LOG_DEBUG(Service_Mii, "called, count={}", *out_count);
 
+        R_SUCCEED();
+    }
+
+    Result IsEmpty(Out<bool> out_empty) {
+        *out_empty = true;
+        R_SUCCEED();
+    }
+
+    Result IsFull(Out<bool> out_full) {
+        *out_full = false;
         R_SUCCEED();
     }
 };
