@@ -9,6 +9,8 @@ gpu=(R/"encore-active/eden/src/core/hle/service/nvdrv/devices/nvhost_gpu.cpp").r
 gpu_hdr=(R/"encore-active/eden/src/core/hle/service/nvdrv/devices/nvhost_gpu.h").read_text()
 assert '#include "core/hle/service/nvdrv/devices/nx2_stub_device.h"' in cpp
 assert 'device_name.starts_with("/dev/nvhost-")' in cpp
+assert "session->process->IsSwitch2()" in cpp
+assert "it == builders.end() && is_switch2_session" in cpp
 assert cpp.index("builders.find(device_name)") < cpp.index('device_name.starts_with("/dev/nvhost-")')
 assert "nx2_stub_builder(fd, device_name)" in cpp
 assert "nx2_stub_builder" in hdr
@@ -62,4 +64,4 @@ assert "reason=channel-disabled" in gpu
 for dev in ("/dev/nvhost-as-gpu","/dev/nvhost-gpu","/dev/nvhost-ctrl-gpu",
             "/dev/nvhost-ctrl","/dev/nvhost-nvdec","/dev/nvhost-vic"):
     assert f'builders["{dev}"]' in cpp,dev
-print("NS2_NVHOST_UNKNOWN_NODE_FALLBACK_SOURCE_PASS upstream=5cb4786 tsg_open=1 known_devices_preserved=1 unknown_ioctl_fail_closed=1 tsg_prebind_scheduling=1 tsg_get_timeslice=1 tsg_enable_disable=shared_channel_state tsg_known_failclosed=4")
+print("NS2_NVHOST_UNKNOWN_NODE_FALLBACK_SOURCE_PASS upstream=5cb4786 tsg_open=1 ns1_unknown_rejected=1 known_devices_preserved=1 unknown_ioctl_fail_closed=1 tsg_prebind_scheduling=1 tsg_get_timeslice=1 tsg_enable_disable=shared_channel_state tsg_known_failclosed=4")

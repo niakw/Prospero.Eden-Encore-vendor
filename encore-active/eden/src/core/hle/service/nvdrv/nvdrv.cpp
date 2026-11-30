@@ -10,6 +10,7 @@
 #include <fmt/ranges.h>
 #include "core/core.h"
 #include "core/hle/kernel/k_event.h"
+#include "core/hle/kernel/k_process.h"
 #include "core/hle/service/ipc_helpers.h"
 #include "core/hle/service/nvdrv/core/container.h"
 #include "core/hle/service/nvdrv/devices/nvdevice.h"
@@ -219,7 +220,11 @@ NvResult Module::VerifyFD(DeviceFD fd) const {
 
 DeviceFD Module::Open(const std::string& device_name, NvCore::SessionId session_id) {
     auto it = builders.find(device_name);
-    if (it == builders.end() && device_name.starts_with("/dev/nvhost-")) {
+    const auto* session = container.GetSession(session_id);
+    const bool is_switch2_session =
+        session != nullptr && session->process != nullptr && session->process->IsSwitch2();
+    if (it == builders.end() && is_switch2_session &&
+        device_name.starts_with("/dev/nvhost-")) {
         // Lichii 5cb4786: Switch 2 NvRm opens additional nvgpu nodes such as
         // /dev/nvhost-tsg-gpu. Failing the open aborts NVN device init before
         // NativeWindow::Acquire. Never shadow a known device.
