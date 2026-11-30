@@ -1,3 +1,4 @@
+audio_core/audio_core.cpp
 audio_core/audio_render_manager.cpp
 audio_core/device/device_session.cpp
 audio_core/opus/decoder.cpp
@@ -19,6 +20,7 @@ common/uuid.cpp
 core/arm/dynarmic/arm_dynarmic_32.cpp
 core/arm/dynarmic/arm_dynarmic_64.cpp
 core/core.cpp
+core/crypto/key_manager.cpp
 core/file_sys/bis_factory.cpp
 core/file_sys/card_image.cpp
 core/file_sys/content_archive.cpp
@@ -109,6 +111,7 @@ core/hle/service/hid/hid.cpp
 core/hle/service/hid/hid_server.cpp
 core/hle/service/hid/hid_system_server.cpp
 core/hle/service/hid/irs.cpp
+core/hle/service/ldn/lan_discovery.cpp
 core/hle/service/ldn/system_local_communication_service.cpp
 core/hle/service/ldr/ldr.cpp
 core/hle/service/lm/lm.cpp
@@ -197,6 +200,7 @@ dynarmic/src/dynarmic/frontend/A64/translate/a64_translate.cpp
 dynarmic/src/dynarmic/frontend/A64/translate/impl/impl.cpp
 dynarmic/src/dynarmic/ir/opt_passes.cpp
 hid_core/frontend/emulated_controller.cpp
+hid_core/frontend/emulated_devices.cpp
 hid_core/hid_core.cpp
 hid_core/resource_manager.cpp
 hid_core/resources/npad/npad.cpp

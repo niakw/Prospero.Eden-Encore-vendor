@@ -207,19 +207,19 @@ Ticket Ticket::Read(std::span<const u8> raw_data) {
     case SignatureType::RSA_4096_SHA1:
     case SignatureType::RSA_4096_SHA256: {
         RSA4096Ticket ticket{};
-        std::memcpy(&ticket, raw_data.data(), sizeof(ticket));
+        std::memcpy(&ticket, raw_data.data(), std::min(raw_data.size(), sizeof(ticket)));
         return Ticket{ticket};
     }
     case SignatureType::RSA_2048_SHA1:
     case SignatureType::RSA_2048_SHA256: {
         RSA2048Ticket ticket{};
-        std::memcpy(&ticket, raw_data.data(), sizeof(ticket));
+        std::memcpy(&ticket, raw_data.data(), std::min(raw_data.size(), sizeof(ticket)));
         return Ticket{ticket};
     }
     case SignatureType::ECDSA_SHA1:
     case SignatureType::ECDSA_SHA256: {
         ECDSATicket ticket{};
-        std::memcpy(&ticket, raw_data.data(), sizeof(ticket));
+        std::memcpy(&ticket, raw_data.data(), std::min(raw_data.size(), sizeof(ticket)));
         return Ticket{ticket};
     }
     default:
@@ -415,8 +415,12 @@ std::vector<Ticket> GetTicketblob(const Common::FS::IOFile& ticket_save) {
         if (buffer[offset] == 0x4 && buffer[offset + 1] == 0x0 && buffer[offset + 2] == 0x1 &&
             buffer[offset + 3] == 0x0) {
             // NOTE: Assumes ticket blob will only contain RSA-2048 tickets.
+            // A signature near the end of a save does not imply a complete ticket.
+            if (buffer.size() - offset < sizeof(RSA2048Ticket)) {
+                break;
+            }
             auto ticket = Ticket::Read(std::span{buffer.data() + offset, sizeof(RSA2048Ticket)});
-            offset += sizeof(RSA2048Ticket);
+            offset += sizeof(RSA2048Ticket) - 1;
             if (ticket.IsValid()) {
                 out.push_back(ticket);
             }
@@ -711,7 +715,11 @@ bool KeyManager::BaseDeriveNecessary() const {
 }
 
 bool KeyManager::HasKey(S128KeyType id, u64 field1, u64 field2) const {
-    return s128_keys.find({id, field1, field2}) != s128_keys.end();
+    const KeyIndex<S128KeyType> index{id, field1, field2};
+    if (id == S128KeyType::Titlekey && external_title_keys.find(index) != external_title_keys.end()) {
+        return true;
+    }
+    return s128_keys.find(index) != s128_keys.end();
 }
 
 bool KeyManager::HasKey(S256KeyType id, u64 field1, u64 field2) const {
@@ -719,10 +727,15 @@ bool KeyManager::HasKey(S256KeyType id, u64 field1, u64 field2) const {
 }
 
 Key128 KeyManager::GetKey(S128KeyType id, u64 field1, u64 field2) const {
-    if (!HasKey(id, field1, field2)) {
-        return {};
+    const KeyIndex<S128KeyType> index{id, field1, field2};
+    if (id == S128KeyType::Titlekey) {
+        const auto external = external_title_keys.find(index);
+        if (external != external_title_keys.end()) {
+            return external->second;
+        }
     }
-    return s128_keys.at({id, field1, field2});
+    const auto persistent = s128_keys.find(index);
+    return persistent == s128_keys.end() ? Key128{} : persistent->second;
 }
 
 Key256 KeyManager::GetKey(S256KeyType id, u64 field1, u64 field2) const {
@@ -730,6 +743,30 @@ Key256 KeyManager::GetKey(S256KeyType id, u64 field1, u64 field2) const {
         return {};
     }
     return s256_keys.at({id, field1, field2});
+}
+
+bool KeyManager::RegisterExternalTitleKey(const Key128& rights_id, const Key128& key) {
+    u128 id{};
+    std::memcpy(id.data(), rights_id.data(), rights_id.size());
+    const KeyIndex<S128KeyType> index{S128KeyType::Titlekey, id[1], id[0]};
+
+    const auto existing = external_title_keys.find(index);
+    if (existing != external_title_keys.end()) {
+        return existing->second == key;
+    }
+
+    external_title_keys.emplace(index, key);
+    return true;
+}
+
+bool KeyManager::UnregisterExternalTitleKey(const Key128& rights_id) {
+    u128 id{};
+    std::memcpy(id.data(), rights_id.data(), rights_id.size());
+    return external_title_keys.erase({S128KeyType::Titlekey, id[1], id[0]}) != 0;
+}
+
+void KeyManager::ClearExternalTitleKeys() {
+    external_title_keys.clear();
 }
 
 Key256 KeyManager::GetBISKey(u8 partition_id) const {

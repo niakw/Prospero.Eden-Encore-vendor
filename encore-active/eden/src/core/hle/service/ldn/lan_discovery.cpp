@@ -307,6 +307,43 @@ Result LANDiscovery::Connect(const NetworkInfo& network_info_, const UserConfig&
     return ResultSuccess;
 }
 
+Result LANDiscovery::ConnectPrivate(const SecurityConfig& security_config,
+                                    const SecurityParameter& security_parameter,
+                                    const UserConfig& user_config, u16 local_communication_version,
+                                    ConnectOption option, const NetworkConfig& network_config) {
+    [[maybe_unused]] const auto connect_option = option;
+    NetworkInfo matched_network{};
+    bool found{};
+
+    {
+        std::scoped_lock lock{packet_mutex};
+        for (const auto& [mac_address, info] : scan_results) {
+            [[maybe_unused]] const auto& scanned_mac = mac_address;
+            const auto& intent = info.network_id.intent_id;
+            const bool intent_matches =
+                intent.local_communication_id == network_config.intent_id.local_communication_id &&
+                intent.scene_id == network_config.intent_id.scene_id;
+            const bool session_matches =
+                info.network_id.session_id == security_parameter.session_id;
+            const bool security_matches =
+                info.ldn.security_parameter == security_parameter.data &&
+                info.ldn.security_mode == security_config.security_mode;
+            const bool channel_matches =
+                network_config.channel == WifiChannel::Default ||
+                info.common.channel == network_config.channel;
+
+            if (intent_matches && session_matches && security_matches && channel_matches) {
+                matched_network = info;
+                found = true;
+                break;
+            }
+        }
+    }
+
+    R_UNLESS(found, ResultConnectionFailed);
+    R_RETURN(Connect(matched_network, user_config, local_communication_version));
+}
+
 Result LANDiscovery::Disconnect() {
     if (host_ip) {
         SendPacket(Network::LDNPacketType::Disconnect, node_info, *host_ip);
