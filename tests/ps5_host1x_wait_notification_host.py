@@ -198,8 +198,75 @@ int main(){
 '''
 with tempfile.TemporaryDirectory(prefix="host1x-action-") as d:
     t=Path(d); (t/"common").mkdir(parents=True)
-    (t/"common/common_types.h").write_text("#pragma once\n#include <cstdint>\nusing u32=std::uint32_t; using u64=std::uint64_t;\n")
-    (t/"common/logging.h").write_text("#pragma once\n#define LOG_ERROR(...) ((void)0)\n")
+    (t/"common/common_types.h").write_text(
+        "#pragma once\n#include <cstdint>\n"
+        "using u8=std::uint8_t; using u32=std::uint32_t; using u64=std::uint64_t;\n")
+    (t/"common/logging.h").write_text(
+        "#pragma once\n#define LOG_ERROR(...) ((void)0)\n#define LOG_CRITICAL(...) ((void)0)\n")
+    # Keep this source-extracted witness independent of the full Common tree.
+    # The real native build compiles Common::IntrusiveList; here the shim
+    # models only its non-allocating registry API so operator-new injection
+    # still catches any allocation performed by SyncpointManager itself.
+    (t/"common/intrusive_list.h").write_text(r"""#pragma once
+#include <array>
+#include <cassert>
+#include <cstddef>
+namespace Common {
+template<class T> struct IntrusiveListBaseNode {};
+template<class T> struct IntrusiveListBaseTraits {
+  class ListType {
+    std::array<T*,64> items{};
+    std::size_t count{};
+  public:
+    struct iterator {
+      ListType* owner{};
+      std::size_t index{};
+      T& operator*() const { return *owner->items[index]; }
+      T* operator->() const { return owner->items[index]; }
+      iterator& operator++(){ ++index; return *this; }
+      bool operator==(const iterator& rhs) const {
+        return owner==rhs.owner && index==rhs.index;
+      }
+      bool operator!=(const iterator& rhs) const { return !(*this==rhs); }
+    };
+    iterator begin(){ return {this,0}; }
+    iterator end(){ return {this,count}; }
+    void push_back(T& value){
+      assert(count<items.size());
+      items[count++]=&value;
+    }
+    iterator iterator_to(T& value){
+      for(std::size_t i=0;i<count;++i) if(items[i]==&value) return {this,i};
+      assert(false); return end();
+    }
+    iterator erase(iterator pos){
+      assert(pos.owner==this && pos.index<count);
+      for(std::size_t i=pos.index+1;i<count;++i) items[i-1]=items[i];
+      --count;
+      return {this,pos.index};
+    }
+  };
+};
+}
+""")
+    (t/"common/scope_exit.h").write_text(r"""#pragma once
+#include <utility>
+namespace detail {
+template<class F> struct ScopeGuard {
+  F f;
+  ScopeGuard(F f_) : f(std::move(f_)) {}
+  ~ScopeGuard(){ f(); }
+  ScopeGuard(const ScopeGuard&)=delete;
+};
+struct ScopeGuardOnExit {};
+template<class F> ScopeGuard<F> operator+(ScopeGuardOnExit,F&& f){
+  return ScopeGuard<F>{std::forward<F>(f)};
+}
+}
+#define TEST_CONCAT_INNER(a,b) a##b
+#define TEST_CONCAT(a,b) TEST_CONCAT_INNER(a,b)
+#define SCOPE_EXIT auto TEST_CONCAT(scope_exit_,__LINE__)=detail::ScopeGuardOnExit{} + [&]()
+""")
     (t/"test.cpp").write_text(harness)
     exe=t/"run"
     subprocess.run([compiler,"-std=c++20","-O2","-Wall","-Wextra","-Werror","-pthread",
