@@ -68,29 +68,28 @@ void Scheduler::ResumePendingNative(GPU& gpu) {
     // No stale-generation retire may mutate the pending vector while a
     // worker is retrying or dispatching a parked native GPFIFO channel.
     const std::scoped_lock pending_lock(pending_guard);
-    // Another channel may release an earlier channel in this same pass.
-    // Never wait inside a DMA submission: the PS5 GPU worker remains free
-    // to process other guest queues, and the idle worker also retries.
-    for (bool progress = true; progress;) {
-        progress = false;
-        for (const auto& state : pending_native_channels) {
-            auto& pusher = state->payload->dma_pusher;
-            if (!pusher.system.IsPoweredOn()) {
-                return;
-            }
-            if (!pusher.HasPendingNativeAcquire()) {
-                continue;
-            }
-            // The acquire itself performs coherent rasterizer reads/flushes.
-            // Bind the parked owner before those operations, not only before
-            // DispatchCalls: another channel may have been bound meanwhile.
-            gpu.BindChannel(state->bind_id);
-            if (!pusher.ResumeNativeAcquire()) {
-                continue;
-            }
-            pusher.DispatchCalls();
-            progress = true;
+    // Give each parked channel one turn, then return to the GPU worker queue.
+    // A satisfied acquire is not proof that DispatchCalls can advance: the
+    // pusher can be disabled/empty or park again immediately. Retrying to a
+    // fixed point here can starve later SubmitList/tick/retire commands that
+    // are themselves required to make another channel progress. The worker
+    // polls this list again while any native channel remains pending.
+    for (const auto& state : pending_native_channels) {
+        auto& pusher = state->payload->dma_pusher;
+        if (!pusher.system.IsPoweredOn()) {
+            return;
         }
+        if (!pusher.HasPendingNativeAcquire() || !pusher.CanDispatch()) {
+            continue;
+        }
+        // The acquire itself performs coherent rasterizer reads/flushes.
+        // Bind the parked owner before those operations, not only before
+        // DispatchCalls: another channel may have been bound meanwhile.
+        gpu.BindChannel(state->bind_id);
+        if (!pusher.ResumeNativeAcquire()) {
+            continue;
+        }
+        pusher.DispatchCalls();
     }
     std::erase_if(pending_native_channels, [](const auto& state) {
         return !state->payload->dma_pusher.HasPendingNativeAcquire();

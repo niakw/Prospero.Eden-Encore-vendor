@@ -584,6 +584,19 @@ nvhost_cpp=(R/"encore-active/eden/src/core/hle/service/nvdrv/devices/nvhost_gpu.
 nvhost_hdr=(R/"encore-active/eden/src/core/hle/service/nvdrv/devices/nvhost_gpu.h").read_text()
 ioctl_serialization=(R/"encore-active/eden/src/core/hle/service/nvdrv/devices/ioctl_serialization.h").read_text()
 assert "void RetireChannel(const ChannelState* old_channel);" in scheduler_h
+dma_pusher_h=(R/"encore-active/eden/src/video_core/dma_pusher.h").read_text()
+resume=scheduler_cpp.split("void Scheduler::ResumePendingNative(GPU& gpu) {",1)[1].split(
+    "\n}",1)[0]
+# A ready native semaphore may immediately park again. Retry each pending
+# channel once per GPU-worker pass instead of spinning to a fixed point and
+# starving the SubmitList/tick/retire commands that can release dependencies.
+assert "for (bool progress = true; progress;)" not in resume
+assert "for (const auto& state : pending_native_channels)" in resume
+assert "!pusher.HasPendingNativeAcquire() || !pusher.CanDispatch()" in resume
+assert resume.index("!pusher.CanDispatch()") < resume.index("pusher.ResumeNativeAcquire()") < resume.index(
+    "pusher.DispatchCalls();")
+assert "[[nodiscard]] bool CanDispatch() const noexcept" in dma_pusher_h
+assert "return ib_enable && !dma_pushbuffer.empty();" in dma_pusher_h
 retire=scheduler_cpp.split("void Scheduler::RetireChannel(const ChannelState* old_channel) {",1)[1].split(
     "\n}",1)[0]
 for needle in ("std::unique_lock epoch_lock(scheduling_guard);",

@@ -155,6 +155,10 @@ public:
 
     void DispatchCalls();
 
+    [[nodiscard]] bool CanDispatch() const noexcept {
+        return ib_enable && !dma_pushbuffer.empty();
+    }
+
     [[nodiscard]] bool HasPendingNativeAcquire() const noexcept {
         return puller.HasPendingNativeAcquire() ||
                (!dma_pushbuffer.empty() && dma_pushbuffer.front().native_syncpoint_wait.has_value());
