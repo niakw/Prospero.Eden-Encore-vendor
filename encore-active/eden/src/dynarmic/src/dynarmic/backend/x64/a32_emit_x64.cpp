@@ -1322,9 +1322,8 @@ void A32EmitX64::EmitPatchMovRcx(CodePtr target_code_ptr) {
 void A32EmitX64::Unpatch(const IR::LocationDescriptor& location) {
     EmitX64::Unpatch(location);
     if (conf.HasOptimization(OptimizationFlag::FastDispatch)) {
-        code.DisableWriting();
+        // The prelude stays RX while dispatch entries change.
         (*fast_dispatch_table_lookup)(location.Value()) = {};
-        code.EnableWriting();
     }
 }
 

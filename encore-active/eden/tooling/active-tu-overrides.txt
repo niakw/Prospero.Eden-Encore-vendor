@@ -177,6 +177,9 @@ core/loader/nsp.cpp
 core/memory.cpp
 core/memory/cheat_engine.cpp
 dynarmic/src/dynarmic/backend/block_range_information.cpp
+dynarmic/src/dynarmic/backend/x64/a32_emit_x64.cpp
+dynarmic/src/dynarmic/backend/x64/a32_emit_x64_memory.cpp
+dynarmic/src/dynarmic/backend/x64/a64_emit_x64_memory.cpp
 dynarmic/src/dynarmic/backend/x64/constant_pool.cpp
 dynarmic/src/dynarmic/backend/x64/emit_x64_floating_point.cpp
 dynarmic/src/dynarmic/backend/x64/emit_x64_sm4.cpp
