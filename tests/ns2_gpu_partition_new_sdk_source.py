@@ -4,6 +4,7 @@ R=Path(__file__).resolve().parents[1]
 cpp=(R/"encore-active/eden/src/core/hle/service/am/service/gpu_session.cpp").read_text()
 hdr=(R/"encore-active/eden/src/core/hle/service/am/service/gpu_session.h").read_text()
 proto=(R/"encore-active/eden/src/core/hle/service/am/service/gpu_session_protocol.h").read_text()
+gsv_proto=(R/"encore-active/eden/src/core/hle/service/am/service/graphics_supervisor_protocol.h").read_text()
 for marker in (
     '{200, &IGpuSession::SynchronizeAddressSpace, "SynchronizeGpuAddressSpace"}',
     '{201, &IGpuSession::GetUserPartition, "GetUserPartition"}',
@@ -58,7 +59,7 @@ assert "ctx.AddMoveObject(" not in opaque_body
 
 # GSV 497/496 already carries a GPU-session protocol version. Do not flatten
 # firmware-19 ABI v2 and the later ABI v4 into one handle-transport contract.
-assert "DecodeGpuSessionVersion" in proto
+assert "DecodeGpuSessionVersion" in gsv_proto
 assert "const u64 m_protocol_version;" in hdr
 assert "Kernel::KClientSession* m_legacy_worker{};" in hdr
 get_event=cpp.split("void IGpuSession::GetNotificationEvent(HLERequestContext& ctx) {",1)[1].split(
