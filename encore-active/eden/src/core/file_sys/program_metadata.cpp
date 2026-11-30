@@ -51,31 +51,14 @@ Loader::ResultStatus ProgramMetadata::Load(VirtualFile file) {
         return Loader::ResultStatus::ErrorBadACIDHeader;
     }
 
-    // FindAcidBody returns the start of the ACID *body*: +0x200 for HOS1
-    // and +0x300 for HOS2. AcidHeader retains the historical 0x200-byte
-    // signature/modulus prefix in its in-memory layout, so never ReadObject()
-    // the complete struct from that body offset (that would look for its magic
-    // another 0x200 bytes later and can misclassify valid NPDMs).
-    constexpr std::size_t acid_body_offset = offsetof(AcidHeader, magic);
-    constexpr std::size_t acid_body_size = sizeof(AcidHeader) - acid_body_offset;
-    static_assert(acid_body_offset == 0x200);
-    static_assert(acid_body_size == 0x40);
-
+    // Select the signed ACID body without trusting offsets or allocating the ACID blob.
+    // The callback reads the complete body; malformed or truncated candidates fail closed.
     const auto acid_location = Eden::NS2::FindAcidBody(
-        acid_offset, acid_size, total_size, acid_body_size, [&](u64 absolute_offset) {
-            std::array<char, 4> magic{};
-            return file->ReadBytes(reinterpret_cast<u8*>(magic.data()), magic.size(),
-                                   absolute_offset) == magic.size() &&
-                   magic == std::array{'A', 'C', 'I', 'D'};
+        acid_offset, acid_size, total_size, sizeof(AcidHeader), [&](u64 absolute_offset) {
+            return file->ReadObject(&acid_header, absolute_offset) == sizeof(AcidHeader) &&
+                   acid_header.magic == std::array{'A', 'C', 'I', 'D'};
         });
     if (!acid_location) {
-        return Loader::ResultStatus::ErrorBadACIDHeader;
-    }
-
-    acid_header = {};
-    auto* const acid_body = reinterpret_cast<u8*>(&acid_header) + acid_body_offset;
-    if (file->ReadBytes(acid_body, acid_body_size, acid_location->absolute_offset) !=
-        acid_body_size) {
         return Loader::ResultStatus::ErrorBadACIDHeader;
     }
     uses_extended_acid = acid_location->extended;
