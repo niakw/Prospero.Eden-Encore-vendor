@@ -652,7 +652,6 @@ void IGpuWorker::NormalMapGpuMemory4K(HLERequestContext& ctx) {
     std::array<GW::U32, 18> command{};
     std::copy_n(packet, command.size(), command.begin());
     Result result = Kernel::ResultInvalidCombination;
-    u32 selected{};
     if (const auto request = GW::DecodeMap(command)) {
         const std::scoped_lock lock{m_mutex, m_shared->mutex};
         result = Kernel::ResultNotFound;
@@ -711,7 +710,6 @@ void IGpuWorker::NormalMapGpuMemory4K(HLERequestContext& ctx) {
                                     request->backend_kind, request->cache != 0);
                                 if (mapped == Nvidia::NvResult::Success) {
                                     identity->RemoveSpace(request->address_space);
-                                    selected = request->selected_kind;
                                     result = ResultSuccess;
                                     m_shared->events[request->notification]->Signal(kernel);
                                 } else {
@@ -744,7 +742,6 @@ void IGpuWorker::NormalMapGpuMemory4K(HLERequestContext& ctx) {
                             if (mapped == Nvidia::NvResult::Success) {
                                 const auto committed = ledger.CommitPrepared(staged_ledger);
                                 if (committed == GW::LedgerStatus::Success) {
-                                    selected = request->selected_kind;
                                     result = ResultSuccess;
                                     m_shared->events[request->notification]->Signal(kernel);
                                 } else {
@@ -768,9 +765,11 @@ void IGpuWorker::NormalMapGpuMemory4K(HLERequestContext& ctx) {
         }
     }
     TraceNs2WorkerResult(static_cast<unsigned>(ctx.GetCommand()), result.raw);
-    IPC::ResponseBuilder rb{ctx, 3};
+    // NormalMapGpuMemory4K completes through its slot event. Unlike 212,
+    // its TIPC response carries only Result; an extra kind word shifts the
+    // caller's ABI and can corrupt the return path after otherwise valid maps.
+    IPC::ResponseBuilder rb{ctx, 2};
     rb.Push(result.raw);
-    rb.Push(selected);
 }
 
 void IGpuWorker::NormalModifyGpuMemory4K(HLERequestContext& ctx) {
