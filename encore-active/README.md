@@ -11,6 +11,7 @@
 5. Lorsqu'un fichier upstream existe, son override conserve exactement le même chemin relatif.
 6. Lorsqu'un fichier est nouveau et n'existe pas upstream, il est créé au chemin logique qu'il aurait dans cette dépendance. L'absence d'un fichier de base dans `sources/` n'interdit jamais sa présence dans `encore-active/`.
 7. Lorsqu'un fichier existe ici et dans `sources/`, le build sélectionne la version `encore-active/`, jamais une copie modifiée de `sources/`.
+   Pour les unités de traduction Eden présentes des deux côtés, toute divergence intentionnelle est déclarée par chemin logique dans `encore-active/eden/tooling/active-tu-overrides.txt`. Toute autre TU miroir doit rester byte-identique à `sources/eden/src`; la gate de layout échoue sinon.
 8. Un seul owner actif est autorisé pour un chemin logique donné. Les anciennes racines fonctionnelles ne doivent pas rester simultanément sélectionnables après migration.
 9. Un stub, shim, fallback, placeholder ABI, table IPC, source de complétude ou fichier actuellement non utilisé ne doit pas être supprimé uniquement parce qu'il n'a pas d'équivalent upstream ou de consommateur immédiat. Sa suppression exige une preuve séparée qu'il est réellement obsolète et sans rôle de compatibilité, de complétude ou de sélection future.
 10. Une amélioration d'un fichier canonique plus récent est prioritaire sur une ancienne copie historique. Une migration ne doit jamais restaurer aveuglément une ancienne version par-dessus un owner canonique plus récent.

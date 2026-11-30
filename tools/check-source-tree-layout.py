@@ -59,6 +59,49 @@ for retired in retired_roots:
 
 active_files = git_tree_files("encore-active")
 
+# Source-complete must not reactivate historical/dormant same-path translation
+# units by presence alone. Every TU which intentionally differs from the frozen
+# Eden baseline is an explicit logical override path. No blob/commit SHA
+# allowlist is used: baseline mirrors remain byte-identical and a new divergence
+# requires an explicit path-contract update in the same reviewed change.
+override_manifest = ACTIVE / "eden/tooling/active-tu-overrides.txt"
+assert override_manifest.is_file(), "active Eden TU override manifest missing"
+declared_tu_overrides = [
+    line.strip() for line in override_manifest.read_text(encoding="utf-8").splitlines()
+    if line.strip() and not line.lstrip().startswith("#")
+]
+assert declared_tu_overrides == sorted(set(declared_tu_overrides)), (
+    "active Eden TU override manifest must be sorted and unique"
+)
+tu_suffixes = {".c", ".cc", ".cpp", ".cxx"}
+for relative in declared_tu_overrides:
+    path = Path(relative)
+    assert not path.is_absolute() and ".." not in path.parts and path.suffix.lower() in tu_suffixes, (
+        "invalid active Eden TU override path", relative
+    )
+    assert (SOURCES / "eden/src" / path).is_file(), ("frozen TU missing", relative)
+    assert (ACTIVE / "eden/src" / path).is_file(), ("active TU missing", relative)
+
+frozen_src = SOURCES / "eden/src"
+active_src = ACTIVE / "eden/src"
+actual_tu_overrides = []
+for frozen in frozen_src.rglob("*"):
+    if not frozen.is_file() or frozen.suffix.lower() not in tu_suffixes:
+        continue
+    relative = frozen.relative_to(frozen_src)
+    active = active_src / relative
+    assert active.is_file(), ("source-complete active Eden TU missing", str(relative))
+    if frozen.read_bytes() != active.read_bytes():
+        actual_tu_overrides.append(relative.as_posix())
+actual_tu_overrides.sort()
+assert actual_tu_overrides == declared_tu_overrides, (
+    "unreviewed or missing same-path Eden TU override",
+    {
+        "undeclared": sorted(set(actual_tu_overrides) - set(declared_tu_overrides))[:50],
+        "stale_declared": sorted(set(declared_tu_overrides) - set(actual_tu_overrides))[:50],
+    },
+)
+
 # Eden is source-complete: every frozen upstream path must exist at the same
 # relative path in encore-active/eden. This makes encore-active the only Eden
 # tree the native build ever needs; sources/eden is provenance/oracle only.
