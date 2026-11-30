@@ -89,6 +89,7 @@ core/hle/service/bcat/delivery_cache_storage_service.cpp
 core/hle/service/bcat/service_creator.cpp
 core/hle/service/bpc/bpc.cpp
 core/hle/service/btm/btm_system_core.cpp
+core/hle/service/caps/caps_manager.cpp
 core/hle/service/caps/caps_su.cpp
 core/hle/service/caps/caps_u.cpp
 core/hle/service/filesystem/filesystem.cpp
@@ -180,7 +181,9 @@ dynarmic/src/dynarmic/backend/block_range_information.cpp
 dynarmic/src/dynarmic/backend/x64/a32_emit_x64.cpp
 dynarmic/src/dynarmic/backend/x64/a32_emit_x64_memory.cpp
 dynarmic/src/dynarmic/backend/x64/a64_emit_x64_memory.cpp
+dynarmic/src/dynarmic/backend/x64/callback.cpp
 dynarmic/src/dynarmic/backend/x64/constant_pool.cpp
+dynarmic/src/dynarmic/backend/x64/emit_x64_data_processing.cpp
 dynarmic/src/dynarmic/backend/x64/emit_x64_floating_point.cpp
 dynarmic/src/dynarmic/backend/x64/emit_x64_sm4.cpp
 dynarmic/src/dynarmic/backend/x64/emit_x64_vector.cpp
