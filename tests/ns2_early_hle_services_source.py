@@ -67,6 +67,20 @@ assert "IPC::ResponseBuilder rb{ctx, 2};" in jcms and "rb.Push(ResultSuccess);" 
 assert "use_auto_stub" not in jcms
 assert "void StubJcms(HLERequestContext& ctx);" in hidh
 
+# MKW 1.8.0 GameChat shim objects must use the standard nx2 placeholder
+# interface, as Lichii does. This keeps domain/CMIF dispatch on the normal
+# ServiceFramework path instead of a custom direct outgoing-buffer writer.
+friend=(ACTIVE/"friend/friend.cpp").read_text()
+assert '#include "core/hle/service/nx2_stub_interface.h"' in friend
+assert "class IChatShimObject final" not in friend
+assert 'rb.PushIpcInterface<INx2StubInterface>(ctx, system, names[command - 2]);' in friend
+for cmd,name in (
+    (2,"OpenUserLayoutCustomizationShimScopedObject"),
+    (3,"OpenVirtualCameraShimScopedObject"),
+    (4,"OpenUserSelectiveTalkShimScopedObject"),
+):
+    assert f'{{{cmd}, &IChatService::OpenShimObject, "{name}"}}' in friend
+
 # ACC application boot ABI: preserve the local-profile fixes (including
 # LoadOpenContext) while keeping unsupported acc:u0 commands on the upstream
 # unimplemented path. The current dispatcher emits a valid failure for NS1;

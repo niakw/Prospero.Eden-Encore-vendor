@@ -15,6 +15,7 @@
 #include "core/hle/service/friend/friend_interface.h"
 #include "core/hle/service/ipc_helpers.h"
 #include "core/hle/service/kernel_helpers.h"
+#include "core/hle/service/nx2_stub_interface.h"
 #include "core/hle/service/server_manager.h"
 
 namespace Service::Friend {
@@ -1084,32 +1085,6 @@ public:
 // The base Eden friend process does not register chat:u, so SM defers the
 // request forever. These placeholders model the boot-time no-room state:
 // events exist but remain unsignalled and room info is empty.
-class IChatShimObject final : public ServiceFramework<IChatShimObject> {
-public:
-    explicit IChatShimObject(Core::System& system_, const char* name)
-        : ServiceFramework{system_, name} {}
-
-    Result HandleSyncRequest(Kernel::KServerSession& session,
-                             HLERequestContext& ctx) override {
-        const auto type = ctx.GetCommandType();
-        if (type == IPC::CommandType::Close || type == IPC::CommandType::TIPC_Close ||
-            type == IPC::CommandType::Control ||
-            type == IPC::CommandType::ControlWithContext) {
-            return ServiceFrameworkBase::HandleSyncRequest(session, ctx);
-        }
-        // These scoped GameChat objects have no state outside an active room.
-        // Return an explicit empty success instead of depending on the global
-        // use_auto_stub preference.
-        const auto guard = LockService();
-        LOG_DEBUG(Service_Friend, "(STUBBED) {} command={}", GetServiceName(),
-                  ctx.GetCommand());
-        IPC::ResponseBuilder rb{ctx, 2};
-        rb.Push(ResultSuccess);
-        return system.IsPoweredOn() ? ctx.WriteToOutgoingCommandBuffer()
-                                    : ResultSuccess;
-    }
-};
-
 class IChatSession final : public ServiceFramework<IChatSession> {
 public:
     explicit IChatSession(Core::System& system_)
@@ -1209,7 +1184,7 @@ private:
         }
         IPC::ResponseBuilder rb{ctx, 2, 0, 1};
         rb.Push(ResultSuccess);
-        rb.PushIpcInterface<IChatShimObject>(ctx, system, names[command - 2]);
+        rb.PushIpcInterface<INx2StubInterface>(ctx, system, names[command - 2]);
     }
 };
 
