@@ -857,7 +857,7 @@ public:
             {4, &IManagerForApplication::LoadIdTokenCache, "LoadIdTokenCache"},
             {130, &IManagerForApplication::GetNintendoAccountUserResourceCacheForApplication, "GetNintendoAccountUserResourceCacheForApplication"},
             {136, &IManagerForApplication::GetNintendoAccountUserResourceCacheForApplication, "GetNintendoAccountUserResourceCache"}, // 19.0.0+
-            {150, &IManagerForApplication::RejectUnsupportedRemainingAccountCommand, "CreateAuthorizationRequest"},
+            {150, &IManagerForApplication::StubReplyInterface, "CreateAuthorizationRequest"},
             {160, &IManagerForApplication::StoreOpenContext, "StoreOpenContext"},
             {170, &IManagerForApplication::LoadNetworkServiceLicenseKindAsync, "LoadNetworkServiceLicenseKindAsync"},
         };
@@ -1693,19 +1693,19 @@ public:
             {3, &ACC_U0::ListOpenUsers, "ListOpenUsers"},
             {4, &ACC_U0::GetLastOpenedUser, "GetLastOpenedUser"},
             {5, &ACC_U0::GetProfile, "GetProfile"},
-            {6, &Module::Interface::RejectUnsupportedRemainingAccountCommand, "GetProfileDigest"}, // 3.0.0+
+            {6, nullptr, "GetProfileDigest"}, // 3.0.0+
             {50, &ACC_U0::IsUserRegistrationRequestPermitted, "IsUserRegistrationRequestPermitted"},
             {51, &ACC_U0::TrySelectUserWithoutInteractionDeprecated, "TrySelectUserWithoutInteractionDeprecated"},
             {52, &ACC_U0::TrySelectUserWithoutInteraction, "TrySelectUserWithoutInteraction"},
             {60, &ACC_U0::ListOpenContextStoredUsers, "ListOpenContextStoredUsers"}, // 5.0.0 - 5.1.0
-            {99, &Module::Interface::RejectUnsupportedRemainingAccountCommand, "DebugActivateOpenContextRetention"}, // 6.0.0+
+            {99, nullptr, "DebugActivateOpenContextRetention"}, // 6.0.0+
             {100, &ACC_U0::InitializeApplicationInfo, "InitializeApplicationInfo"},
             {101, &ACC_U0::GetBaasAccountManagerForApplication, "GetBaasAccountManagerForApplication"},
-            {102, &Module::Interface::RejectUnsupportedRemainingAccountCommand, "AuthenticateApplicationAsync"},
-            {103, &Module::Interface::RejectUnsupportedRemainingAccountCommand, "CheckNetworkServiceAvailabilityAsync"}, // 4.0.0+
+            {102, nullptr, "AuthenticateApplicationAsync"},
+            {103, nullptr, "CheckNetworkServiceAvailabilityAsync"}, // 4.0.0+
             {110, &ACC_U0::StoreSaveDataThumbnailApplication, "StoreSaveDataThumbnail"},
-            {111, &Module::Interface::RejectUnsupportedRemainingAccountCommand, "ClearSaveDataThumbnail"},
-            {120, &Module::Interface::RejectUnsupportedRemainingAccountCommand, "CreateGuestLoginRequest"},
+            {111, nullptr, "ClearSaveDataThumbnail"},
+            {120, nullptr, "CreateGuestLoginRequest"},
             {130, &ACC_U0::LoadOpenContext, "LoadOpenContext"}, // 5.0.0+
             {131, &ACC_U0::ListOpenContextStoredUsers, "ListOpenContextStoredUsers"}, // 6.0.0+
             {140, &ACC_U0::InitializeApplicationInfoRestricted, "InitializeApplicationInfoRestricted"}, // 6.0.0+

@@ -66,6 +66,26 @@ jcms=hid.split("void IHidServer::StubJcms(HLERequestContext& ctx)",1)[1].split("
 assert "IPC::ResponseBuilder rb{ctx, 2};" in jcms and "rb.Push(ResultSuccess);" in jcms
 assert "use_auto_stub" not in jcms
 assert "void StubJcms(HLERequestContext& ctx);" in hidh
+
+# ACC application boot ABI: preserve the local-profile fixes (including
+# LoadOpenContext) while keeping unsupported acc:u0 commands on the upstream
+# unimplemented path. The current dispatcher emits a valid failure for NS1;
+# reviewed NS2 callers may use the existing placeholder policy.
+acc=(ACTIVE/"acc/acc.cpp").read_text()
+acc_u0=acc.split("class ACC_U0 final",1)[1].split("\nclass ACC_U1 final",1)[0]
+for cmd,name in (
+    (6,"GetProfileDigest"),
+    (99,"DebugActivateOpenContextRetention"),
+    (102,"AuthenticateApplicationAsync"),
+    (103,"CheckNetworkServiceAvailabilityAsync"),
+    (111,"ClearSaveDataThumbnail"),
+    (120,"CreateGuestLoginRequest"),
+):
+    assert f'{{{cmd}, nullptr, "{name}"}}' in acc_u0, (cmd,name)
+assert '{130, &ACC_U0::LoadOpenContext, "LoadOpenContext"}' in acc_u0
+manager_app=acc.split("class IManagerForApplication final",1)[1].split("\nclass ",1)[0]
+assert '{150, &IManagerForApplication::StubReplyInterface, "CreateAuthorizationRequest"}' in manager_app
+assert '{170, &IManagerForApplication::LoadNetworkServiceLicenseKindAsync, "LoadNetworkServiceLicenseKindAsync"}' in manager_app
 # Switch 2 application functions command 321 is a one-byte output.
 # It must not silently return success without the byte, nor modify 320.
 appfunc=(ROOT/"encore-active/eden/src/core/hle/service/am/service/application_functions.cpp").read_text()
