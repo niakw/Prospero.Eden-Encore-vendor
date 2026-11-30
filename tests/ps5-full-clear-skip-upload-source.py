@@ -7,6 +7,13 @@ Source/parity proof only. It does not claim a GPU-time improvement on Encore.
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+clear_targets = (ROOT / "encore-active/eden/src/video_core/texture_cache/clear_targets.h").read_text()
+for token in ("ClearWritesFirstLayer", "ClearWritesTarget", "clear_surface.RT",
+              "stencil_front_mask", "rt_control.Map(index)"):
+    assert token in clear_targets, token
+for raster in ("renderer_opengl/gl_rasterizer.cpp", "renderer_vulkan/vulkan_rasterizer.cpp"):
+    body = (ROOT / "encore-active/eden/src/video_core" / raster).read_text()
+    assert "texture_cache.UpdateRenderTargets(true, layer_count);" in body, raster
 paths = [
     ROOT / "encore-active/eden/src/video_core/texture_cache/texture_cache.h",
 ]
@@ -16,11 +23,14 @@ bases = [
 blocks = []
 for path in paths:
     source = path.read_text()
-    update = source.split("void TextureCache<P>::UpdateRenderTargets(bool is_clear) {", 1)[1].split(
+    update = source.split("void TextureCache<P>::UpdateRenderTargets(bool is_clear, u32 clear_layers) {", 1)[1].split(
         "\ntemplate <class P>\ntypename P::Framebuffer*", 1)[0]
     assert update.count("struct ClearingScope") == 1
     assert "clearing_scope{clearing_render_targets}" in update
     assert "clearing_render_targets = is_clear;" in update
+    assert "clear_layer_count = clear_layers;" in update
+    assert "IsFullClear(color_buffer_id, static_cast<u32>(index))" in update
+    assert "IsFullClear(depth_buffer_id, ClearDepthSlot)" in update
     join = source.split("ImageId TextureCache<P>::JoinImages(", 1)[1].split(
         "\ntemplate <class P>", 1)[0]
     begin = join.index("    const auto overwritten_by_clear = [&] {")

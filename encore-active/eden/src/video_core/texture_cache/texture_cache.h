@@ -33,6 +33,7 @@
 #include "video_core/control/channel_state.h"
 #include "video_core/dirty_flags.h"
 #include "video_core/engines/kepler_compute.h"
+#include "video_core/texture_cache/clear_targets.h"
 #include "video_core/guest_memory.h"
 #include "video_core/host1x/gpu_device_memory_manager.h"
 #include "video_core/texture_cache/image_view_base.h"
@@ -866,7 +867,7 @@ bool TextureCache<P>::RescaleRenderTargets() {
 }
 
 template <class P>
-void TextureCache<P>::UpdateRenderTargets(bool is_clear) {
+void TextureCache<P>::UpdateRenderTargets(bool is_clear, u32 clear_layers) {
     using namespace VideoCommon::Dirty;
     // Lichii/PS5 patch 0078: a full clear may create a target that immediately
     // overwrites every guest byte. Keep this scope narrow so JoinImages can
@@ -878,6 +879,7 @@ void TextureCache<P>::UpdateRenderTargets(bool is_clear) {
         }
     } clearing_scope{clearing_render_targets};
     clearing_render_targets = is_clear;
+    clear_layer_count = clear_layers;
     auto& flags = maxwell3d->dirty.flags;
     if (!flags[Dirty::RenderTargets]) {
 #ifdef PS5_NATIVE
@@ -889,19 +891,19 @@ void TextureCache<P>::UpdateRenderTargets(bool is_clear) {
             const size_t index = std::countr_zero(active_colors);
             active_colors &= active_colors - 1U;
             const ImageViewId color_buffer_id = render_targets.color_buffer_ids[index];
-            PrepareImageView(color_buffer_id, true, is_clear && IsFullClear(color_buffer_id));
+            PrepareImageView(color_buffer_id, true, is_clear && IsFullClear(color_buffer_id, static_cast<u32>(index)));
         }
         if ((rt_active_mask & (1U << NUM_RT)) != 0) {
             const ImageViewId depth_buffer_id = render_targets.depth_buffer_id;
-            PrepareImageView(depth_buffer_id, true, is_clear && IsFullClear(depth_buffer_id));
+            PrepareImageView(depth_buffer_id, true, is_clear && IsFullClear(depth_buffer_id, ClearDepthSlot));
         }
 #else
         for (size_t index = 0; index < NUM_RT; ++index) {
             ImageViewId& color_buffer_id = render_targets.color_buffer_ids[index];
-            PrepareImageView(color_buffer_id, true, is_clear && IsFullClear(color_buffer_id));
+            PrepareImageView(color_buffer_id, true, is_clear && IsFullClear(color_buffer_id, static_cast<u32>(index)));
         }
         const ImageViewId depth_buffer_id = render_targets.depth_buffer_id;
-        PrepareImageView(depth_buffer_id, true, is_clear && IsFullClear(depth_buffer_id));
+        PrepareImageView(depth_buffer_id, true, is_clear && IsFullClear(depth_buffer_id, ClearDepthSlot));
 #endif
         return;
     }
@@ -916,11 +918,11 @@ void TextureCache<P>::UpdateRenderTargets(bool is_clear) {
 
     for (size_t index = 0; index < NUM_RT; ++index) {
         ImageViewId& color_buffer_id = render_targets.color_buffer_ids[index];
-        PrepareImageView(color_buffer_id, true, is_clear && IsFullClear(color_buffer_id));
+        PrepareImageView(color_buffer_id, true, is_clear && IsFullClear(color_buffer_id, static_cast<u32>(index)));
     }
     const ImageViewId depth_buffer_id = render_targets.depth_buffer_id;
 
-    PrepareImageView(depth_buffer_id, true, is_clear && IsFullClear(depth_buffer_id));
+    PrepareImageView(depth_buffer_id, true, is_clear && IsFullClear(depth_buffer_id, ClearDepthSlot));
 
     rt_active_mask = 0;
     rt_image_id = {};
@@ -4812,7 +4814,7 @@ std::pair<FramebufferId, ImageViewId> TextureCache<P>::RenderTargetFromImage(
 }
 
 template <class P>
-bool TextureCache<P>::IsFullClear(ImageViewId id) {
+bool TextureCache<P>::IsFullClear(ImageViewId id, u32 slot) {
     if (!id) {
         return true;
     }
@@ -4820,16 +4822,20 @@ bool TextureCache<P>::IsFullClear(ImageViewId id) {
     const ImageBase& image = slot_images[image_view.image_id];
     const Extent3D size = image_view.size;
     const auto& regs = maxwell3d->regs;
-    const auto& scissor = regs.scissor_test[0];
-    if (image.info.resources.levels > 1 || image.info.resources.layers > 1) {
-        // Images with multiple resources can't be cleared in a single call
+    if (image.info.resources.levels > 1 || image.info.resources.layers > 1 ||
+        image.info.type == ImageType::e3D) {
+        // Multi-resource images and 3D slice views are not overwritten by one clear.
+        return false;
+    }
+    if (!ClearWritesFirstLayer(regs, clear_layer_count) ||
+        !ClearWritesTarget(regs, image.info.format, image.gpu_addr, slot)) {
+        // A full-screen clear of another attachment/aspect is not a full clear of this image.
         return false;
     }
     if (regs.clear_control.use_scissor == 0) {
-        // If scissor testing is disabled, the clear is always full
         return true;
     }
-    // Make sure the clear covers all texels in the subresource
+    const auto& scissor = regs.scissor_test[0];
     return scissor.min_x == 0 && scissor.min_y == 0 && scissor.max_x >= size.width &&
            scissor.max_y >= size.height;
 }

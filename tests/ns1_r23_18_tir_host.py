@@ -17,6 +17,26 @@ files={
 for name,expected in files.items():
  raw=(r/name).read_bytes()
  sha=hashlib.sha1(b"blob "+str(len(raw)).encode()+bytes([0])+raw).hexdigest()
+ # Lichii #2719: the canonical TextureCache now distinguishes the attachment/aspects
+ # a clear really writes. Reverse exactly this newest delta on the audit copy before
+ # replaying the older NS1/TIR receipts.
+ if name.endswith("/texture_cache/texture_cache.h") and b"texture_cache/clear_targets.h" in raw:
+  source=raw.decode()
+  source=source.replace('#include "video_core/texture_cache/clear_targets.h"\n','',1)
+  source=source.replace("void TextureCache<P>::UpdateRenderTargets(bool is_clear, u32 clear_layers) {",
+                        "void TextureCache<P>::UpdateRenderTargets(bool is_clear) {",1)
+  source=source.replace("    clear_layer_count = clear_layers;\n","",1)
+  source=source.replace("IsFullClear(color_buffer_id, static_cast<u32>(index))",
+                        "IsFullClear(color_buffer_id)")
+  source=source.replace("IsFullClear(depth_buffer_id, ClearDepthSlot)",
+                        "IsFullClear(depth_buffer_id)")
+  strict="template <class P>\nbool TextureCache<P>::IsFullClear(ImageViewId id, u32 slot) {\n    if (!id) {\n        return true;\n    }\n    const ImageViewBase& image_view = slot_image_views[id];\n    const ImageBase& image = slot_images[image_view.image_id];\n    const Extent3D size = image_view.size;\n    const auto& regs = maxwell3d->regs;\n    if (image.info.resources.levels > 1 || image.info.resources.layers > 1 ||\n        image.info.type == ImageType::e3D) {\n        // Multi-resource images and 3D slice views are not overwritten by one clear.\n        return false;\n    }\n    if (!ClearWritesFirstLayer(regs, clear_layer_count) ||\n        !ClearWritesTarget(regs, image.info.format, image.gpu_addr, slot)) {\n        // A full-screen clear of another attachment/aspect is not a full clear of this image.\n        return false;\n    }\n    if (regs.clear_control.use_scissor == 0) {\n        return true;\n    }\n    const auto& scissor = regs.scissor_test[0];\n    return scissor.min_x == 0 && scissor.min_y == 0 && scissor.max_x >= size.width &&\n           scissor.max_y >= size.height;\n}\n"
+  previous="template <class P>\nbool TextureCache<P>::IsFullClear(ImageViewId id) {\n    if (!id) {\n        return true;\n    }\n    const ImageViewBase& image_view = slot_image_views[id];\n    const ImageBase& image = slot_images[image_view.image_id];\n    const Extent3D size = image_view.size;\n    const auto& regs = maxwell3d->regs;\n    const auto& scissor = regs.scissor_test[0];\n    if (image.info.resources.levels > 1 || image.info.resources.layers > 1) {\n        // Images with multiple resources can't be cleared in a single call\n        return false;\n    }\n    if (regs.clear_control.use_scissor == 0) {\n        // If scissor testing is disabled, the clear is always full\n        return true;\n    }\n    // Make sure the clear covers all texels in the subresource\n    return scissor.min_x == 0 && scissor.min_y == 0 && scissor.max_x >= size.width &&\n           scissor.max_y >= size.height;\n}\n"
+  assert source.count(strict)==1, "selected clear-target successor drift"
+  source=source.replace(strict,previous,1)
+  raw=source.encode()
+  sha=hashlib.sha1(b"blob "+str(len(raw)).encode()+bytes([0])+raw).hexdigest()
+  assert sha=="6df0797be66214aad387eacd7fb854baaa4365ae", "clear-target reverse drift"
  # The current canonical TextureCache advanced by one reviewed native-only
  # FindDMAImage hotpath after the complete NS2/ASTC owner was qualified.
  # Reverse exactly that method on this audit copy and require byte identity
