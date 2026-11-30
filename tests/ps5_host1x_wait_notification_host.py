@@ -7,6 +7,9 @@ HDR=(ROOT/"encore-active/eden/src/video_core/host1x/syncpoint_manager.h").read_t
 assert "using ActionHandle = u64;" in HDR
 assert "GuestMirror" in HDR and "WithGuestValuesStable" in HDR
 assert "DueActions" in HDR and "action_done_cv" in HDR
+assert "Common::IntrusiveListBaseNode<DueActions>" in HDR
+assert "Common::IntrusiveListBaseTraits<DueActions>::ListType due_actions;" in HDR
+assert "std::vector<DueActions*>" not in HDR
 assert "std::list<RegisteredAction>::iterator" not in HDR
 assert "guest_mirror(*mirrored_id" in SRC
 guest_inc=SRC.split("void SyncpointManager::IncrementGuest(u32 id) {",1)[1].split("\n}",1)[0]
@@ -16,9 +19,13 @@ assert "std::nullopt, &wrapping_guest_actions[id]);" in guest_inc
 assert "guest_action_storage[id], id)" not in guest_inc
 assert "host_action_storage[id], id)" in host_inc
 assert "wait_cv.notify_all();" in SRC
-assert "std::erase(due_actions, &due);" in SRC
+assert "due_actions.push_back(*due);" in SRC
+assert "due_actions.erase(due_actions.iterator_to(*due));" in SRC
+assert "std::optional<DueActions> due;" in SRC
 assert SRC.count("action_done_cv.notify_all();") >= 2
-assert SRC.index("wait_cv.notify_all();") < SRC.index("due.pending.splice")
+assert SRC.index("due.emplace();") < SRC.index("syncpoint.fetch_add(")
+assert SRC.index("syncpoint.fetch_add(") < SRC.index("wait_cv.notify_all();")
+assert SRC.index("wait_cv.notify_all();") < SRC.index("due->pending.splice")
 compiler=shutil.which("clang++") or shutil.which("c++")
 assert compiler
 harness=r'''
@@ -28,9 +35,21 @@ harness=r'''
 #include <future>
 #include <thread>
 #include <stdexcept>
+#include <cstdlib>
+#include <new>
 #include "video_core/host1x/syncpoint_manager.h"
 using Tegra::Host1x::SyncpointManager;
 using namespace std::chrono_literals;
+
+thread_local bool fail_allocations=false;
+void* operator new(std::size_t size) {
+  if (fail_allocations) throw std::bad_alloc{};
+  if (void* ptr=std::malloc(size==0 ? 1 : size)) return ptr;
+  throw std::bad_alloc{};
+}
+void operator delete(void* ptr) noexcept { std::free(ptr); }
+void operator delete(void* ptr,std::size_t) noexcept { std::free(ptr); }
+
 int main(){
   {
     SyncpointManager m;
@@ -86,6 +105,18 @@ int main(){
     assert(inc.wait_for(2s)==std::future_status::ready); inc.get();
     assert(cancel.wait_for(2s)==std::future_status::ready); cancel.get();
     assert(caught.load());
+  }
+  {
+    SyncpointManager m;
+    std::atomic<unsigned> calls{};
+    assert(m.RegisterHostAction(8,1,[&]{++calls;})!=0);
+    fail_allocations=true;
+    bool threw=false;
+    try { m.IncrementHost(8); } catch (const std::bad_alloc&) { threw=true; }
+    fail_allocations=false;
+    assert(!threw);
+    assert(calls==1);
+    assert(m.GetHostSyncpointValue(8)==1);
   }
   {
     SyncpointManager m;
@@ -179,4 +210,5 @@ with tempfile.TemporaryDirectory(prefix="host1x-action-") as d:
                     str(ROOT/"encore-active/eden/src/video_core/host1x/syncpoint_manager.cpp"),
                     str(t/"test.cpp"),"-o",str(exe)],check=True,timeout=60)
     subprocess.run([str(exe)],check=True,timeout=15)
-print("HOST1X_COUNTER_NOTIFY_PASS numeric_handles=1 running_cancel=1 throwing_action_cleanup=1 native_retire_mirror=1")
+print("HOST1X_COUNTER_NOTIFY_PASS numeric_handles=1 running_cancel=1 throwing_action_cleanup=1 "
+      "native_retire_mirror=1 due_registry_noalloc=1 prepublish_batch=1")

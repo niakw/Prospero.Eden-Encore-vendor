@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <algorithm>
 #include "common/logging.h"
+#include "common/scope_exit.h"
 #include "video_core/host1x/syncpoint_manager.h"
 
 namespace Tegra::Host1x {
@@ -36,13 +37,13 @@ void SyncpointManager::DeregisterAction(std::list<RegisteredAction>& action_stor
     }
     while (true) {
         const DueActions* running_in{};
-        for (DueActions* due : due_actions) {
-            if (const auto it = std::ranges::find_if(due->pending, matches);
-                it != due->pending.end()) {
-                due->pending.erase(it);
+        for (DueActions& due : due_actions) {
+            if (const auto it = std::ranges::find_if(due.pending, matches);
+                it != due.pending.end()) {
+                due.pending.erase(it);
                 return;
             }
-            if (due->running == handle) running_in = due;
+            if (due.running == handle) running_in = &due;
         }
         if (running_in == nullptr || running_in->thread == std::this_thread::get_id()) return;
         action_done_cv.wait(lk);
@@ -154,28 +155,62 @@ void SyncpointManager::Increment(std::atomic<u32>& syncpoint, std::condition_var
                                  std::optional<u32> mirrored_id,
                                  std::list<RegisteredAction>* wrapping_storage) {
     std::unique_lock lk(guard);
+
+    const u32 next_value = syncpoint.load(std::memory_order_relaxed) + 1;
     u64 native_value{};
     if (mirrored_id) {
         native_value = native_guest_counts[*mirrored_id].load(std::memory_order_relaxed) + 1;
-        if (guest_mirror) guest_mirror(*mirrored_id, native_value);
+    }
+
+    // Adapted from Lichii #2729. Construct the potentially allocating due
+    // batch before publishing either counter. Encore also has wrapping and
+    // native 64-bit actions, so include all three queues in the preflight.
+    bool has_due = !action_storage.empty() &&
+                   action_storage.front().expected_value <= next_value;
+    if (!has_due && wrapping_storage) {
+        has_due = std::ranges::any_of(*wrapping_storage, [next_value](const RegisteredAction& entry) {
+            return IsWrappingGuestActionReady(next_value, entry.expected_value);
+        });
+    }
+    if (!has_due && mirrored_id) {
+        const auto& native = native_guest_actions[*mirrored_id];
+        has_due = std::ranges::any_of(native, [native_value](const RegisteredAction& entry) {
+            return IsNativeGuestActionReady(native_value, entry.native_target, entry.native_wide);
+        });
+    }
+
+    std::optional<DueActions> due;
+    if (has_due) {
+        due.emplace();
+    }
+
+    if (mirrored_id && guest_mirror) {
+        // Preserve Encore's existing ordering: transfer-memory mirror first,
+        // then host/native counters become observable.
+        guest_mirror(*mirrored_id, native_value);
     }
     const u32 new_value{syncpoint.fetch_add(1, std::memory_order_acq_rel) + 1};
-    if (mirrored_id)
+    if (mirrored_id) {
         native_guest_counts[*mirrored_id].store(native_value, std::memory_order_release);
+    }
     wait_cv.notify_all();
-    auto end = action_storage.begin();
-    while (end != action_storage.end() && end->expected_value <= new_value) ++end;
-    if (end == action_storage.begin() &&
-        (!wrapping_storage || wrapping_storage->empty()) &&
-        (!mirrored_id || native_guest_actions[*mirrored_id].empty())) return;
 
-    DueActions due;
-    due.pending.splice(due.pending.end(), action_storage, action_storage.begin(), end);
+    if (!due) {
+        return;
+    }
+
+    auto end = action_storage.begin();
+    while (end != action_storage.end() && end->expected_value <= new_value) {
+        ++end;
+    }
+    due->pending.splice(due->pending.end(), action_storage, action_storage.begin(), end);
+
     if (wrapping_storage) {
         for (auto it = wrapping_storage->begin(); it != wrapping_storage->end();) {
             auto candidate = it++;
-            if (IsWrappingGuestActionReady(new_value, candidate->expected_value))
-                due.pending.splice(due.pending.end(), *wrapping_storage, candidate);
+            if (IsWrappingGuestActionReady(new_value, candidate->expected_value)) {
+                due->pending.splice(due->pending.end(), *wrapping_storage, candidate);
+            }
         }
     }
     if (mirrored_id) {
@@ -183,36 +218,40 @@ void SyncpointManager::Increment(std::atomic<u32>& syncpoint, std::condition_var
         for (auto it = native.begin(); it != native.end();) {
             auto candidate = it++;
             if (IsNativeGuestActionReady(native_value, candidate->native_target,
-                                         candidate->native_wide))
-                due.pending.splice(due.pending.end(), native, candidate);
+                                         candidate->native_wide)) {
+                due->pending.splice(due->pending.end(), native, candidate);
+            }
         }
     }
-    if (due.pending.empty()) return;
-    due_actions.push_back(&due);
-    while (!due.pending.empty()) {
-        std::function<void()> action{std::move(due.pending.front().action)};
-        due.running = due.pending.front().id;
-        due.pending.pop_front();
-        lk.unlock();
-        try {
-            action();
-        } catch (...) {
-            // DeregisterAction may already be waiting for this running handle.
-            // Restore the guarded state before propagating the fatal callback:
-            // otherwise due points to this stack object forever and teardown
-            // can block on action_done_cv after the GPU/Host1x worker failed.
+    if (due->pending.empty()) {
+        return;
+    }
+
+    // Intrusive registration cannot allocate after the syncpoint publication.
+    due_actions.push_back(*due);
+    SCOPE_EXIT {
+        const bool was_unlocked = !lk.owns_lock();
+        if (was_unlocked) {
             lk.lock();
-            due.running = 0;
-            action_done_cv.notify_all();
-            std::erase(due_actions, &due);
-            throw;
         }
+        due_actions.erase(due_actions.iterator_to(*due));
+        if (was_unlocked) {
+            action_done_cv.notify_all();
+            lk.unlock();
+        }
+    };
+
+    while (!due->pending.empty()) {
+        std::function<void()> action{std::move(due->pending.front().action)};
+        due->running = due->pending.front().id;
+        due->pending.pop_front();
+        lk.unlock();
+        action();
         action = nullptr;
         lk.lock();
-        due.running = 0;
+        due->running = 0;
         action_done_cv.notify_all();
     }
-    std::erase(due_actions, &due);
 }
 
 void SyncpointManager::Wait(std::atomic<u32>& syncpoint, std::condition_variable& wait_cv,

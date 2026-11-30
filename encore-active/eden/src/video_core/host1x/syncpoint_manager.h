@@ -10,8 +10,8 @@
 #include <optional>
 #include <stop_token>
 #include <thread>
-#include <vector>
 #include "common/common_types.h"
+#include "common/intrusive_list.h"
 
 namespace Tegra::Host1x {
 class SyncpointManager {
@@ -101,7 +101,9 @@ private:
                                 std::function<void()>&& action);
     void DeregisterAction(std::list<RegisteredAction>& action_storage, const ActionHandle& handle);
     void Wait(std::atomic<u32>& syncpoint, std::condition_variable& wait_cv, u32 expected_value);
-    struct DueActions {
+    // Prepare and register due batches without allocating after publishing
+    // the syncpoint. If batch construction itself fails, no progress leaks.
+    struct DueActions : Common::IntrusiveListBaseNode<DueActions> {
         std::list<RegisteredAction> pending;
         ActionHandle running{};
         std::thread::id thread{std::this_thread::get_id()};
@@ -116,7 +118,7 @@ private:
     std::mutex guard;
     u64 last_action_id{};
     GuestMirror guest_mirror;
-    std::vector<DueActions*> due_actions;
+    Common::IntrusiveListBaseTraits<DueActions>::ListType due_actions;
     std::condition_variable wait_guest_cv;
     std::condition_variable wait_host_cv;
     std::condition_variable action_done_cv;
