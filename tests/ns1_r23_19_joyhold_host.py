@@ -6,6 +6,7 @@ root=Path(__file__).resolve().parents[1]/"encore-active/eden"
 pins={
 "src/hid_core/hid_core.cpp":"fcf87d6d6349ec7a92be754c7476edbd1653b262",
 "include/hid_core/hid_core.h":"1cd3427724c256a20499f08505970cebb4ade102",
+"src/hid_core/hid_core.h":"1cd3427724c256a20499f08505970cebb4ade102",
 "src/hid_core/resources/npad/npad.cpp":"454138c445bc140568068737646349cac98a686d",
 }
 for path,expected in pins.items():
@@ -14,6 +15,8 @@ for path,expected in pins.items():
  assert sha==expected,(path,sha)
 c=(root/"src/hid_core/hid_core.cpp").read_text()
 h=(root/"include/hid_core/hid_core.h").read_text()
+h_src=(root/"src/hid_core/hid_core.h").read_text()
+assert h_src==h
 n=(root/"src/hid_core/resources/npad/npad.cpp").read_text()
 assert "std::scoped_lock lock{reload_mutex};" in c
 assert "std::mutex reload_mutex;" in h

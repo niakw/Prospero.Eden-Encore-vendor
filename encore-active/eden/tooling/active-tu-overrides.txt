@@ -64,6 +64,7 @@ core/hle/kernel/svc/svc_physical_memory.cpp
 core/hle/kernel/svc/svc_synchronization.cpp
 core/hle/kernel/svc/svc_thread.cpp
 core/hle/service/acc/acc.cpp
+core/hle/service/am/applet_data_broker.cpp
 core/hle/service/am/display_layer_manager.cpp
 core/hle/service/am/frontend/applets.cpp
 core/hle/service/am/service/application_accessor.cpp
