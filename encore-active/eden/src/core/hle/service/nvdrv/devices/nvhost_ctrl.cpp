@@ -32,7 +32,14 @@ nvhost_ctrl::nvhost_ctrl(Core::System& system_, EventInterface& events_interface
       syncpoint_manager{core_.GetSyncpointManager()} {}
 
 nvhost_ctrl::~nvhost_ctrl() {
+    // Host1x actions can outlive the guest device and later touch the slot's
+    // KEvent. Retire every outstanding wait before freeing those events.
+    auto& host1x_syncpoint_manager = system.Host1x().GetSyncpointManager();
     for (auto& event : events) {
+        if (event.wait_handle != 0) {
+            host1x_syncpoint_manager.DeregisterHostAction(event.assigned_syncpt, event.wait_handle);
+            event.wait_handle = {};
+        }
         if (!event.registered) {
             continue;
         }
@@ -319,12 +326,18 @@ NvResult nvhost_ctrl::IocCtrlClearEventWait(IocCtrlEventClearParams& params) {
     if (!event.registered) {
         return NvResult::BadParameter;
     }
-    if (event.status.exchange(EventState::Cancelling, std::memory_order_acq_rel) ==
-        EventState::Waiting) {
+    const EventState previous =
+        event.status.exchange(EventState::Cancelling, std::memory_order_acq_rel);
+    // Deregister any live action, including one that already moved to
+    // Signalling. DeregisterHostAction waits for a running callback to finish,
+    // preventing slot reuse or KEvent destruction while it is still touched.
+    if (event.wait_handle != 0) {
         auto& host1x_syncpoint_manager = system.Host1x().GetSyncpointManager();
         host1x_syncpoint_manager.DeregisterHostAction(event.assigned_syncpt, event.wait_handle);
-        syncpoint_manager.UpdateMin(event.assigned_syncpt);
         event.wait_handle = {};
+    }
+    if (previous == EventState::Waiting) {
+        syncpoint_manager.UpdateMin(event.assigned_syncpt);
     }
     event.fails++;
     event.status.store(EventState::Cancelled, std::memory_order_release);

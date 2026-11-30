@@ -50,6 +50,18 @@ clear_wait = nvctrl.split("NvResult nvhost_ctrl::IocCtrlClearEventWait", 1)[1].s
     "\nKernel::KEvent* nvhost_ctrl::QueryEvent", 1)[0]
 assert "if (!event.registered)" in clear_wait
 assert clear_wait.index("if (!event.registered)") < clear_wait.index("event.kevent->Clear")
+assert "const EventState previous" in clear_wait
+assert "if (event.wait_handle != 0)" in clear_wait
+assert "DeregisterHostAction(event.assigned_syncpt, event.wait_handle)" in clear_wait
+assert clear_wait.index("DeregisterHostAction(event.assigned_syncpt, event.wait_handle)") < clear_wait.index("event.kevent->Clear")
+assert "if (previous == EventState::Waiting)" in clear_wait
+
+destructor = nvctrl.split("nvhost_ctrl::~nvhost_ctrl() {", 1)[1].split(
+    "\n}\n\nNvResult nvhost_ctrl::Ioctl1", 1)[0]
+assert "if (event.wait_handle != 0)" in destructor
+assert "DeregisterHostAction(event.assigned_syncpt, event.wait_handle)" in destructor
+assert destructor.index("DeregisterHostAction(event.assigned_syncpt, event.wait_handle)") < destructor.index(
+    "events_interface.FreeEvent(event.kevent)")
 assert '"hle/service/nvdrv/devices/nvhost_ctrl.cpp"' in owners
 assert '"core/hle/service/nvdrv/devices/nvhost_ctrl.cpp"' in owners
 assert '"host1x/codecs/h264.cpp"' in owners
