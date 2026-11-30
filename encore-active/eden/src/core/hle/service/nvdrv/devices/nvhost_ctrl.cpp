@@ -314,6 +314,11 @@ NvResult nvhost_ctrl::IocCtrlClearEventWait(IocCtrlEventClearParams& params) {
     auto lock = NvEventsLock();
 
     auto& event = events[event_id];
+    // Guest slots can be within the fixed table but never registered, or can
+    // have been unregistered since a prior wait. Such a slot has no KEvent.
+    if (!event.registered) {
+        return NvResult::BadParameter;
+    }
     if (event.status.exchange(EventState::Cancelling, std::memory_order_acq_rel) ==
         EventState::Waiting) {
         auto& host1x_syncpoint_manager = system.Host1x().GetSyncpointManager();

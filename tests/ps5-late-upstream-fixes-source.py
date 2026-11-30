@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Source proof for two late upstream PS5/Lichii fixes.
+"""Source proof for reviewed late upstream PS5/Lichii fixes.
 
-0075: alpha-test references only participate when the comparison consumes them
-and are quantized to 8-bit alpha precision, avoiding one pipeline per fade step.
-0081: worker-stop publication uses the same mutex as WaitForRequests' predicate
-to prevent a condition-variable lost wake.
+0075: alpha-test references only participate when the comparison consumes them.
+0081: worker-stop publication uses the same mutex as WaitForRequests' predicate.
+Guest-bound guards: ClearEventWait registration, NVDisp fence count, H264 surface index.
 
 No console/runtime claim is made by this source check.
 """
@@ -15,6 +14,9 @@ ROOT = Path(__file__).resolve().parents[1]
 fixed = (ROOT / "encore-active/eden/src/video_core/renderer_vulkan/fixed_pipeline_state.cpp").read_text()
 pinned = (ROOT / "sources/eden/src/common/thread_worker.h").read_text()
 active = (ROOT / "encore-active/eden/src/common/thread_worker.h").read_text()
+nvctrl = (ROOT / "encore-active/eden/src/core/hle/service/nvdrv/devices/nvhost_ctrl.cpp").read_text()
+nvdisp = (ROOT / "encore-active/eden/src/core/hle/service/nvdrv/devices/nvdisp_disp0.cpp").read_text()
+h264 = (ROOT / "encore-active/eden/src/video_core/host1x/codecs/h264.cpp").read_text()
 
 assert "#include <cmath>" in fixed
 assert "const u32 packed_alpha_test = alpha_test_func.Value();" in fixed
@@ -39,4 +41,18 @@ wait = active.split("void WaitForRequests(", 1)[1].split("\n    }", 1)[0]
 assert "std::unique_lock lock{queue_mutex};" in wait
 assert "workers_stopped >= workers_queued" in wait
 
-print("PS5_LATE_UPSTREAM_FIXES_SOURCE_PASS alpha_ref_quantized=1 worker_stop_same_mutex=1 console_unverified=1")
+clear_wait = nvctrl.split("NvResult nvhost_ctrl::IocCtrlClearEventWait", 1)[1].split(
+    "\nKernel::KEvent* nvhost_ctrl::QueryEvent", 1)[0]
+assert "if (!event.registered)" in clear_wait
+assert clear_wait.index("if (!event.registered)") < clear_wait.index("event.kevent->Clear")
+
+assert "(std::min)(size_t{layer.acquire_fence.num_fences}, layer.acquire_fence.fences.size())" in nvdisp
+for method, zero in (("GetProgressiveOffsets", "return {0, 0};"),
+                     ("GetInterlacedOffsets", "return {0, 0, 0, 0};")):
+    body = h264.split(f"H264::{method}", 1)[1].split("\n}", 1)[0]
+    assert "pic_idx >= regs.surface_luma_offsets.size()" in body
+    assert "pic_idx >= regs.surface_chroma_offsets.size()" in body
+    assert zero in body
+
+print("PS5_LATE_UPSTREAM_FIXES_SOURCE_PASS alpha_ref_quantized=1 worker_stop_same_mutex=1 "
+      "guest_bounds=3 console_unverified=1")
