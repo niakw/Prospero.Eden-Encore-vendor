@@ -4,6 +4,7 @@
 // SPDX-FileCopyrightText: Copyright 2020 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstdio>
@@ -61,6 +62,18 @@ namespace {
 
 std::atomic<unsigned> nvdec_vic_input_witness{};
 std::atomic<unsigned> nvdec_vic_output_witness{};
+
+template <typename T>
+void ResizeCleared(Common::ScratchBuffer<T>& buffer, size_t& cleared, size_t size) noexcept {
+    // GuestMemoryScoped::SafeWrite may borrow this scratch directly when the
+    // guest range is not contiguous. Keep padding initialized and never resize
+    // the backing while a scoped guest span still borrows it.
+    buffer.resize(size);
+    if (size > cleared) {
+        std::fill(buffer.data() + cleared, buffer.data() + size, T{});
+        cleared = size;
+    }
+}
 
 static bool HasSSE41() {
 #ifdef ARCHITECTURE_x86_64
@@ -1038,22 +1051,39 @@ void Vic::WriteY8__V8U8_N420(const OutputSurfaceConfig& output_surface_config) n
         chroma_scratch.resize_destructive(out_chroma_size);
         Decode(luma_scratch.data(), chroma_scratch.data());
 
-        Tegra::Memory::GpuGuestMemoryScoped<u8, Core::Memory::GuestMemoryFlags::SafeWrite> out_luma(host1x.gmmu_manager, regs.output_surface.luma.Address(), out_luma_swizzle_size, &swizzle_scratch);
-        Tegra::Memory::GpuGuestMemoryScoped<u8, Core::Memory::GuestMemoryFlags::SafeWrite> out_chroma(host1x.gmmu_manager, regs.output_surface.chroma_u.Address(), out_chroma_swizzle_size, &swizzle_scratch);
-        // The fast 16Bx2 y+=2 swizzler always accesses y+1; for odd
-        // heights use the generic decoder, which admits padded GOB rows.
-        if (block_height == 1 && (out_luma_height & 1) == 0 &&
-            (out_chroma_height & 1) == 0) {
-            SwizzleSurface(out_luma, out_luma_stride, luma_scratch, out_luma_stride, out_luma_height);
-            SwizzleSurface(out_chroma, out_chroma_stride, chroma_scratch, out_chroma_stride, out_chroma_height);
-        } else {
-            // GOB chroma pixels are interleaved UV (two bytes each).
-            // The original call used BPP=1 despite sizing the same
-            // surface at BPP=2, truncating alternate U/V samples.
-            Texture::SwizzleTexture(out_luma, luma_scratch, BytesPerPixel,
-                                    out_luma_width, out_luma_height, 1, block_height, 0, 4);
-            Texture::SwizzleTexture(out_chroma, chroma_scratch, BytesPerPixel * 2,
-                                    out_chroma_width, out_chroma_height, 1, block_height, 0, 3);
+        // SafeWrite may fall back to the supplied scratch. Luma and chroma
+        // must not borrow the same backing at once: the second resize can
+        // invalidate the first span, and reverse destruction would write luma
+        // after chroma when guest planes overlap. Prepare distinct, initialized
+        // fallbacks and retire luma before chroma.
+        ResizeCleared(swizzle_scratch, swizzle_cleared, out_luma_swizzle_size);
+        ResizeCleared(chroma_swizzle_scratch, chroma_swizzle_cleared, out_chroma_swizzle_size);
+        const bool fast_swizzle = block_height == 1 && (out_luma_height & 1) == 0 &&
+                                  (out_chroma_height & 1) == 0;
+        {
+            Tegra::Memory::GpuGuestMemoryScoped<u8, Core::Memory::GuestMemoryFlags::SafeWrite>
+                out_luma(host1x.gmmu_manager, regs.output_surface.luma.Address(),
+                         out_luma_swizzle_size, &swizzle_scratch);
+            if (fast_swizzle) {
+                SwizzleSurface(out_luma, out_luma_stride, luma_scratch, out_luma_stride,
+                               out_luma_height);
+            } else {
+                Texture::SwizzleTexture(out_luma, luma_scratch, BytesPerPixel, out_luma_width,
+                                        out_luma_height, 1, block_height, 0, 4);
+            }
+        }
+        {
+            Tegra::Memory::GpuGuestMemoryScoped<u8, Core::Memory::GuestMemoryFlags::SafeWrite>
+                out_chroma(host1x.gmmu_manager, regs.output_surface.chroma_u.Address(),
+                           out_chroma_swizzle_size, &chroma_swizzle_scratch);
+            if (fast_swizzle) {
+                SwizzleSurface(out_chroma, out_chroma_stride, chroma_scratch, out_chroma_stride,
+                               out_chroma_height);
+            } else {
+                // GOB chroma pixels are interleaved UV (two bytes each).
+                Texture::SwizzleTexture(out_chroma, chroma_scratch, BytesPerPixel * 2,
+                                        out_chroma_width, out_chroma_height, 1, block_height, 0, 3);
+            }
         }
     } break;
     case BlkKind::Pitch: {

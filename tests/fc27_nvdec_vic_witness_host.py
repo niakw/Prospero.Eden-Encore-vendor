@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Host/source contract for bounded NS1 NVDEC -> VIC stage witnesses.
+"""Host/source contract for bounded NS1 NVDEC -> VIC stage and lifetime safety.
 
-Diagnostic only: no decoder, VIC or texture semantics are changed here.
+The selected VIC keeps historical stage receipts and additionally prevents
+overlapping SafeWrite scratch lifetimes across block-linear luma/chroma planes.
 """
 from pathlib import Path
 import subprocess
@@ -9,7 +10,9 @@ import subprocess
 ROOT=Path(__file__).resolve().parents[1]
 FF=ROOT/"encore-active/eden/src/video_core/host1x/ffmpeg.cpp"
 VIC=ROOT/"encore-active/eden/src/video_core/host1x/vic.cpp"
+VIC_H=ROOT/"encore-active/eden/src/video_core/host1x/vic.h"
 ORIG=ROOT/"sources/eden/src/video_core/host1x/vic.cpp"
+ORIG_H=ROOT/"sources/eden/src/video_core/host1x/vic.h"
 
 def blob(path):
     return subprocess.check_output(["git","hash-object",str(path.relative_to(ROOT))],
@@ -19,11 +22,36 @@ assert blob(FF)=="2eadc437cec5559560e5aaf849dd3b6446782e99"
 # VIC integrates 29 reviewed overflow/bounds, unaligned SIMD, worker-lifetime
 # and NVDEC surface safety deltas. Reverse only on this receipt copy; the
 # live tests below still inspect the selected runtime, without a stub.
-assert blob(VIC)=="178d361bc3b5e9a0bf6ca9fa579d49df7ab72935"
+assert blob(VIC)=="247aa48bc83295c41ecd9a573a9f5f4df1bab132"
+assert blob(VIC_H)=="102b0209846160dc7d21230d76af18109f0fc580"
 vic_source=VIC.read_text()
 for marker in ("CheckedVicPlane(", "MAX_VIC_SURFACE_BYTES", "Shutdown();",
-               "_mm_loadu_si128(", "_mm_storeu_si128(", "slot_surface.resize_destructive") :
+               "_mm_loadu_si128(", "_mm_storeu_si128(", "slot_surface.resize_destructive",
+               "ResizeCleared(swizzle_scratch", "chroma_swizzle_scratch",
+               "const bool fast_swizzle") :
     assert marker in vic_source, ("VIC selected protection missing",marker)
+
+# Reverse only the newest #2633-derived lifetime fix first. The resulting bytes
+# must be exactly the previously qualified VIC owner before replaying the older receipts.
+previous=vic_source
+previous=previous.replace("#include <algorithm>\n","",1)
+helper="template <typename T>\nvoid ResizeCleared(Common::ScratchBuffer<T>& buffer, size_t& cleared, size_t size) noexcept {\n    // GuestMemoryScoped::SafeWrite may borrow this scratch directly when the\n    // guest range is not contiguous. Keep padding initialized and never resize\n    // the backing while a scoped guest span still borrows it.\n    buffer.resize(size);\n    if (size > cleared) {\n        std::fill(buffer.data() + cleared, buffer.data() + size, T{});\n        cleared = size;\n    }\n}\n\n"
+assert previous.count(helper)==1, "VIC scratch helper drift"
+previous=previous.replace(helper,"",1)
+new_block="        // SafeWrite may fall back to the supplied scratch. Luma and chroma\n        // must not borrow the same backing at once: the second resize can\n        // invalidate the first span, and reverse destruction would write luma\n        // after chroma when guest planes overlap. Prepare distinct, initialized\n        // fallbacks and retire luma before chroma.\n        ResizeCleared(swizzle_scratch, swizzle_cleared, out_luma_swizzle_size);\n        ResizeCleared(chroma_swizzle_scratch, chroma_swizzle_cleared, out_chroma_swizzle_size);\n        const bool fast_swizzle = block_height == 1 && (out_luma_height & 1) == 0 &&\n                                  (out_chroma_height & 1) == 0;\n        {\n            Tegra::Memory::GpuGuestMemoryScoped<u8, Core::Memory::GuestMemoryFlags::SafeWrite>\n                out_luma(host1x.gmmu_manager, regs.output_surface.luma.Address(),\n                         out_luma_swizzle_size, &swizzle_scratch);\n            if (fast_swizzle) {\n                SwizzleSurface(out_luma, out_luma_stride, luma_scratch, out_luma_stride,\n                               out_luma_height);\n            } else {\n                Texture::SwizzleTexture(out_luma, luma_scratch, BytesPerPixel, out_luma_width,\n                                        out_luma_height, 1, block_height, 0, 4);\n            }\n        }\n        {\n            Tegra::Memory::GpuGuestMemoryScoped<u8, Core::Memory::GuestMemoryFlags::SafeWrite>\n                out_chroma(host1x.gmmu_manager, regs.output_surface.chroma_u.Address(),\n                           out_chroma_swizzle_size, &chroma_swizzle_scratch);\n            if (fast_swizzle) {\n                SwizzleSurface(out_chroma, out_chroma_stride, chroma_scratch, out_chroma_stride,\n                               out_chroma_height);\n            } else {\n                // GOB chroma pixels are interleaved UV (two bytes each).\n                Texture::SwizzleTexture(out_chroma, chroma_scratch, BytesPerPixel * 2,\n                                        out_chroma_width, out_chroma_height, 1, block_height, 0, 3);\n            }\n        }\n"
+old_block="        Tegra::Memory::GpuGuestMemoryScoped<u8, Core::Memory::GuestMemoryFlags::SafeWrite> out_luma(host1x.gmmu_manager, regs.output_surface.luma.Address(), out_luma_swizzle_size, &swizzle_scratch);\n        Tegra::Memory::GpuGuestMemoryScoped<u8, Core::Memory::GuestMemoryFlags::SafeWrite> out_chroma(host1x.gmmu_manager, regs.output_surface.chroma_u.Address(), out_chroma_swizzle_size, &swizzle_scratch);\n        // The fast 16Bx2 y+=2 swizzler always accesses y+1; for odd\n        // heights use the generic decoder, which admits padded GOB rows.\n        if (block_height == 1 && (out_luma_height & 1) == 0 &&\n            (out_chroma_height & 1) == 0) {\n            SwizzleSurface(out_luma, out_luma_stride, luma_scratch, out_luma_stride, out_luma_height);\n            SwizzleSurface(out_chroma, out_chroma_stride, chroma_scratch, out_chroma_stride, out_chroma_height);\n        } else {\n            // GOB chroma pixels are interleaved UV (two bytes each).\n            // The original call used BPP=1 despite sizing the same\n            // surface at BPP=2, truncating alternate U/V samples.\n            Texture::SwizzleTexture(out_luma, luma_scratch, BytesPerPixel,\n                                    out_luma_width, out_luma_height, 1, block_height, 0, 4);\n            Texture::SwizzleTexture(out_chroma, chroma_scratch, BytesPerPixel * 2,\n                                    out_chroma_width, out_chroma_height, 1, block_height, 0, 3);\n        }\n"
+assert previous.count(new_block)==1, "VIC scoped swizzle drift"
+previous=previous.replace(new_block,old_block,1)
+prev_bytes=previous.encode()
+prev_digest=__import__("hashlib").sha1(
+    b"blob "+str(len(prev_bytes)).encode()+bytes([0])+prev_bytes).hexdigest()
+assert prev_digest=="178d361bc3b5e9a0bf6ca9fa579d49df7ab72935", (
+    "VIC predecessor receipt mismatch",prev_digest)
+
+expected_h=ORIG_H.read_text().replace("    Common::ScratchBuffer<u8> swizzle_scratch;\n    Common::ScratchBuffer<Tegra::Host1x::Pixel> output_surface;\n","    Common::ScratchBuffer<u8> swizzle_scratch;\n    Common::ScratchBuffer<u8> chroma_swizzle_scratch;\n    size_t swizzle_cleared{};\n    size_t chroma_swizzle_cleared{};\n    Common::ScratchBuffer<Tegra::Host1x::Pixel> output_surface;\n",1)
+assert VIC_H.read_text()==expected_h, "VIC header lifetime delta drift"
+
+vic_source=previous
 vic_lines=vic_source.split("\n")
 vic_reverse=(
     (12, ["// VIC surfaces can have odd pixel strides or guest-mapped plane addresses","// that are only naturally (not 16-byte) aligned. SSE reads/writes below","// intentionally use _mm_loadu/_mm_storeu on all decoded and output spans.","#if defined(ARCHITECTURE_x86_64)","#include <immintrin.h>","#endif"], ["#if defined(ARCHITECTURE_x86_64)","#include <immintrin.h>","#endif"]),
@@ -105,4 +133,5 @@ assert vic.count("std::fprintf(stderr") == 2
 # diagnostic proliferation.
 combined=ff+vic
 assert combined.count("EDEN_NVDEC_STAGE stage=") == 6
-print("FC27_NVDEC_VIC_STAGE_WITNESS_SOURCE_PASS stages=3 max_each=3 standard_ps5_stderr=1 eagain_preserved=1 semantic_fix=0")
+print("FC27_NVDEC_VIC_STAGE_WITNESS_SOURCE_PASS stages=3 max_each=3 standard_ps5_stderr=1 "
+      "eagain_preserved=1 swizzle_lifetime=1")
