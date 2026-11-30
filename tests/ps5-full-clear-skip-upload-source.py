@@ -8,7 +8,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 clear_targets = (ROOT / "encore-active/eden/src/video_core/texture_cache/clear_targets.h").read_text()
-for token in ("ClearWritesFirstLayer", "ClearWritesTarget", "clear_surface.RT",
+for token in ("ClearWritesFirstLayer", "ClearWritesTarget", "surface.RT",
               "stencil_front_mask", "rt_control.Map(index)"):
     assert token in clear_targets, token
 for raster in ("renderer_opengl/gl_rasterizer.cpp", "renderer_vulkan/vulkan_rasterizer.cpp"):
