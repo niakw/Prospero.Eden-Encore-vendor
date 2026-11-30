@@ -82,13 +82,17 @@ acquire=cpp.split("void IGpuSession::AcquireWorker(HLERequestContext& ctx) {",1)
     "\n}\n\nvoid IGpuSession::GetNotificationRange",1)[0]
 for needle in ("m_protocol_version == 2", "client = m_legacy_worker",
                "client->Open(kernel)", "CreateWorkerKernelSession(system, ctx, m_worker, &client);",
-               "ctx.AddMoveObject(client);", "IPC::ResponseBuilder rb{ctx, 2, 0, 1};",
+               "ctx.AddMoveObject(client);", "ctx.AddCopyObject(client);",
+               "m_worker_clients.push_back(client);", "m_worker_clients.pop_back();",
+               "IPC::ResponseBuilder rb{ctx, 2, 0, 1};",
+               "IPC::ResponseBuilder rb{ctx, 2, 1, 0};",
                "client->Close(kernel);", "catch (const std::bad_alloc&)",
                "result = Kernel::ResultOutOfResource;"):
     assert needle in acquire, needle
-for needle in ("ctx.AddCopyObject(m_worker);", "ctx.AddCopyObject(client);",
-               "IPC::ResponseBuilder rb{ctx, 2, 1, 0};"):
-    assert needle not in acquire, needle
+assert "ctx.AddCopyObject(m_worker);" not in acquire
+assert "std::vector<Kernel::KClientSession*> m_worker_clients;" in hdr
+assert "for (auto* client : m_worker_clients)" in cpp
+assert cpp.index("for (auto* client : m_worker_clients)") < cpp.index("m_worker.reset();")
 # The true HLE COPY writer installs a separate guest handle without closing
 # the source object. The MOVE writer remains separate and closes the source.
 hle=(R/"sources/eden/src/core/hle/service/hle_ipc.cpp").read_text()

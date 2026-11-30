@@ -84,7 +84,13 @@ IGpuSession::~IGpuSession() {
         m_legacy_worker->Close(kernel);
         m_legacy_worker = nullptr;
     }
-    // ABI v4 guest worker KSessions retain their own shared handler reference.
+    // ABI v4 COPY sessions keep their creator client reference here while
+    // guest handle-table entries own independent references. Close only the
+    // service-owned references during teardown; live guest handles remain valid.
+    for (auto* client : m_worker_clients) {
+        if (client) client->Close(kernel);
+    }
+    m_worker_clients.clear();
     m_worker.reset();
     m_shared.reset();
     m_process->Close(kernel);
@@ -265,16 +271,37 @@ void IGpuSession::AcquireWorker(HLERequestContext& ctx) {
     }
     if (result.IsSuccess()) {
         try {
-            ctx.AddMoveObject(client);
+            if (m_protocol_version == 2) {
+                // Firmware-19 v2 transfers only the explicitly opened
+                // reference; the service keeps m_legacy_worker.
+                ctx.AddMoveObject(client);
+            } else {
+                // Later ABI: Lichii/Eglantine ReturnRawSession publishes a
+                // COPY handle. Retain the fresh creator reference until this
+                // GPU session tears down so the raw KSession has a real owner.
+                m_worker_clients.push_back(client);
+                try {
+                    ctx.AddCopyObject(client);
+                } catch (...) {
+                    m_worker_clients.pop_back();
+                    throw;
+                }
+            }
         } catch (const std::bad_alloc&) {
-            // v2 closes the extra Open above; v4 closes the fresh creator ref.
+            // v2 closes the extra Open above; v4 closes the unpublished
+            // creator reference after rolling back the owner list.
             client->Close(kernel);
             result = Kernel::ResultOutOfResource;
         }
     }
     if (result.IsSuccess()) {
-        IPC::ResponseBuilder rb{ctx, 2, 0, 1};
-        rb.Push(result.raw);
+        if (m_protocol_version == 2) {
+            IPC::ResponseBuilder rb{ctx, 2, 0, 1};
+            rb.Push(result.raw);
+        } else {
+            IPC::ResponseBuilder rb{ctx, 2, 1, 0};
+            rb.Push(result.raw);
+        }
     } else {
         IPC::ResponseBuilder rb{ctx, 2};
         rb.Push(result.raw);
