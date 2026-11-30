@@ -473,10 +473,8 @@ private:
     }
 
     void ReserveBank() {
-        current_bank_id =
-            bank_pool.ReserveBank([this](std::deque<SamplesQueryBank>& queue, size_t index) {
-                queue.emplace_back(device, scheduler, index);
-            });
+        current_bank_id = bank_pool.ReserveBank(
+            [this](auto& queue, size_t index) { queue.emplace_back(device, scheduler, index); });
         if (current_bank) {
             current_bank->next_bank = current_bank_id + 1;
         }
@@ -1038,10 +1036,9 @@ private:
 
     std::pair<size_t, size_t> ProduceCounterBuffer(size_t slot_index) {
         if (current_bank == nullptr || current_bank->IsClosed()) {
-            current_bank_id =
-                bank_pool.ReserveBank([this](std::deque<TFBQueryBank>& queue, size_t index) {
-                    queue.emplace_back(scheduler, memory_allocator, index);
-                });
+            current_bank_id = bank_pool.ReserveBank([this](auto& queue, size_t index) {
+                queue.emplace_back(scheduler, memory_allocator, index);
+            });
             current_bank = &bank_pool.GetBank(current_bank_id);
         }
         auto [dont_care, other] = current_bank->Reserve();

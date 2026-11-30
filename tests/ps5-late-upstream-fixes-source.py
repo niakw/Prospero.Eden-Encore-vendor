@@ -17,6 +17,10 @@ active = (ROOT / "encore-active/eden/src/common/thread_worker.h").read_text()
 nvctrl = (ROOT / "encore-active/eden/src/core/hle/service/nvdrv/devices/nvhost_ctrl.cpp").read_text()
 nvdisp = (ROOT / "encore-active/eden/src/core/hle/service/nvdrv/devices/nvdisp_disp0.cpp").read_text()
 h264 = (ROOT / "encore-active/eden/src/video_core/host1x/codecs/h264.cpp").read_text()
+query_stream = (ROOT / "encore-active/eden/src/video_core/query_cache/query_stream.h").read_text()
+bank_base = (ROOT / "encore-active/eden/src/video_core/query_cache/bank_base.h").read_text()
+stable_slots = (ROOT / "encore-active/eden/src/video_core/query_cache/stable_slots.h").read_text()
+vulkan_queries = (ROOT / "encore-active/eden/src/video_core/renderer_vulkan/vulkan_query_cache.cpp").read_text()
 
 assert "#include <cmath>" in fixed
 assert "const u32 packed_alpha_test = alpha_test_func.Value();" in fixed
@@ -54,5 +58,18 @@ for method, zero in (("GetProgressiveOffsets", "return {0, 0};"),
     assert "pic_idx >= regs.surface_chroma_offsets.size()" in body
     assert zero in body
 
+# Lichii #2627: only the container-lifetime fix is shared. Encore retains its own
+# query reference accounting and Vulkan query algorithms.
+assert "StableSlots<QueryType> slot_queries;" in query_stream
+assert "std::deque<QueryType> slot_queries;" not in query_stream
+assert "StableSlots<BankType> bank_pool;" in bank_base
+assert "std::deque<BankType> bank_pool;" not in bank_base
+for token in ("std::array<std::atomic<T*>, Segments> segments", "std::construct_at",
+              "std::destroy_at", "std::launder"):
+    assert token in stable_slots, token
+assert "std::deque<SamplesQueryBank>&" not in vulkan_queries
+assert "std::deque<TFBQueryBank>&" not in vulkan_queries
+assert vulkan_queries.count("bank_pool.ReserveBank(") >= 2
+
 print("PS5_LATE_UPSTREAM_FIXES_SOURCE_PASS alpha_ref_quantized=1 worker_stop_same_mutex=1 "
-      "guest_bounds=3 console_unverified=1")
+      "guest_bounds=3 query_storage_stable=1 console_unverified=1")
