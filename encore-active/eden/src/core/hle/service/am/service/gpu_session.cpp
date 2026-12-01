@@ -84,13 +84,6 @@ IGpuSession::~IGpuSession() {
         m_legacy_worker->Close(kernel);
         m_legacy_worker = nullptr;
     }
-    // ABI v4 COPY sessions keep their creator client reference here while
-    // guest handle-table entries own independent references. Close only the
-    // service-owned references during teardown; live guest handles remain valid.
-    for (auto* client : m_worker_clients) {
-        if (client) client->Close(kernel);
-    }
-    m_worker_clients.clear();
     m_worker.reset();
     m_shared.reset();
     m_process->Close(kernel);
@@ -271,37 +264,20 @@ void IGpuSession::AcquireWorker(HLERequestContext& ctx) {
     }
     if (result.IsSuccess()) {
         try {
-            if (m_protocol_version == 2) {
-                // Firmware-19 v2 transfers only the explicitly opened
-                // reference; the service keeps m_legacy_worker.
-                ctx.AddMoveObject(client);
-            } else {
-                // Later ABI: Lichii/Eglantine ReturnRawSession publishes a
-                // COPY handle. Retain the fresh creator reference until this
-                // GPU session tears down so the raw KSession has a real owner.
-                m_worker_clients.push_back(client);
-                try {
-                    ctx.AddCopyObject(client);
-                } catch (...) {
-                    m_worker_clients.pop_back();
-                    throw;
-                }
-            }
+            // libounce gsvGpuOpenWorker uses SfOutHandleAttr_HipcMove for
+            // command 22 on protocol v4. Firmware-19 v2 uses the same MOVE
+            // transport; only the point at which the worker KSession is
+            // created differs. The creator/opened client reference is the
+            // reference transferred to the guest handle table.
+            ctx.AddMoveObject(client);
         } catch (const std::bad_alloc&) {
-            // v2 closes the extra Open above; v4 closes the unpublished
-            // creator reference after rolling back the owner list.
             client->Close(kernel);
             result = Kernel::ResultOutOfResource;
         }
     }
     if (result.IsSuccess()) {
-        if (m_protocol_version == 2) {
-            IPC::ResponseBuilder rb{ctx, 2, 0, 1};
-            rb.Push(result.raw);
-        } else {
-            IPC::ResponseBuilder rb{ctx, 2, 1, 0};
-            rb.Push(result.raw);
-        }
+        IPC::ResponseBuilder rb{ctx, 2, 0, 1};
+        rb.Push(result.raw);
     } else {
         IPC::ResponseBuilder rb{ctx, 2};
         rb.Push(result.raw);
@@ -346,34 +322,24 @@ void IGpuSession::GetNotificationEvent(HLERequestContext& ctx) {
             result = Kernel::ResultOutOfResource;
         }
     }
-    // GSV GPU-session ABI v2 (firmware 19) transfers an explicitly opened
-    // MOVE reference. ABI v4 uses the later COPY event contract observed by
-    // Lichii/Eglantine. In both cases the service keeps its original event.
-    if (result.IsSuccess() && m_protocol_version == 2 && !readable->Open(kernel)) {
+    // libounce gsvGpuCreateSlotEvent uses SfOutHandleAttr_HipcMove on
+    // protocol v4. Keep the service-owned event alive and transfer one
+    // explicitly opened readable reference; firmware-19 v2 has the same
+    // handle transport contract.
+    if (result.IsSuccess() && !readable->Open(kernel)) {
         result = Kernel::ResultInvalidState;
     }
     if (result.IsSuccess()) {
         try {
-            if (m_protocol_version == 2) {
-                ctx.AddMoveObject(readable);
-            } else {
-                ctx.AddCopyObject(readable);
-            }
+            ctx.AddMoveObject(readable);
         } catch (const std::bad_alloc&) {
-            if (m_protocol_version == 2) {
-                readable->Close(kernel);
-            }
+            readable->Close(kernel);
             result = Kernel::ResultOutOfResource;
         }
     }
     if (result.IsSuccess()) {
-        if (m_protocol_version == 2) {
-            IPC::ResponseBuilder rb{ctx, 2, 0, 1};
-            rb.Push(result.raw);
-        } else {
-            IPC::ResponseBuilder rb{ctx, 2, 1, 0};
-            rb.Push(result.raw);
-        }
+        IPC::ResponseBuilder rb{ctx, 2, 0, 1};
+        rb.Push(result.raw);
     } else {
         IPC::ResponseBuilder rb{ctx, 2};
         rb.Push(result.raw);
