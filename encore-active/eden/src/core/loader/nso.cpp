@@ -91,8 +91,8 @@ std::optional<VAddr> AppLoader_NSO::LoadModule(Kernel::KProcess& process, Core::
         return std::nullopt;
     }
 
-    // N3t: native NSO entry gate, selected ONLY by experimental NS2 ExeFS.
-    // Validate before even computing the first-pass guest image layout.
+    // The native NSO owner is shared by NS1 and NS2. Validate before
+    // computing the first-pass guest image layout or allocating host buffers.
     static_assert(sizeof(NSOHeader) == Eden::NS2::ExeFS::NsoHeaderBytes);
     std::array<std::uint8_t, Eden::NS2::ExeFS::NsoHeaderBytes> header_bytes{};
     std::memcpy(header_bytes.data(), &nso_header, header_bytes.size());
@@ -149,7 +149,16 @@ std::optional<VAddr> AppLoader_NSO::LoadModule(Kernel::KProcess& process, Core::
     codeset.memory.reserve(full_image ? final_size : initialized_size + argument_size);
     codeset.memory.resize(initialized_size);
     {
-        std::vector<u8> compressed_data(*std::ranges::max_element(nso_header.segments_compressed_size));
+        // Uncompressed segments are read directly into codeset.memory. Do
+        // not reserve a second image-sized host buffer for their stored sizes.
+        std::size_t compressed_capacity = 0;
+        for (std::size_t i = 0; i < nso_header.segments.size(); ++i) {
+            if (nso_header.IsSegmentCompressed(i)) {
+                compressed_capacity = std::max(
+                    compressed_capacity, std::size_t(nso_header.segments_compressed_size[i]));
+            }
+        }
+        std::vector<u8> compressed_data(compressed_capacity);
 
         for (std::size_t i = 0; i < nso_header.segments.size(); ++i) {
             auto* destination = codeset.memory.data() + module_start + nso_header.segments[i].location;
