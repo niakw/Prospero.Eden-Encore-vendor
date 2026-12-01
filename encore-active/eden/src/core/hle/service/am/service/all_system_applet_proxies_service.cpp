@@ -50,8 +50,8 @@ Result IAllSystemAppletProxiesService::OpenSystemAppletProxy(
             system, applet, process_handle.Get(), m_window_system);
         R_SUCCEED();
     } else {
-        UNIMPLEMENTED();
-        R_THROW(ResultUnknown);
+        // The SDK retries proxy initialization while the applet is not registered.
+        R_THROW(Result(ErrorModule::AM, 201));
     }
 }
 
@@ -66,8 +66,8 @@ Result IAllSystemAppletProxiesService::OpenLibraryAppletProxy(
             system, applet, process_handle.Get(), m_window_system);
         R_SUCCEED();
     } else {
-        UNIMPLEMENTED();
-        R_THROW(ResultUnknown);
+        // The SDK retries proxy initialization while the applet is not registered.
+        R_THROW(Result(ErrorModule::AM, 201));
     }
 }
 
@@ -81,8 +81,8 @@ Result IAllSystemAppletProxiesService::OpenOverlayAppletProxy(
             system, applet, process_handle.Get(), m_window_system);
         R_SUCCEED();
     } else {
-        UNIMPLEMENTED();
-        R_THROW(ResultUnknown);
+        // The SDK retries proxy initialization while the applet is not registered.
+        R_THROW(Result(ErrorModule::AM, 201));
     }
 }
 
@@ -96,8 +96,8 @@ Result IAllSystemAppletProxiesService::OpenSystemApplicationProxy(
             system, applet, process_handle.Get(), m_window_system);
         R_SUCCEED();
     } else {
-        UNIMPLEMENTED();
-        R_THROW(ResultUnknown);
+        // The SDK retries proxy initialization while the applet is not registered.
+        R_THROW(Result(ErrorModule::AM, 201));
     }
 }
 
