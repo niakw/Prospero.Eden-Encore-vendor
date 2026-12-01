@@ -216,6 +216,8 @@ STBIWDEF void stbi_flip_vertically_on_write(int flip_boolean);
 #include <string.h>
 #include <math.h>
 #include <limits.h>
+#include <stddef.h>
+#include <stdint.h>
 
 #if defined(STBIW_MALLOC) && defined(STBIW_FREE) && (defined(STBIW_REALLOC) || defined(STBIW_REALLOC_SIZED))
 // ok
@@ -1146,11 +1148,11 @@ static void stbiw__encode_png_line(unsigned char *pixels, int stride_bytes, int 
    int *mymap = (y != 0) ? mapping : firstmap;
    int i;
    int type = mymap[filter_type];
-   unsigned char *z = pixels + stride_bytes * (stbi__flip_vertically_on_write ? height-1-y : y);
-   int signed_stride = stbi__flip_vertically_on_write ? -stride_bytes : stride_bytes;
+   unsigned char *z = pixels + (ptrdiff_t)stride_bytes * (stbi__flip_vertically_on_write ? height-1-y : y);
+   ptrdiff_t signed_stride = stbi__flip_vertically_on_write ? -(ptrdiff_t)stride_bytes : (ptrdiff_t)stride_bytes;
 
    if (type==0) {
-      memcpy(line_buffer, z, width*n);
+      memcpy(line_buffer, z, (size_t)width * (size_t)n);
       return;
    }
 
@@ -1198,6 +1200,13 @@ STBIWDEF unsigned char *stbi_write_png_to_mem(const unsigned char *pixels, int s
 
    if (stride_bytes == 0)
       stride_bytes = row_bytes;
+   // Validate signed row offsets before filtering; preserve negative strides.
+   {
+      uint64_t stride_magnitude = stride_bytes < 0 ? (uint64_t)(-(int64_t)stride_bytes) : (uint64_t)stride_bytes;
+      if (stride_magnitude < (uint64_t)row_bytes || stride_magnitude > (uint64_t)PTRDIFF_MAX ||
+          (uint64_t)(y-1) > ((uint64_t)PTRDIFF_MAX - (uint64_t)row_bytes) / stride_magnitude)
+         return 0;
+   }
 
    if (force_filter >= 5) {
       force_filter = -1;
@@ -1231,8 +1240,8 @@ STBIWDEF unsigned char *stbi_write_png_to_mem(const unsigned char *pixels, int s
          }
       }
       // when we get here, filter_type contains the filter type, and line_buffer contains the data
-      filt[j*filt_stride] = (unsigned char) filter_type;
-      STBIW_MEMMOVE(filt+j*filt_stride+1, line_buffer, (size_t)row_bytes);
+      filt[(size_t)j * (size_t)filt_stride] = (unsigned char) filter_type;
+      STBIW_MEMMOVE(filt+(size_t)j * (size_t)filt_stride+1, line_buffer, (size_t)row_bytes);
    }
    STBIW_FREE(line_buffer);
    zlib = stbi_zlib_compress(filt, filt_size, &zlen, stbi_write_png_compression_level);
