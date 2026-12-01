@@ -6,6 +6,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #pragma once
+// N77: selected only for experimental shared NS2 guest-counter builds.
+// Maintained Eden header overlay; no second CPU/JIT implementation.
+// Based on vendor/sources/eden/src/common/cpu_features.h; changes are
+// restricted to guest CNTPCT conversions. Do not alter GPU or host clocks.
 
 #include <optional>
 #include <string_view>
@@ -14,6 +18,9 @@
 #include <ratio>
 
 #include "common/common_types.h"
+#ifdef EDEN_NS2_GUEST_COUNTER
+#include "encore/guest_counter_policy.h"
+#endif
 
 namespace Common {
 
@@ -50,7 +57,12 @@ public:
     u64 NsToTicks(std::chrono::nanoseconds ns) const;
 
     static inline u64 NSToCNTPCT(u64 ns) {
+#ifdef EDEN_NS2_GUEST_COUNTER
+        // Shared source of truth for NS1/NS2 service and core timing conversions.
+        return Eden::GuestCounter::NanosecondsToGuest(ns);
+#else
         return ns * NsToCNTPCTRatio::num / NsToCNTPCTRatio::den;
+#endif
     }
 
     static inline u64 NSToGPUTick(u64 ns) {
@@ -68,7 +80,12 @@ public:
     }
 
     static inline u64 CPUTickToCNTPCT(u64 cpu_tick) {
+#ifdef EDEN_NS2_GUEST_COUNTER
+        // CoreTiming::GetClockTicks() uses this for non-multicore guest ticks.
+        return Eden::GuestCounter::CpuTicksToGuest(cpu_tick);
+#else
         return cpu_tick * CPUTickToCNTPCTRatio::num / CPUTickToCNTPCTRatio::den;
+#endif
     }
 
     static inline u64 CPUTickToGPUTick(u64 cpu_tick) {
@@ -96,7 +113,6 @@ public:
     u64 ns_rdtsc_factor;
     u64 us_rdtsc_factor;
     u64 ms_rdtsc_factor;
-    u64 rdtsc_ns_factor;
     u64 cntpct_rdtsc_factor;
     u64 gputick_rdtsc_factor;
     bool invariant;

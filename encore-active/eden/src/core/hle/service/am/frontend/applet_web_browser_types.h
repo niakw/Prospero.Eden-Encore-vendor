@@ -6,6 +6,9 @@
 
 #pragma once
 
+#ifndef CORE_HLE_SERVICE_AM_FRONTEND_APPLET_WEB_BROWSER_TYPES_H_
+#define CORE_HLE_SERVICE_AM_FRONTEND_APPLET_WEB_BROWSER_TYPES_H_
+
 #include <array>
 #include "common/container/unordered_map.h"
 #include <vector>
@@ -179,3 +182,5 @@ static_assert(sizeof(WebCommonReturnValue) == 0x1010, "WebCommonReturnValue has 
 using WebArgInputTLVMap = ::Common::unordered_map<WebArgInputTLVType, std::vector<u8>>;
 
 } // namespace Service::AM::Frontend
+
+#endif // CORE_HLE_SERVICE_AM_FRONTEND_APPLET_WEB_BROWSER_TYPES_H_

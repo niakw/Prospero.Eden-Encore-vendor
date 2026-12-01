@@ -24,6 +24,7 @@
 #include "core/hle/kernel/k_transfer_memory.h"
 #include "core/hle/result.h"
 #include "core/launch_timestamp_cache.h"
+#include "core/loader/loader.h"
 #include "frontend_common/play_time_manager.h"
 #include "core/hle/service/am/am_results.h"
 #include "core/hle/service/am/applet.h"
@@ -107,7 +108,7 @@ FileSys::PatchManager::Metadata GetApplicationMetadata(Core::System& system, u64
     auto loader_metadata = std::make_unique<FileSys::NACP>();
     if (system.GetAppLoader().ReadControlData(*loader_metadata) ==
         Loader::ResultStatus::Success) {
-        return {std::move(loader_metadata), {}};
+        return {std::move(loader_metadata), FileSys::VirtualFile{}};
     }
 
     return metadata;

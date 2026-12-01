@@ -7,8 +7,8 @@
 #pragma once
 
 #include <cstddef>
-#include <memory>
 #include <mutex>
+#include <memory>
 #include "common/container/unordered_map.h"
 #include "common/common_types.h"
 #include "core/hle/service/hle_ipc.h"
@@ -21,8 +21,8 @@ class System;
 }
 
 namespace Kernel {
-class KEvent;
 class KServerSession;
+class KEvent;
 class ServiceThread;
 } // namespace Kernel
 
@@ -84,15 +84,14 @@ protected:
         return std::unique_lock{lock_service};
     }
 
-    // Bounded Switch 2 placeholder reply shapes used by the active
-    // service.cpp owner. Non-NS2 callers keep the normal unimplemented path.
+    // Lichii's deliberately-shaped NS2 placeholder replies.
+    // This is not a generic successful handler for NS1/system callers.
     void StubReplyZeroed(HLERequestContext& ctx);
     void StubReplyEvent(HLERequestContext& ctx);
     void StubReplyInterface(HLERequestContext& ctx);
 
 private:
     bool StubAllowed(HLERequestContext& ctx);
-
     Kernel::KEvent* stub_event{};
     std::unique_ptr<KernelHelpers::ServiceContext> stub_context;
 
@@ -126,8 +125,6 @@ protected:
     Core::System& system;
     /// Identifier string used to connect to the service.
     const char* service_name;
-    /// Whether this is the IStorage service.
-    const bool is_i_storage;
     /// Function used to safely up-cast pointers to the derived class before invoking a handler.
     InvokerFn* handler_invoker;
     /// Maximum number of concurrent sessions that this service can handle.

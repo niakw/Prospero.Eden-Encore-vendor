@@ -35,7 +35,7 @@ class PlaceholderCache;
 /// registered caches.
 class BISFactory {
 public:
-    explicit BISFactory(VirtualDir nand_root, VirtualDir load_root, VirtualDir dump_root);
+    explicit BISFactory(VirtualDir nand_root, VirtualDir load_root, VirtualDir dump_root, VirtualDir firmware_root = {});
     ~BISFactory();
 
     VirtualDir GetSystemNANDContentDirectory() const;

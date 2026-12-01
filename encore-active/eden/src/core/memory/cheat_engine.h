@@ -9,6 +9,8 @@
 #include <atomic>
 #include <chrono>
 #include <memory>
+#include <mutex>
+#include <string>
 #include <vector>
 #include "common/common_types.h"
 #include "core/memory/dmnt_cheat_types.h"
@@ -70,6 +72,14 @@ public:
     [[nodiscard]] std::vector<CheatEntry> Parse(std::string_view data) const override;
 };
 
+// Immutable copy returned to launcher/user interfaces; the full guest VM code is not exposed.
+struct RuntimeCheatInfo {
+    u32 id{};
+    std::string name;
+    bool enabled{};
+    bool is_master{};
+};
+
 // Class that encapsulates a CheatList and manages its interaction with memory and CoreTiming
 class CheatEngine final {
 public:
@@ -81,6 +91,9 @@ public:
     void SetMainMemoryParameters(VAddr main_region_begin, u64 main_region_size);
 
     void Reload(std::vector<CheatEntry> reload_cheats);
+    [[nodiscard]] std::vector<RuntimeCheatInfo> GetCheats() const;
+    // Returns false for a missing ID or attempts to disable master code (ID 0).
+    bool SetCheatEnabled(u32 cheat_id, bool enabled);
 
 private:
     void FrameCallback(std::chrono::nanoseconds ns_late);
@@ -88,6 +101,7 @@ private:
     DmntCheatVm vm;
     CheatProcessMetadata metadata;
 
+    mutable std::mutex cheats_mutex;
     std::vector<CheatEntry> cheats;
     std::atomic_bool is_pending_reload{false};
 
