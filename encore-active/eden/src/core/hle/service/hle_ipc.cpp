@@ -15,6 +15,7 @@
 #include "common/common_types.h"
 #include "common/logging.h"
 #include "common/scratch_buffer.h"
+#include "core/core.h"
 #include "core/guest_memory.h"
 #include "core/hle/kernel/k_auto_object.h"
 #include "core/hle/kernel/k_handle_table.h"
@@ -45,7 +46,7 @@ bool SessionRequestManager::HasSessionRequestHandler(const HLERequestContext& co
         const auto& message_header = context.GetDomainMessageHeader();
         const auto object_id = message_header.object_id;
 
-        if (object_id > DomainHandlerCount()) {
+        if (object_id == 0 || object_id > DomainHandlerCount()) {
             LOG_CRITICAL(IPC, "object_id {} is too big!", object_id);
             return false;
         }
@@ -59,15 +60,12 @@ Result SessionRequestManager::CompleteSyncRequest(Kernel::KServerSession* server
                                                   HLERequestContext& context) {
     Result result = ResultSuccess;
 
-    // If the session has been converted to a domain, handle the domain request
-    if (this->HasSessionRequestHandler(context)) {
-        if (IsDomain() && context.HasDomainMessageHeader()) {
-            result = HandleDomainSyncRequest(server_session, context);
-            // If there is no domain header, the regular session handler is used
-        } else if (this->HasSessionHandler()) {
-            // If this manager has an associated HLE handler, forward the request to it.
-            result = this->SessionHandler().HandleSyncRequest(*server_session, context);
-        }
+    // Domain requests own their error and close replies even when the target
+    // object no longer exists. Ordinary service handlers publish their own replies.
+    if (IsDomain() && context.HasDomainMessageHeader()) {
+        result = HandleDomainSyncRequest(server_session, context);
+    } else if (this->HasSessionHandler()) {
+        result = this->SessionHandler().HandleSyncRequest(*server_session, context);
     } else {
         ASSERT_MSG(false, "Session handler is invalid, stubbing response!");
         IPC::ResponseBuilder rb(context, 2);
@@ -95,37 +93,37 @@ Result SessionRequestManager::HandleDomainSyncRequest(Kernel::KServerSession* se
     // If there is a DomainMessageHeader, then this is CommandType "Request"
     const auto& domain_message_header = context.GetDomainMessageHeader();
     const u32 object_id{domain_message_header.object_id};
+    // Manager-owned replies do not pass through ServiceFrameworkBase.
+    // Publish their result before the server wakes the client.
+    const auto reply = [&](Result result) -> Result {
+        IPC::ResponseBuilder rb{context, 2};
+        rb.Push(result);
+        if (kernel.System().IsPoweredOn()) {
+            return context.WriteToOutgoingCommandBuffer();
+        }
+        return ResultSuccess;
+    };
+
     switch (domain_message_header.command) {
     case IPC::DomainMessageHeader::CommandType::SendMessage:
-        if (object_id > this->DomainHandlerCount()) {
-            LOG_CRITICAL(IPC,
-                         "object_id {} is too big! This probably means a recent service call "
-                         "needed to return a new interface!",
-                         object_id);
-            ASSERT(false);
-            return ResultSuccess; // Ignore error if asserts are off
+        if (object_id != 0 && object_id <= DomainHandlerCount()) {
+            if (auto strong_ptr = this->DomainHandler(object_id - 1).lock()) {
+                return strong_ptr->HandleSyncRequest(*server_session, context);
+            }
         }
-        if (auto strong_ptr = this->DomainHandler(object_id - 1).lock()) {
-            return strong_ptr->HandleSyncRequest(*server_session, context);
-        } else {
-            ASSERT(false);
-            return ResultSuccess;
+        // Atmosphere sf::cmif::ResultTargetNotFound (module 10, description 261).
+        return reply(Result{ErrorModule::CMIF, 261});
+
+    case IPC::DomainMessageHeader::CommandType::CloseVirtualHandle:
+        if (object_id != 0 && object_id <= DomainHandlerCount()) {
+            this->CloseDomainHandler(object_id - 1);
         }
-
-    case IPC::DomainMessageHeader::CommandType::CloseVirtualHandle: {
-        LOG_DEBUG(IPC, "CloseVirtualHandle, object_id={:#08x}", object_id);
-
-        this->CloseDomainHandler(object_id - 1);
-
-        IPC::ResponseBuilder rb{context, 2};
-        rb.Push(ResultSuccess);
-        return ResultSuccess;
-    }
+        // Closing an already absent object is harmless; do not dispatch it.
+        return reply(ResultSuccess);
     }
 
-    LOG_CRITICAL(IPC, "Unknown domain command={}", domain_message_header.command.Value());
-    ASSERT(false);
-    return ResultSuccess;
+    // Atmosphere sf::cmif::ResultInvalidInHeader (module 10, description 211).
+    return reply(Result{ErrorModule::CMIF, 211});
 }
 
 HLERequestContext::HLERequestContext(Kernel::KernelCore& kernel_, Core::Memory::Memory& memory_, Kernel::KServerSession* server_session_, Kernel::KThread* thread_)
