@@ -4,6 +4,8 @@
 // SPDX-FileCopyrightText: Copyright 2023 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <atomic>
+#include <cstdio>
 #include <new>
 
 #include <openssl/err.h>
@@ -371,6 +373,22 @@ public:
                  RO::ResultInvalidNrr);
         const u64 hash_offset = hash_metadata[0];
         const u64 hash_count = hash_metadata[1];
+#ifdef PS5_NATIVE
+        static std::atomic<unsigned> metadata_trace_count{0};
+        const unsigned metadata_ticket =
+            metadata_trace_count.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (metadata_ticket <= 16) {
+            std::fprintf(stderr,
+                         "EDEN_RO_NRR_META ticket=%u pid=%llu switch2=%u size=%llu header=%llu hash_offset=%llu hash_count=%llu\n",
+                         metadata_ticket,
+                         static_cast<unsigned long long>(process->GetProcessId()),
+                         static_cast<unsigned>(is_switch2_nrr),
+                         static_cast<unsigned long long>(nrr_size),
+                         static_cast<unsigned long long>(header_size),
+                         static_cast<unsigned long long>(hash_offset),
+                         static_cast<unsigned long long>(hash_count));
+        }
+#endif
         // Bound both guest reads and host allocation; never publish a partial
         // NRR on an invalid hash list or allocation failure.
         constexpr u64 MaxNrrHashes = 0x10000; // 2 MiB of SHA-256 hashes.
@@ -563,9 +581,44 @@ public:
 
     Result MapManualLoadModuleMemory(Out<u64> out_load_address, ClientProcessId client_pid,
                                      u64 nro_address, u64 nro_size, u64 bss_address, u64 bss_size) {
-        R_TRY(m_ro->ValidateProcess(m_context_id, *client_pid));
-        R_RETURN(m_ro->MapManualLoadModuleMemory(out_load_address.Get(), m_context_id, nro_address,
-                                                 nro_size, bss_address, bss_size));
+#ifdef PS5_NATIVE
+        static std::atomic<unsigned> trace_count{0};
+        const unsigned trace_ticket = trace_count.fetch_add(1, std::memory_order_relaxed) + 1;
+        const bool trace = trace_ticket <= 16;
+        if (trace) {
+            std::fprintf(stderr,
+                         "EDEN_RO_NRO ticket=%u stage=request pid=%llu nro=%016llx size=%llu bss=%016llx bss_size=%llu\n",
+                         trace_ticket, static_cast<unsigned long long>(*client_pid),
+                         static_cast<unsigned long long>(nro_address),
+                         static_cast<unsigned long long>(nro_size),
+                         static_cast<unsigned long long>(bss_address),
+                         static_cast<unsigned long long>(bss_size));
+        }
+#endif
+        const Result process_result = m_ro->ValidateProcess(m_context_id, *client_pid);
+        if (process_result.IsError()) {
+#ifdef PS5_NATIVE
+            if (trace) {
+                std::fprintf(stderr,
+                             "EDEN_RO_NRO ticket=%u stage=process result=%08x\n",
+                             trace_ticket, process_result.raw);
+            }
+#endif
+            return process_result;
+        }
+        const Result result =
+            m_ro->MapManualLoadModuleMemory(out_load_address.Get(), m_context_id, nro_address,
+                                            nro_size, bss_address, bss_size);
+#ifdef PS5_NATIVE
+        if (trace) {
+            std::fprintf(stderr,
+                         "EDEN_RO_NRO ticket=%u stage=complete result=%08x load=%016llx\n",
+                         trace_ticket, result.raw,
+                         static_cast<unsigned long long>(
+                             result.IsSuccess() ? *out_load_address.Get() : 0));
+        }
+#endif
+        return result;
     }
 
     Result UnmapManualLoadModuleMemory(ClientProcessId client_pid, u64 nro_address) {
@@ -574,9 +627,39 @@ public:
     }
 
     Result RegisterModuleInfo(ClientProcessId client_pid, u64 nrr_address, u64 nrr_size) {
-        R_TRY(m_ro->ValidateProcess(m_context_id, *client_pid));
-        R_RETURN(
-            m_ro->RegisterModuleInfo(m_context_id, nrr_address, nrr_size, NrrKind::User, true));
+#ifdef PS5_NATIVE
+        static std::atomic<unsigned> trace_count{0};
+        const unsigned trace_ticket = trace_count.fetch_add(1, std::memory_order_relaxed) + 1;
+        const bool trace = trace_ticket <= 16;
+        if (trace) {
+            std::fprintf(stderr,
+                         "EDEN_RO_NRR ticket=%u stage=request pid=%llu address=%016llx size=%llu\n",
+                         trace_ticket, static_cast<unsigned long long>(*client_pid),
+                         static_cast<unsigned long long>(nrr_address),
+                         static_cast<unsigned long long>(nrr_size));
+        }
+#endif
+        const Result process_result = m_ro->ValidateProcess(m_context_id, *client_pid);
+        if (process_result.IsError()) {
+#ifdef PS5_NATIVE
+            if (trace) {
+                std::fprintf(stderr,
+                             "EDEN_RO_NRR ticket=%u stage=process result=%08x\n",
+                             trace_ticket, process_result.raw);
+            }
+#endif
+            return process_result;
+        }
+        const Result result =
+            m_ro->RegisterModuleInfo(m_context_id, nrr_address, nrr_size, NrrKind::User, true);
+#ifdef PS5_NATIVE
+        if (trace) {
+            std::fprintf(stderr,
+                         "EDEN_RO_NRR ticket=%u stage=complete result=%08x\n",
+                         trace_ticket, result.raw);
+        }
+#endif
+        return result;
     }
 
     Result UnregisterModuleInfo(ClientProcessId client_pid, u64 nrr_address) {
