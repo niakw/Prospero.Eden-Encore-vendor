@@ -70,6 +70,8 @@ core/hle/service/acc/acc.cpp
 core/hle/service/am/applet_data_broker.cpp
 core/hle/service/am/display_layer_manager.cpp
 core/hle/service/am/frontend/applets.cpp
+core/hle/service/am/service/all_system_applet_proxies_service.cpp
+core/hle/service/am/service/applet_common_functions.cpp
 core/hle/service/am/service/application_accessor.cpp
 core/hle/service/am/service/application_creator.cpp
 core/hle/service/am/service/application_functions.cpp
@@ -122,10 +124,12 @@ core/hle/service/ngc/ngc.cpp
 core/hle/service/nifm/nifm.cpp
 core/hle/service/ns/application_manager_interface.cpp
 core/hle/service/ns/content_management_interface.cpp
+core/hle/service/ns/document_interface.cpp
 core/hle/service/ns/ns.cpp
 core/hle/service/ns/platform_service_manager.cpp
 core/hle/service/ns/query_service.cpp
 core/hle/service/ns/read_only_application_control_data_interface.cpp
+core/hle/service/ns/read_only_application_record_interface.cpp
 core/hle/service/nvdrv/core/container.cpp
 core/hle/service/nvdrv/core/nvmap.cpp
 core/hle/service/nvdrv/core/syncpoint_manager.cpp
@@ -171,6 +175,7 @@ core/hle/service/ssl/ssl_backend_openssl.cpp
 core/hle/service/usb/usb.cpp
 core/hle/service/vi/application_display_service.cpp
 core/hle/service/vi/conductor.cpp
+core/hle/service/vi/system_display_service.cpp
 core/hle/service/vi/vi.cpp
 core/hle/service/wlan/wlan.cpp
 core/internal_network/network.cpp
