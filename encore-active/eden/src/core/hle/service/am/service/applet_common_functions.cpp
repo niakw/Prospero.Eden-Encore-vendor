@@ -4,11 +4,13 @@
 // SPDX-FileCopyrightText: Copyright 2024 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include "common/settings.h"
 #include "core/core.h"
 #include "core/file_sys/common_funcs.h"
 #include "core/hle/service/am/applet.h"
 #include "core/hle/service/am/service/applet_common_functions.h"
 #include "core/hle/service/cmif_serialization.h"
+#include "core/hle/service/vi/vi_types.h"
 
 namespace Service::AM {
 
@@ -17,27 +19,27 @@ IAppletCommonFunctions::IAppletCommonFunctions(Core::System& system_,
     : ServiceFramework{system_, "IAppletCommonFunctions"}, applet{std::move(applet_)} {
     // clang-format off
     static const FunctionInfo functions[] = {
-        {0, nullptr, "SetTerminateResult"},
+        {0, D<&IAppletCommonFunctions::SetTerminateResult>, "SetTerminateResult"},
         {10, nullptr, "ReadThemeStorage"},
         {11, nullptr, "WriteThemeStorage"},
         {20, nullptr, "PushToAppletBoundChannel"},
         {21, nullptr, "TryPopFromAppletBoundChannel"},
-        {40, nullptr, "GetDisplayLogicalResolution"},
+        {40, D<&IAppletCommonFunctions::GetDisplayLogicalResolution>, "GetDisplayLogicalResolution"},
         {42, D<&IAppletCommonFunctions::SetDisplayMagnification>, "SetDisplayMagnification"},
         {50, D<&IAppletCommonFunctions::SetHomeButtonDoubleClickEnabled>, "SetHomeButtonDoubleClickEnabled"},
         {51, D<&IAppletCommonFunctions::GetHomeButtonDoubleClickEnabled>, "GetHomeButtonDoubleClickEnabled"},
-        {52, nullptr, "IsHomeButtonShortPressedBlocked"},
-        {60, nullptr, "IsVrModeCurtainRequired"},
-        {61, nullptr, "IsSleepRequiredByHighTemperature"},
-        {62, nullptr, "IsSleepRequiredByLowBattery"},
+        {52, D<&IAppletCommonFunctions::IsHomeButtonShortPressedBlocked>, "IsHomeButtonShortPressedBlocked"},
+        {60, D<&IAppletCommonFunctions::IsVrModeCurtainRequired>, "IsVrModeCurtainRequired"},
+        {61, D<&IAppletCommonFunctions::IsSleepRequiredByHighTemperature>, "IsSleepRequiredByHighTemperature"},
+        {62, D<&IAppletCommonFunctions::IsSleepRequiredByLowBattery>, "IsSleepRequiredByLowBattery"},
         {70, D<&IAppletCommonFunctions::SetCpuBoostRequestPriority>, "SetCpuBoostRequestPriority"},
-        {80, nullptr, "SetHandlingCaptureButtonShortPressedMessageEnabledForApplet"},
-        {81, nullptr, "SetHandlingCaptureButtonLongPressedMessageEnabledForApplet"},
+        {80, D<&IAppletCommonFunctions::SetHandlingCaptureButtonShortPressedMessageEnabledForApplet>, "SetHandlingCaptureButtonShortPressedMessageEnabledForApplet"},
+        {81, D<&IAppletCommonFunctions::SetHandlingCaptureButtonLongPressedMessageEnabledForApplet>, "SetHandlingCaptureButtonLongPressedMessageEnabledForApplet"},
         {90, nullptr, "OpenNamedChannelAsParent"},
         {91, nullptr, "OpenNamedChannelAsChild"},
         {100, nullptr, "SetApplicationCoreUsageMode"},
         {300, D<&IAppletCommonFunctions::GetCurrentApplicationId>, "GetCurrentApplicationId"},
-        {310, nullptr, "IsSystemAppletHomeMenu"}, //19.0.0+
+        {310, D<&IAppletCommonFunctions::IsSystemAppletHomeMenu>, "IsSystemAppletHomeMenu"}, //19.0.0+
         {320, D<&IAppletCommonFunctions::SetGpuTimeSliceBoost>, "SetGpuTimeSliceBoost"}, //19.0.0+
         {321, nullptr, "SetGpuTimeSliceBoostDueToApplication"}, //19.0.0+
         {350, D<&IAppletCommonFunctions::Unknown350>, "Unknown350"} //20.0.0+
@@ -49,17 +51,102 @@ IAppletCommonFunctions::IAppletCommonFunctions(Core::System& system_,
 
 IAppletCommonFunctions::~IAppletCommonFunctions() = default;
 
+Result IAppletCommonFunctions::SetTerminateResult(Result terminate_result) {
+    LOG_DEBUG(Service_AM, "called, result={:#x}", terminate_result.GetInnerValue());
+    std::scoped_lock lk{applet->lock};
+    applet->terminate_result = terminate_result;
+    R_SUCCEED();
+}
+
+
+Result IAppletCommonFunctions::GetDisplayLogicalResolution(Out<s32> out_width, Out<s32> out_height) {
+    LOG_DEBUG(Service_AM, "called");
+
+    if (Settings::IsDockedMode()) {
+        *out_width = static_cast<s32>(VI::DisplayResolution::DockedWidth);
+        *out_height = static_cast<s32>(VI::DisplayResolution::DockedHeight);
+    } else {
+        *out_width = static_cast<s32>(VI::DisplayResolution::UndockedWidth);
+        *out_height = static_cast<s32>(VI::DisplayResolution::UndockedHeight);
+    }
+
+    R_SUCCEED();
+}
+
+
+Result IAppletCommonFunctions::IsHomeButtonShortPressedBlocked(
+    Out<bool> out_is_home_button_short_pressed_blocked) {
+    LOG_DEBUG(Service_AM, "called");
+    std::scoped_lock lk{applet->lock};
+    *out_is_home_button_short_pressed_blocked = applet->home_button_short_pressed_blocked;
+    R_SUCCEED();
+}
+
+
+Result IAppletCommonFunctions::IsVrModeCurtainRequired(Out<bool> out_is_required) {
+    LOG_DEBUG(Service_AM, "called");
+    std::scoped_lock lk{applet->lock};
+    *out_is_required = applet->vr_mode_curtain_required;
+    R_SUCCEED();
+}
+
+
+Result IAppletCommonFunctions::IsSleepRequiredByHighTemperature(Out<bool> out_is_required) {
+    LOG_DEBUG(Service_AM, "called");
+    std::scoped_lock lk{applet->lock};
+    *out_is_required = applet->sleep_required_by_high_temperature;
+    R_SUCCEED();
+}
+
+
+Result IAppletCommonFunctions::IsSleepRequiredByLowBattery(Out<bool> out_is_required) {
+    LOG_DEBUG(Service_AM, "called");
+    std::scoped_lock lk{applet->lock};
+    *out_is_required = applet->sleep_required_by_low_battery;
+    R_SUCCEED();
+}
+
+
+Result IAppletCommonFunctions::SetHandlingCaptureButtonShortPressedMessageEnabledForApplet(
+    bool enabled) {
+    LOG_DEBUG(Service_AM, "called, enabled={}", enabled);
+    std::scoped_lock lk{applet->lock};
+    applet->handling_capture_button_short_pressed_message_enabled_for_applet = enabled;
+    R_SUCCEED();
+}
+
+
+Result IAppletCommonFunctions::SetHandlingCaptureButtonLongPressedMessageEnabledForApplet(
+    bool enabled) {
+    LOG_DEBUG(Service_AM, "called, enabled={}", enabled);
+    std::scoped_lock lk{applet->lock};
+    applet->handling_capture_button_long_pressed_message_enabled_for_applet = enabled;
+    R_SUCCEED();
+}
+
+
+Result IAppletCommonFunctions::IsSystemAppletHomeMenu(Out<bool> out_is_home_menu) {
+    LOG_DEBUG(Service_AM, "called");
+    std::scoped_lock lk{applet->lock};
+    *out_is_home_menu = applet->applet_id == AppletId::QLaunch;
+    R_SUCCEED();
+}
+
+
 Result IAppletCommonFunctions::SetHomeButtonDoubleClickEnabled(
     bool home_button_double_click_enabled) {
-    LOG_WARNING(Service_AM, "(STUBBED) called, home_button_double_click_enabled={}",
-                home_button_double_click_enabled);
+    LOG_DEBUG(Service_AM, "called, home_button_double_click_enabled={}",
+              home_button_double_click_enabled);
+    std::scoped_lock lk{applet->lock};
+    applet->home_button_double_click_enabled = home_button_double_click_enabled;
     R_SUCCEED();
 }
 
 Result IAppletCommonFunctions::GetHomeButtonDoubleClickEnabled(
     Out<bool> out_home_button_double_click_enabled) {
-    LOG_WARNING(Service_AM, "(STUBBED) called");
-    *out_home_button_double_click_enabled = false;
+    LOG_DEBUG(Service_AM, "called");
+    std::scoped_lock lk{applet->lock};
+    *out_home_button_double_click_enabled = applet->home_button_double_click_enabled;
     R_SUCCEED();
 }
 
