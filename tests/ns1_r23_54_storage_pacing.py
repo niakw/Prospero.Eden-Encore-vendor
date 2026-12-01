@@ -5,8 +5,8 @@ import hashlib, os, subprocess, tempfile
 r=Path(__file__).resolve().parents[1]
 root=r/"encore-active/eden"
 pins={
-"src/core/hle/service/filesystem/fsp/fs_i_storage.cpp":"3513150b1a39297207bc16ccaadec8f1a8fdeb96",
-"include/core/hle/service/filesystem/fsp/fs_i_storage.h":"26dbf4505aa00ac17967e2f1bd6c32a2e856bc78",
+"src/core/hle/service/filesystem/fsp/fs_i_storage.cpp":"460d6ff34e274cda62927ce21b67a382a519e39e",
+"include/core/hle/service/filesystem/fsp/fs_i_storage.h":"0b06f9421797a920204802e78d9625acfdf8088e",
 "src/core/hle/service/service.cpp":"bc293c4f0b404f790f3dabc421c3fcb048fb542a",
 "include/core/hle/service/service.h":"b871694b3b865465ec8e08e358d6799449092498",
 }
@@ -35,6 +35,16 @@ assert "is_i_storage" not in service
 assert "system.IsNVDECActiveForProcess" not in service
 assert "next_read_tick" in source
 assert "out_bytes.size()" in source
+# HOS 23 IStorageForBatchRead shares IStorage's command-5 OperateRange ABI.
+assert '{5, D<&IStorageForBatchRead::OperateRange>, "OperateRange"},' in source
+assert "Result IStorageForBatchRead::OperateRange(" in source
+assert "UnsupportedOperateRange" not in source
+batch = source.split("Result IStorageForBatchRead::OperateRange(", 1)[1].split(
+    "Result IStorageForBatchRead::BatchRead(", 1
+)[0]
+assert "FileSys::OperationId::Invalidate" in batch
+assert "FileSys::OperationId::QueryRange" in batch
+assert "*out_info = {};" in batch
 start="    R_UNLESS(length >= 0, FileSys::ResultInvalidSize);"
 end="    // Read the data from the Storage backend"
 block=start+source.split(start,1)[1].split(end,1)[0]

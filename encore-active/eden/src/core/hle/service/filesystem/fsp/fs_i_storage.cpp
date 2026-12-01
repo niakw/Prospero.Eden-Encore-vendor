@@ -147,7 +147,7 @@ IStorageForBatchRead::IStorageForBatchRead(Core::System& system_, FileSys::Virtu
         {2, D<&IStorageForBatchRead::Flush>, "Flush"},
         {3, D<&IStorageForBatchRead::SetSize>, "SetSize"},
         {4, D<&IStorageForBatchRead::GetSize>, "GetSize"},
-        {5, &IStorageForBatchRead::UnsupportedOperateRange, "OperateRange"},
+        {5, D<&IStorageForBatchRead::OperateRange>, "OperateRange"},
         {10, D<&IStorageForBatchRead::BatchRead>, "BatchRead"},
     };
     RegisterHandlers(functions);
@@ -223,9 +223,23 @@ Result IStorageForBatchRead::GetSize(Out<u64> out_size) {
     R_SUCCEED();
 }
 
-void IStorageForBatchRead::UnsupportedOperateRange(HLERequestContext& ctx) {
-    IPC::ResponseBuilder rb{ctx, 2};
-    rb.Push(FileSys::ResultNotImplemented);
+Result IStorageForBatchRead::OperateRange(Out<StorageQueryRangeInfo> out_info,
+                                          s32 operation_id, s64 offset, s64 size) {
+    LOG_DEBUG(Service_FS, "called, operation_id={}, offset={:#x}, size={}",
+              operation_id, offset, size);
+
+    switch (static_cast<FileSys::OperationId>(operation_id)) {
+    case FileSys::OperationId::Invalidate:
+        // VirtualFile has no separate storage-range cache to invalidate.
+        *out_info = {};
+        R_SUCCEED();
+    case FileSys::OperationId::QueryRange:
+        // Match IStorage: this VFS does not expose AES-CTR or speed metadata.
+        *out_info = {};
+        R_SUCCEED();
+    default:
+        R_THROW(FileSys::ResultNotImplemented);
+    }
 }
 
 Result IStorageForBatchRead::BatchRead(

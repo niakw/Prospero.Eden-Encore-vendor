@@ -62,7 +62,8 @@ private:
     Result Flush();
     Result SetSize(s64 size);
     Result GetSize(Out<u64> out_size);
-    void UnsupportedOperateRange(HLERequestContext& ctx);
+    Result OperateRange(Out<StorageQueryRangeInfo> out_info, s32 operation_id, s64 offset,
+                        s64 size);
     Result BatchRead(
         OutBuffer<BufferAttr_HipcMapAlias | BufferAttr_HipcMapTransferAllowsNonSecure> out0,
         OutBuffer<BufferAttr_HipcMapAlias | BufferAttr_HipcMapTransferAllowsNonSecure> out1,
