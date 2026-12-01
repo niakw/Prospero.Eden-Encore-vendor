@@ -190,11 +190,7 @@ int _getopt_internal_r_a(int argc, char *const *argv, const char *optstring, con
         unsigned int namelen;
         const struct option_a *p;
         const struct option_a *pfound = NULL;
-        struct option_list
-        {
-            const struct option_a *p;
-            struct option_list *next;
-        } *ambig_list = NULL;
+        int ambiguous = 0;
         int exact = 0;
         int indfound = -1;
         int option_index;
@@ -220,20 +216,20 @@ int _getopt_internal_r_a(int argc, char *const *argv, const char *optstring, con
                     ambiguous = 1;
                 }
             }
-        if (ambig_list != NULL && !exact)
+        if (ambiguous && !exact)
         {
             if (print_errors)
             {
-                struct option_list first;
-                first.p = pfound;
-                first.next = ambig_list;
-                ambig_list = &first;
                 fprintf(stderr, "%s: option '%s' is ambiguous; possibilities:", argv[0], argv[d->optind]);
-                do
+                for (p = longopts; p->name; ++p)
                 {
-                    fprintf(stderr, " '--%s'", ambig_list->p->name);
-                    ambig_list = ambig_list->next;
-                } while (ambig_list != NULL);
+                    if (!strncmp(p->name, d->__nextchar, namelen) &&
+                        (p == pfound || long_only || pfound->has_arg != p->has_arg ||
+                         pfound->flag != p->flag || pfound->val != p->val))
+                    {
+                        fprintf(stderr, " '--%s'", p->name);
+                    }
+                }
                 fputc('\n', stderr);
             }
             d->__nextchar += strlen(d->__nextchar);
@@ -664,10 +660,7 @@ int _getopt_internal_r_w(int argc, wchar_t *const *argv, const wchar_t *optstrin
                 }
                 else if (long_only || pfound->has_arg != p->has_arg || pfound->flag != p->flag || pfound->val != p->val)
                 {
-                    struct option_list *newp = (struct option_list*)alloca(sizeof(*newp));
-                    newp->p = p;
-                    newp->next = ambig_list;
-                    ambig_list = newp;
+                    ambiguous = 1;
                 }
             }
         if (ambiguous && !exact)
