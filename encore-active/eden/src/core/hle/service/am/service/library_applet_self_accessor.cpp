@@ -4,6 +4,9 @@
 // SPDX-FileCopyrightText: Copyright 2024 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <memory>
+
+#include "core/core.h"
 #include "core/core_timing.h"
 #include "core/file_sys/control_metadata.h"
 #include "core/file_sys/patch_manager.h"
@@ -17,9 +20,7 @@
 #include "core/hle/service/cmif_serialization.h"
 #include "core/hle/service/filesystem/filesystem.h"
 #include "core/hle/service/glue/glue_manager.h"
-#include "core/hle/service/ns/application_manager_interface.h"
-#include "core/hle/service/ns/service_getter_interface.h"
-#include "core/hle/service/sm/sm.h"
+#include "core/hle/service/ns/read_only_application_control_data_interface.h"
 
 namespace Service::AM {
 
@@ -258,12 +259,10 @@ Result ILibraryAppletSelfAccessor::GetMainAppletApplicationDesiredLanguage(
         supported_languages = res.first->GetSupportedLanguages();
     }
 
-    // Call IApplicationManagerInterface implementation.
-    auto& service_manager = system.ServiceManager();
-    auto ns_am2 = service_manager.GetService<NS::IServiceGetterInterface>("ns:am2");
-
-    std::shared_ptr<NS::IApplicationManagerInterface> app_man;
-    R_TRY(ns_am2->GetApplicationManagerInterface(&app_man));
+    // Language selection is a read-only NS operation. The application
+    // manager delegates to this same implementation; avoid constructing its
+    // unrelated kernel events or depending on ns:am2 registration order.
+    const auto app_man = std::make_unique<NS::IReadOnlyApplicationControlDataInterface>(system);
 
     // Get desired application language
     NS::ApplicationLanguage desired_language{};

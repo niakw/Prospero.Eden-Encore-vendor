@@ -36,9 +36,7 @@
 #include "core/hle/service/filesystem/filesystem.h"
 #include "core/hle/service/filesystem/save_data_controller.h"
 #include "core/hle/service/glue/glue_manager.h"
-#include "core/hle/service/ns/application_manager_interface.h"
-#include "core/hle/service/ns/service_getter_interface.h"
-#include "core/hle/service/sm/sm.h"
+#include "core/hle/service/ns/read_only_application_control_data_interface.h"
 
 namespace Service::AM {
 
@@ -273,12 +271,10 @@ Result IApplicationFunctions::GetDesiredLanguage(Out<u64> out_language_code) {
         supported_languages = res.first->GetSupportedLanguages();
     }
 
-    // Call IApplicationManagerInterface implementation.
-    auto& service_manager = system.ServiceManager();
-    auto ns_am2 = service_manager.GetService<NS::IServiceGetterInterface>("ns:am2");
-
-    std::shared_ptr<NS::IApplicationManagerInterface> app_man;
-    R_TRY(ns_am2->GetApplicationManagerInterface(&app_man));
+    // Language selection is a read-only NS operation. The application
+    // manager delegates to this same implementation; avoid constructing its
+    // unrelated kernel events or depending on ns:am2 registration order.
+    const auto app_man = std::make_unique<NS::IReadOnlyApplicationControlDataInterface>(system);
 
     // Get desired application language
     NS::ApplicationLanguage desired_language{};
