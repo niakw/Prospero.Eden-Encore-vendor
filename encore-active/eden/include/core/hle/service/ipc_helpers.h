@@ -44,6 +44,7 @@ struct ResponseBuilder {
 
         IPC::CommandHeader header{};
         auto const mgr = ctx.GetManager().get();
+        const bool is_domain_reply = !ctx.IsTipc() && mgr->IsDomain() && ctx.HasDomainMessageHeader();
 
         // The entire size of the raw data section in u32 units, including the 16 bytes of mandatory
         // padding.
@@ -51,13 +52,13 @@ struct ResponseBuilder {
         u32 num_handles_to_move{};
         u32 num_domain_objects{};
         const bool always_move_handles = (u32(flags) & u32(Flags::AlwaysMoveHandles)) != 0;
-        if (!mgr->IsDomain() || always_move_handles) {
+        if (!is_domain_reply || always_move_handles) {
             num_handles_to_move = num_objects_to_move;
         } else {
             num_domain_objects = num_objects_to_move;
         }
 
-        if (mgr->IsDomain()) {
+        if (is_domain_reply) {
             raw_data_size += u32(sizeof(DomainMessageHeader) / sizeof(u32) + num_domain_objects);
             ctx.write_size += num_domain_objects;
         }
@@ -65,7 +66,8 @@ struct ResponseBuilder {
         if (ctx.IsTipc()) {
             header.type.Assign(ctx.GetCommandType());
         } else {
-            raw_data_size += u32(sizeof(IPC::DataPayloadHeader) / sizeof(u32) + 4 + normal_params_size);
+            // The result and normal parameters are already included above.
+            raw_data_size += u32(sizeof(IPC::DataPayloadHeader) / sizeof(u32) + 4);
         }
 
         header.data_size.Assign(raw_data_size);
@@ -86,7 +88,7 @@ struct ResponseBuilder {
         if (!ctx.IsTipc()) {
             AlignWithPadding();
 
-            if (mgr->IsDomain() && ctx.HasDomainMessageHeader()) {
+            if (is_domain_reply) {
                 IPC::DomainMessageHeader domain_header{};
                 domain_header.num_objects = num_domain_objects;
                 PushRaw(domain_header);
@@ -100,7 +102,9 @@ struct ResponseBuilder {
 
         ctx.data_payload_offset = index;
         ctx.write_size += index;
-        ctx.domain_offset = u32(index + raw_data_size / sizeof(u32));
+        // Domain IDs follow the actual result and output words, not HIPC padding.
+        // Both offsets are in u32 words; write_size includes the domain IDs.
+        ctx.domain_offset = ctx.write_size;
     }
 
     inline void Skip(u32 size_in_words, bool set_to_null) {
