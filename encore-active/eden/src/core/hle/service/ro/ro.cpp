@@ -351,16 +351,18 @@ public:
         Kernel::KProcess* process = context->GetProcess();
         R_UNLESS(process != nullptr, RO::ResultInvalidProcess);
 
-        // NRR version 1 (Switch 2) inserts a 0x180-byte header region.
-        // Reading the legacy +0x344 count as v1 can allocate millions of
-        // bogus hashes or read outside guest memory (Mario Tennis Fever).
-        std::array<u8, 8> prefix{};
-        R_UNLESS(process->GetMemory().ReadBlock(nrr_address, prefix.data(), prefix.size()) &&
-                     std::memcmp(prefix.data(), "NRR0", 4) == 0,
+        // Switch 2 NRRs insert a 0x180-byte certification/signature region.
+        // Select that ABI from the process NPDM, not from byte 5 of the NRR:
+        // bytes 4..7 are NrrHeader::m_key_generation, not a version field.
+        // Misreading key-generation bytes can select the wrong hash metadata
+        // offset and either reject a valid NRR or consume an unrelated table.
+        std::array<u8, 4> magic{};
+        R_UNLESS(process->GetMemory().ReadBlock(nrr_address, magic.data(), magic.size()) &&
+                     std::memcmp(magic.data(), "NRR0", magic.size()) == 0,
                  RO::ResultInvalidNrr);
-        R_UNLESS(prefix[5] <= 1, RO::ResultInvalidNrr);
-        const u64 header_size = sizeof(NrrHeader) + (prefix[5] == 1 ? 0x180 : 0);
-        const u64 metadata_offset = prefix[5] == 1 ? 0x4c0 : 0x340;
+        const bool is_switch2_nrr = process->IsSwitch2();
+        const u64 header_size = sizeof(NrrHeader) + (is_switch2_nrr ? 0x180 : 0);
+        const u64 metadata_offset = is_switch2_nrr ? 0x4c0 : 0x340;
         R_UNLESS(nrr_size >= header_size, RO::ResultInvalidNrr);
         std::array<u32, 2> hash_metadata{};
         R_UNLESS(process->GetMemory().ReadBlock(nrr_address + metadata_offset,
