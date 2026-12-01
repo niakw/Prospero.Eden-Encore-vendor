@@ -4,6 +4,7 @@ audio_core/device/device_session.cpp
 audio_core/opus/decoder.cpp
 audio_core/opus/hardware_opus.cpp
 audio_core/renderer/behavior/info_updater.cpp
+audio_core/renderer/command/command_buffer.cpp
 audio_core/renderer/voice/voice_info.cpp
 audio_core/sink/sink_details.cpp
 audio_core/sink/sink_stream.cpp
@@ -257,6 +258,7 @@ video_core/control/scheduler.cpp
 video_core/dma_pusher.cpp
 video_core/engines/draw_manager.cpp
 video_core/engines/engine_upload.cpp
+video_core/engines/fermi_2d.cpp
 video_core/engines/kepler_compute.cpp
 video_core/engines/maxwell_3d.cpp
 video_core/engines/maxwell_dma.cpp

@@ -101,7 +101,7 @@ void Fermi2D::Blit() {
         static_cast<s32>(src.width) == config.src_x1 &&
         config.src_x1 > static_cast<s32>(src.pitch / bytes_per_pixel) && config.src_x0 > 0;
     if (need_align_to_pitch) {
-        auto address = src.Address() + config.src_x0 * bytes_per_pixel;
+        const auto address = src.Address() + static_cast<u64>(config.src_x0) * bytes_per_pixel;
         src.addr_upper = static_cast<u32>(address >> 32);
         src.addr_lower = static_cast<u32>(address);
         src.width -= config.src_x0;

@@ -215,6 +215,7 @@ STBIWDEF void stbi_flip_vertically_on_write(int flip_boolean);
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <limits.h>
 
 #if defined(STBIW_MALLOC) && defined(STBIW_FREE) && (defined(STBIW_REALLOC) || defined(STBIW_REALLOC_SIZED))
 // ok
@@ -342,6 +343,35 @@ static void stbi__end_write_file(stbi__write_context *s)
 }
 
 #endif // !STBI_WRITE_NO_STDIO
+
+// returns 1 if a+b is valid, 0 on overflow. negative terms are invalid.
+static int stbiw__addsizes_valid(int a, int b)
+{
+   if (b < 0) return 0;
+   return a <= INT_MAX - b;
+}
+
+// returns 1 if a*b is valid, 0 on overflow. negative factors are invalid.
+static int stbiw__mul2sizes_valid(int a, int b)
+{
+   if (a < 0 || b < 0) return 0;
+   if (b == 0) return 1;
+   return a <= INT_MAX/b;
+}
+
+// returns 1 if a*b+add is valid, 0 on overflow.
+static int stbiw__mad2sizes_valid(int a, int b, int add)
+{
+   return stbiw__mul2sizes_valid(a, b) && stbiw__addsizes_valid(a*b, add);
+}
+
+static int stbiw__validate_dimensions(int x, int y, int comp)
+{
+   if (comp < 1 || comp > 4) return 0;
+   if (x <= 0 || x > INT_MAX / 4) return 0;
+   if (y <= 0 || y > INT_MAX / 4) return 0;
+   return 1;
+}
 
 typedef unsigned int stbiw_uint32;
 typedef int stb_image_write_test[sizeof(stbiw_uint32)==4 ? 1 : -1];
@@ -835,13 +865,23 @@ STBIWDEF int stbi_write_hdr(char const *filename, int x, int y, int comp, const 
 
 static void *stbiw__sbgrowf(void **arr, int increment, int itemsize)
 {
-   int m = *arr ? 2*stbiw__sbm(*arr)+increment : increment+1;
-   void *p = STBIW_REALLOC_SIZED(*arr ? stbiw__sbraw(*arr) : 0, *arr ? (stbiw__sbm(*arr)*itemsize + sizeof(int)*2) : 0, itemsize * m + sizeof(int)*2);
-   STBIW_ASSERT(p);
-   if (p) {
-      if (!*arr) ((int *) p)[1] = 0;
-      *arr = (void *) ((int *) p + 2);
-      stbiw__sbm(*arr) = m;
+   if (*arr == NULL || stbiw__mad2sizes_valid(2, stbiw__sbm(*arr), increment)) {
+      int m = *arr ? 2*stbiw__sbm(*arr)+increment : increment+1;
+      if (stbiw__mad2sizes_valid(itemsize, m, sizeof(int)*2)) {
+         const size_t old_size = *arr ? (size_t)stbiw__sbm(*arr) * (size_t)itemsize + sizeof(int)*2 : 0;
+         const size_t new_size = (size_t)itemsize * (size_t)m + sizeof(int)*2;
+         void *p = STBIW_REALLOC_SIZED(*arr ? stbiw__sbraw(*arr) : 0, old_size, new_size);
+         STBIW_ASSERT(p);
+         if (p) {
+            if (!*arr) ((int *) p)[1] = 0;
+            *arr = (void *) ((int *) p + 2);
+            stbiw__sbm(*arr) = m;
+         }
+      } else {
+         *arr = 0;
+      }
+   } else {
+      *arr = 0;
    }
    return *arr;
 }
@@ -1143,16 +1183,28 @@ STBIWDEF unsigned char *stbi_write_png_to_mem(const unsigned char *pixels, int s
    unsigned char *out,*o, *filt, *zlib;
    signed char *line_buffer;
    int j,zlen;
+   int row_bytes, filt_stride, filt_size;
+
+   if (!stbiw__validate_dimensions(x, y, n))
+      return 0;
+   if (!stbiw__mad2sizes_valid(x, n, 1))
+      return 0;
+
+   row_bytes = x * n;
+   filt_stride = row_bytes + 1;
+   if (!stbiw__mul2sizes_valid(filt_stride, y))
+      return 0;
+   filt_size = filt_stride * y;
 
    if (stride_bytes == 0)
-      stride_bytes = x * n;
+      stride_bytes = row_bytes;
 
    if (force_filter >= 5) {
       force_filter = -1;
    }
 
-   filt = (unsigned char *) STBIW_MALLOC((x*n+1) * y); if (!filt) return 0;
-   line_buffer = (signed char *) STBIW_MALLOC(x * n); if (!line_buffer) { STBIW_FREE(filt); return 0; }
+   filt = (unsigned char *) STBIW_MALLOC((size_t)filt_size); if (!filt) return 0;
+   line_buffer = (signed char *) STBIW_MALLOC((size_t)row_bytes); if (!line_buffer) { STBIW_FREE(filt); return 0; }
    for (j=0; j < y; ++j) {
       int filter_type;
       if (force_filter > -1) {
@@ -1165,7 +1217,7 @@ STBIWDEF unsigned char *stbi_write_png_to_mem(const unsigned char *pixels, int s
 
             // Estimate the entropy of the line using this filter; the less, the better.
             est = 0;
-            for (i = 0; i < x*n; ++i) {
+            for (i = 0; i < row_bytes; ++i) {
                est += abs((signed char) line_buffer[i]);
             }
             if (est < best_filter_val) {
@@ -1179,11 +1231,11 @@ STBIWDEF unsigned char *stbi_write_png_to_mem(const unsigned char *pixels, int s
          }
       }
       // when we get here, filter_type contains the filter type, and line_buffer contains the data
-      filt[j*(x*n+1)] = (unsigned char) filter_type;
-      STBIW_MEMMOVE(filt+j*(x*n+1)+1, line_buffer, x*n);
+      filt[j*filt_stride] = (unsigned char) filter_type;
+      STBIW_MEMMOVE(filt+j*filt_stride+1, line_buffer, (size_t)row_bytes);
    }
    STBIW_FREE(line_buffer);
-   zlib = stbi_zlib_compress(filt, y*( x*n+1), &zlen, stbi_write_png_compression_level);
+   zlib = stbi_zlib_compress(filt, filt_size, &zlen, stbi_write_png_compression_level);
    STBIW_FREE(filt);
    if (!zlib) return 0;
 

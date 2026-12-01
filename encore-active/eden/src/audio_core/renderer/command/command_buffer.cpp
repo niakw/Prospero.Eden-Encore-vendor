@@ -647,7 +647,7 @@ void CommandBuffer::GenerateLightLimiterCommand(
         const auto state_buffer{
             memory_pool->Translate(CpuAddr(&state), sizeof(LightLimiterInfo::State))};
         if (state_buffer) {
-            for (s8 channel = 0; channel < parameter.channel_count; channel++) {
+            for (u32 channel = 0; channel < parameter.channel_count; ++channel) {
                 cmd.inputs[channel] = buffer_offset + parameter.inputs[channel];
                 cmd.outputs[channel] = buffer_offset + parameter.outputs[channel];
             }
@@ -672,7 +672,7 @@ void CommandBuffer::GenerateLightLimiterCommand(
         const auto state_buffer{
             memory_pool->Translate(CpuAddr(&state), sizeof(LightLimiterInfo::State))};
         if (state_buffer) {
-            for (s8 channel = 0; channel < parameter.channel_count; channel++) {
+            for (u32 channel = 0; channel < parameter.channel_count; ++channel) {
                 cmd.inputs[channel] = buffer_offset + parameter.inputs[channel];
                 cmd.outputs[channel] = buffer_offset + parameter.outputs[channel];
             }

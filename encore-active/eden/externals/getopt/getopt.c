@@ -217,10 +217,7 @@ int _getopt_internal_r_a(int argc, char *const *argv, const char *optstring, con
                 }
                 else if (long_only || pfound->has_arg != p->has_arg || pfound->flag != p->flag || pfound->val != p->val)
                 {
-                    struct option_list *newp = (struct option_list*)alloca(sizeof(*newp));
-                    newp->p = p;
-                    newp->next = ambig_list;
-                    ambig_list = newp;
+                    ambiguous = 1;
                 }
             }
         if (ambig_list != NULL && !exact)
@@ -644,11 +641,7 @@ int _getopt_internal_r_w(int argc, wchar_t *const *argv, const wchar_t *optstrin
         unsigned int namelen;
         const struct option_w *p;
         const struct option_w *pfound = NULL;
-        struct option_list
-        {
-            const struct option_w *p;
-            struct option_list *next;
-        } *ambig_list = NULL;
+        int ambiguous = 0;
         int exact = 0;
         int indfound = -1;
         int option_index;
@@ -677,20 +670,20 @@ int _getopt_internal_r_w(int argc, wchar_t *const *argv, const wchar_t *optstrin
                     ambig_list = newp;
                 }
             }
-        if (ambig_list != NULL && !exact)
+        if (ambiguous && !exact)
         {
             if (print_errors)
             {
-                struct option_list first;
-                first.p = pfound;
-                first.next = ambig_list;
-                ambig_list = &first;
                 fwprintf(stderr, L"%s: option '%s' is ambiguous; possibilities:", argv[0], argv[d->optind]);
-                do
+                for (p = longopts; p->name; ++p)
                 {
-                    fwprintf(stderr, L" '--%s'", ambig_list->p->name);
-                    ambig_list = ambig_list->next;
-                } while (ambig_list != NULL);
+                    if (!wcsncmp(p->name, d->__nextchar, namelen) &&
+                        (p == pfound || long_only || pfound->has_arg != p->has_arg ||
+                         pfound->flag != p->flag || pfound->val != p->val))
+                    {
+                        fwprintf(stderr, L" '--%s'", p->name);
+                    }
+                }
                 fputwc(L'\n', stderr);
             }
             d->__nextchar += wcslen(d->__nextchar);
