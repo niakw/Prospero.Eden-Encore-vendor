@@ -20,27 +20,6 @@ void __real_free(void *address);
 int __real_posix_memalign(void **address, size_t alignment, size_t size);
 size_t __real_malloc_usable_size(const void *address);
 
-#ifdef PS5_NATIVE
-/* libpthread/libc may allocate while lazily materializing synchronization
- * state. Sending those foreign calls back through Eden's pthread-TSD/mspace
- * allocator can recurse into the same runtime and can also hand system code a
- * pointer whose lifetime belongs to a private mspace. Keep only callers from
- * the linked application text on the Eden heap; foreign/system callers stay
- * on the real libc heap. The linker exports PIE-relocated exact text bounds. */
-extern const char __eden_text_start[];
-extern const char __eden_text_end[];
-static int eden_heap_application_caller(const void *caller) {
-  const uintptr_t address = (uintptr_t)caller;
-  return address >= (uintptr_t)__eden_text_start &&
-         address < (uintptr_t)__eden_text_end;
-}
-#define EDEN_HEAP_APPLICATION_CALLER() \
-  eden_heap_application_caller( \
-      __builtin_extract_return_addr(__builtin_return_address(0)))
-#else
-#define EDEN_HEAP_APPLICATION_CALLER() 1
-#endif
-
 void *sceLibcMspaceCreate(const char *name, void *base, size_t size,
                           unsigned flags);
 void *sceLibcMspaceMalloc(void *mspace, size_t size);
@@ -994,14 +973,14 @@ static void *eden_heap_allocate(size_t count, size_t size, int zero) {
 }
 
 void *__wrap_malloc(size_t size) {
-  if (!EDEN_HEAP_APPLICATION_CALLER() || !ps5_heap_ready())
+  if (!ps5_heap_ready())
     return __real_malloc(size);
   void *cached = eden_tcache_take(size);
   return cached != NULL ? cached : eden_heap_record(eden_heap_allocate(1, size, 0), size != 0);
 }
 
 void *__wrap_calloc(size_t count, size_t size) {
-  if (!EDEN_HEAP_APPLICATION_CALLER() || !ps5_heap_ready())
+  if (!ps5_heap_ready())
     return __real_calloc(count, size);
   if (size != 0 && count > (size_t)-1 / size) {
     atomic_fetch_add_explicit(&ps5_heap_failures, 1, memory_order_relaxed);
@@ -1021,8 +1000,7 @@ void *__wrap_calloc(size_t count, size_t size) {
 void __wrap_free(void *address);
 void *__wrap_realloc(void *address, size_t size) {
   if (address == NULL)
-    return EDEN_HEAP_APPLICATION_CALLER() ? __wrap_malloc(size)
-                                          : __real_realloc(NULL, size);
+    return __wrap_malloc(size);
   const int in_range = eden_heap_in_range(address);
   const int large = in_range ? -1 : eden_heap_large_find(address);
   if (!in_range && large < 0)
@@ -1090,7 +1068,7 @@ void __wrap_free(void *address) {
 }
 
 int __wrap_posix_memalign(void **address, size_t alignment, size_t size) {
-  if (!EDEN_HEAP_APPLICATION_CALLER() || !ps5_heap_ready())
+  if (!ps5_heap_ready())
     return __real_posix_memalign(address, alignment, size);
   /* An alignment no space accepts must not make the heap grow looking for one that does. */
   if (alignment < sizeof(void *) || (alignment & (alignment - 1)) != 0)
