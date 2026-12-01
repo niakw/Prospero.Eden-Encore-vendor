@@ -89,14 +89,28 @@ FileSys::PatchManager::Metadata GetApplicationMetadata(Core::System& system, u64
     }
 
     const auto application_id = FileSys::GetBaseTitleID(program_id);
-    if (application_id == program_id) {
-        return metadata;
+    if (application_id != program_id) {
+        LOG_DEBUG(Service_AM,
+                  "no metadata for program_id={:016X}, falling back to application_id={:016X}",
+                  program_id, application_id);
+        metadata = FileSys::PatchManager::GetMetadataFromBaseOrUpdate(system, application_id);
+        if (metadata.first != nullptr) {
+            return metadata;
+        }
     }
 
-    LOG_DEBUG(Service_AM,
-              "no metadata for program_id={:016X}, falling back to application_id={:016X}",
-              program_id, application_id);
-    return FileSys::PatchManager::GetMetadataFromBaseOrUpdate(system, application_id);
+    // Package-backed launches (notably NUP Switch 2 Editions) may have no
+    // installed Control NCA even though the active AppLoader already parsed
+    // the authenticated NACP used to create the process/ARP record. Preserve
+    // PatchManager priority, then use that exact running-loader metadata
+    // instead of silently degrading the guest to an all-zero NACP.
+    auto loader_metadata = std::make_unique<FileSys::NACP>();
+    if (system.GetAppLoader().ReadControlData(*loader_metadata) ==
+        Loader::ResultStatus::Success) {
+        return {std::move(loader_metadata), {}};
+    }
+
+    return metadata;
 }
 
 } // Anonymous namespace
