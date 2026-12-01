@@ -67,14 +67,15 @@ Result SessionRequestManager::CompleteSyncRequest(Kernel::KServerSession* server
     } else if (this->HasSessionHandler()) {
         result = this->SessionHandler().HandleSyncRequest(*server_session, context);
     } else {
-        ASSERT_MSG(false, "Session handler is invalid, stubbing response!");
-        IPC::ResponseBuilder rb(context, 2);
-        rb.Push(ResultSuccess);
+        LOG_ERROR(IPC, "Session handler is invalid; closing the session");
+        result = IPC::ResultSessionClosed;
     }
 
     if (convert_to_domain) {
         ASSERT_MSG(!IsDomain(), "ServerSession is already a domain instance.");
-        this->ConvertToDomain();
+        if (R_SUCCEEDED(result) && !context.GetIsDeferred()) {
+            this->ConvertToDomain();
+        }
         convert_to_domain = false;
     }
 
@@ -270,23 +271,62 @@ Result HLERequestContext::WriteToOutgoingCommandBuffer() {
     auto& owner_process = *thread->GetOwnerProcess();
     auto& handle_table = owner_process.GetHandleTable();
 
-    for (auto& object : outgoing_copy_objects) {
-        Handle handle{};
-        if (object) {
-            R_TRY(handle_table.Add(kernel, &handle, object));
+    // Reserve all handles before publishing any object or transferring a MOVE
+    // reference. On failure, release only the reservations made by this reply.
+    std::array<Handle, IPC::MAX_OUTGOING_COPY_OBJECTS + IPC::MAX_OUTGOING_MOVE_OBJECTS>
+        reserved{};
+    std::size_t reserved_count = 0;
+    const auto reserve_objects = [&](const auto& objects) -> Result {
+        for (auto* object : objects) {
+            if (object) {
+                R_TRY(handle_table.Reserve(kernel, &reserved[reserved_count]));
+            }
+            ++reserved_count;
         }
-        cmd_buf[current_offset++] = handle;
-    }
-    for (auto& object : outgoing_move_objects) {
-        Handle handle{};
-        if (object) {
-            R_TRY(handle_table.Add(kernel, &handle, object));
+        return ResultSuccess;
+    };
 
-            // Close our reference to the object, as it is being moved to the caller.
+    auto result = reserve_objects(outgoing_copy_objects);
+    if (R_SUCCEEDED(result)) {
+        result = reserve_objects(outgoing_move_objects);
+    }
+    if (R_FAILED(result)) {
+        for (std::size_t i = 0; i < reserved_count; ++i) {
+            if (reserved[i]) {
+                handle_table.Unreserve(kernel, reserved[i]);
+            }
+        }
+        // MOVE references belong to the response until they are transferred.
+        for (auto* object : outgoing_move_objects) {
+            if (object) {
+                object->Close(kernel);
+            }
+        }
+        outgoing_move_objects.clear();
+        outgoing_copy_objects.clear();
+        outgoing_domain_objects.clear();
+        return result;
+    }
+
+    std::size_t slot = 0;
+    const auto register_objects = [&](const auto& objects) {
+        for (auto* object : objects) {
+            const Handle handle = reserved[slot++];
+            if (object) {
+                handle_table.Register(kernel, handle, object);
+            }
+            cmd_buf[current_offset++] = handle;
+        }
+    };
+    register_objects(outgoing_copy_objects);
+    register_objects(outgoing_move_objects);
+    for (auto* object : outgoing_move_objects) {
+        if (object) {
             object->Close(kernel);
         }
-        cmd_buf[current_offset++] = handle;
     }
+    outgoing_move_objects.clear();
+    outgoing_copy_objects.clear();
 
     // Write the domain objects to the command buffer, these go after the raw untranslated data.
     // TODO(Subv): This completely ignores C buffers.

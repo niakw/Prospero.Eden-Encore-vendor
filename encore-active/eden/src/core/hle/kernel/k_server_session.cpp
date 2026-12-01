@@ -1252,7 +1252,8 @@ void AllowNs2PeerBeforeHleReply(KernelCore& kernel, KThread* client_thread) {
 } // Anonymous namespace
 
 Result KServerSession::SendReply(KernelCore& kernel, uintptr_t server_message, uintptr_t server_buffer_size,
-                                 KPhysicalAddress server_message_paddr, bool is_hle, bool session_closed) {
+                                 KPhysicalAddress server_message_paddr, bool is_hle, bool session_closed,
+                                 Result hle_result) {
     // Lock the session.
     KScopedLightLock lk{m_lock};
 
@@ -1291,7 +1292,8 @@ Result KServerSession::SendReply(KernelCore& kernel, uintptr_t server_message, u
         // If we're not closed, send the reply.
         if (is_hle) {
             // HLE servers write directly to a pointer to the thread command buffer. Therefore
-            // the reply has already been written in this case.
+            // the reply has already been written in this case, or publication failed.
+            result = hle_result;
         } else {
             result = SendMessage(kernel, server_message, server_buffer_size, server_message_paddr,
                                  *client_thread, client_message, client_buffer_size, this, request);

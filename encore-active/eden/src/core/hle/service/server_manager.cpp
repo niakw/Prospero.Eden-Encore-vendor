@@ -407,8 +407,9 @@ Result ServerManager::CompleteSyncRequest(Session* session) {
         R_SUCCEED();
     }
 
-    // Send the reply.
-    res = server_session->SendReplyHLE(m_system.Kernel(), service_res == IPC::ResultSessionClosed);
+    // A failed HLE publication is a transport result, not a successful reply.
+    res = server_session->SendReplyHLE(m_system.Kernel(), service_res == IPC::ResultSessionClosed,
+                                      service_res);
 
     // If the session has been closed, we're done.
     if (res == Kernel::ResultSessionClosed || service_res == IPC::ResultSessionClosed) {
@@ -417,9 +418,8 @@ Result ServerManager::CompleteSyncRequest(Session* session) {
     }
 
     R_ASSERT(res);
-    R_ASSERT(service_res);
 
-    // We succeeded, so we can process future messages on this session.
+    // The transport result was delivered to the client; the session remains usable.
     this->LinkToDeferredList(session);
 
     R_SUCCEED();
