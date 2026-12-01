@@ -201,6 +201,11 @@ if(PS5_NATIVE)
     encore_replace_core_source(
         "hle/kernel/k_server_session.cpp" "core/hle/kernel/k_server_session.cpp")
 
+    # IPC publication is paired with the native session owner and its header.
+    # The manifest tracks changes, but only this selector makes the TU active.
+    encore_replace_core_source(
+        "hle/service/hle_ipc.cpp" "core/hle/service/hle_ipc.cpp")
+
     foreach(name IN ITEMS k_condition_variable.cpp k_address_arbiter.cpp)
         encore_replace_core_source(
             "hle/kernel/${name}" "core/hle/kernel/${name}")

@@ -1252,6 +1252,12 @@ void AllowNs2PeerBeforeHleReply(KernelCore& kernel, KThread* client_thread) {
 } // Anonymous namespace
 
 Result KServerSession::SendReply(KernelCore& kernel, uintptr_t server_message, uintptr_t server_buffer_size,
+                                 KPhysicalAddress server_message_paddr, bool is_hle, bool session_closed) {
+    R_RETURN(this->SendReply(kernel, server_message, server_buffer_size, server_message_paddr,
+                             is_hle, session_closed, ResultSuccess));
+}
+
+Result KServerSession::SendReply(KernelCore& kernel, uintptr_t server_message, uintptr_t server_buffer_size,
                                  KPhysicalAddress server_message_paddr, bool is_hle, bool session_closed,
                                  Result hle_result) {
     // Lock the session.

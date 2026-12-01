@@ -407,9 +407,14 @@ Result ServerManager::CompleteSyncRequest(Session* session) {
         R_SUCCEED();
     }
 
+#ifdef PS5_NATIVE
     // A failed HLE publication is a transport result, not a successful reply.
     res = server_session->SendReplyHLE(m_system.Kernel(), service_res == IPC::ResultSessionClosed,
                                       service_res);
+#else
+    // The generic host still selects the upstream kernel IPC implementation.
+    res = server_session->SendReplyHLE(m_system.Kernel(), service_res == IPC::ResultSessionClosed);
+#endif
 
     // If the session has been closed, we're done.
     if (res == Kernel::ResultSessionClosed || service_res == IPC::ResultSessionClosed) {
@@ -418,6 +423,9 @@ Result ServerManager::CompleteSyncRequest(Session* session) {
     }
 
     R_ASSERT(res);
+#ifndef PS5_NATIVE
+    R_ASSERT(service_res);
+#endif
 
     // The transport result was delivered to the client; the session remains usable.
     this->LinkToDeferredList(session);
