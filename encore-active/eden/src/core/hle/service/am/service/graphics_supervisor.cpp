@@ -339,18 +339,23 @@ private:
             return;
         }
         auto* readable = &event->GetReadableEvent();
-        // Syncpt TIPC 22 returns a COPY event descriptor. The session must
-        // retain its original readable event while future GPU increments
-        // signal the same slot; each guest handle gets a separate reference.
-        // Publish success only after the copy object was queued.
+        // libounce gsvSyncCreateEvent requests SfOutHandleAttr_HipcMove for
+        // sync command 22. Keep the service-owned event and transfer one
+        // explicitly opened readable reference to the guest.
+        if (!readable->Open(system.Kernel())) {
+            IPC::ResponseBuilder rb{ctx, 2};
+            rb.Push(Kernel::ResultInvalidState.raw);
+            return;
+        }
         try {
-            ctx.AddCopyObject(readable);
+            ctx.AddMoveObject(readable);
         } catch (const std::bad_alloc&) {
+            readable->Close(system.Kernel());
             IPC::ResponseBuilder rb{ctx, 2};
             rb.Push(Kernel::ResultOutOfResource.raw);
             return;
         }
-        IPC::ResponseBuilder rb{ctx, 2, 1, 0};
+        IPC::ResponseBuilder rb{ctx, 2, 0, 1};
         rb.Push(ResultSuccess.raw);
     }
     void RequestSlotEvent(HLERequestContext& ctx) {
