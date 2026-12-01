@@ -17,7 +17,18 @@
 namespace Tegra::Control {
 
 bool Scheduler::HasCpuBlockedNativeChannels() const {
-    const std::scoped_lock lock(pending_guard);
+    // The pending list owns channel lifetime, not mutable pusher state.
+    // Match the GPU -> pending lock order without blocking Present behind
+    // dispatch/replay. A contested sample is not proof of a CPU dependency;
+    // the bounded VI2 wait will sample again.
+    const std::unique_lock gpu_lock(gpu_submit_guard, std::try_to_lock);
+    if (!gpu_lock.owns_lock()) {
+        return false;
+    }
+    const std::unique_lock lock(pending_guard, std::try_to_lock);
+    if (!lock.owns_lock()) {
+        return false;
+    }
     return std::ranges::any_of(
         pending_native_channels,
         [](const std::shared_ptr<ChannelState>& state) {

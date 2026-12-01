@@ -45,7 +45,7 @@ private:
     std::shared_mutex scheduling_guard;
     // Serializes mutable GPU channel binding across submissions and replay;
     // scheduling_guard only protects the channel epoch map itself.
-    std::mutex gpu_submit_guard;
+    mutable std::mutex gpu_submit_guard;
     mutable std::mutex pending_guard;
 };
 

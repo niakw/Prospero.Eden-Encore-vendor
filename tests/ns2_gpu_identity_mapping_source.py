@@ -139,6 +139,16 @@ unbind=channel_registry.split("void Unbind(const Tegra::Control::ChannelState* c
     "\n    }\nprivate:",1)[0]
 assert unbind.index("RemoveSemaphoreWaiter(") < unbind.index("channels.erase(channel)")
 assert "HasCpuBlockedNativeChannels() const" in native_scheduler
+# The VI2 observer must sample the pusher under its execution lease, not
+# only the list mutex. Contention must not block the presenting CPU.
+scheduler_query = (R/"encore-active/eden/src/video_core/control/scheduler.cpp").read_text().split(
+    "bool Scheduler::HasCpuBlockedNativeChannels() const {", 1)[1].split("\n}\n", 1)[0]
+assert "mutable std::mutex gpu_submit_guard;" in native_scheduler
+assert scheduler_query.index("gpu_submit_guard, std::try_to_lock") < scheduler_query.index(
+    "pending_guard, std::try_to_lock") < scheduler_query.index("HasCpuBlockedNativeAcquire()")
+assert "if (!gpu_lock.owns_lock())" in scheduler_query
+assert "if (!lock.owns_lock())" in scheduler_query
+assert scheduler_query.count("return false;") == 2
 assert "HasCpuBlockedNativeChannels() const;" in gpu_header
 assert "impl->scheduler.HasCpuBlockedNativeChannels()" in gpu_vulkan
 
