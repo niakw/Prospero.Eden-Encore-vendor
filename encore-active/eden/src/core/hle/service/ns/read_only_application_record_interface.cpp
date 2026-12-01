@@ -31,8 +31,7 @@ IReadOnlyApplicationRecordInterface::~IReadOnlyApplicationRecordInterface() = de
 Result IReadOnlyApplicationRecordInterface::HasApplicationRecord(
     Out<bool> out_has_application_record, u64 program_id) {
     LOG_DEBUG(Service_NS, "called, program_id={:016X}", program_id);
-    *out_has_application_record =
-        system.GetContentProviderUnion().HasEntry(program_id, FileSys::ContentRecordType::Program);
+    *out_has_application_record = HasApplicationRecordForProgram(system, program_id);
     R_SUCCEED();
 }
 

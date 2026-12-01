@@ -18,6 +18,8 @@
 
 namespace Service::NS {
 
+[[nodiscard]] bool HasApplicationRecordForProgram(Core::System& system, u64 application_id);
+
 struct ApplicationLaunchInfoV19 {
     u64 application_id;
     u64 patch_id;

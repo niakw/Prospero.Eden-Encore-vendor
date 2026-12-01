@@ -39,6 +39,17 @@
 
 namespace Service::NS {
 
+bool HasApplicationRecordForProgram(Core::System& system, u64 application_id) {
+    if (application_id == 0) {
+        return false;
+    }
+    // NUP and extracted ExeFS can boot a real program without an NCA
+    // entry in the content provider. Only the exact loaded application
+    // is evidence of presence; never infer other records from a title family.
+    return system.GetContentProviderUnion().HasEntry(application_id, FileSys::ContentRecordType::Program) ||
+           system.GetApplicationProcessProgramID() == application_id;
+}
+
 namespace {
 
 u32 GetInstalledApplicationVersion(const FileSys::ContentProviderUnion& content_provider,
@@ -937,11 +948,9 @@ Result IApplicationManagerInterface::TerminateApplication(u64 application_id) {
 Result IApplicationManagerInterface::GetApplicationRecord(Out<ApplicationRecord> out_record,
                                                           u64 application_id) {
     LOG_DEBUG(Service_NS, "called, application_id={:016X}", application_id);
-    const auto& cache = system.GetContentProviderUnion();
-
     ApplicationRecord record{};
     record.application_id = application_id;
-    record.last_event = cache.HasEntry(application_id, FileSys::ContentRecordType::Program)
+    record.last_event = HasApplicationRecordForProgram(system, application_id)
                             ? ApplicationEvent::Installed
                             : ApplicationEvent::Archived;
     record.attributes = 0;
@@ -953,8 +962,7 @@ Result IApplicationManagerInterface::GetApplicationRecord(Out<ApplicationRecord>
 Result IApplicationManagerInterface::HasApplicationRecord(Out<bool> out_has_record,
                                                           u64 application_id) {
     LOG_DEBUG(Service_NS, "called, application_id={:016X}", application_id);
-    *out_has_record =
-        system.GetContentProviderUnion().HasEntry(application_id, FileSys::ContentRecordType::Program);
+    *out_has_record = HasApplicationRecordForProgram(system, application_id);
     R_SUCCEED();
 }
 
