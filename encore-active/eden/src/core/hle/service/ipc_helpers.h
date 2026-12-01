@@ -52,7 +52,8 @@ struct ResponseBuilder {
         u32 num_handles_to_move{};
         u32 num_domain_objects{};
         const bool always_move_handles = (u32(flags) & u32(Flags::AlwaysMoveHandles)) != 0;
-        if (!is_domain_reply || always_move_handles) {
+        use_domain_objects = is_domain_reply && !always_move_handles;
+        if (!use_domain_objects) {
             num_handles_to_move = num_objects_to_move;
         } else {
             num_domain_objects = num_objects_to_move;
@@ -118,7 +119,8 @@ struct ResponseBuilder {
 
     template <class T> inline void PushIpcInterface(Service::HLERequestContext& ctx, std::shared_ptr<T> iface) {
         auto manager = ctx.GetManager();
-        if (manager->IsDomain()) {
+        // Match the representation advertised in this response's header.
+        if (use_domain_objects) {
             ctx.AddDomainObject(std::move(iface));
         } else {
             ASSERT(Kernel::GetCurrentProcess(ctx.kernel).GetResourceLimit()->Reserve(ctx.kernel, Kernel::LimitableResource::SessionCountMax, 1));
@@ -183,6 +185,7 @@ struct ResponseBuilder {
     u32 normal_params_size{};
     u32 num_handles_to_copy{};
     u32 num_objects_to_move{}; ///< Domain objects or move handles, context dependent
+    bool use_domain_objects{};
     u32 data_payload_index{};
 };
 
