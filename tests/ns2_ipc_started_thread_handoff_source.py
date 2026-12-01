@@ -56,4 +56,10 @@ assert "m_virtual_ideal_core_id = virt_core;" in thr
 assert "m_virtual_affinity_mask = v_affinity_mask;" in thr
 assert "Core::Hardware::VirtualToPhysicalCoreMap[virt_core]" in thr
 assert "Core::Hardware::VirtualToPhysicalCoreMap[next]" in thr
+# Legacy startup cadence: keep Run and reference retention for both generations,
+# but restrict the additional first-SVC wait to the effective NS2 process.
+start_thread=start[start.index("Result StartThread("):start.index("void ExitThread(")]
+assert start_thread.index("thread->Run(") < start_thread.index("GetPendingStartedThreads()") < start_thread.index("if (!GetCurrentProcess(kernel).IsSwitch2())") < start_thread.index("!thread->HasEnteredKernel()")
+assert "if (!GetCurrentProcess(kernel).IsSwitch2()) {\n        R_SUCCEED();\n    }" in start_thread
+assert "GetProgramId()" not in start_thread
 print("NS2_THREAD_FIRST_SVC_HANDOFF_SOURCE_PASS upstream=current-lichii-eglantine canonical_virtual_affinity=1 bound_ms=5")

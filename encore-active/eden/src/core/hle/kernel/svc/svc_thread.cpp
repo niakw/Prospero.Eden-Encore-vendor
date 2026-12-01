@@ -117,6 +117,12 @@ Result StartThread(Core::System& system, Handle thread_handle) {
     }
 
     auto& kernel = system.Kernel();
+    // The added first-SVC grace addresses NS2 startup ordering. Keep the
+    // qualified legacy startup cadence, including the IPC handoff above,
+    // for NS1 processes. Select by the effective NPDM, never by title ID.
+    if (!GetCurrentProcess(kernel).IsSwitch2()) {
+        R_SUCCEED();
+    }
     const s32 core = thread->GetActiveCore();
     if (core == GetCurrentCoreId(kernel) || !kernel.IsMulticore()) {
         for (int i = 0; i < 10 && !thread->HasEnteredKernel() &&
