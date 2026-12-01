@@ -145,8 +145,9 @@ assert "object->Close(kernel);" in writer.split(
 sync_slot=cpp.split("void GetSlotEvent(HLERequestContext& ctx) {",1)[1].split(
     "\n    }\n    void RequestSlotEvent",1)[0]
 for needle in (
-    "ctx.AddCopyObject(readable);",
-    "IPC::ResponseBuilder rb{ctx, 2, 1, 0};",
+    "readable->Open(system.Kernel())",
+    "ctx.AddMoveObject(readable);",
+    "IPC::ResponseBuilder rb{ctx, 2, 0, 1};",
     "catch (const std::bad_alloc&)",
     "Kernel::ResultOutOfResource.raw",
 ):
@@ -507,6 +508,8 @@ assert "wait->wide" in slot_owner
 assert "manager.RegisterNativeGuestAction(syncpoint, value, true" in slot_owner
 assert "manager.RegisterWrappingGuestAction(syncpoint, static_cast<u32>(value)" in slot_owner
 assert "manager.DeregisterWrappingGuestAction(request.syncpoint, request.handle)" in slot_owner
+assert "ctx.AddCopyObject(readable);" not in slot_owner
+assert "IPC::ResponseBuilder rb{ctx, 2, 1, 0};" not in slot_owner
 assert "GetNativeGuestSyncpointValue(id)" in mirror
 
 # GSV producer completion follows Host1x retirement, not the command-parser
