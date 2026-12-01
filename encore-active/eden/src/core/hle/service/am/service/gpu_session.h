@@ -9,7 +9,6 @@
 #include <map>
 #include <mutex>
 #include <optional>
-#include <vector>
 #include "core/hle/service/service.h"
 #include "core/hle/service/am/service/gpu_worker_shared.h"
 #include "core/hle/service/am/service/gpu_session_protocol.h"
@@ -54,10 +53,9 @@ private:
     // and transfers references to that same client endpoint at TIPC 22.
     Kernel::KClientSession* m_legacy_worker{};
     // ABI v4 keeps the worker implementation and creates a fresh raw session
-    // for each TIPC 22. Lichii/Eglantine return that session as a COPY handle,
-    // so retain each creator client reference until this parent session dies.
+    // for each TIPC 22. The raw client reference is transferred to the guest
+    // as a MOVE handle, matching libounce's protocol-v4 contract.
     std::shared_ptr<IGpuWorker> m_worker;
-    std::vector<Kernel::KClientSession*> m_worker_clients;
     // Device identities live in GpuWorkerSharedState so worker sessions retain
     // the same validated NVDRV objects after this parent session dies.
 
