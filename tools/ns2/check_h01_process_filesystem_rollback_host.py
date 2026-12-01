@@ -15,6 +15,8 @@ run=part(p,"bool Process::Run() {","\nvoid Process::Terminate() {")
 # filesystem unregister and SVC trace retirement now live in Finalize, not
 # directly in Run; check the connected call chain and the cleanup ordering.
 assert "this->Finalize();" in run
+assert "m_process->IsSwitch2()" in run
+assert "SvcTrace::active_pid" not in run
 assert run.index("this->Finalize();") < run.index("m_process_started = true;")
 assert "UnregisterProcessIfPresent(" in final
 assert final.index("UnregisterProcessIfPresent(") < final.index("SvcTrace::Unregister(")
@@ -49,6 +51,7 @@ namespace Kernel {
 struct KProcess;
 struct KernelCore{
   bool fail_create{},fail_append{},fail_run{};
+  bool is_switch2{true};
   int closes{},opens{},appends{},terminated{},removed{};
   KProcess* last{};
   void AppendNewProcess(KProcess* p);
@@ -62,6 +65,7 @@ struct KProcess{
  }
  static void Register(KernelCore&,KProcess*){}
  u64 GetProcessId()const{return 81;}
+ bool IsSwitch2()const{return k->is_switch2;}
  void Close(KernelCore& k){++k.closes;}
  void Open(KernelCore& k){++k.opens;}
  void Terminate(KernelCore& k){++k.terminated;}
@@ -134,7 +138,7 @@ __RUN__
 }
 int main(){
  using Loader::ResultStatus;using Loader::AppLoader;using Loader::LoadParameters;
- for(int case_id=0;case_id<9;++case_id){
+ for(int case_id=0;case_id<11;++case_id){
   Kernel::KernelCore k;
   Service::FileSystem::FileSystemController fs;
   fs.Register(99);
@@ -147,7 +151,8 @@ int main(){
   loader.parameters=(case_id==2)?std::nullopt:
      std::optional<LoadParameters>{LoadParameters{3,4096}};
   loader.throw_late=case_id==4;
-  loader.register_trace=case_id!=6;
+  loader.register_trace=case_id!=6 && case_id!=9 && case_id!=10;
+  k.is_switch2=case_id!=9;
   ResultStatus result=ResultStatus::Success;
   bool committed=false,threw=false;
   try{committed=proc.Initialize(loader,result);}
@@ -159,15 +164,20 @@ int main(){
    // A newer process may replace the global trace without closing the
    // original process: its RomFS must still be retired independently.
    if(case_id==8)Eden::NS2::SvcTrace::active_pid.store(99);
-   if(case_id==7){
+   if(case_id==6||case_id==7||case_id==8){
      k.fail_run=true;
      assert(!proc.Run());
      assert(!proc.m_process && proc.m_process_started);
-     assert(!fs.Has(81)&&Eden::NS2::SvcTrace::active_pid.load()==0);
+     assert(!fs.Has(81)&&Eden::NS2::SvcTrace::active_pid.load()==(case_id==8?99u:0u));
      // Failure is terminal until a fresh Initialize; neither retry nor
      // a later redundant Finalize may resurrect/re-close retired owners.
      assert(!proc.Run());
      assert(k.removed==1 && k.terminated==1 && k.closes==2);
+   }
+   if(case_id==5||case_id==9||case_id==10){
+     assert(proc.Run());
+     assert(!proc.Run());
+     assert(fs.Has(81));
    }
    proc.Finalize();
    assert(!fs.Has(81));
@@ -190,7 +200,8 @@ int main(){
     " malformed=retired absent_npdm=retired"
     " append_oom=retired loader_exception=retired run_failure=retired"
     " normal_close=retired foreign_pid=preserved"
-    " replaced_trace_preserved=1 romfs_always_retired=1 ns1=unchanged"
+    " replaced_trace_preserved=1 run_failure_without_trace=1"
+    " run_failure_with_foreign_trace=1 romfs_always_retired=1 ns1_success=1"
     " real_guest_pages=not_exercised");
 }
 """.replace("__FS__",erase).replace("__INIT__",init).replace("__FINAL__",final).replace("__RUN__",run)

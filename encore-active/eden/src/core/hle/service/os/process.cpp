@@ -138,12 +138,11 @@ bool Process::Run() {
     }
 
 #ifdef EDEN_NS2_PROCESS_RUN_GUARD
-    // N52: only the real NS2 ExeFS process registered during loader handoff
-    // must treat a kernel scheduling failure as a failed launch. Keep Switch 1
-    // semantics byte-for-byte below, until generic behavior is independently audited.
-    if (m_process && m_process->GetProcessId() != 0 &&
-        Eden::NS2::SvcTrace::active_pid.load(std::memory_order_acquire) ==
-            m_process->GetProcessId()) {
+    // Use the effective NPDM generation, not the diagnostic trace owner.
+    // A trace may be absent or have moved to another process; neither
+    // changes the kernel scheduling failure contract for this NS2 process.
+    // Keep the historical NS1 branch below.
+    if (m_process && m_process->IsSwitch2()) {
         const auto result =
             m_process->Run(m_system.Kernel(), m_main_thread_priority, m_main_thread_stack_size);
         if (R_FAILED(result)) {
