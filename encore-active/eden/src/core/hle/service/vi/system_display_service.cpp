@@ -17,9 +17,9 @@ ISystemDisplayService::ISystemDisplayService(Core::System& system_,
     : ServiceFramework{system_, "ISystemDisplayService"}, m_container{std::move(container)} {
     // clang-format off
     static const FunctionInfo functions[] = {
-        {1200, nullptr, "GetZOrderCountMin"},
-        {1202, nullptr, "GetZOrderCountMax"},
-        {1203, nullptr, "GetDisplayLogicalResolution"},
+        {1200, C<&ISystemDisplayService::GetZOrderCountMin>, "GetZOrderCountMin"},
+        {1202, C<&ISystemDisplayService::GetZOrderCountMax>, "GetZOrderCountMax"},
+        {1203, C<&ISystemDisplayService::GetDisplayLogicalResolution>, "GetDisplayLogicalResolution"},
         {1204, nullptr, "SetDisplayMagnification"},
         {2201, nullptr, "SetLayerPosition"},
         {2203, nullptr, "SetLayerSize"},
@@ -71,6 +71,33 @@ ISystemDisplayService::ISystemDisplayService(Core::System& system_,
 
 ISystemDisplayService::~ISystemDisplayService() = default;
 
+Result ISystemDisplayService::GetZOrderCountMin(Out<s64> out_min, u64 display_id) {
+    LOG_DEBUG(Service_VI, "called, display_id={}", display_id);
+    *out_min = 1;
+    R_SUCCEED();
+}
+
+Result ISystemDisplayService::GetZOrderCountMax(Out<s64> out_max, u64 display_id) {
+    LOG_DEBUG(Service_VI, "called, display_id={}", display_id);
+    *out_max = 255;
+    R_SUCCEED();
+}
+
+Result ISystemDisplayService::GetDisplayLogicalResolution(Out<s32> out_width, Out<s32> out_height,
+                                                          u64 display_id) {
+    LOG_DEBUG(Service_VI, "called, display_id={}", display_id);
+
+    if (Settings::IsDockedMode()) {
+        *out_width = static_cast<s32>(DisplayResolution::DockedWidth);
+        *out_height = static_cast<s32>(DisplayResolution::DockedHeight);
+    } else {
+        *out_width = static_cast<s32>(DisplayResolution::UndockedWidth);
+        *out_height = static_cast<s32>(DisplayResolution::UndockedHeight);
+    }
+
+    R_SUCCEED();
+}
+
 Result ISystemDisplayService::GetLayerZ(Out<u64> out_z_value, u64 layer_id) {
     LOG_DEBUG(Service_VI, "called. layer_id={}", layer_id);
     s32 z{};
@@ -99,9 +126,12 @@ Result ISystemDisplayService::ListDisplayModes(
     LOG_WARNING(Service_VI, "(STUBBED) called, display_id={}", display_id);
 
     if (!out_display_modes.empty()) {
+        const bool docked = Settings::IsDockedMode();
         out_display_modes[0] = {
-            .width = 1920,
-            .height = 1080,
+            .width = static_cast<u32>(docked ? DisplayResolution::DockedWidth
+                                             : DisplayResolution::UndockedWidth),
+            .height = static_cast<u32>(docked ? DisplayResolution::DockedHeight
+                                              : DisplayResolution::UndockedHeight),
             .refresh_rate = 60.f,
             .unknown = {},
         };
