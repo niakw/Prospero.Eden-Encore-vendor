@@ -64,13 +64,16 @@ assert "const u64 m_protocol_version;" in hdr
 assert "Kernel::KClientSession* m_legacy_worker{};" in hdr
 get_event=cpp.split("void IGpuSession::GetNotificationEvent(HLERequestContext& ctx) {",1)[1].split(
     "\n}\n\nstd::shared_ptr<Nvidia::Devices::nvhost_as_gpu>",1)[0]
-for needle in ("m_protocol_version == 2", "readable->Open(kernel)",
-               "ctx.AddMoveObject(readable);", "ctx.AddCopyObject(readable);",
+for needle in ("readable->Open(kernel)",
+               "ctx.AddMoveObject(readable);",
                "IPC::ResponseBuilder rb{ctx, 2, 0, 1};",
-               "IPC::ResponseBuilder rb{ctx, 2, 1, 0};",
                "catch (const std::bad_alloc&)",
+               "readable->Close(kernel);",
                "result = Kernel::ResultOutOfResource;"):
     assert needle in get_event, needle
+# libounce gsvGpuCreateSlotEvent: protocol-v4 command 12 returns HipcMove.
+assert "ctx.AddCopyObject(readable);" not in get_event
+assert "IPC::ResponseBuilder rb{ctx, 2, 1, 0};" not in get_event
 request_worker=cpp.split("void IGpuSession::RequestWorker(HLERequestContext& ctx) {",1)[1].split(
     "\n}\n\nvoid IGpuSession::AcquireWorker",1)[0]
 for needle in ("if (m_shared->events[*index])", "m_protocol_version == 2",
@@ -82,17 +85,17 @@ acquire=cpp.split("void IGpuSession::AcquireWorker(HLERequestContext& ctx) {",1)
     "\n}\n\nvoid IGpuSession::GetNotificationRange",1)[0]
 for needle in ("m_protocol_version == 2", "client = m_legacy_worker",
                "client->Open(kernel)", "CreateWorkerKernelSession(system, ctx, m_worker, &client);",
-               "ctx.AddMoveObject(client);", "ctx.AddCopyObject(client);",
-               "m_worker_clients.push_back(client);", "m_worker_clients.pop_back();",
+               "ctx.AddMoveObject(client);",
                "IPC::ResponseBuilder rb{ctx, 2, 0, 1};",
-               "IPC::ResponseBuilder rb{ctx, 2, 1, 0};",
                "client->Close(kernel);", "catch (const std::bad_alloc&)",
                "result = Kernel::ResultOutOfResource;"):
     assert needle in acquire, needle
+# libounce gsvGpuOpenWorker: protocol-v4 command 22 returns HipcMove.
+assert "ctx.AddCopyObject(client);" not in acquire
+assert "IPC::ResponseBuilder rb{ctx, 2, 1, 0};" not in acquire
 assert "ctx.AddCopyObject(m_worker);" not in acquire
-assert "std::vector<Kernel::KClientSession*> m_worker_clients;" in hdr
-assert "for (auto* client : m_worker_clients)" in cpp
-assert cpp.index("for (auto* client : m_worker_clients)") < cpp.index("m_worker.reset();")
+assert "m_worker_clients" not in hdr
+assert "m_worker_clients" not in cpp
 # The true HLE COPY writer installs a separate guest handle without closing
 # the source object. The MOVE writer remains separate and closes the source.
 hle=(R/"sources/eden/src/core/hle/service/hle_ipc.cpp").read_text()
