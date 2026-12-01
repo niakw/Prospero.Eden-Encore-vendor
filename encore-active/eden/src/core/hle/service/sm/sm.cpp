@@ -6,6 +6,7 @@
 
 #include <array>
 #include <tuple>
+#include <string_view>
 #include "common/assert.h"
 #include "common/scope_exit.h"
 #include "core/core.h"
@@ -244,6 +245,29 @@ static std::string PopServiceName(IPC::RequestParser& rp) {
 
 namespace {
 
+// The boot service threads register ports asynchronously. A missing port for
+// these application-facing services is not evidence that the implementation is
+// absent. Keep the existing SM deferral/retry path until its real owner registers.
+// Only include names whose selected startup owners register unconditionally.
+constexpr bool IsExpectedBootService(std::string_view name) {
+    constexpr std::string_view services[] = {
+        "acc:u0", "acc:u1", "appletOE", "fsp-srv", "hid",
+        "dispdrv", "nvdrv", "nvdrv:a", "nvdrv:s", "vi:u", "vi:s", "vi:m",
+        "set", "set:sys", "audin:u", "audout:u", "audren:u", "hwopus",
+        "nifm:u", "ns:am2", "lm", "time:u", "bsd:u",
+#if defined(EDEN_NATIVE_SHARED_NS2_STPL_OWNER)
+        // The native audio and Friend owners publish these during startup.
+        "aud:u", "auddmg:u", "audsmx:u", "stpl:u", "chat:u",
+#endif
+    };
+    for (const auto service : services) {
+        if (service == name) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // A missing NS2-only service never becomes registered on an NS1-derived
 // service set. Match Lichii: return a real kernel session backed by the
 // generic NS2 stub interface instead of deferring the guest forever.
@@ -292,7 +316,7 @@ Result SM::GetServiceImpl(Kernel::KClientSession** out_client_session, HLEReques
         // NS1 service set. Nothing will register those later, so deferring
         // here is a permanent boot wait. Preserve the legacy wait for NS1.
         const auto* const caller = ctx.GetThread().GetOwnerProcess();
-        if (caller != nullptr && caller->IsSwitch2()) {
+        if (caller != nullptr && caller->IsSwitch2() && !IsExpectedBootService(name)) {
             LOG_WARNING(Service_SM,
                         "(STUBBED) Switch 2 service {} does not exist, returning a stub", name);
             *out_client_session = CreateNx2StubSession(system, ctx, name);
