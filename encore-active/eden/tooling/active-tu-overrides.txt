@@ -115,6 +115,7 @@ core/hle/service/hid/hid.cpp
 core/hle/service/hid/hid_server.cpp
 core/hle/service/hid/hid_system_server.cpp
 core/hle/service/hid/irs.cpp
+core/hle/service/hle_ipc.cpp
 core/hle/service/ldn/lan_discovery.cpp
 core/hle/service/ldn/system_local_communication_service.cpp
 core/hle/service/ldr/ldr.cpp
