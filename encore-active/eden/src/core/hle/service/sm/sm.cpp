@@ -251,7 +251,8 @@ namespace {
 // Only include names whose selected startup owners register unconditionally.
 constexpr bool IsExpectedBootService(std::string_view name) {
     constexpr std::string_view services[] = {
-        "acc:u0", "acc:u1", "appletOE", "fsp-srv", "hid",
+        "acc:u0", "acc:u1", "appletOE", "appletAE", "fsp-srv", "hid",
+        "apm", "apm:am", "apm:p", "apm:sys", "arp:r", "arp:w",
         "dispdrv", "nvdrv", "nvdrv:a", "nvdrv:s", "vi:u", "vi:s", "vi:m",
         "set", "set:sys", "audin:u", "audout:u", "audren:u", "hwopus",
         "nifm:u", "ns:am2", "lm", "time:u", "bsd:u",
