@@ -2556,8 +2556,9 @@ Binding BufferCache<P>::StorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
     }
 
     const auto size = [&]() {
-        const u32 memory_layout_size =
-            static_cast<u32>(gpu_memory->GetMemoryLayoutSize(gpu_addr));
+        // Preserve the full mapping extent before narrowing the binding size.
+        const u32 memory_layout_size = static_cast<u32>((std::min)(
+            u64{gpu_memory->GetMemoryLayoutSize(gpu_addr)}, u64{~u32{0}}));
         const u64 next_qword = gpu_memory->Read<u64>(ssbo_addr + 8);
         const u32 packed_size = static_cast<u32>(next_qword);
         const bool next_qword_is_size = static_cast<u32>(next_qword >> 32) == 0 &&
@@ -2572,7 +2573,10 @@ Binding BufferCache<P>::StorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
     // Alignment only applies to the offset of the buffer
     const u32 alignment = runtime.GetStorageBufferAlignment();
     const GPUVAddr aligned_gpu_addr = Common::AlignDown(gpu_addr, alignment);
-    const u32 aligned_size = static_cast<u32>(gpu_addr - aligned_gpu_addr) + size;
+    const u64 aligned_size = gpu_addr - aligned_gpu_addr + size;
+    if (aligned_size > u64{~u32{0}}) {
+        return NULL_BINDING;
+    }
 
     const std::optional<DAddr> aligned_device_addr = gpu_memory->GpuToCpuAddress(aligned_gpu_addr);
     if (!aligned_device_addr || size == 0) {
@@ -2580,19 +2584,31 @@ Binding BufferCache<P>::StorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
         return NULL_BINDING;
     }
     const std::optional<DAddr> device_addr = gpu_memory->GpuToCpuAddress(gpu_addr);
-    ASSERT_MSG(device_addr, "Unaligned storage buffer address not found for cbuf index {}",
-               cbuf_index);
-    // The end address used for size calculation does not need to be aligned
-    const DAddr cpu_end = Common::AlignUp(*device_addr + size, Core::DEVICE_PAGESIZE);
-
-    u32 binding_size = static_cast<u32>(cpu_end - *aligned_device_addr);
-    if (is_written) {
-        binding_size = aligned_size;
+    if (!device_addr) {
+        LOG_DEBUG(HW_GPU, "Unaligned storage buffer address not found for cbuf index {}",
+                  cbuf_index);
+        return NULL_BINDING;
+    }
+    u64 binding_size = aligned_size;
+    if (!is_written) {
+        // Page rounding must not wrap or silently truncate the physical range.
+        if (*device_addr > (std::numeric_limits<DAddr>::max)() - size -
+                               (Core::DEVICE_PAGESIZE - 1)) {
+            return NULL_BINDING;
+        }
+        const DAddr cpu_end = Common::AlignUp(*device_addr + size, Core::DEVICE_PAGESIZE);
+        if (cpu_end <= *aligned_device_addr) {
+            return NULL_BINDING;
+        }
+        binding_size = cpu_end - *aligned_device_addr;
+    }
+    if (binding_size > u64{~u32{0}}) {
+        return NULL_BINDING;
     }
     const Binding binding{
         .device_addr = *aligned_device_addr,
         .gpu_addr = aligned_gpu_addr,
-        .size = binding_size,
+        .size = static_cast<u32>(binding_size),
         .buffer_id = BufferId{},
     };
     return binding;
