@@ -639,3 +639,99 @@ with tempfile.TemporaryDirectory(prefix="fc27-buffer-gc-batch-") as td:
                                 str(src),"-o",str(exe)],check=True,timeout=60)
                 subprocess.run([str(exe)],check=True,timeout=30)
                 print("FC27_BUFFER_GC_BATCH_PASS",cxx,opt,"native",native)
+
+# Compile the actual synchronous readback body. Unlike the batched GC path,
+# this owner used to clear metadata before staging allocation, and snapshot
+# pending CPU writes before retirement. Exercise both mapped and immediate IO.
+sync_download=method(cache,"template <class P>\nvoid BufferCache<P>::DownloadBufferMemory(Buffer& buffer, DAddr device_addr, u64 size)")
+sync_cpp=r"""
+#include <algorithm>
+#include <cassert>
+#include <cstdint>
+#include <cstddef>
+#include <functional>
+#include <new>
+#include <span>
+#include <stdexcept>
+#include <utility>
+#include <vector>
+using u8=std::uint8_t; using u64=std::uint64_t; using DAddr=u64;
+namespace boost::container { template<class T,size_t N> using small_vector=std::vector<T>; }
+namespace Common {
+template<class T> struct RangeSet {
+    std::vector<std::pair<T,T>> ranges;
+    template<class F> void ForEachInRange(T a,u64 n,F f) const {
+        for(auto [b,e]:ranges) { T start=std::max(a,b),end=std::min(a+n,e); if(start<end) f(start,end); }
+    }
+    void Subtract(T a,u64 n) {
+        std::vector<std::pair<T,T>> next;
+        for(auto [b,e]:ranges) {
+            if(e<=a || b>=a+n) next.emplace_back(b,e);
+            else { if(b<a) next.emplace_back(b,a); if(e>a+n) next.emplace_back(a+n,e); }
+        }
+        ranges=std::move(next);
+    }
+    bool Contains(T a) const { for(auto [b,e]:ranges) if(b<=a&&a<e)return true; return false; }
+};
+}
+struct BufferCopy { u64 src_offset,dst_offset,size; };
+struct Tracker {
+    Common::RangeSet<DAddr> pages;
+    template<class F> void ForEachDownloadRange(DAddr a,u64 n,bool clear,F f) {
+        assert(!clear);pages.ForEachInRange(a,n,[&](DAddr b,DAddr e){f(b,e-b);});
+    }
+    template<class F> void ForEachDownloadRangeAndClear(DAddr a,u64 n,F f) {
+        auto old=pages;pages.Subtract(a,n);old.ForEachInRange(a,n,[&](DAddr b,DAddr e){f(b,e-b);});
+    }
+};
+struct Buffer {
+    std::vector<u8> data=std::vector<u8>(256,0x33); std::function<void()> late; bool immediate_fail=false;
+    DAddr CpuAddr() const{return 0x1000;} void MarkUsage(u64 a,u64 n){assert(a+n<=data.size());}
+    void ImmediateDownload(u64 a,std::span<u8> out){if(immediate_fail)throw std::runtime_error("read");std::copy_n(data.data()+a,out.size(),out.data());if(late)late();}
+};
+struct Staging { int buffer; u64 offset;std::span<u8> mapped_span; };
+struct Runtime {
+    bool alloc_fail=false,copy_fail=false,finish_fail=false;unsigned allocs=0,waits=0;std::vector<u8> stage;std::function<void()> late;
+    Staging DownloadStagingBuffer(u64 n){++allocs;if(alloc_fail)throw std::bad_alloc{};stage.assign(n+64,0);return {1,64,std::span<u8>(stage).subspan(64)};}
+    void CopyBuffer(int dst,Buffer& b,std::span<BufferCopy> copies,bool barrier){assert(dst==1&&barrier);if(copy_fail)throw std::runtime_error("copy");for(auto c:copies){assert(c.dst_offset+c.size<=stage.size());std::copy_n(b.data.data()+c.src_offset,c.size,stage.data()+c.dst_offset);}}
+    void Finish(){++waits;if(finish_fail)throw std::runtime_error("finish");if(late)late();}
+};
+template<class P> struct BufferCache {
+    static constexpr bool USE_MEMORY_MAPS=P::value; Tracker memory_tracker;Common::RangeSet<DAddr> gpu_modified_ranges,pending_cpu;Runtime runtime;Buffer buffer;
+    std::vector<u8> guest=std::vector<u8>(256,0xee), scratch; unsigned clears=0,writes=0,fail_write=0;
+    BufferCache(){memory_tracker.pages.ranges={{0x1000,0x1100}};gpu_modified_ranges.ranges={{0x1010,0x1030},{0x1080,0x10a0}};runtime.late=[this]{pending_cpu.ranges={{0x1018,0x1020},{0x1088,0x1090}};};buffer.late=runtime.late;}
+    void ClearDownload(DAddr,u64){++clears;}
+    Common::RangeSet<DAddr> PendingCpuWriteRanges(){return pending_cpu;}
+    std::span<u8> ImmediateBuffer(u64 n){scratch.resize(n);return scratch;}
+    void WriteDownloadedMemory(const Common::RangeSet<DAddr>& pending,DAddr a,const u8* data,u64 n){if(++writes==fail_write)throw std::runtime_error("land");for(u64 i=0;i<n;++i)if(!pending.Contains(a+i))guest[a+i-buffer.CpuAddr()]=data[i];}
+    void DownloadBufferMemory(Buffer&,DAddr,u64);
+    void Read(){DownloadBufferMemory(buffer,0x1000,256);}
+    void CheckRetained(){assert(clears==0);assert(memory_tracker.pages.Contains(0x1010));assert(gpu_modified_ranges.Contains(0x1010)&&gpu_modified_ranges.Contains(0x1080));}
+    void CheckSuccess(){assert(clears==1);assert(memory_tracker.pages.ranges.empty()&&gpu_modified_ranges.ranges.empty());for(u64 i=0;i<256;++i){bool gpu=(i>=16&&i<48)||(i>=128&&i<160);bool cpu=(i>=24&&i<32)||(i>=136&&i<144);assert(guest[i]==(gpu&&!cpu?0x33:0xee));}}
+};
+""" + sync_download + r"""
+template<class C> void Fails(C& c){bool caught=false;try{c.Read();}catch(const std::exception&){caught=true;}assert(caught);c.CheckRetained();}
+int main(){
+    using M=BufferCache<std::true_type>;using I=BufferCache<std::false_type>;
+    {M c;c.Read();c.CheckSuccess();assert(c.runtime.allocs==1&&c.runtime.waits==1);}
+    {M c;c.runtime.alloc_fail=true;Fails(c);c.runtime.alloc_fail=false;c.Read();c.CheckSuccess();}
+    {M c;c.runtime.copy_fail=true;Fails(c);}
+    {M c;c.runtime.finish_fail=true;Fails(c);}
+    {M c;c.fail_write=2;Fails(c);c.fail_write=0;c.Read();c.CheckSuccess();}
+    {M c;c.gpu_modified_ranges.ranges.clear();c.Read();assert(c.clears==1&&c.writes==0&&c.runtime.allocs==0&&c.runtime.waits==0);}
+    {I c;c.Read();c.CheckSuccess();assert(c.runtime.allocs==0&&c.runtime.waits==0);}
+    {I c;c.buffer.immediate_fail=true;Fails(c);}
+    {I c;c.fail_write=2;Fails(c);c.fail_write=0;c.Read();c.CheckSuccess();}
+}
+"""
+with tempfile.TemporaryDirectory(prefix="fc27-buffer-sync-download-") as td:
+    d=Path(td); src=d/"sync.cpp"; src.write_text(sync_cpp)
+    for cxx in filter(None,(os.getenv("CXX"),"clang++","g++")):
+        if subprocess.run(["which",cxx],capture_output=True).returncode: continue
+        for opt in ("-O0","-O2"):
+            exe=d/"sync"
+            subprocess.run([cxx,"-std=c++20",opt,"-Wall","-Wextra","-Werror",
+                            "-fsanitize=undefined","-fno-sanitize-recover=all",
+                            str(src),"-o",str(exe)],check=True,timeout=60)
+            subprocess.run([str(exe)],check=True,timeout=30)
+            print("FC27_BUFFER_SYNC_DOWNLOAD_TRANSACTION_PASS",cxx,opt)
