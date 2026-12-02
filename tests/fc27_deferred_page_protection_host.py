@@ -89,7 +89,7 @@ for marker in (
 ):
     assert marker in word, marker
 apply = word.split(
-    "void ApplyCollectedRanges(std::vector<std::pair<VAddr, u64>>& ranges, int delta) const {",
+    "void ApplyCollectedRanges(CollectedRanges& ranges, int delta) const {",
     1,
 )[1].split("\n    /// @brief Notify tracker", 1)[0]
 assert apply.index("ASSERT_MSG(delta < 0") < apply.index(
@@ -147,6 +147,7 @@ fixture = r"""
 #include <chrono>
 #include <cstdint>
 #include <mutex>
+#include <random>
 #include <span>
 #include <thread>
 #include <utility>
@@ -154,54 +155,82 @@ fixture = r"""
 
 using VAddr = std::uint64_t;
 using s32 = std::int32_t;
+#define ASSERT_MSG(condition, ...) assert(condition)
 
 struct FakeTracker {
     bool* cache_locked{};
     int applied{};
+    int expected_delta{-1};
+    std::vector<std::pair<VAddr, std::size_t>> received;
     void UpdatePagesCachedBatch(
         std::span<const std::pair<VAddr, std::size_t>> ranges, s32 delta) {
-        assert(cache_locked && !*cache_locked);
-        assert(delta == -1);
+        assert(cache_locked && *cache_locked == (delta == 1));
+        assert(delta == expected_delta);
         assert(!ranges.empty());
+        received.assign(ranges.begin(), ranges.end());
         ++applied;
     }
 };
 
-class DeferredPageCaching {
-public:
-    using Ranges = std::vector<std::pair<VAddr, std::size_t>>;
-    using Apply = void (*)(void*, std::span<const std::pair<VAddr, std::size_t>>, s32);
-    void Add(void* tracker, Apply apply, const Ranges& ranges, s32 delta) {
-        assert(delta < 0);
-        batches.push_back({tracker, apply, delta, collected.size(), ranges.size()});
-        collected.insert(collected.end(), ranges.begin(), ranges.end());
-    }
-    void ApplyAll() {
-        for (const auto& batch : batches) {
-            batch.apply(batch.tracker,
-                std::span<const std::pair<VAddr, std::size_t>>(collected)
-                    .subspan(batch.begin, batch.count),
-                batch.delta);
-        }
-        batches.clear();
-        collected.clear();
-    }
-    bool Empty() const { return batches.empty(); }
-private:
-    struct Batch {
-        void* tracker;
-        Apply apply;
-        s32 delta;
-        std::size_t begin;
-        std::size_t count;
-    };
-    std::vector<Batch> batches;
-    Ranges collected;
+// EXACT_DEFERRED_OWNER
+struct RangeOwner {
+    FakeTracker* tracker;
+    using DeviceTracker = FakeTracker;
+    using CollectedRanges = DeferredPageCaching::Ranges;
+    // EXACT_APPLY_OWNER
 };
 
+void TestCoalescing() {
+    using Ranges = DeferredPageCaching::Ranges;
+    bool locked = true;
+    FakeTracker tracker{};
+    tracker.cache_locked = &locked;
+    tracker.expected_delta = 1;
+    RangeOwner owner{&tracker};
+    std::mt19937_64 random(42);
+    for (unsigned iteration = 0; iteration < 2000; ++iteration) {
+        Ranges input;
+        for (unsigned page = 0; page < 1024;) {
+            const unsigned count = 1 + random() % 8;
+            if (random() % 3 == 0) {
+                input.emplace_back(page * 4096ULL, count * 4096ULL);
+            }
+            page += count;
+        }
+        Ranges expected;
+        for (const auto& range : input) {
+            if (!expected.empty() &&
+                expected.back().first + expected.back().second == range.first) {
+                expected.back().second += range.second;
+            } else {
+                expected.push_back(range);
+            }
+        }
+        std::shuffle(input.begin(), input.end(), random);
+        tracker.received.clear();
+        owner.ApplyCollectedRanges(input, 1);
+        assert(input.empty());
+        assert(tracker.received == expected);
+    }
+    DeferredPageCaching deferred;
+    Ranges input{{0x3000, 0x1000}, {0x1000, 0x2000}, {0x8000, 0x1000}};
+    const Ranges expected{{0x1000, 0x3000}, {0x8000, 0x1000}};
+    const int calls = tracker.applied;
+    t_deferred_page_caching = &deferred;
+    owner.ApplyCollectedRanges(input, -1);
+    t_deferred_page_caching = nullptr;
+    assert(input.empty() && tracker.applied == calls && !deferred.Empty());
+    locked = false;
+    tracker.expected_delta = -1;
+    deferred.ApplyAll();
+    assert(tracker.applied == calls + 1 && tracker.received == expected && deferred.Empty());
+}
+
 int main() {
+    TestCoalescing();
     bool cache_locked = true;
-    FakeTracker tracker{&cache_locked};
+    FakeTracker tracker{};
+    tracker.cache_locked = &cache_locked;
     DeferredPageCaching deferred;
     DeferredPageCaching::Ranges ranges{{0x1000, 0x2000}};
     deferred.Add(
@@ -232,6 +261,10 @@ int main() {
 }
 """
 
+# Compile the production owner, not a copied implementation.
+deferred_owner = word[word.index("class DeferredPageCaching {"):word.index("template <class DeviceTracker, size_t stack_words, size_t size_bytes>")]
+fixture = fixture.replace("// EXACT_DEFERRED_OWNER", deferred_owner)
+fixture = fixture.replace("// EXACT_APPLY_OWNER", "void ApplyCollectedRanges(CollectedRanges& ranges, int delta) const {" + apply)
 compilers = list(dict.fromkeys(filter(
     None, (os.environ.get("CXX"), shutil.which("clang++"), shutil.which("g++"))
 )))
@@ -251,5 +284,5 @@ with tempfile.TemporaryDirectory(prefix="fc27-page-untrack-") as temp:
 
 print(
     "FC27_DEFERRED_PAGE_PROTECTION_HOST_PASS "
-    "owner_gate=1 untrack_only=1 unmap_epoch=1 ps5=unverified"
+    "owner_gate=1 untrack_only=1 unmap_epoch=1 in_place_coalesce=1 ps5=unverified"
 )
