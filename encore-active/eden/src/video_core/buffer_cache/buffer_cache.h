@@ -2061,8 +2061,13 @@ typename BufferCache<P>::OverlapResult BufferCache<P>::ResolveOverlaps(DAddr dev
                                                                        u32 wanted_size) {
     static constexpr int STREAM_LEAP_THRESHOLD = 16;
     boost::container::small_vector<BufferId, 16> overlap_ids;
+    boost::container::small_vector<BufferId, 2> cut_ids;
     DAddr begin = device_addr;
     DAddr end = device_addr + wanted_size;
+#ifdef PS5_NATIVE
+    const DAddr wanted_begin = begin;
+    const DAddr wanted_end = end;
+#endif
     int stream_score = 0;
     bool has_stream_leap = false;
     auto expand_begin = [&](DAddr add_value) {
@@ -2090,6 +2095,7 @@ typename BufferCache<P>::OverlapResult BufferCache<P>::ResolveOverlaps(DAddr dev
     if (begin == 0) {
         return OverlapResult{
             .ids = std::move(overlap_ids),
+            .cut = std::move(cut_ids),
             .begin = begin,
             .end = end,
             .has_stream_leap = has_stream_leap,
@@ -2105,6 +2111,37 @@ typename BufferCache<P>::OverlapResult BufferCache<P>::ResolveOverlaps(DAddr dev
         if (overlap.IsPicked()) {
             continue;
         }
+#ifdef PS5_NATIVE
+        if constexpr (!IS_OPENGL) {
+            // Lichii #1534: break chains of large buffers sharing one page.
+            // Unlike upstream, never introduce synchronous dirty readback here.
+            // Reuse the LRU tick: a newly created or touched owner is not cut
+            // this frame, so binding-resolution retries still make progress.
+            constexpr u64 chain_limit = 128ULL * 1024 * 1024;
+            const u64 old_size = overlap.SizeBytes();
+            const DAddr old_begin = overlap.CpuAddr();
+            const DAddr shared_begin = (std::max)(old_begin, wanted_begin);
+            const DAddr shared_end = (std::min)(old_begin + old_size, wanted_end);
+            if (old_size >= chain_limit && shared_end > shared_begin &&
+                shared_end - shared_begin <= CACHING_PAGESIZE &&
+                lru_cache.LastTouchTick(overlap.getLRUID()) < frame_tick &&
+                !IsRegionGpuModified(old_begin, old_size) &&
+                !memory_tracker.IsRegionGpuModified(old_begin, old_size) &&
+                !uncommitted_gpu_modified_ranges.Intersects(old_begin, old_size) &&
+                std::ranges::none_of(committed_gpu_modified_ranges, [&](const auto& ranges) {
+                    return ranges.Intersects(old_begin, old_size);
+                })) {
+                bool pending_download = false;
+                async_downloads.ForEachInRange(old_begin, old_size,
+                    [&](DAddr, DAddr, s32) { pending_download = true; });
+                if (!pending_download) {
+                    cut_ids.push_back(overlap_id);
+                    overlap.Pick();
+                    continue;
+                }
+            }
+        }
+#endif
         overlap_ids.push_back(overlap_id);
         overlap.Pick();
         const DAddr overlap_device_addr = overlap.CpuAddr();
@@ -2132,6 +2169,7 @@ typename BufferCache<P>::OverlapResult BufferCache<P>::ResolveOverlaps(DAddr dev
     }
     return OverlapResult{
         .ids = std::move(overlap_ids),
+        .cut = std::move(cut_ids),
         .begin = begin,
         .end = end,
         .has_stream_leap = has_stream_leap,
@@ -2169,6 +2207,11 @@ BufferId BufferCache<P>::CreateBuffer(DAddr device_addr, u32 wanted_size,
     device_addr = Common::AlignDown(device_addr, CACHING_PAGESIZE);
     wanted_size = static_cast<u32>(device_addr_end - device_addr);
     const OverlapResult overlap = ResolveOverlaps(device_addr, wanted_size);
+    // Cut only clean, previously used owners. Normal deletion marks the
+    // guest range CPU-dirty for future uploads and retains in-flight storage.
+    for (const BufferId cut_id : overlap.cut) {
+        DeleteBuffer(cut_id);
+    }
     const u32 size = static_cast<u32>(overlap.end - overlap.begin);
     const BufferId new_buffer_id =
         slot_buffers.insert(runtime, overlap.begin, size, sparse_compatible);
