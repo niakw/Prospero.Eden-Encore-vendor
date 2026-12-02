@@ -34,7 +34,8 @@ struct ResponseBuilder {
         AlwaysMoveHandles = 1,
     };
 
-    inline explicit ResponseBuilder(Service::HLERequestContext& ctx, u32 normal_params_size_, u32 num_handles_to_copy_ = 0, u32 num_objects_to_move_ = 0, Flags flags = Flags::None)
+    inline explicit ResponseBuilder(Service::HLERequestContext& ctx, u32 normal_params_size_, u32 num_handles_to_copy_ = 0, u32 num_objects_to_move_ = 0, Flags flags = Flags::None,
+                                    u32 explicit_move_handles = 0)
         : cmdbuf(ctx.CommandBuffer())
         , normal_params_size(normal_params_size_)
         , num_handles_to_copy(num_handles_to_copy_)
@@ -43,18 +44,21 @@ struct ResponseBuilder {
         std::memset(cmdbuf, 0, sizeof(u32) * IPC::COMMAND_BUFFER_LENGTH);
 
         IPC::CommandHeader header{};
-        auto const mgr = ctx.GetManager().get();
-        const bool is_domain_reply = !ctx.IsTipc() && mgr->IsDomain() && ctx.HasDomainMessageHeader();
+        // The parsed request determines its reply wire format. A cloned
+        // session can change the shared manager state after this request arrived.
+        const bool is_domain_reply = !ctx.IsTipc() && ctx.HasDomainMessageHeader();
 
         // The entire size of the raw data section in u32 units, including the 16 bytes of mandatory
         // padding.
         u32 raw_data_size = ctx.write_size = ctx.IsTipc() ? normal_params_size - 1 : normal_params_size;
-        u32 num_handles_to_move{};
+        // Explicit MOVE handles are independent of domain interface IDs.
+        // Existing callers may still use the context-dependent object count.
+        u32 num_handles_to_move{explicit_move_handles};
         u32 num_domain_objects{};
         const bool always_move_handles = (u32(flags) & u32(Flags::AlwaysMoveHandles)) != 0;
         use_domain_objects = is_domain_reply && !always_move_handles;
         if (!use_domain_objects) {
-            num_handles_to_move = num_objects_to_move;
+            num_handles_to_move += num_objects_to_move;
         } else {
             num_domain_objects = num_objects_to_move;
         }

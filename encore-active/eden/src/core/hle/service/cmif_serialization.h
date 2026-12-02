@@ -439,10 +439,11 @@ void WriteOutArgument(bool is_domain, CallArguments& args, u8* raw_data, HLERequ
 template <bool Domain, typename T, typename... A>
 void CmifReplyWrapImpl(HLERequestContext& ctx, T& t, Result (T::*f)(A...)) {
     const auto mgr = ctx.GetManager().get();
-    // Verify domain state.
+    // Match ResponseBuilder's request-local wire format, not a mutable
+    // manager flag shared by cloned sessions.
+    const bool is_domain_request = !ctx.IsTipc() && ctx.HasDomainMessageHeader();
     if constexpr (!Domain) {
-        const bool is_domain = mgr ? mgr->IsDomain() : false;
-        ASSERT_MSG(!is_domain,
+        ASSERT_MSG(!is_domain_request,
             "Non-domain reply used on domain session\n"
             "Service={} (TIPC={} CmdType={} Cmd={:#08x}\n"
             "HasDomainHeader={} DomainHandlers={}\nDesc={}",
@@ -451,7 +452,7 @@ void CmifReplyWrapImpl(HLERequestContext& ctx, T& t, Result (T::*f)(A...)) {
             ctx.HasDomainMessageHeader(), mgr ? u32(mgr->DomainHandlerCount()) : 0u,
             ctx.Description());
     }
-    const bool is_domain = Domain ? mgr->IsDomain() : false;
+    const bool is_domain = Domain && is_domain_request;
 
     static_assert(ConstIfReference<A...>(), "Arguments taken by reference must be const");
     using MethodArguments = std::tuple<std::remove_cvref_t<A>...>;
@@ -471,7 +472,9 @@ void CmifReplyWrapImpl(HLERequestContext& ctx, T& t, Result (T::*f)(A...)) {
 
     // Write result.
     const RequestLayout layout = GetReplyOutLayout<MethodArguments>(is_domain);
-    IPC::ResponseBuilder rb{ctx, 2 + Common::DivCeil(layout.cmif_raw_data_size, sizeof(u32)), layout.copy_handle_count, layout.move_handle_count + layout.domain_interface_count};
+    IPC::ResponseBuilder rb{ctx, 2 + Common::DivCeil(layout.cmif_raw_data_size, sizeof(u32)),
+                            layout.copy_handle_count, layout.domain_interface_count,
+                            IPC::ResponseBuilder::Flags::None, layout.move_handle_count};
     rb.Push(res);
 
     // Write out arguments.
