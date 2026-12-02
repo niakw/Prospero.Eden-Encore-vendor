@@ -160,10 +160,11 @@ public:
     }
 
     [[nodiscard]] bool HasPendingNativeAcquire() const noexcept {
-        return puller.HasPendingNativeAcquire() ||
+        return native_interlist_fence || puller.HasPendingNativeAcquire() ||
                (!dma_pushbuffer.empty() && dma_pushbuffer.front().native_syncpoint_wait.has_value());
     }
     [[nodiscard]] bool ResumeNativeAcquire();
+    [[nodiscard]] bool ResumeNativeInterlistFence();
     [[nodiscard]] bool HasCpuBlockedNativeAcquire() const {
         // NVDRV syncpoint waits are GPU timeline dependencies. Only an
         // Ampere semaphore acquire without an in-flight GPU producer needs
@@ -267,9 +268,7 @@ public:
     // the completion state independently alive so the renderer callback never
     // dereferences a destroyed DmaPusher. Legacy NS1 keeps sync_mutex/sync_cv.
     struct NativeInterlistFenceState {
-        std::mutex mutex;
-        std::condition_variable cv;
-        bool complete{};
+        std::atomic<bool> complete{false};
     };
     std::shared_ptr<NativeInterlistFenceState> native_interlist_fence;
 

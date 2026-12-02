@@ -57,7 +57,23 @@ DmaPusher::DmaPusher(Core::System& system_, MemoryManager& memory_manager_, Cont
 DmaPusher::~DmaPusher() = default;
 
 #ifdef PS5_NATIVE
+bool DmaPusher::ResumeNativeInterlistFence() {
+    if (!native_interlist_fence) return true;
+    // The strict Vulkan fence retires on its independent fence thread.
+    // Park only this channel; never block the shared GPU command worker
+    // or hold the scheduler's execution lease while waiting for retirement.
+    if (system.IsShuttingDown() || !system.IsPoweredOn()) return false;
+    if (auto failure = ::Eden::PeekGpuFailure())
+        std::rethrow_exception(failure);
+    if (!native_interlist_fence->complete.load(std::memory_order_acquire))
+        return false;
+    native_interlist_fence.reset();
+    signal_sync = false;
+    return true;
+}
+
 bool DmaPusher::ResumeNativeAcquire() {
+    if (!ResumeNativeInterlistFence()) return false;
     if (!puller.ResumeNativeAcquire(*this)) return false;
     if (dma_pushbuffer.empty()) return true;
     auto& pending = dma_pushbuffer.front().native_syncpoint_wait;
@@ -201,26 +217,6 @@ bool DmaPusher::Step() {
     auto& current_command = command_list.command_lists[dma_pushbuffer_subindex];
     const CommandListHeader& header = current_command;
     dma_state.dma_get = header.addr;
-
-#ifdef PS5_NATIVE
-    if (signal_sync && native_interlist_fence) {
-        // Copy the shared state locally: shutdown/channel retirement may
-        // destroy this DmaPusher while the backend still owns its callback.
-        auto state = native_interlist_fence;
-        std::unique_lock lk(state->mutex);
-        while (!state->complete && !system.IsShuttingDown()) {
-            if (auto failure = ::Eden::PeekGpuFailure())
-                std::rethrow_exception(failure);
-            state->cv.wait_for(lk, std::chrono::milliseconds(10));
-        }
-        if (auto failure = ::Eden::PeekGpuFailure())
-            std::rethrow_exception(failure);
-        if (system.IsShuttingDown()) return false;
-        native_interlist_fence.reset();
-        signal_sync = false;
-        require_native_submission_lease();
-    }
-#endif
 
     if (signal_sync && !synced) {
         std::unique_lock lk(sync_mutex);
@@ -434,17 +430,13 @@ bool DmaPusher::Step() {
         // and never publish a false acknowledgement under Fast fence policy.
         if (Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance().IsNative(
                 &channel_state)) {
-            // Queue one strict backend fence and let the existing next-Step
-            // wait observe it. That wait checks IsShuttingDown every 10 ms,
-            // unlike ReleaseFences(true), whose async-fence callback wait is
-            // intentionally unbounded. This preserves real GPU retirement
-            // without making pthread_join depend on a hung guest fence.
+            // Queue one strict backend fence and park this channel until
+            // its callback retires. Other channels and worker commands can
+            // make progress in the meantime, without weakening ordering.
             auto state = std::make_shared<NativeInterlistFenceState>();
             native_interlist_fence = state;
             if (!rasterizer->SignalNativeFence([state]() {
-                    std::scoped_lock lk(state->mutex);
-                    state->complete = true;
-                    state->cv.notify_all();
+                    state->complete.store(true, std::memory_order_release);
                 })) {
                 native_interlist_fence.reset();
                 FailNativeSubmission("Native GPFIFO inter-list fence unavailable");

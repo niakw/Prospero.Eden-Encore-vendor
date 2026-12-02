@@ -46,10 +46,16 @@ assert "std::make_shared<NativeInterlistFenceState>()" in interlist
 assert "native_interlist_fence = state;" in interlist
 assert "SignalNativeFence([state]()" in interlist
 assert "SignalNativeFence([this]()" not in interlist
-assert "state->complete = true;" in interlist
-assert "state->cv.notify_all();" in interlist
-assert "if (signal_sync && native_interlist_fence)" in step
-assert "auto state = native_interlist_fence;" in step
+assert "state->complete.store(true, std::memory_order_release);" in interlist
+assert "std::atomic<bool> complete{false};" in dma_header
+assert "return native_interlist_fence || puller.HasPendingNativeAcquire()" in dma_header
+interlist_resume = dma.split("bool DmaPusher::ResumeNativeInterlistFence() {", 1)[1].split(
+    "bool DmaPusher::ResumeNativeAcquire()", 1)[0]
+assert "native_interlist_fence->complete.load(std::memory_order_acquire)" in interlist_resume
+assert interlist_resume.index("return false;") < interlist_resume.index("native_interlist_fence.reset();")
+assert "if (!ResumeNativeInterlistFence()) return false;" in dma
+assert "wait_for" not in interlist_resume and "state->cv" not in dma
+assert "if (signal_sync && native_interlist_fence)" not in step
 assert "rasterizer->ReleaseFences(true);" not in interlist
 assert "if (dma_pusher.system.IsShuttingDown() || !dma_pusher.system.IsPoweredOn())" in resume
 assert "rasterizer->ReleaseFences(" not in resume
