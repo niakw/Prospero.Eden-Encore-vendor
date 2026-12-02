@@ -1,5 +1,7 @@
+#ifdef PS5_NATIVE
 namespace VideoCore { class RendererBase; }
 namespace Eden { bool LoadingTick(VideoCore::RendererBase&, bool idle); }
+#endif
 #include "gpu_failure.h"
 #include "crash_report.h"
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
@@ -48,16 +50,20 @@ void ThreadManager::RunWorker(VideoCore::RendererBase& renderer, Core::Frontend:
                 // submission; retry without blocking the command queue.
                 scheduler.ResumePendingNative(system.GPU());
                 if (!state.queue.TryPop(next)) {
+#ifdef PS5_NATIVE
                     Eden::LoadingTick(renderer, true);
+#endif
                     std::this_thread::sleep_for(std::chrono::milliseconds(1));
                     continue;
                 }
+#ifdef PS5_NATIVE
             } else if (Eden::LoadingTick(renderer, false)) {
                 if (!state.queue.TryPop(next)) {
                     Eden::LoadingTick(renderer, true);
                     std::this_thread::sleep_for(std::chrono::milliseconds(1));
                     continue;
                 }
+#endif
             } else {
                 state.queue.PopWait(next, stop_token);
             }
