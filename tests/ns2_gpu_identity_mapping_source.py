@@ -193,7 +193,9 @@ for token in (
     "for (const auto id : m_shared->address_spaces.OwnedIds())",
     "as->IsNativeSparsePoisoned()",
     "if (!m_quarantined_nv_session)\n    for (const auto& [key, mapping]",
-    "if (!m_quarantined_nv_session)\n    for (const u32 memory_id : m_memory)",
+    "if (!m_quarantined_nv_session) {\n"
+    "        const std::scoped_lock lock{m_shared->mutex};\n"
+    "        for (const u32 memory_id : m_memory)",
     "if (!m_quarantined_nv_session)\n    while (!m_dense_regions.empty())",
     "if (!m_quarantined_nv_session)\n    for (const u32 id : m_memory)",
     "for (auto& [key, region] : m_dense_regions)",
