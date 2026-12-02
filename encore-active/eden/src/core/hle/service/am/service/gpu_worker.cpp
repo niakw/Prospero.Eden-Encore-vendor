@@ -191,7 +191,14 @@ IGpuWorker::~IGpuWorker() {
         (!m_dense_regions.empty() || !m_mappings.Mappings().empty() ||
          !m_sparse_overlays.Mappings().empty() || !m_memory.empty())) {
         try {
+#ifdef PS5_NATIVE
+            // A CPU sync marker is not a GPU retirement receipt. A parked
+            // native list or abandoned command must keep its backing alive.
+            if (!system.GPU().TryRetireNativeMappings())
+                m_quarantined_nv_session = true;
+#else
             system.GPU().WaitForIdle();
+#endif
         } catch (...) {
             // An unsuccessful drain does not prove the GPU stopped using
             // backing. The destructor must not terminate the host or free it.
@@ -206,13 +213,10 @@ IGpuWorker::~IGpuWorker() {
     // FreeHandle / CloseSession would otherwise unpin physical pages while
     // some partial guest PTEs still point at them.
     if (!m_quarantined_nv_session) {
+        const std::scoped_lock lock{m_shared->mutex};
         for (const auto id : m_shared->address_spaces.OwnedIds()) {
             if (!id) continue;
-            std::shared_ptr<Nvidia::Devices::nvhost_as_gpu> as;
-            {
-                const std::scoped_lock lock{m_shared->mutex};
-                as = m_shared->FindOwnedAddressSpace(*id);
-            }
+            const auto as = m_shared->FindOwnedAddressSpace(*id);
             if (as && as->IsNativeSparsePoisoned()) {
                 m_quarantined_nv_session = true;
                 break;
@@ -284,30 +288,34 @@ IGpuWorker::~IGpuWorker() {
             break;
         }
     }
-    // Identity maps are deliberately outside MappingLedger. Remove only those
-    // owned by this worker before its NVMap handles are released.
-    if (!m_quarantined_nv_session)
-    for (const u32 memory_id : m_memory) {
-        const auto identity = std::find_if(
-            m_shared->identity_gpu_mappings.begin(), m_shared->identity_gpu_mappings.end(),
-            [memory_id](const IdentityGpuMapping& mapping) {
-                return mapping.handle == memory_id;
-            });
-        if (identity == m_shared->identity_gpu_mappings.end()) continue;
-        while (identity->mapped_count) {
-            const u32 as_id = identity->mapped_spaces[identity->mapped_count - 1];
-            const auto as = m_shared->FindOwnedAddressSpace(as_id);
-            if (!as || as->UnmapNative4K(identity->address, identity->size) !=
-                           Nvidia::NvResult::Success || as->IsNativeSparsePoisoned()) {
-                LOG_ERROR(Service_AM, "NS2 identity GPU VA unmap failed as={} VA={:#x}",
-                          as_id, identity->address);
-                m_quarantined_nv_session = true;
-                break;
+    // Identity maps are deliberately outside MappingLedger. The shared
+    // registry can be replayed or modified by another GPU session/importer.
+    // Keep the same mutex used by RegisterMemory/ReleaseMemory until the
+    // iterator, mapped-space list and registry erase have all retired.
+    if (!m_quarantined_nv_session) {
+        const std::scoped_lock lock{m_shared->mutex};
+        for (const u32 memory_id : m_memory) {
+            const auto identity = std::find_if(
+                m_shared->identity_gpu_mappings.begin(), m_shared->identity_gpu_mappings.end(),
+                [memory_id](const IdentityGpuMapping& mapping) {
+                    return mapping.handle == memory_id;
+                });
+            if (identity == m_shared->identity_gpu_mappings.end()) continue;
+            while (identity->mapped_count) {
+                const u32 as_id = identity->mapped_spaces[identity->mapped_count - 1];
+                const auto as = m_shared->FindOwnedAddressSpace(as_id);
+                if (!as || as->UnmapNative4K(identity->address, identity->size) !=
+                               Nvidia::NvResult::Success || as->IsNativeSparsePoisoned()) {
+                    LOG_ERROR(Service_AM, "NS2 identity GPU VA unmap failed as={} VA={:#x}",
+                              as_id, identity->address);
+                    m_quarantined_nv_session = true;
+                    break;
+                }
+                identity->RemoveSpace(as_id);
             }
-            identity->RemoveSpace(as_id);
+            if (m_quarantined_nv_session) break;
+            m_shared->identity_gpu_mappings.erase(identity);
         }
-        if (m_quarantined_nv_session) break;
-        m_shared->identity_gpu_mappings.erase(identity);
     }
 
     // The sparse reservations are gone: it is now safe to drop the NVMap pins,
