@@ -735,3 +735,90 @@ with tempfile.TemporaryDirectory(prefix="fc27-buffer-sync-download-") as td:
                             str(src),"-o",str(exe)],check=True,timeout=60)
             subprocess.run([str(exe)],check=True,timeout=30)
             print("FC27_BUFFER_SYNC_DOWNLOAD_TRANSACTION_PASS",cxx,opt)
+
+# Per-fence ownership: compile the selected commit/pop/overwrite methods.
+# A previous fence must never consume the dirty state of a newer GPU write.
+async_methods="\n".join(method(cache,"template <class P>\nvoid BufferCache<P>::"+name)
+                        for name in ("CommitAsyncFlushesHigh()","PopAsyncBuffers()",
+                                     "AccumulateFlushes()","ClearDownload(","MarkWrittenBuffer("))
+assert "Common::OverlapRangeSet<DAddr> async_downloads;" not in base
+assert "std::deque<PendingDownload> pending_downloads;" in base
+async_cpp=r"""
+#include <algorithm>
+#include <array>
+#include <cassert>
+#include <bitset>
+#include <cstddef>
+#include <cstdint>
+#include <deque>
+#include <iterator>
+#include <memory>
+#include <new>
+#include <optional>
+#include <span>
+#include <stdexcept>
+#include <utility>
+#include <vector>
+using u8=std::uint8_t; using u32=std::uint32_t; using u64=std::uint64_t; using DAddr=u64; using BufferId=unsigned;
+namespace boost::container { template<class T,size_t N> using small_vector=std::vector<T>; }
+namespace Common {
+template<class T> struct RangeSet {
+    std::bitset<256> bits;
+    RangeSet()=default;RangeSet(const RangeSet&)=default;RangeSet(RangeSet&& other):bits(other.bits){other.bits.reset();}
+    bool Empty() const { return bits.none(); }
+    void Add(T a,size_t n){assert(a+n<=bits.size());for(size_t i=a;i<a+n;++i)bits.set(i);}
+    void Subtract(T a,size_t n){assert(a+n<=bits.size());for(size_t i=a;i<a+n;++i)bits.reset(i);}
+    bool Intersects(T a,size_t n) const {for(size_t i=a;i<a+n;++i)if(bits.test(i))return true;return false;}
+    template<class F> void ForEachInRange(T a,size_t n,F f) const {for(T i=a;i<a+n;){if(!bits.test(i)){++i;continue;}T b=i;while(i<a+n&&bits.test(i))++i;f(b,i);}}
+    template<class F> void ForEach(F f) const {ForEachInRange(0,bits.size(),f);}
+};
+}
+struct BufferCopy {u64 src_offset,dst_offset,size;};
+struct Buffer {DAddr addr=16;std::array<u8,224> bytes{};DAddr CpuAddr()const{return addr;}size_t SizeBytes()const{return bytes.size();}void MarkUsage(u64 a,u64 n){assert(a+n<=bytes.size());}void setWriteTick(u64){} };
+struct Tracker {void MarkRegionAsGpuModified(DAddr,u64){} template<class F>void ForEachDownloadRange(DAddr a,u64 n,bool clear,F f){assert(!clear);f(a,n);} };
+struct Staging {unsigned buffer{};u64 offset{};std::span<u8> mapped_span;};
+struct Runtime {
+    int failure=0;unsigned copies=0,releases=0,pre=0,post=0;std::vector<std::unique_ptr<std::vector<u8>>> storage;
+    Staging DownloadStagingBuffer(u64 n,bool deferred){assert(deferred);if(failure==1)throw std::bad_alloc{};storage.push_back(std::make_unique<std::vector<u8>>(n+64));return {unsigned(storage.size()),64,std::span<u8>(*storage.back()).subspan(64)};}
+    void PreCopyBarrier(){++pre;if(failure==2)throw std::runtime_error("pre");}
+    void CopyBuffer(unsigned dst,Buffer& src,std::span<const BufferCopy> rs,bool barrier){assert(!barrier);++copies;if(failure==3&&copies==2)throw std::runtime_error("copy");for(auto c:rs){auto& d=*storage.at(dst-1);assert(c.dst_offset+c.size<=d.size());std::copy_n(src.bytes.data()+c.src_offset,c.size,d.data()+c.dst_offset);}}
+    void PostCopyBarrier(){++post;if(failure==4)throw std::runtime_error("post");}
+    void FreeDeferredStagingBuffer(Staging& s){assert(s.buffer);++releases;}
+    u64 CurrentTick(){return 1;}
+};
+template<class P>struct BufferCache {
+    static constexpr bool IS_OPENGL=false;using Async_Buffer=Staging;
+    struct PendingDownload {std::vector<BufferCopy> copies;Common::RangeSet<DAddr> ranges;};
+    Common::RangeSet<DAddr> uncommitted_gpu_modified_ranges,gpu_modified_ranges,cpu_pending;
+    std::deque<Common::RangeSet<DAddr>> committed_gpu_modified_ranges;
+    std::deque<std::optional<Async_Buffer>> async_buffers;std::deque<PendingDownload> pending_downloads;std::deque<Async_Buffer> async_buffers_death_ring;
+    std::array<Buffer,1> slot_buffers; Tracker memory_tracker; Runtime runtime;std::array<u8,256> guest{};unsigned writes=0,fail_write=0;
+    template<class F>void ForEachBufferInRange(DAddr a,u64 n,F f){auto& b=slot_buffers[0];if(a<b.CpuAddr()+b.SizeBytes()&&b.CpuAddr()<a+n)f(0,b);}
+    Common::RangeSet<DAddr> PendingCpuWriteRanges(){return cpu_pending;}
+    void WriteDownloadedMemory(const Common::RangeSet<DAddr>& pending,DAddr a,const u8* data,u64 n){if(++writes==fail_write)throw std::runtime_error("landing");for(u64 i=0;i<n;++i)if(!pending.bits.test(a+i))guest[a+i]=data[i];}
+    void CommitAsyncFlushesHigh();void PopAsyncBuffers();void AccumulateFlushes();void ClearDownload(DAddr,u64);void MarkWrittenBuffer(BufferId,DAddr,u32,bool=false);
+    void Set(DAddr a,u32 n,u8 x){auto& b=slot_buffers[0];std::fill_n(b.bytes.data()+a-b.addr,n,x);MarkWrittenBuffer(0,a,n,false);}
+};
+""" + async_methods + r"""
+int main(){using C=BufferCache<int>;
+    {C c;c.Set(32,16,0x11);c.CommitAsyncFlushesHigh();c.Set(32,16,0x22);c.CommitAsyncFlushesHigh();c.PopAsyncBuffers();assert(c.guest[32]==0&&c.gpu_modified_ranges.Intersects(32,16));c.PopAsyncBuffers();assert(c.guest[32]==0x22&&c.gpu_modified_ranges.Empty());}
+    {C c;c.Set(32,16,0x11);c.CommitAsyncFlushesHigh();c.Set(40,8,0x22);c.CommitAsyncFlushesHigh();c.PopAsyncBuffers();assert(c.guest[32]==0x11&&c.guest[40]==0&&c.gpu_modified_ranges.Intersects(40,8));c.PopAsyncBuffers();assert(c.guest[40]==0x22&&c.gpu_modified_ranges.Empty());}
+    {C c;c.Set(32,16,0x11);c.CommitAsyncFlushesHigh();c.Set(32,16,0x22);c.PopAsyncBuffers();assert(c.guest[32]==0&&c.gpu_modified_ranges.Intersects(32,16));c.CommitAsyncFlushesHigh();c.PopAsyncBuffers();assert(c.guest[32]==0x22);}
+    {C c;c.Set(32,16,0x11);c.CommitAsyncFlushesHigh();c.CommitAsyncFlushesHigh();c.Set(64,8,0x22);c.CommitAsyncFlushesHigh();assert(c.async_buffers.size()==3&&c.pending_downloads.size()==2);c.PopAsyncBuffers();c.PopAsyncBuffers();assert(c.pending_downloads.size()==1);c.PopAsyncBuffers();assert(c.guest[64]==0x22&&c.pending_downloads.empty()&&c.async_buffers.empty());}
+    {C c;c.Set(32,16,0x11);c.CommitAsyncFlushesHigh();c.ClearDownload(36,4);c.gpu_modified_ranges.Subtract(36,4);c.guest[36]=0xaa;c.cpu_pending.Add(40,4);c.guest[40]=0xbb;c.PopAsyncBuffers();assert(c.guest[32]==0x11&&c.guest[36]==0xaa&&c.guest[40]==0xbb&&c.guest[44]==0x11);}
+    for(int f=1;f<=4;++f){C c;c.Set(24,4,0x19);c.CommitAsyncFlushesHigh();for(int i=0;i<10;++i)c.Set(64+i*8,4,0x31);c.runtime.copies=0;c.runtime.failure=f;bool caught=false;try{c.CommitAsyncFlushesHigh();}catch(const std::exception&){caught=true;}assert(caught&&c.async_buffers.size()==1&&c.pending_downloads.size()==1&&!c.committed_gpu_modified_ranges.empty()&&c.gpu_modified_ranges.Intersects(64,4));assert(c.runtime.releases==unsigned(f!=1));c.runtime.failure=0;c.CommitAsyncFlushesHigh();c.PopAsyncBuffers();assert(c.guest[24]==0x19);c.PopAsyncBuffers();for(int i=0;i<10;++i)assert(c.guest[64+i*8]==0x31);assert(c.gpu_modified_ranges.Empty());}
+    {C c;c.Set(32,4,0x11);c.Set(48,4,0x22);c.CommitAsyncFlushesHigh();c.fail_write=2;bool caught=false;try{c.PopAsyncBuffers();}catch(const std::exception&){caught=true;}assert(caught&&c.pending_downloads.size()==1&&c.async_buffers.size()==1&&c.async_buffers_death_ring.empty()&&c.gpu_modified_ranges.Intersects(32,4)&&c.gpu_modified_ranges.Intersects(48,4));c.fail_write=0;c.PopAsyncBuffers();assert(c.guest[32]==0x11&&c.guest[48]==0x22&&c.gpu_modified_ranges.Empty());}
+    {C c;c.Set(32,4,0x11);c.gpu_modified_ranges.Subtract(32,4);c.CommitAsyncFlushesHigh();assert(c.pending_downloads.empty()&&c.async_buffers.size()==1&&!c.async_buffers.front());c.PopAsyncBuffers();assert(c.async_buffers.empty());}
+}
+"""
+with tempfile.TemporaryDirectory(prefix="fc27-buffer-async-ownership-") as td:
+    d=Path(td); src=d/"async.cpp"; src.write_text(async_cpp)
+    for cxx in filter(None,(os.getenv("CXX"),"clang++","g++")):
+        if subprocess.run(["which",cxx],capture_output=True).returncode: continue
+        for opt in ("-O0","-O2"):
+            exe=d/"async"
+            subprocess.run([cxx,"-std=c++20",opt,"-Wall","-Wextra","-Werror",
+                            "-fsanitize=undefined","-fno-sanitize-recover=all",
+                            str(src),"-o",str(exe)],check=True,timeout=60)
+            subprocess.run([str(exe)],check=True,timeout=30)
+            print("FC27_BUFFER_ASYNC_FENCE_OWNERSHIP_PASS",cxx,opt)

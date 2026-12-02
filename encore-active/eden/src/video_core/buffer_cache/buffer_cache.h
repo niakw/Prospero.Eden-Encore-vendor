@@ -432,7 +432,9 @@ void BufferCache<P>::DownloadMemory(DAddr device_addr, u64 size) {
 
 template <class P>
 void BufferCache<P>::ClearDownload(DAddr device_addr, u64 size) {
-    async_downloads.DeleteAll(device_addr, size);
+    for (auto& pending : pending_downloads) {
+        pending.ranges.Subtract(device_addr, size);
+    }
     uncommitted_gpu_modified_ranges.Subtract(device_addr, size);
     for (auto& interval_set : committed_gpu_modified_ranges) {
         interval_set.Subtract(device_addr, size);
@@ -937,7 +939,6 @@ void BufferCache<P>::CommitAsyncFlushesHigh() {
 
     boost::container::small_vector<std::pair<BufferCopy, BufferId>, 16> downloads;
     u64 total_size_bytes = 0;
-    u64 largest_copy = 0;
     for (const Common::RangeSet<DAddr>& range_set : committed_gpu_modified_ranges) {
         range_set.ForEach([&](DAddr interval_lower, DAddr interval_upper) {
             const std::size_t size = interval_upper - interval_lower;
@@ -966,7 +967,6 @@ void BufferCache<P>::CommitAsyncFlushesHigh() {
                             constexpr u64 align = 64ULL;
                             constexpr u64 mask = ~(align - 1ULL);
                             total_size_bytes += (new_size + align - 1) & mask;
-                            largest_copy = (std::max)(largest_copy, new_size);
                         };
 
                         gpu_modified_ranges.ForEachInRange(device_addr_out, range_size,
@@ -975,44 +975,65 @@ void BufferCache<P>::CommitAsyncFlushesHigh() {
             });
         });
     }
-    committed_gpu_modified_ranges.clear();
     if (downloads.empty()) {
         async_buffers.emplace_back(std::optional<Async_Buffer>{});
+        committed_gpu_modified_ranges.clear();
         return;
     }
-    auto download_staging = runtime.DownloadStagingBuffer(total_size_bytes, true);
-    boost::container::small_vector<BufferCopy, 4> normalized_copies;
-    runtime.PreCopyBarrier();
-    // Adjacent download regions from the same source buffer share the
-    // already-established transfer barriers. Their staging offsets are
-    // distinct, and no guest draw or fence is recorded between these copies.
-    // Bound each batch to the Vulkan runtime's inline copy-vector capacity:
-    // this removes repeated scheduler callbacks without adding heap work
-    // under BufferCache::mutex or changing normalized readback ownership.
-    for (size_t first = 0; first < downloads.size();) {
-        const BufferId buffer_id = downloads[first].second;
-        Buffer& buffer = slot_buffers[buffer_id];
-        std::array<BufferCopy, 8> copies{};
-        size_t count = 0;
-        do {
-            auto& copy = downloads[first].first;
-            copy.dst_offset += download_staging.offset;
-            BufferCopy second_copy{copy};
-            second_copy.src_offset = static_cast<size_t>(buffer.CpuAddr()) + copy.src_offset;
-            const DAddr orig_device_addr = static_cast<DAddr>(second_copy.src_offset);
-            async_downloads.Add(orig_device_addr, copy.size);
-            buffer.MarkUsage(copy.src_offset, copy.size);
-            copies[count++] = copy;
-            normalized_copies.push_back(second_copy);
-            ++first;
-        } while (first < downloads.size() && count < copies.size() &&
-                 downloads[first].second == buffer_id);
-        runtime.CopyBuffer(download_staging.buffer, buffer,
-                           std::span<const BufferCopy>{copies.data(), count}, false);
+
+    // Reserve all per-fence metadata before requesting staging or recording.
+    // The cache mutex protects these provisional slots from fence consumers.
+    pending_downloads.emplace_back();
+    bool async_slot = false;
+    try {
+        auto& pending = pending_downloads.back();
+        pending.copies.reserve(downloads.size());
+        for (const auto& [copy, buffer_id] : downloads) {
+            BufferCopy normalized{copy};
+            normalized.src_offset = static_cast<size_t>(slot_buffers[buffer_id].CpuAddr()) +
+                                    copy.src_offset;
+            pending.ranges.Add(static_cast<DAddr>(normalized.src_offset), copy.size);
+            pending.copies.push_back(normalized);
+        }
+        async_buffers.emplace_back();
+        async_slot = true;
+        auto& staging = async_buffers.back();
+        staging.emplace(runtime.DownloadStagingBuffer(total_size_bytes, true));
+        const auto& download_staging = *staging;
+
+        runtime.PreCopyBarrier();
+        // Keep the existing eight-region batches and transfer barriers.
+        for (size_t first = 0; first < downloads.size();) {
+            const BufferId buffer_id = downloads[first].second;
+            Buffer& buffer = slot_buffers[buffer_id];
+            std::array<BufferCopy, 8> copies{};
+            size_t count = 0;
+            do {
+                auto& copy = downloads[first].first;
+                copy.dst_offset += download_staging.offset;
+                pending.copies[first].dst_offset = copy.dst_offset;
+                buffer.MarkUsage(copy.src_offset, copy.size);
+                copies[count++] = copy;
+                ++first;
+            } while (first < downloads.size() && count < copies.size() &&
+                     downloads[first].second == buffer_id);
+            runtime.CopyBuffer(download_staging.buffer, buffer,
+                               std::span<const BufferCopy>{copies.data(), count}, false);
+        }
+        runtime.PostCopyBarrier();
+    } catch (...) {
+        // The staging pool retires deferred returns by the GPU tick.
+        // Do not publish a partial fence or discard the dirty-range union.
+        if (async_slot) {
+            if (async_buffers.back()) {
+                runtime.FreeDeferredStagingBuffer(*async_buffers.back());
+            }
+            async_buffers.pop_back();
+        }
+        pending_downloads.pop_back();
+        throw;
     }
-    runtime.PostCopyBarrier();
-    pending_downloads.emplace_back(std::move(normalized_copies));
-    async_buffers.emplace_back(download_staging);
+    committed_gpu_modified_ranges.clear();
 }
 
 template <class P>
@@ -1082,26 +1103,32 @@ void BufferCache<P>::PopAsyncBuffers() {
         async_buffers.pop_front();
         return;
     }
-    auto& downloads = pending_downloads.front();
+    auto& pending = pending_downloads.front();
     auto& async_buffer = async_buffers.front();
     u8* base = async_buffer->mapped_span.data();
     const size_t base_offset = async_buffer->offset;
     // The fencing thread may land an older GPU snapshot while the guest CPU
     // has already produced newer bytes. Preserve every pending CPU range.
     const Common::RangeSet<DAddr> cpu_written = PendingCpuWriteRanges();
-    for (const auto& copy : downloads) {
+    for (const auto& copy : pending.copies) {
         const DAddr device_addr = static_cast<DAddr>(copy.src_offset);
         const u64 dst_offset = copy.dst_offset - base_offset;
         const u8* read_mapped_memory = base + dst_offset;
-        async_downloads.ForEachInRange(device_addr, copy.size, [&](DAddr start, DAddr end, s32) {
+        pending.ranges.ForEachInRange(device_addr, copy.size, [&](DAddr start, DAddr end) {
             WriteDownloadedMemory(cpu_written, start,
                                   &read_mapped_memory[start - device_addr], end - start);
         });
-        async_downloads.Subtract(device_addr, copy.size, [&](DAddr start, DAddr end) {
-            gpu_modified_ranges.Subtract(start, end - start);
-        });
     }
     async_buffers_death_ring.emplace_back(*async_buffer);
+    try {
+        // Only this fence's still-valid bytes can retire GPU ownership.
+        pending.ranges.ForEach([&](DAddr start, DAddr end) {
+            gpu_modified_ranges.Subtract(start, end - start);
+        });
+    } catch (...) {
+        async_buffers_death_ring.pop_back();
+        throw;
+    }
     async_buffers.pop_front();
     pending_downloads.pop_front();
 }
@@ -2008,6 +2035,11 @@ void BufferCache<P>::MarkWrittenBuffer(BufferId buffer_id, DAddr device_addr, u3
             buffer.setWriteTick(runtime.CurrentTick());
         }
     }
+    // Lichii 15126fbd: a newer GPU write supersedes every older snapshot.
+    // It must remain dirty until its own fence lands.
+    for (auto& pending : pending_downloads) {
+        pending.ranges.Subtract(device_addr, size);
+    }
     memory_tracker.MarkRegionAsGpuModified(device_addr, size);
     gpu_modified_ranges.Add(device_addr, size);
     uncommitted_gpu_modified_ranges.Add(device_addr, size);
@@ -2131,9 +2163,10 @@ typename BufferCache<P>::OverlapResult BufferCache<P>::ResolveOverlaps(DAddr dev
                 std::ranges::none_of(committed_gpu_modified_ranges, [&](const auto& ranges) {
                     return ranges.Intersects(old_begin, old_size);
                 })) {
-                bool pending_download = false;
-                async_downloads.ForEachInRange(old_begin, old_size,
-                    [&](DAddr, DAddr, s32) { pending_download = true; });
+                const bool pending_download =
+                    std::ranges::any_of(pending_downloads, [&](const auto& pending) {
+                        return pending.ranges.Intersects(old_begin, old_size);
+                    });
                 if (!pending_download) {
                     cut_ids.push_back(overlap_id);
                     overlap.Pick();

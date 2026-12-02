@@ -554,10 +554,14 @@ private:
     Common::RangeSet<DAddr> gpu_modified_ranges;
     std::deque<Common::RangeSet<DAddr>> committed_gpu_modified_ranges;
 
-    // Async Buffers
-    Common::OverlapRangeSet<DAddr> async_downloads;
+    // Async Buffers: each nonempty fence owns its copies and the ranges
+    // still valid when it lands. Empty fences only occupy async_buffers.
+    struct PendingDownload {
+        boost::container::small_vector<BufferCopy, 4> copies;
+        Common::RangeSet<DAddr> ranges;
+    };
     std::deque<std::optional<Async_Buffer>> async_buffers;
-    std::deque<boost::container::small_vector<BufferCopy, 4>> pending_downloads;
+    std::deque<PendingDownload> pending_downloads;
     PendingCpuWrites pending_cpu_writes;
     std::optional<Async_Buffer> current_buffer;
 
