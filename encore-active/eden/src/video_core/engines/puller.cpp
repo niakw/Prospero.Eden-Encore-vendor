@@ -756,13 +756,20 @@ void Puller::ProcessNativeSemaphoreExecute(DmaPusher& dma_pusher, u32 control) {
         dma_pusher.FailNativeSubmission(
             "Ampere SEM_EXECUTE: semaphore waiter table unavailable");
     }
+    // A waiter is owned by this command until it is transferred to the
+    // parked acquire. Coherent reads/flushes may throw before that transfer.
+    bool keep_waiter = false;
+    SCOPE_EXIT {
+        if (!keep_waiter) {
+            acquire_registry.RemoveSemaphoreWaiter(
+                acquire_process_ticket, &dma_pusher.channel_state,
+                acquire_ticket->channel_generation);
+        }
+    };
 #endif
     const auto observed = ReadCoherentNativeSemaphore(dma_pusher, address);
 #ifdef PS5_NATIVE
     if (observed.cpu_address != *acquire_device) {
-        acquire_registry.RemoveSemaphoreWaiter(
-            acquire_process_ticket, &dma_pusher.channel_state,
-            acquire_ticket->channel_generation);
         dma_pusher.FailNativeSubmission(
             "Ampere SEM_EXECUTE: acquire backing changed during waiter registration");
     }
@@ -770,11 +777,6 @@ void Puller::ProcessNativeSemaphoreExecute(DmaPusher& dma_pusher, u32 control) {
     const auto ready = NativeSemaphore::AcquireReady(
         operation, observed.value, value);
     if (!ready) {
-#ifdef PS5_NATIVE
-        acquire_registry.RemoveSemaphoreWaiter(
-            acquire_process_ticket, &dma_pusher.channel_state,
-            acquire_ticket->channel_generation);
-#endif
         dma_pusher.FailNativeSubmission("Ampere SEM_EXECUTE: unknown acquire operation");
     }
     if (!*ready) {
@@ -785,17 +787,13 @@ void Puller::ProcessNativeSemaphoreExecute(DmaPusher& dma_pusher, u32 control) {
             address, value, operation, observed.cpu_address,
             acquire_ticket->process, acquire_ticket->generation,
             acquire_ticket->channel_generation};
+        keep_waiter = true;
 #else
         pending_native_acquire = PendingNativeAcquire{
             address, value, operation, observed.cpu_address};
 #endif
         return;
     }
-#ifdef PS5_NATIVE
-    acquire_registry.RemoveSemaphoreWaiter(
-        acquire_process_ticket, &dma_pusher.channel_state,
-        acquire_ticket->channel_generation);
-#endif
     // Even an acquire already satisfied when parsed can separate a command
     // list submitted before the guest CPU filled its later words. If that
     // value is not proven GPU-produced, invalidate/restart a snapshot read.
