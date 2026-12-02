@@ -106,10 +106,13 @@ public:
         return is_domain;
     }
 
+    Result PrepareDomainConversion();
+
     void ConvertToDomain() {
         std::scoped_lock lock{domain_mutex};
         if (!is_domain) {
-            domain_handlers = {session_handler};
+            // PrepareDomainConversion reserved the root slot before the reply.
+            domain_handlers.emplace_back(session_handler);
             domain_published_end = domain_handlers.size();
             is_domain = true;
         }
@@ -429,9 +432,7 @@ public:
         return manager.lock();
     }
 
-    void ConvertToDomainOnRequestEnd() {
-        convert_to_domain = true;
-    }
+    Result ConvertToDomainOnRequestEnd();
 
     bool TakeDomainConversionRequest() {
         return std::exchange(convert_to_domain, false);

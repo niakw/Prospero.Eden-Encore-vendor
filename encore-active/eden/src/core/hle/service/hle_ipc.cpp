@@ -44,6 +44,19 @@ SessionRequestManager::SessionRequestManager(Kernel::KernelCore& kernel_,
 
 SessionRequestManager::~SessionRequestManager() = default;
 
+Result SessionRequestManager::PrepareDomainConversion() {
+    std::scoped_lock lock{domain_mutex};
+    if (is_domain) {
+        return Kernel::ResultInvalidState;
+    }
+    try {
+        domain_handlers.reserve(1);
+    } catch (const std::bad_alloc&) {
+        return Kernel::ResultOutOfMemory;
+    }
+    return ResultSuccess;
+}
+
 bool SessionRequestManager::HasSessionRequestHandler(const HLERequestContext& context) const {
     if (IsDomain() && context.HasDomainMessageHeader()) {
         const auto& message_header = context.GetDomainMessageHeader();
@@ -137,6 +150,12 @@ HLERequestContext::HLERequestContext(Kernel::KernelCore& kernel_, Core::Memory::
 }
 
 HLERequestContext::~HLERequestContext() = default;
+
+Result HLERequestContext::ConvertToDomainOnRequestEnd() {
+    R_TRY(GetManager()->PrepareDomainConversion());
+    convert_to_domain = true;
+    return ResultSuccess;
+}
 
 void HLERequestContext::ParseCommandBuffer(u32_le* src_cmdbuf, bool incoming) {
     IPC::RequestParser rp(src_cmdbuf);
