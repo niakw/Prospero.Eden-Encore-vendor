@@ -151,9 +151,12 @@ void DeviceSession::ReleaseBuffer(const AudioBuffer& buffer) const {
             return;
         }
         auto& memory = handle->GetMemory();
+#ifdef PS5_NATIVE
+        // This readiness probe belongs to the native memory implementation.
         if (!memory.ReadyForAudioRead()) {
             return;
         }
+#endif
         if (!memory.IsValidVirtualAddressRange(Common::ProcessAddress{buffer.samples},
                                                 buffer.size)) {
             return;
