@@ -103,21 +103,24 @@ void BufferCache<P>::RunGarbageCollector() {
             BufferId id;
             BufferCopy copy;
         };
+        bool partial_readback_done = false;
         const auto download_batch = [&](std::span<const BufferId> ids) {
             boost::container::small_vector<Download, 16> downloads;
             u64 total = 0;
             bool oversized = false;
-            for (const BufferId id : ids) {
+            std::optional<std::pair<BufferId, DAddr>> first_dirty;
+            const auto plan = [&](BufferId id, DAddr begin, u64 length) {
                 const auto& buffer = slot_buffers[id];
                 // Plan without clearing GPU ownership. A staging allocation
                 // failure must leave the original buffers readable.
                 memory_tracker.ForEachDownloadRange(
-                    buffer.CpuAddr(), buffer.SizeBytes(), false,
+                    begin, length, false,
                     [&](u64 start, u64 bytes) {
                         if (oversized) return;
                         gpu_modified_ranges.ForEachInRange(start, bytes,
                             [&](DAddr first, DAddr end) {
                                 if (oversized) return;
+                                if (!first_dirty) first_dirty.emplace(id, first);
                                 const u64 size = end - first;
                                 if (size > staging_budget ||
                                     downloads.size() == max_regions) {
@@ -137,17 +140,41 @@ void BufferCache<P>::RunGarbageCollector() {
                                 total += aligned;
                             });
                     });
+            };
+            for (const BufferId id : ids) {
+                const auto& buffer = slot_buffers[id];
+                plan(id, buffer.CpuAddr(), buffer.SizeBytes());
                 if (oversized) break;
             }
+
+            // Large or fragmented owners used to bypass both planner caps.
+            // Retire one bounded, whole-guest-page window per GC invocation.
+            // Never delete a partially downloaded owner: later GC passes
+            // plan from the remaining dirty ranges, not from stale cursors.
+            std::optional<std::pair<DAddr, u64>> partial;
             if (oversized) {
-                // Do not grow the new batch's staging or metadata without
-                // bound. The existing single-buffer path handles rare large
-                // or highly fragmented evictions with its original contract.
-                for (const BufferId id : ids) {
-                    DownloadBufferMemory(slot_buffers[id]);
-                    DeleteBuffer(id);
+                if (partial_readback_done || !first_dirty) return;
+                partial_readback_done = true;
+                const auto [id, dirty_addr] = *first_dirty;
+                const auto& buffer = slot_buffers[id];
+                constexpr u64 page = DEVICE_PAGESIZE;
+                const DAddr begin = dirty_addr - dirty_addr % page;
+                const DAddr end = buffer.CpuAddr() + buffer.SizeBytes();
+                if (begin < buffer.CpuAddr() || begin >= end || end % page != 0) return;
+                u64 length = (std::min)(staging_budget, end - begin);
+                // Alignment padding and fragmentation may fill the staging
+                // before the nominal byte budget. Shrink the window until
+                // both existing limits fit, never split a tracked page.
+                for (;;) {
+                    downloads.clear();
+                    total = 0;
+                    oversized = false;
+                    plan(id, begin, length);
+                    if (!oversized) break;
+                    if (length <= page) return;
+                    length = (length / 2 / page) * page;
                 }
-                return;
+                partial.emplace(begin, length);
             }
             if (total) {
                 // Catch only allocation failure, before recording GPU copies.
@@ -186,15 +213,21 @@ void BufferCache<P>::RunGarbageCollector() {
                         staging->mapped_span.data() + copy.dst_offset, copy.size);
                 }
             }
-            // Publish ownership only after every readback in this batch
-            // completed. Buffer allocations are page-aligned and disjoint.
-            for (const BufferId id : ids) {
-                auto& buffer = slot_buffers[id];
+            // Publish only the window that actually reached guest memory.
+            const auto publish = [&](DAddr begin, u64 length) {
                 memory_tracker.ForEachDownloadRangeAndClear(
-                    buffer.CpuAddr(), buffer.SizeBytes(), [&](u64 start, u64 bytes) {
+                    begin, length, [&](u64 start, u64 bytes) {
                         ClearDownload(start, bytes);
                         gpu_modified_ranges.Subtract(start, bytes);
                     });
+            };
+            if (partial) {
+                publish(partial->first, partial->second);
+                return;
+            }
+            for (const BufferId id : ids) {
+                auto& buffer = slot_buffers[id];
+                publish(buffer.CpuAddr(), buffer.SizeBytes());
                 DeleteBuffer(id);
             }
         };

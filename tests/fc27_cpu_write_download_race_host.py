@@ -559,6 +559,8 @@ namespace boost::container {template<class T,std::size_t N>using small_vector=st
 using u64=std::uint64_t;
 using DAddr=u64;
 using BufferId=unsigned;
+[[maybe_unused]] constexpr u64 DEVICE_PAGESIZE=4096;
+[[maybe_unused]] constexpr u64 MiB=1024*1024;
 struct BufferCopy {u64 src_offset,dst_offset,size;};
 struct Buffer {DAddr addr;u64 size;bool deleted=false;u64 marked=0;
  DAddr CpuAddr() const{return addr;} u64 SizeBytes() const{return size;}
@@ -569,7 +571,11 @@ struct Ranges {
  template<class F> void ForEachInRange(u64 a,u64 n,F&& f) {
   for(auto [s,e]:ranges){auto x=std::max(a,s),y=std::min(a+n,e);if(x<y)f(x,y);}
  }
- void Subtract(u64 a,u64 n){std::erase_if(ranges,[&](auto p){return a<=p.first && p.second<=a+n;});}
+ void Subtract(u64 a,u64 n){
+  std::vector<std::pair<u64,u64>> next;
+  for(auto [s,e]:ranges){if(e<=a || s>=a+n)next.emplace_back(s,e);else{if(s<a)next.emplace_back(s,a);if(e>a+n)next.emplace_back(a+n,e);}}
+  ranges=std::move(next);
+ }
 };
 struct Tracker {
  Ranges pages;
@@ -580,28 +586,28 @@ struct Tracker {
     pages.ForEachInRange(a,n,[&](u64 start,u64 end){f(start,end-start);});pages.Subtract(a,n);
  }
 };
-struct Lru {std::vector<unsigned> ids;template<class F>void ForEachItemBelow(u64,F&& f){for(auto id:ids)if(f(id))break;}};
+struct Lru {std::vector<unsigned> ids;template<class F>void ForEachItemBelow(u64,F&& f){auto snapshot=ids;for(auto id:snapshot)if(f(id))break;}};
 struct Staging {unsigned buffer=9;u64 offset=64;std::span<const std::uint8_t> mapped_span;};
 struct Runtime {
  bool alloc_fail=false,finish_fail=false,finished=false,inside=false,protect=false;
- unsigned waits=0,allocs=0,copies=0;u64 peak=0;std::vector<std::uint8_t> data;
- Staging DownloadStagingBuffer(u64 n){++allocs;if(alloc_fail)throw std::bad_alloc{};assert(n<=16ULL*1024*1024);peak=std::max(peak,n);data.assign(n+64,0);finished=false;return {9,64,std::span<const std::uint8_t>{data}.subspan(64)};}
- void PreCopyBarrier(){assert(!inside);inside=true;}
+ unsigned waits=0,allocs=0,copies=0,regions=0;u64 peak=0;std::vector<std::uint8_t> data;
+ Staging DownloadStagingBuffer(u64 n){++allocs;if(alloc_fail)throw std::bad_alloc{};assert(n<=16*MiB);peak=std::max(peak,n);data.assign(n+64,0);finished=false;return {9,64,std::span<const std::uint8_t>{data}.subspan(64)};}
+ void PreCopyBarrier(){assert(!inside);inside=true;regions=0;}
  void PostCopyBarrier(){assert(inside);inside=false;}
- void CopyBuffer(unsigned dst,Buffer& b,std::span<const BufferCopy> rs,bool barrier){assert(dst==9 && inside && !barrier && rs.size()<=8);++copies;for(auto c:rs){assert(c.src_offset+c.size<=b.size&&c.dst_offset+c.size<=data.size());std::fill_n(data.begin()+c.dst_offset,c.size,static_cast<std::uint8_t>(b.addr>>12));}}
+ void CopyBuffer(unsigned dst,Buffer& b,std::span<const BufferCopy> rs,bool barrier){assert(dst==9 && inside && !barrier && rs.size()<=8);++copies;regions+=rs.size();assert(regions<=4096);for(auto c:rs){assert(c.src_offset+c.size<=b.size&&c.dst_offset+c.size<=data.size());std::fill_n(data.begin()+c.dst_offset,c.size,static_cast<std::uint8_t>(b.addr>>12));}}
  void Finish(){assert(!inside);++waits;if(finish_fail)throw std::runtime_error("GPU lost");finished=true;}
 };
 template<class P>struct BufferCache {
  static constexpr bool USE_MEMORY_MAPS=true,IS_OPENGL=false;
  u64 total_used_memory=100,critical_memory=200,frame_tick=200;
  Lru lru_cache;std::vector<Buffer> slot_buffers;Tracker memory_tracker;Ranges gpu_modified_ranges;Runtime runtime;
- unsigned deletes=0,legacy=0,landed=0,protected_writes=0;
+ unsigned deletes=0,legacy=0,landed=0,protected_writes=0;u64 landed_bytes=0;
  void Add(u64 a,u64 n,bool dirty){auto id=slot_buffers.size();slot_buffers.push_back({a,n});lru_cache.ids.push_back(id);if(dirty){memory_tracker.pages.ranges.emplace_back(a,a+n);gpu_modified_ranges.ranges.emplace_back(a,a+n);}}
  void ClearDownload(u64,u64){assert(runtime.finished || legacy);}
  void DownloadBufferMemory(Buffer& b){++legacy;memory_tracker.pages.Subtract(b.addr,b.size);gpu_modified_ranges.Subtract(b.addr,b.size);}
- void DeleteBuffer(BufferId id){assert(!slot_buffers[id].deleted);slot_buffers[id].deleted=true;++deletes;}
+ void DeleteBuffer(BufferId id){assert(!slot_buffers[id].deleted);slot_buffers[id].deleted=true;++deletes;std::erase(lru_cache.ids,id);}
  bool PendingCpuWriteRanges(){assert(runtime.finished);return runtime.protect;}
- void WriteDownloadedMemory(bool protect,DAddr addr,const std::uint8_t* data,u64 n){assert(runtime.finished&&n);auto b=std::find_if(slot_buffers.begin(),slot_buffers.end(),[&](auto& s){return s.addr<=addr&&addr<s.addr+s.size;});assert(b!=slot_buffers.end()&&addr+n<=b->addr+b->size&&data[0]==static_cast<std::uint8_t>(b->addr>>12));if(protect)++protected_writes;else ++landed;}
+ void WriteDownloadedMemory(bool protect,DAddr addr,const std::uint8_t* data,u64 n){assert(runtime.finished&&n);auto b=std::find_if(slot_buffers.begin(),slot_buffers.end(),[&](auto& s){return s.addr<=addr&&addr<s.addr+s.size;});assert(b!=slot_buffers.end()&&addr+n<=b->addr+b->size&&data[0]==static_cast<std::uint8_t>(b->addr>>12));if(protect)++protected_writes;else{++landed;landed_bytes+=n;}}
  void RunGarbageCollector();
 };
 """ + gc + r"""
@@ -619,7 +625,12 @@ int main(){
  {BufferCache<int> c;c.Add(0x1000,0x1000,true);c.runtime.finish_fail=true;bool caught=false;try{c.RunGarbageCollector();}catch(const std::runtime_error&){caught=true;}assert(caught&&c.deletes==0&&c.landed==0&&c.gpu_modified_ranges.ranges.size()==1);}
  {BufferCache<int> c;c.Add(0x1000,0x1000,true);c.runtime.protect=true;c.RunGarbageCollector();assert(c.protected_writes==1&&c.landed==0&&c.deletes==1);}
  {BufferCache<int> c;for(unsigned i=1;i<=3;++i)c.Add(i*0x1000000,8*1024*1024,true);c.RunGarbageCollector();assert(c.runtime.waits==2&&c.runtime.peak==16*1024*1024&&c.deletes==3);}
- {BufferCache<int> c;c.Add(0x1000,17*1024*1024,true);c.RunGarbageCollector();assert(c.legacy==1&&c.deletes==1&&c.runtime.allocs==0);}
+ {BufferCache<int> c;c.Add(0x1000,17*MiB,true);c.RunGarbageCollector();assert(c.legacy==0&&c.deletes==0&&c.runtime.allocs==1&&c.runtime.peak==16*MiB&&c.landed_bytes==16*MiB);assert(c.gpu_modified_ranges.ranges.size()==1&&c.gpu_modified_ranges.ranges[0].first==0x1000+16*MiB);c.RunGarbageCollector();assert(c.deletes==1&&c.landed_bytes==17*MiB&&c.runtime.waits==2&&c.gpu_modified_ranges.ranges.empty());}
+ {BufferCache<int> c;c.Add(0x1000,128*MiB,true);c.Add(256*MiB,32*MiB,true);c.RunGarbageCollector();assert(c.deletes==0&&c.runtime.allocs==1&&c.runtime.waits==1&&c.landed_bytes==16*MiB);assert(c.gpu_modified_ranges.ranges.size()==2&&c.gpu_modified_ranges.ranges[1].first==256*MiB);}
+ {BufferCache<int> c;c.Add(0x1000,32*MiB,true);c.runtime.alloc_fail=true;c.RunGarbageCollector();assert(c.deletes==0&&c.landed_bytes==0&&c.gpu_modified_ranges.ranges[0].first==0x1000);c.runtime.alloc_fail=false;c.RunGarbageCollector();assert(c.landed_bytes==16*MiB&&c.deletes==0);}
+ {BufferCache<int> c;c.Add(0x1000,32*MiB,true);c.runtime.finish_fail=true;bool caught=false;try{c.RunGarbageCollector();}catch(const std::runtime_error&){caught=true;}assert(caught&&c.deletes==0&&c.landed_bytes==0&&c.gpu_modified_ranges.ranges[0].first==0x1000);}
+ {BufferCache<int> c;c.Add(0x1000,4*DEVICE_PAGESIZE,true);c.gpu_modified_ranges.ranges.clear();for(u64 i=0;i<8192;++i)c.gpu_modified_ranges.ranges.emplace_back(0x1000+2*i,0x1000+2*i+1);c.RunGarbageCollector();assert(c.deletes==0&&c.landed_bytes==4096&&c.runtime.regions==4096&&c.gpu_modified_ranges.ranges.size()==4096&&c.memory_tracker.pages.ranges[0].first==0x1000+2*DEVICE_PAGESIZE);c.RunGarbageCollector();assert(c.deletes==1&&c.landed_bytes==8192&&c.gpu_modified_ranges.ranges.empty());}
+ {BufferCache<int> c;c.Add(0x1000,64*MiB,true);c.memory_tracker.pages.ranges={{0x1000+32*MiB,0x1000+64*MiB}};c.gpu_modified_ranges.ranges=c.memory_tracker.pages.ranges;c.RunGarbageCollector();assert(c.deletes==0&&c.landed_bytes==16*MiB&&c.gpu_modified_ranges.ranges[0].first==0x1000+48*MiB);}
  {BufferCache<int> c;for(unsigned i=1;i<=70;++i)c.Add(i*0x1000,0x1000,false);c.RunGarbageCollector();assert(c.deletes==32);}
  {BufferCache<int> c;c.total_used_memory=200;for(unsigned i=1;i<=70;++i)c.Add(i*0x1000,0x1000,false);c.RunGarbageCollector();assert(c.deletes==64);}
  {BufferCache<int> c;c.frame_tick=1;c.Add(0x1000,0x1000,true);c.RunGarbageCollector();assert(c.deletes==0);}
