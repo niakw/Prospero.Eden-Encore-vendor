@@ -215,18 +215,34 @@ void MultiRangeBufferCache::RetireEntry(Scheduler& scheduler, Entry& entry) {
     if (!entry.sparse_handle && !entry.gathered) {
         return;
     }
+#ifdef PS5_NATIVE
+    // The inline capacity is a soft watermark, not a reason to submit a
+    // command buffer in the middle of binding a draw. Reclaim completed
+    // handles first; only already-submitted ticks may be waited for here.
+    if (retired.size() >= MAX_RETIRED) {
+        DrainRetired(scheduler);
+    }
+    if (retired.size() >= MAX_RETIRED) {
+#else
     if (retired.size() == retired.capacity()) {
         DrainRetired(scheduler);
     }
     if (retired.size() == retired.capacity()) {
+#endif
         u64 oldest = retired.front().tick;
         for (const Retired& item : retired) {
             if (item.tick < oldest) {
                 oldest = item.tick;
             }
         }
-        { auto timer = Eden::Performance::VulkanTimer(11); scheduler.Wait(oldest); }
-        DrainRetired(scheduler);
+#ifdef PS5_NATIVE
+        if (oldest < scheduler.CurrentTick()) {
+#endif
+            { auto timer = Eden::Performance::VulkanTimer(11); scheduler.Wait(oldest); }
+            DrainRetired(scheduler);
+#ifdef PS5_NATIVE
+        }
+#endif
     }
     if (::Eden::DevVulkan::trace_pipelines) {
         static unsigned retires = 0;
@@ -237,11 +253,20 @@ void MultiRangeBufferCache::RetireEntry(Scheduler& scheduler, Entry& entry) {
             ::Eden::Report("multirange", text);
         }
     }
+#ifdef PS5_NATIVE
+    // Grow storage before moving either Vulkan owner. A failed allocation
+    // must not destroy the live handle via a temporary Retired object.
+    auto& pending = retired.emplace_back();
+    pending.handle = std::move(entry.sparse_handle);
+    pending.gathered = std::move(entry.gathered);
+    pending.tick = scheduler.CurrentTick();
+#else
     retired.push_back(Retired{
         .handle = std::move(entry.sparse_handle),
         .gathered = std::move(entry.gathered),
         .tick = scheduler.CurrentTick(),
     });
+#endif
 }
 
 void MultiRangeBufferCache::DrainRetired(Scheduler& scheduler) {

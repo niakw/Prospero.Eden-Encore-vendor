@@ -7,6 +7,9 @@
 #include <vector>
 
 #include <boost/container/static_vector.hpp>
+#ifdef PS5_NATIVE
+#include <boost/container/small_vector.hpp>
+#endif
 
 #include "common/common_funcs.h"
 #include "common/common_types.h"
@@ -59,6 +62,9 @@ public:
 
     void DropOwner(Scheduler& scheduler, VkBuffer owner);
 
+    // Frame housekeeping must also drain aliases when no new binding is made.
+    void DrainRetired(Scheduler& scheduler);
+
     VkDeviceSize block_size{DEFAULT_BLOCK_SIZE};
     bool use_sparse{};
 
@@ -94,10 +100,12 @@ private:
 
     void RetireEntry(Scheduler& scheduler, Entry& entry);
 
-    void DrainRetired(Scheduler& scheduler);
-
     ::Common::unordered_map<u64, Entry> entries;
+#ifdef PS5_NATIVE
+    boost::container::small_vector<Retired, MAX_RETIRED> retired;
+#else
     boost::container::static_vector<Retired, MAX_RETIRED> retired;
+#endif
     u32 sparse_memory_type_bits{};
     VkBufferUsageFlags sparse_usage{};
 };
