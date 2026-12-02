@@ -139,6 +139,9 @@ private:
     GraphicsSupervisorProtocol::NativeMemoryLedger m_native_memory;
     std::shared_ptr<Nvidia::Module> m_native_module;
     std::optional<std::size_t> m_native_memory_session;
+    // A throwing final CloseSession may already have consumed the lease.
+    // Never retry it or bind into that possibly retired session.
+    bool m_native_memory_session_close_failed{};
     // TIPC 113 retains the KTransferMemory itself as the page-stability
     // owner. Unlike TIPC 114 this backing must never receive a second
     // DeviceShared lock or UnlockForDeviceAddressSpace on destruction.

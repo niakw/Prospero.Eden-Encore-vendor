@@ -1989,7 +1989,8 @@ IGraphicsSupervisor::~IGraphicsSupervisor() {
         }
         // CloseSession can force-unmap every remaining handle of the
         // process. Never undo the exclusive retirement refusal above.
-        if (m_native_memory_session && freed.size() == ids.size()) {
+        if (m_native_memory_session && !m_native_memory_session_close_failed &&
+            freed.size() == ids.size()) {
             m_native_module->GetContainer().CloseSession(
                 Nvidia::NvCore::SessionId{*m_native_memory_session});
         } else if (m_native_memory_session) {
@@ -2135,9 +2136,29 @@ void IGraphicsSupervisor::DestroyGpuContext(HLERequestContext& ctx) {
         m_gpu_sessions.empty() && m_nvsrv_session.expired() &&
         m_native_memory.Count() == 0 && m_native_images.Count() == 0 &&
         m_video_pools.ImageCount() == 0 && m_video_mappings.empty() &&
-        m_native_parents.empty() && !m_native_memory_session.has_value();
-    const Result result = TranslateBootstrap(
-        m_bootstrap.DestroyGpuContext(packet, resources_released));
+        m_native_parents.empty() && m_native_transfer_backings.empty() &&
+        !m_native_memory_session_close_failed &&
+        (!m_native_memory_session || m_native_module);
+    // The supervisor itself owns the last memory-session lease. Requiring
+    // it to be absent before 403 makes a previously bound context impossible
+    // to retire. Validate the packet and all other owners before dropping it.
+    Result result = TranslateBootstrap(
+        m_bootstrap.CanDestroyGpuContext(packet, resources_released));
+    if (result.IsSuccess() && m_native_memory_session) {
+        try {
+            m_native_module->GetContainer().CloseSession(
+                Nvidia::NvCore::SessionId{*m_native_memory_session});
+            m_native_memory_session.reset();
+        } catch (...) {
+            // CloseSession may have decremented its refcount before failing.
+            // Quarantine this lease, not a second potentially destructive close.
+            m_native_memory_session_close_failed = true;
+            result = Kernel::ResultInvalidState;
+        }
+    }
+    if (result.IsSuccess()) {
+        result = TranslateBootstrap(m_bootstrap.DestroyGpuContext(packet, true));
+    }
     IPC::ResponseBuilder rb{ctx, 2};
     rb.Push(result.raw);
 }
@@ -2829,7 +2850,9 @@ void IGraphicsSupervisor::CreateNativeMemory(HLERequestContext& ctx) {
             if (result.IsSuccess()) {
                 const std::scoped_lock lock{m_native_memory_mutex};
                 result = Kernel::ResultOutOfResource;
-                if (m_native_memory.Count() <
+                if (m_native_memory_session_close_failed) {
+                    result = Kernel::ResultInvalidState;
+                } else if (m_native_memory.Count() <
                     GraphicsSupervisorProtocol::NativeMemoryLedger::MaxEntries) {
                     if (!m_native_module) {
                         const auto service =
@@ -2946,6 +2969,7 @@ void IGraphicsSupervisor::BindNativeTransferMemory(HLERequestContext& ctx) {
     const std::scoped_lock lock{m_native_memory_mutex};
     result = Kernel::ResultInvalidState;
     if (!m_bootstrap.GpuContextReady() || !m_native_module ||
+        m_native_memory_session_close_failed ||
         m_native_transfer_backings.contains(request->memory)) {
         IPC::ResponseBuilder rb{ctx, 2};
         rb.Push(result.raw);
@@ -3031,7 +3055,8 @@ void IGraphicsSupervisor::BindNativeTransferMemory(HLERequestContext& ctx) {
 
 Result IGraphicsSupervisor::BindNativeMemoryBacking(
     u32 id, u64 address, u64 size, u64 flags, u64 offset) {
-    if (!m_bootstrap.GpuContextReady()) return Kernel::ResultInvalidState;
+    if (!m_bootstrap.GpuContextReady() || m_native_memory_session_close_failed)
+        return Kernel::ResultInvalidState;
     if ((flags != 0 && flags != 2) || offset != 0)
         return Kernel::ResultNotImplemented;
     const auto record = m_native_memory.Get(id);

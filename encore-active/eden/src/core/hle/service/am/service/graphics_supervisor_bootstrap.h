@@ -98,12 +98,18 @@ public:
         }
         return Status::Success;
     }
-    Status DestroyGpuContext(std::span<const U32> packet, bool resources_released) {
+    [[nodiscard]] Status CanDestroyGpuContext(std::span<const U32> packet,
+                                               bool resources_released) const {
         // TIPC 403 has no input/output; do not revoke a live VA/session.
         if (packet.size()<2 || packet[0]!=16+403 || packet[1]!=0)
             return Status::InvalidPacket;
         if (phase!=Phase::Ready || !gpu_initialized || !resources_released)
             return Status::InvalidState;
+        return Status::Success;
+    }
+    Status DestroyGpuContext(std::span<const U32> packet, bool resources_released) {
+        const auto status = CanDestroyGpuContext(packet, resources_released);
+        if (status != Status::Success) return status;
         gpu_initialized=false;
         gpu_ready=false;
         return Status::Success;
