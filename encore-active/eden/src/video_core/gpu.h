@@ -172,6 +172,10 @@ public:
     void WaitForSyncOperation(u64 fence);
 
     void WaitForIdle();
+#ifdef PS5_NATIVE
+    // Unlike the legacy CPU sync marker, this proves a native retirement boundary.
+    [[nodiscard]] bool TryRetireNativeMappings();
+#endif
 
     /// Tick pending requests within the GPU.
     void TickWork();

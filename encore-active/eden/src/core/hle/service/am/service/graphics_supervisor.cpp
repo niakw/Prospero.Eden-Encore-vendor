@@ -3697,8 +3697,15 @@ void IGraphicsSupervisor::UnmapVideoGpuImage(HLERequestContext& ctx) {
                 end - address == it->second.size - 1 &&
                 it->second.references == 1;
         }
-        if (may_retire && system.IsPoweredOn() && !system.IsShuttingDown())
+        bool retired = false;
+        if (may_retire && system.IsPoweredOn() && !system.IsShuttingDown()) {
+#ifdef PS5_NATIVE
+            retired = system.GPU().TryRetireNativeMappings();
+#else
             system.GPU().WaitForIdle();
+            retired = true;
+#endif
+        }
 
         const std::scoped_lock lock{m_native_memory_mutex};
         result = Kernel::ResultNotFound;
@@ -3709,10 +3716,12 @@ void IGraphicsSupervisor::UnmapVideoGpuImage(HLERequestContext& ctx) {
             end - address == it->second.size - 1) {
             result = ResultSuccess;
             if (it->second.references == 1) {
-                if (!may_retire && system.IsPoweredOn() && !system.IsShuttingDown()) {
-                    // Another request dropped the count to one during
-                    // preflight. Retry rather than release without a drain.
-                    result = Kernel::ResultInvalidState;
+                if (!retired || !system.IsPoweredOn() || system.IsShuttingDown()) {
+                    // A parked GPU list, an abandoned drain, or a changing
+                    // mapping/shutdown state is not a retirement receipt.
+                    // Keep the mapping and its NVMap pin for a later retry
+                    // (or the ordered system teardown).
+                    result = Kernel::ResultBusy;
                 } else {
                     result = it->second.address_space->UnmapNative4K(
                         address, it->second.size) == Nvidia::NvResult::Success

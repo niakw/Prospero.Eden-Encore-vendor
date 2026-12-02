@@ -244,6 +244,32 @@ struct GPU::Impl {
         WaitForSyncOperation(fence);
     }
 
+#ifdef PS5_NATIVE
+    bool TryRetireNativeMappings() {
+        // This synchronous IPC path must not join its own GPU worker.
+        if (VideoCommon::GPUThread::IsWorkerThread() ||
+            shutting_down.load(std::memory_order_acquire)) {
+            return false;
+        }
+        // A stopped queue can abandon a command without executing it.
+        // Own the receipt independently of the caller; never infer success
+        // from the return of the blocking queue operation alone.
+        auto retired = std::make_shared<std::atomic_bool>(false);
+        gpu_thread.RetireChannelAtBoundary([this, retired] {
+            if (shutting_down.load(std::memory_order_acquire) ||
+                scheduler.HasPendingNativeChannels()) {
+                return;
+            }
+            // Native Vulkan's forced fence is non-stubbed and waits for
+            // actual backend retirement, independent of guest fence policy.
+            renderer->ReadRasterizer()->ReleaseFences(true);
+            retired->store(true, std::memory_order_release);
+        }, is_async);
+        return retired->load(std::memory_order_acquire) &&
+               !shutting_down.load(std::memory_order_acquire);
+    }
+#endif
+
     /// Tick pending requests within the GPU.
     void TickWork() {
         // Lichii: draws tick even when no CPU sync operation is queued.
@@ -627,6 +653,12 @@ void GPU::NotifyShutdown() {
 void GPU::WaitForIdle() {
     impl->WaitForIdle();
 }
+
+#ifdef PS5_NATIVE
+bool GPU::TryRetireNativeMappings() {
+    return impl->TryRetireNativeMappings();
+}
+#endif
 
 void GPU::ObtainContext() {
     impl->ObtainContext();

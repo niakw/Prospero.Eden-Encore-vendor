@@ -645,6 +645,13 @@ void GPU::WaitForIdle() {
     impl->WaitForIdle();
 }
 
+#ifdef PS5_NATIVE
+bool GPU::TryRetireNativeMappings() {
+    // Native image retirement requires the strict Vulkan fence owner.
+    return false;
+}
+#endif
+
 void GPU::ObtainContext() {
     impl->ObtainContext();
 }
