@@ -64,9 +64,22 @@ inline std::optional<NativeImageRequirements> CalculateNativeImageSizingRequirem
     std::span<const u32> preference, u32 requested_count) {
     if (preference.size() != 16) return std::nullopt;
 
-    // Keep every already-qualified request byte-for-byte equivalent.
-    if (const auto strict = CalculateNativeImageRequirements(preference, requested_count))
+    const u64 count = std::max<u64>(requested_count, 1);
+    constexpr u64 MaxSizingImages = 1024;
+    constexpr u64 MaxSizingBytes = 1ULL << 48;
+    if (count > MaxSizingImages) return std::nullopt;
+
+    // 429's page-aligned backing admission is not the 1510 allocation
+    // alignment contract. Match the upstream exception only for the
+    // observed single-image kind-2 RGBA8 layouts. All other validated
+    // layouts retain their block-row alignment, even when 429 accepts them.
+    if (auto strict = CalculateNativeImageRequirements(preference, requested_count)) {
+        const bool page_aligned = requested_count == 1 && preference[1] == 2 &&
+                                  preference[6] == 1;
+        if (!page_aligned)
+            strict->alignment = std::max<u64>(4096, u64{64} << preference[4]);
         return strict;
+    }
 
     const u64 width = (preference[2] & 0xffffU) + 1;
     const u64 height = (preference[2] >> 16) + 1;
@@ -98,11 +111,7 @@ inline std::optional<NativeImageRequirements> CalculateNativeImageSizingRequirem
         return std::nullopt;
     const u64 image_size = pitch * aligned_height;
 
-    const u64 count = std::max<u64>(requested_count, 1);
-    constexpr u64 MaxSizingImages = 1024;
-    constexpr u64 MaxSizingBytes = 1ULL << 48;
-    if (count > MaxSizingImages || !image_size ||
-        image_size > MaxSizingBytes / count)
+    if (!image_size || image_size > MaxSizingBytes / count)
         return std::nullopt;
 
     const u64 alignment = std::max<u64>(4096, 64 * block_rows);
