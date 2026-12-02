@@ -1952,15 +1952,9 @@ IGraphicsSupervisor::~IGraphicsSupervisor() {
         // native-memory allocation that was busy on the first pass.
         std::vector<u32> freed;
         const auto release = [&](u32 id) {
-            auto handle = nvmap.GetHandle(id);
-            if (!handle) return;
-            {
-                const std::scoped_lock handle_lock{handle->mutex};
-                if (handle->dupes != 1 || handle->internal_dupes != 0 ||
-                    handle->pins != 0) return;
-            }
-            handle.reset();
-            const auto info = nvmap.FreeHandle(id, false);
+            // Pin/Duplicate can race across service instances. Use the
+            // exclusive NVMap final-free operation, not a check then free.
+            const auto info = nvmap.FreeHandleIfUnpinned(id);
             if (!info || !info->can_unlock) return;
             freed.push_back(id);
             if (const auto transfer = m_native_transfer_backings.find(id);
@@ -1993,9 +1987,15 @@ IGraphicsSupervisor::~IGraphicsSupervisor() {
             if (std::find(freed.begin(), freed.end(), id) == freed.end())
                 release(id);
         }
-        if (m_native_memory_session)
+        // CloseSession can force-unmap every remaining handle of the
+        // process. Never undo the exclusive retirement refusal above.
+        if (m_native_memory_session && freed.size() == ids.size()) {
             m_native_module->GetContainer().CloseSession(
                 Nvidia::NvCore::SessionId{*m_native_memory_session});
+        } else if (m_native_memory_session) {
+            LOG_ERROR(Service_AM,
+                      "NS2 GSV native session quarantined: unresolved NVMap owners");
+        }
     }
     // If an externally referenced NVMap could not be retired above, keep its
     // TransferMemory ref deliberately open. Closing it here could unlock
@@ -2882,8 +2882,8 @@ void IGraphicsSupervisor::DestroyNativeMemory(HLERequestContext& ctx) {
                 result = Kernel::ResultBusy;
                 if (!busy) {
                     handle.reset(); // FreeHandle's weak lifetime determines can_unlock.
-                    const auto freed = nvmap.FreeHandle(packet[2], false);
-                    result = Kernel::ResultInvalidState;
+                    const auto freed = nvmap.FreeHandleIfUnpinned(packet[2]);
+                    result = freed ? Kernel::ResultInvalidState : Kernel::ResultBusy;
                     if (freed && freed->can_unlock) {
                         const auto removed = m_native_memory.Destroy(packet[2]);
                         result = NativeMemoryError(removed);
