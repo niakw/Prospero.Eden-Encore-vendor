@@ -2850,8 +2850,11 @@ void PipelineCache::SerializeVulkanPipelineCache(const std::filesystem::path& fi
 
         size_t cache_size = 0;
         std::vector<char> cache_data;
-        if (pipeline_cache) {
-            pipeline_cache.Read(&cache_size, nullptr);
+        if (!pipeline_cache || pipeline_cache.Read(&cache_size, nullptr) != VK_SUCCESS ||
+            cache_size < kNativeDriverCacheHeaderSize) {
+            throw std::runtime_error("Driver cache size query failed or returned a short header");
+        }
+        {
             if (cache_size > kNativeDriverCacheStagingLimit) {
                 LOG_WARNING(Render_Vulkan, "Driver cache exceeds native staging budget; retaining old cache");
                 file.close();
@@ -2860,7 +2863,13 @@ void PipelineCache::SerializeVulkanPipelineCache(const std::filesystem::path& fi
                 return;
             }
             cache_data.resize(cache_size);
-            pipeline_cache.Read(&cache_size, cache_data.data());
+            // The cache can grow between the query and the data read while
+            // pipeline workers compile. Never replace a complete disk cache
+            // with an incomplete or failed snapshot.
+            if (pipeline_cache.Read(&cache_size, cache_data.data()) != VK_SUCCESS ||
+                cache_size < kNativeDriverCacheHeaderSize || cache_size > cache_data.size()) {
+                throw std::runtime_error("Driver cache snapshot incomplete or invalid");
+            }
         }
         if (cache_size != 0)
             file.write(cache_data.data(), static_cast<std::streamsize>(cache_size));
