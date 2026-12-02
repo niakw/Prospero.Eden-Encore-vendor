@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <new>
 #include <sstream>
 
 #include <boost/range/algorithm_ext/erase.hpp>
@@ -15,6 +16,7 @@
 #include "common/common_types.h"
 #include "common/logging.h"
 #include "common/scratch_buffer.h"
+#include "common/scope_exit.h"
 #include "core/core.h"
 #include "core/guest_memory.h"
 #include "core/hle/kernel/k_auto_object.h"
@@ -24,6 +26,7 @@
 #include "core/hle/kernel/k_server_session.h"
 #include "core/hle/kernel/k_thread.h"
 #include "core/hle/kernel/kernel.h"
+#include "core/hle/kernel/svc_results.h"
 #include "core/hle/service/hle_ipc.h"
 #include "core/hle/service/ipc_helpers.h"
 #include "core/memory.h"
@@ -270,30 +273,20 @@ Result HLERequestContext::WriteToOutgoingCommandBuffer() {
     auto current_offset = handles_offset;
     auto& owner_process = *thread->GetOwnerProcess();
     auto& handle_table = owner_process.GetHandleTable();
+    auto manager = GetManager();
 
     // Reserve all handles before publishing any object or transferring a MOVE
     // reference. On failure, release only the reservations made by this reply.
     std::array<Handle, IPC::MAX_OUTGOING_COPY_OBJECTS + IPC::MAX_OUTGOING_MOVE_OBJECTS>
         reserved{};
     std::size_t reserved_count = 0;
-    const auto reserve_objects = [&](const auto& objects) -> Result {
-        for (auto* object : objects) {
-            if (object) {
-                R_TRY(handle_table.Reserve(kernel, &reserved[reserved_count]));
-            }
-            ++reserved_count;
-        }
-        return ResultSuccess;
-    };
-
-    auto result = reserve_objects(outgoing_copy_objects);
-    if (R_SUCCEEDED(result)) {
-        result = reserve_objects(outgoing_move_objects);
-    }
-    if (R_FAILED(result)) {
-        for (std::size_t i = 0; i < reserved_count; ++i) {
-            if (reserved[i]) {
-                handle_table.Unreserve(kernel, reserved[i]);
+    bool committed = false;
+    SCOPE_EXIT {
+        if (!committed) {
+            for (std::size_t i = 0; i < reserved_count; ++i) {
+                if (reserved[i]) {
+                    handle_table.Unreserve(kernel, reserved[i]);
+                }
             }
         }
         // MOVE references belong to the response until they are transferred.
@@ -305,7 +298,44 @@ Result HLERequestContext::WriteToOutgoingCommandBuffer() {
         outgoing_move_objects.clear();
         outgoing_copy_objects.clear();
         outgoing_domain_objects.clear();
-        return result;
+    };
+
+    const auto reserve_objects = [&](const auto& objects) -> Result {
+        for (auto* object : objects) {
+            if (object) {
+                R_TRY(handle_table.Reserve(kernel, &reserved[reserved_count]));
+            }
+            ++reserved_count;
+        }
+        return ResultSuccess;
+    };
+    R_TRY(reserve_objects(outgoing_copy_objects));
+    R_TRY(reserve_objects(outgoing_move_objects));
+
+    for (std::size_t i = 0; i < reserved_count; ++i) {
+        cmd_buf[current_offset++] = reserved[i];
+    }
+
+    // Prepare all domain IDs and their storage before publishing the reply.
+    // The waiting client cannot consume these IDs/handles until SendReplyHLE.
+    if (manager->IsDomain() && !outgoing_domain_objects.empty()) {
+        try {
+            manager->ReserveDomainHandlers(outgoing_domain_objects.size());
+        } catch (const std::bad_alloc&) {
+            return Kernel::ResultOutOfMemory;
+        }
+        auto next_id = manager->DomainHandlerCount();
+        current_offset = domain_offset - static_cast<u32>(outgoing_domain_objects.size());
+        for (const auto& object : outgoing_domain_objects) {
+            cmd_buf[current_offset++] = object ? static_cast<u32_le>(++next_id) : 0;
+        }
+    }
+
+    // A revoked TLS mapping must not leak handles or claim a successful reply.
+    // Commit the reserved handles and preallocated domain slots only after
+    // the translated command buffer has been written successfully.
+    if (!memory.WriteBlock(thread->GetTlsAddress(), cmd_buf.data(), write_size * sizeof(u32))) {
+        return Kernel::ResultInvalidCurrentMemory;
     }
 
     std::size_t slot = 0;
@@ -315,37 +345,18 @@ Result HLERequestContext::WriteToOutgoingCommandBuffer() {
             if (object) {
                 handle_table.Register(kernel, handle, object);
             }
-            cmd_buf[current_offset++] = handle;
         }
     };
     register_objects(outgoing_copy_objects);
     register_objects(outgoing_move_objects);
-    for (auto* object : outgoing_move_objects) {
-        if (object) {
-            object->Close(kernel);
-        }
-    }
-    outgoing_move_objects.clear();
-    outgoing_copy_objects.clear();
-
-    // Write the domain objects to the command buffer, these go after the raw untranslated data.
-    // TODO(Subv): This completely ignores C buffers.
-
-    if (GetManager()->IsDomain()) {
-        current_offset = domain_offset - static_cast<u32>(outgoing_domain_objects.size());
+    committed = true;
+    if (manager->IsDomain()) {
         for (auto& object : outgoing_domain_objects) {
             if (object) {
-                GetManager()->AppendDomainHandler(std::move(object));
-                cmd_buf[current_offset++] = static_cast<u32_le>(GetManager()->DomainHandlerCount());
-            } else {
-                cmd_buf[current_offset++] = 0;
+                manager->AppendDomainHandler(std::move(object));
             }
         }
     }
-
-    // Copy the translated command buffer back into the thread's command buffer area.
-    memory.WriteBlock(thread->GetTlsAddress(), cmd_buf.data(), write_size * sizeof(u32));
-
     return ResultSuccess;
 }
 

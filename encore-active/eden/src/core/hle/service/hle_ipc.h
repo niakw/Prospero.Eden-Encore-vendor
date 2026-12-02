@@ -138,6 +138,10 @@ public:
         return domain_handlers.at(index);
     }
 
+    void ReserveDomainHandlers(std::size_t additional) {
+        domain_handlers.reserve(domain_handlers.size() + additional);
+    }
+
     void AppendDomainHandler(SessionRequestHandlerPtr&& handler) {
         domain_handlers.emplace_back(std::move(handler));
     }
