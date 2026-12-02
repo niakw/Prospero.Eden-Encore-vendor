@@ -1370,6 +1370,7 @@ NvResult nvhost_gpu::SubmitGPFIFOBase1(IoctlSubmitGpfifo& params,
     // commands.size() silently rejected the native GPU's first submission.
     // Bound pointer-backed lists independently before allocation/guest read.
     constexpr u32 MaxKickoffEntries = 1U << 16; // 512 KiB of 8-byte headers
+    Core::Memory::Memory* kickoff_memory = nullptr;
     if (kickoff) {
         if (params.num_entries > MaxKickoffEntries ||
             (params.num_entries != 0 && params.address == 0)) {
@@ -1396,6 +1397,7 @@ NvResult nvhost_gpu::SubmitGPFIFOBase1(IoctlSubmitGpfifo& params,
 #endif
             return NvResult::InvalidState;
         }
+        kickoff_memory = &session->process->GetMemory();
         // A native FIFO pointer is guest-controlled. A partial/unmapped
         // ReadBlock can return zero-filled commands yet still acknowledge
         // the GPU fence as if real work had been submitted. Require that
@@ -1405,8 +1407,7 @@ NvResult nvhost_gpu::SubmitGPFIFOBase1(IoctlSubmitGpfifo& params,
                 params.address, params.num_entries,
                 sizeof(Tegra::CommandListHeader),
                 [&](std::uint64_t address, std::size_t bytes) {
-                    return session->process->GetMemory().IsValidVirtualAddressRange(
-                        address, bytes);
+                    return kickoff_memory->IsValidVirtualAddressRange(address, bytes);
                 })) {
 #ifdef PS5_NATIVE
             if (trace_base)
@@ -1441,8 +1442,13 @@ NvResult nvhost_gpu::SubmitGPFIFOBase1(IoctlSubmitGpfifo& params,
     // hand a null vector pointer to guest ReadBlock or libc memcpy(0).
     if (params.num_entries != 0) {
         if (kickoff) {
-            this->GetSessionMemory(fd).ReadBlock(params.address, entries.command_lists.data(),
-                                                 params.num_entries * sizeof(Tegra::CommandListHeader));
+            // Use the same admitted process memory, never the legacy FD
+            // fallback. The map can change after the range check: ReadBlock
+            // is authoritative and a partial read must not reserve a fence.
+            if (!kickoff_memory->ReadBlock(params.address, entries.command_lists.data(),
+                    static_cast<std::size_t>(params.num_entries) * sizeof(Tegra::CommandListHeader))) {
+                return NvResult::InvalidSize;
+            }
         } else {
             std::memcpy(entries.command_lists.data(), commands.data(),
                         params.num_entries * sizeof(Tegra::CommandListHeader));
