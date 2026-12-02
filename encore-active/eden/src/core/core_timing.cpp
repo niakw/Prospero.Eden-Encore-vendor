@@ -21,6 +21,30 @@
 
 namespace Core::Timing {
 
+namespace {
+// Advance serializes all callbacks for this clock. Waiting for its own
+// advance_lock from a callback (including a final owner destructor) cannot
+// complete. Track the active clock on this thread, not a global busy flag.
+struct AdvancingClockScope {
+    explicit AdvancingClockScope(const CoreTiming* owner_) noexcept
+        : owner{owner_}, previous{current} { current = this; }
+    ~AdvancingClockScope() { current = previous; }
+    AdvancingClockScope(const AdvancingClockScope&) = delete;
+    AdvancingClockScope& operator=(const AdvancingClockScope&) = delete;
+    static bool Contains(const CoreTiming* owner) noexcept {
+        for (auto* scope = current; scope; scope = scope->previous) {
+            if (scope->owner == owner) return true;
+        }
+        return false;
+    }
+private:
+    const CoreTiming* owner;
+    const AdvancingClockScope* previous;
+    static thread_local const AdvancingClockScope* current;
+};
+thread_local const AdvancingClockScope* AdvancingClockScope::current = nullptr;
+} // namespace
+
 constexpr s64 MAX_SLICE_LENGTH = 10000;
 
 constexpr u32 CPU_CLOCK_BASE_MHZ = 1020;
@@ -196,8 +220,10 @@ void CoreTiming::UnscheduleEvent(const std::shared_ptr<EventType>& event_type,
         event_type->sequence_number++;
     }
 
-    // Force any in-progress events to finish
-    if (type == UnscheduleEventType::Wait) {
+    // A caller on another thread still joins any in-progress callback.
+    // On the advancing thread the current callback cannot join itself.
+    // Removal and sequence invalidation above already prevent rearming it.
+    if (type == UnscheduleEventType::Wait && !AdvancingClockScope::Contains(this)) {
         std::scoped_lock lk{advance_lock};
     }
 }
@@ -245,6 +271,7 @@ u64 CoreTiming::GetGPUTicks() const {
 
 std::optional<s64> CoreTiming::Advance() {
     std::scoped_lock lock{advance_lock, basic_lock};
+    const AdvancingClockScope advancing{this};
     global_timer = GetGlobalTimeNs().count();
 
     while (!event_queue.empty() && event_queue.top().time <= global_timer) {

@@ -21,6 +21,7 @@ common/uuid.cpp
 core/arm/dynarmic/arm_dynarmic_32.cpp
 core/arm/dynarmic/arm_dynarmic_64.cpp
 core/core.cpp
+core/core_timing.cpp
 core/crypto/key_manager.cpp
 core/file_sys/bis_factory.cpp
 core/file_sys/card_image.cpp
