@@ -139,6 +139,7 @@ void ISelfController::StubReplyZeroedNx2(HLERequestContext& ctx) {
 
 // NS2-only command 2000: preserve a real kernel copy handle and its lifetime.
 void ISelfController::GetGraphicsSupervisor(HLERequestContext& ctx) {
+#ifdef PS5_NATIVE
     if (m_graphics_supervisor_session) {
         IPC::ResponseBuilder rb{ctx, 2, 1};
         rb.Push(ResultSuccess.raw);
@@ -209,6 +210,12 @@ void ISelfController::GetGraphicsSupervisor(HLERequestContext& ctx) {
     IPC::ResponseBuilder rb{ctx, 2, 1};
     rb.Push(ResultSuccess.raw);
     rb.PushCopyObjects(ctx, m_graphics_supervisor_session);
+#else
+    // The host runtime has no native GSV/NVDRV session graph. Fail before
+    // allocating a kernel session rather than fabricate a success handle.
+    IPC::ResponseBuilder rb{ctx, 2};
+    rb.Push(Kernel::ResultNotImplemented.raw);
+#endif
 }
 
 Result ISelfController::Exit() {
