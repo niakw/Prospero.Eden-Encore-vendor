@@ -12,6 +12,7 @@
 #include <memory>
 #include <utility>
 
+#include "gpu_failure.h"
 #include "common/assert.h"
 #include "common/settings.h"
 #include "common/settings_enums.h"
