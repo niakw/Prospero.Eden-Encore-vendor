@@ -48,7 +48,19 @@ assert native_word.count(word_add)==1
 # mutex owns word state, then applied after that lock is released. Authenticate
 # that delta explicitly before reversing it; do not weaken the frozen-Eden
 # comparison merely because two reviewed fixes now share this header.
-word_predecessor = native_word.replace(word_add, "", 1)
+# Reverse the exact reviewed in-place coalescing change before the two
+# earlier WordManager deltas. Keep byte-for-byte frozen-source authentication.
+word_predecessor = native_word
+for current, previous, count in [
+    ("    using CollectedRanges = DeferredPageCaching::Ranges;\n", "", 1),
+    ("    CollectedRanges ranges;", "    std::vector<std::pair<VAddr, u64>> ranges;", 3),
+    ("CollectedRanges& out_ranges", "std::vector<std::pair<VAddr, u64>>& out_ranges", 1),
+    ("CollectedRanges& ranges, int delta", "std::vector<std::pair<VAddr, u64>>& ranges, int delta", 1),
+    ("        // Lichii 5f6066b: compact the sorted runs in place. Use the same\n        // pair type as the device tracker, avoiding a second allocation and\n        // copy under BufferCache::mutex. Preserve the exact run sequence.\n        size_t last = 0;\n        for (size_t i = 1; i < ranges.size(); ++i) {\n            if (ranges[last].first + ranges[last].second == ranges[i].first) {\n                ranges[last].second += ranges[i].second;\n            } else {\n                ranges[++last] = ranges[i];\n            }\n        }\n        ranges.resize(last + 1);\n        const auto& coalesced = ranges;\n", "        // Coalesce adjacent/contiguous ranges\n        std::vector<std::pair<VAddr, size_t>> coalesced;\n        coalesced.reserve(ranges.size());\n        VAddr cur_addr = ranges[0].first;\n        size_t cur_size = static_cast<size_t>(ranges[0].second);\n        for (size_t i = 1; i < ranges.size(); ++i) {\n            if (cur_addr + cur_size == ranges[i].first) {\n                cur_size += static_cast<size_t>(ranges[i].second);\n            } else {\n                coalesced.emplace_back(cur_addr, cur_size);\n                cur_addr = ranges[i].first;\n                cur_size = static_cast<size_t>(ranges[i].second);\n            }\n        }\n        coalesced.emplace_back(cur_addr, cur_size);\n", 1),
+]:
+    assert word_predecessor.count(current) == count, current
+    word_predecessor = word_predecessor.replace(current, previous)
+word_predecessor = word_predecessor.replace(word_add, "", 1)
 assert word_predecessor.count('#include "common/assert.h"') == 1
 word_predecessor = word_predecessor.replace('#include "common/assert.h"\n', "", 1)
 
