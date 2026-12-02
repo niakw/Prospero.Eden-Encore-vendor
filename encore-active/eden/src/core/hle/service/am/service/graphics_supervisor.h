@@ -81,6 +81,8 @@ private:
     void SetGraphicsFrameMode(HLERequestContext& ctx);
     void CreateNativeMemory(HLERequestContext& ctx);
     void DestroyNativeMemory(HLERequestContext& ctx);
+    // Caller holds m_native_memory_mutex; retry only the unfinished stage.
+    Result ReleaseNativeMemory(u32 id);
     void BindNativeTransferMemory(HLERequestContext& ctx);
     void BindNativeMemory(HLERequestContext& ctx);
     void BindNativeGpuMemory(HLERequestContext& ctx);
@@ -137,6 +139,13 @@ private:
     std::weak_ptr<ServiceFrameworkBase> m_syncpt_session;
     std::mutex m_native_memory_mutex;
     GraphicsSupervisorProtocol::NativeMemoryLedger m_native_memory;
+    struct PendingNativeRelease {
+        std::weak_ptr<void> lifetime;
+        u64 address{};
+        u64 size{};
+        bool nvmap_freed{};
+    };
+    std::map<u32, PendingNativeRelease> m_pending_native_releases;
     std::shared_ptr<Nvidia::Module> m_native_module;
     std::optional<std::size_t> m_native_memory_session;
     // A throwing final CloseSession may already have consumed the lease.

@@ -1947,50 +1947,23 @@ IGraphicsSupervisor::~IGraphicsSupervisor() {
         // allocations; otherwise the backing remains busy at shutdown.
         for (const auto& [image_id, image] : m_native_images.Records())
             nvmap.FreeHandle(image.backing, true);
-        // Release unborrowed children before dropping their parent's pin.
-        // Retry parents after child release: a parent may itself be an owned
-        // native-memory allocation that was busy on the first pass.
-        std::vector<u32> freed;
-        const auto release = [&](u32 id) {
-            // Pin/Duplicate can race across service instances. Use the
-            // exclusive NVMap final-free operation, not a check then free.
-            const auto info = nvmap.FreeHandleIfUnpinned(id);
-            if (!info || !info->can_unlock) return;
-            freed.push_back(id);
-            if (const auto transfer = m_native_transfer_backings.find(id);
-                transfer != m_native_transfer_backings.end()) {
-                // The TransferMemory object, not DeviceShared, owns page
-                // stability for TIPC 113. Retire NVMap first, then release
-                // the retained kernel object so its own lock can unwind.
-                transfer->second->Close(kernel);
-                m_native_transfer_backings.erase(transfer);
-            } else if (info->address != 0) {
-                const auto status = m_process->GetPageTable().UnlockForDeviceAddressSpace(
-                    info->address, info->size);
-                if (status.IsError())
-                    LOG_ERROR(Service_AM, "NS2 native supervisor teardown unlock failed: {:#x}",
-                              status.raw);
-            }
-        };
+        // Use the same staged release as TIPC 112. Each successful child
+        // drops its parent's pin, so retry blocked parents while progress
+        // is possible, bounded by the number of owned IDs.
         const auto ids = m_native_memory.OwnedIds();
-        for (const u32 id : ids) release(id);
-        for (const auto& [child, parent] : m_native_parents) {
-            if (std::find(freed.begin(), freed.end(), child) == freed.end()) {
-                // A live external child retains its parent pin. Never revoke
-                // another GPU owner just to make shutdown appear successful.
-                continue;
+        for (;;) {
+            const auto before = m_native_memory.Count();
+            for (const u32 id : ids) {
+                if (m_native_memory.Get(id))
+                    (void)ReleaseNativeMemory(id);
             }
-            nvmap.UnpinHandle(parent);
-            nvmap.FreeHandle(parent, true);
+            if (m_native_memory.Count() == 0 || m_native_memory.Count() == before)
+                break;
         }
-        for (const u32 id : ids) {
-            if (std::find(freed.begin(), freed.end(), id) == freed.end())
-                release(id);
-        }
-        // CloseSession can force-unmap every remaining handle of the
-        // process. Never undo the exclusive retirement refusal above.
+        // Never force-close backing whose unlock is still outstanding.
         if (m_native_memory_session && !m_native_memory_session_close_failed &&
-            freed.size() == ids.size()) {
+            m_native_memory.Count() == 0 && m_pending_native_releases.empty() &&
+            m_native_parents.empty() && m_native_transfer_backings.empty()) {
             m_native_module->GetContainer().CloseSession(
                 Nvidia::NvCore::SessionId{*m_native_memory_session});
         } else if (m_native_memory_session) {
@@ -2137,7 +2110,7 @@ void IGraphicsSupervisor::DestroyGpuContext(HLERequestContext& ctx) {
         m_native_memory.Count() == 0 && m_native_images.Count() == 0 &&
         m_video_pools.ImageCount() == 0 && m_video_mappings.empty() &&
         m_native_parents.empty() && m_native_transfer_backings.empty() &&
-        !m_native_memory_session_close_failed &&
+        m_pending_native_releases.empty() && !m_native_memory_session_close_failed &&
         (!m_native_memory_session || m_native_module);
     // The supervisor itself owns the last memory-session lease. Requiring
     // it to be absent before 403 makes a previously bound context impossible
@@ -2884,54 +2857,73 @@ void IGraphicsSupervisor::CreateNativeMemory(HLERequestContext& ctx) {
     rb.Push(id);
 }
 
+Result IGraphicsSupervisor::ReleaseNativeMemory(u32 id) {
+    const auto record = m_native_memory.Get(id);
+    if (!record || !m_native_module) return Kernel::ResultNotFound;
+    auto& nvmap = m_native_module->GetContainer().GetNvMapFile();
+    auto pending = m_pending_native_releases.find(id);
+    if (pending == m_pending_native_releases.end()) {
+        auto handle = nvmap.GetHandle(id);
+        if (!handle) return Kernel::ResultInvalidState;
+        // Reserve recovery state before any destructive NVMap operation.
+        try {
+            const auto [it, inserted] = m_pending_native_releases.try_emplace(
+                id, PendingNativeRelease{std::weak_ptr<void>{handle}, 0, 0, false});
+            if (!inserted) return Kernel::ResultInvalidState;
+            pending = it;
+        } catch (const std::bad_alloc&) {
+            return Kernel::ResultOutOfResource;
+        }
+        handle.reset(); // FreeHandle's weak lifetime determines can_unlock.
+        std::optional<Nvidia::NvCore::NvMap::FreeInfo> freed;
+        try {
+            freed = nvmap.FreeHandleIfUnpinned(id);
+        } catch (...) {
+            // The destructive call may have partially changed SMMU state.
+            // Retain the recovery record and never repeat that call.
+            return Kernel::ResultInvalidState;
+        }
+        if (!freed) {
+            m_pending_native_releases.erase(pending);
+            return Kernel::ResultBusy;
+        }
+        pending->second.address = freed->address;
+        pending->second.size = freed->size;
+        pending->second.nvmap_freed = true;
+    }
+    // A surviving host owner or an incomplete free is not permission to
+    // unlock guest pages. On retry never free the same NVMap handle again.
+    if (!pending->second.nvmap_freed) return Kernel::ResultInvalidState;
+    if (!pending->second.lifetime.expired()) return Kernel::ResultBusy;
+    if (record->bound) {
+        if (const auto transfer = m_native_transfer_backings.find(id);
+            transfer != m_native_transfer_backings.end()) {
+            transfer->second->Close(kernel);
+            m_native_transfer_backings.erase(transfer);
+        } else {
+            const auto result = m_process->GetPageTable().UnlockForDeviceAddressSpace(
+                pending->second.address, pending->second.size);
+            if (result.IsError()) return result;
+        }
+    }
+    // Only now is the backing retired. Keep the parent pin across every
+    // failed unlock or pending external owner, including a retry of 112.
+    if (const auto parent = m_native_parents.find(id);
+        parent != m_native_parents.end()) {
+        nvmap.UnpinHandle(parent->second);
+        nvmap.FreeHandle(parent->second, true);
+        m_native_parents.erase(parent);
+    }
+    m_pending_native_releases.erase(pending);
+    return NativeMemoryError(m_native_memory.Destroy(id));
+}
+
 void IGraphicsSupervisor::DestroyNativeMemory(HLERequestContext& ctx) {
     const auto* packet = ctx.CommandBuffer();
     Result result = Kernel::ResultInvalidCombination;
     if (packet[0] == 0x80 && packet[1] == 1) {
         const std::scoped_lock lock{m_native_memory_mutex};
-        const auto record = m_native_memory.Get(packet[2]);
-        result = Kernel::ResultNotFound;
-        if (record && m_native_module) {
-            auto& nvmap = m_native_module->GetContainer().GetNvMapFile();
-            auto handle = nvmap.GetHandle(packet[2]);
-            result = Kernel::ResultInvalidState;
-            if (handle) {
-                bool busy{};
-                {
-                    const std::scoped_lock handle_lock{handle->mutex};
-                    busy = handle->dupes != 1 || handle->internal_dupes != 0 ||
-                           handle->pins != 0;
-                }
-                result = Kernel::ResultBusy;
-                if (!busy) {
-                    handle.reset(); // FreeHandle's weak lifetime determines can_unlock.
-                    const auto freed = nvmap.FreeHandleIfUnpinned(packet[2]);
-                    result = freed ? Kernel::ResultInvalidState : Kernel::ResultBusy;
-                    if (freed && freed->can_unlock) {
-                        const auto removed = m_native_memory.Destroy(packet[2]);
-                        result = NativeMemoryError(removed);
-                        if (result.IsSuccess() && record->bound) {
-                            if (const auto transfer = m_native_transfer_backings.find(packet[2]);
-                                transfer != m_native_transfer_backings.end()) {
-                                transfer->second->Close(kernel);
-                                m_native_transfer_backings.erase(transfer);
-                            } else {
-                                result = m_process->GetPageTable().UnlockForDeviceAddressSpace(
-                                    freed->address, freed->size);
-                            }
-                        }
-                        // Parent pin/duplicate are retained only while the
-                        // child's NVMap and its page-table lock remain alive.
-                        if (const auto parent = m_native_parents.find(packet[2]);
-                            parent != m_native_parents.end()) {
-                            nvmap.UnpinHandle(parent->second);
-                            nvmap.FreeHandle(parent->second, true);
-                            m_native_parents.erase(parent);
-                        }
-                    }
-                }
-            }
-        }
+        result = ReleaseNativeMemory(packet[2]);
     }
     IPC::ResponseBuilder rb{ctx, 2};
     rb.Push(result.raw);
@@ -2970,6 +2962,7 @@ void IGraphicsSupervisor::BindNativeTransferMemory(HLERequestContext& ctx) {
     result = Kernel::ResultInvalidState;
     if (!m_bootstrap.GpuContextReady() || !m_native_module ||
         m_native_memory_session_close_failed ||
+        m_pending_native_releases.contains(request->memory) ||
         m_native_transfer_backings.contains(request->memory)) {
         IPC::ResponseBuilder rb{ctx, 2};
         rb.Push(result.raw);
@@ -3055,7 +3048,8 @@ void IGraphicsSupervisor::BindNativeTransferMemory(HLERequestContext& ctx) {
 
 Result IGraphicsSupervisor::BindNativeMemoryBacking(
     u32 id, u64 address, u64 size, u64 flags, u64 offset) {
-    if (!m_bootstrap.GpuContextReady() || m_native_memory_session_close_failed)
+    if (!m_bootstrap.GpuContextReady() || m_native_memory_session_close_failed ||
+        m_pending_native_releases.contains(id))
         return Kernel::ResultInvalidState;
     if ((flags != 0 && flags != 2) || offset != 0)
         return Kernel::ResultNotImplemented;
@@ -3144,6 +3138,8 @@ void IGraphicsSupervisor::BindNativeGpuMemory(HLERequestContext& ctx) {
         const std::scoped_lock lock{m_native_memory_mutex};
         result = Kernel::ResultNotFound;
         if (m_native_module && m_native_memory.Get(request->child) &&
+            !m_pending_native_releases.contains(request->child) &&
+            !m_pending_native_releases.contains(request->parent) &&
             !m_native_parents.contains(request->child)) {
             auto& container = m_native_module->GetContainer();
             auto& nvmap = container.GetNvMapFile();
