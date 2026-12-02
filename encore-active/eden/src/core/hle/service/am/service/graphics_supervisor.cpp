@@ -722,15 +722,21 @@ public:
     ~IVi2Session() override {
         CancelPresentFenceWait();
         if (m_present_wait_event) m_context.CloseEvent(m_present_wait_event);
-        if (m_vsync_timer) system.CoreTiming().UnscheduleEvent(m_vsync_timer);
-        // The CoreTiming callback may have entered on another worker before
-        // UnscheduleEvent returned: do not close kernel events it can see.
+        // A release callback holds a temporary strong reference to this
+        // session. Its final release can run this destructor on CoreTiming
+        // itself, while Advance owns its non-recursive advance_lock.
+        // Never join that clock from here. The weak poll cannot acquire a
+        // session once destruction begins; the vsync callback only retains
+        // its shared state, whose event list is drained under the same mutex.
+        if (m_poll) system.CoreTiming().UnscheduleEvent(
+            m_poll, Core::Timing::UnscheduleEventType::NoWait);
+        if (m_vsync_timer) system.CoreTiming().UnscheduleEvent(
+            m_vsync_timer, Core::Timing::UnscheduleEventType::NoWait);
         {
             const std::scoped_lock lock{m_vsync->mutex};
             m_vsync->events.clear();
         }
         for (auto* event : m_vsync_events) m_context.CloseEvent(event);
-        if (m_poll) system.CoreTiming().UnscheduleEvent(m_poll);
         if (m_vi) {
             for (auto& c:m_clients)
                 if (c.layer) m_vi->GetContainer()->DestroyManagedLayer(*c.layer);
@@ -1476,8 +1482,13 @@ private:
                                             [weak](s64,std::chrono::nanoseconds)
                                                 ->std::optional<std::chrono::nanoseconds>{
                                                 if(auto self=weak.lock()){
-                                                    const auto guard=self->LockService();
-                                                    self->Release();
+                                                    // Present holds the service mutex while
+                                                    // KHardwareTimer needs this clock thread.
+                                                    // Skip a busy poll; the periodic event retries.
+                                                    const std::unique_lock guard{
+                                                        self->lock_service, std::try_to_lock};
+                                                    if (guard.owns_lock())
+                                                        self->Release();
                                                 }
                                                 return std::nullopt;
                                             });
