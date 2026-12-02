@@ -4,6 +4,8 @@
 // SPDX-FileCopyrightText: Copyright 2021 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <utility>
+
 #include "common/container/unordered_map.h"
 
 #include <boost/container/static_vector.hpp>
@@ -135,9 +137,10 @@ RenderPassCache::RenderPassCache(const Device& device_) : device{&device_} {}
 
 VkRenderPass RenderPassCache::Get(const RenderPassKey& key) {
     std::scoped_lock lock{mutex};
-    const auto [pair, is_new] = cache.try_emplace(key);
-    if (!is_new) {
-        return *pair->second;
+    // Publish only successfully created render passes. A driver exception
+    // must not leave a null cache entry that poisons retries of this key.
+    if (const auto it = cache.find(key); it != cache.end()) {
+        return *it->second;
     }
     static constexpr size_t MAX_ATTACHMENTS =
         2 * std::tuple_size_v<decltype(RenderPassKey::color_formats)> + 2;
@@ -311,7 +314,7 @@ VkRenderPass RenderPassCache::Get(const RenderPassKey& key) {
             .dependencyFlags = dependency.dependencyFlags,
             .viewOffset = 0,
         };
-        pair->second = device->GetLogical().CreateRenderPass2({
+        auto render_pass = device->GetLogical().CreateRenderPass2({
             .sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO_2,
             .pNext = nullptr,
             .flags = 0,
@@ -324,10 +327,10 @@ VkRenderPass RenderPassCache::Get(const RenderPassKey& key) {
             .correlatedViewMaskCount = 0,
             .pCorrelatedViewMasks = nullptr,
         });
-        return *pair->second;
+        return *cache.try_emplace(key, std::move(render_pass)).first->second;
     }
 
-    pair->second = device->GetLogical().CreateRenderPass({
+    auto render_pass = device->GetLogical().CreateRenderPass({
         .sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
         .pNext = nullptr,
         .flags = 0,
@@ -338,7 +341,7 @@ VkRenderPass RenderPassCache::Get(const RenderPassKey& key) {
         .dependencyCount = 1,
         .pDependencies = &dependency,
     });
-    return *pair->second;
+    return *cache.try_emplace(key, std::move(render_pass)).first->second;
 }
 
 } // namespace Vulkan
