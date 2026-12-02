@@ -595,15 +595,72 @@ bool Puller::ResumeNativeAcquire(DmaPusher& dma_pusher) {
 // One release contract for C797 SEM_EXECUTE, C7C0 report semaphore and
 // QMD3 completion. On PS5 native, every write requires a real backend fence;
 // the non-PS5 host fallback retains the pre-existing generic policy.
+// One reservation per queued release, even if std::function is copied.
+// Claim transfers the cleanup to the existing retirement callback. Cancel
+// only consumes an unclaimed reservation; dropping the final callback copy
+// on shutdown also cancels it, without touching guest memory.
+struct NativeSemaphoreReleaseLease {
+    const NativeProcessTicket ticket;
+    const GPUVAddr address;
+    const u64 device;
+    std::atomic<bool> owned{true};
+
+    NativeSemaphoreReleaseLease(NativeProcessTicket t, GPUVAddr a, u64 d)
+        : ticket{t}, address{a}, device{d} {}
+    ~NativeSemaphoreReleaseLease() { Cancel(); }
+
+    [[nodiscard]] bool Claim() noexcept {
+        return owned.exchange(false, std::memory_order_acq_rel);
+    }
+
+    void Cancel() {
+        if (Claim()) {
+            Service::Nvidia::Devices::NativeGpuProcessRegistry::Instance()
+                .EndGpuSemaphoreRelease(ticket, address, device);
+        }
+    }
+};
+
+template <typename Completion>
 [[nodiscard]] static bool QueueNativeSemaphoreRelease(
-    DmaPusher& pusher, std::function<void()>&& completion) {
+    DmaPusher& pusher, NativeProcessTicket ticket, GPUVAddr address, u64 device,
+    Completion&& body) {
+    // The caller has already registered the producer. Cover allocation
+    // failure before ownership can be handed to the shared callback.
+    bool transferred = false;
+    SCOPE_EXIT {
+        if (!transferred) {
+            Service::Nvidia::Devices::NativeGpuProcessRegistry::Instance()
+                .EndGpuSemaphoreRelease(ticket, address, device);
+        }
+    };
+    auto lease = std::make_shared<NativeSemaphoreReleaseLease>(ticket, address, device);
+    transferred = true;
+    try {
+        std::function<void()> completion =
+            [lease, body = std::forward<Completion>(body)]() mutable {
+                if (lease->Claim()) {
+                    body();
+                }
+            };
 #ifdef PS5_NATIVE
-    return pusher.rasterizer &&
-           pusher.rasterizer->SignalNativeFence(std::move(completion));
+        const bool accepted = pusher.rasterizer &&
+            pusher.rasterizer->SignalNativeFence(std::move(completion));
+        if (!accepted) {
+            lease->Cancel();
+        }
+        return accepted;
 #else
-    pusher.rasterizer->SignalFence(std::move(completion));
-    return true;
+        pusher.rasterizer->SignalFence(std::move(completion));
+        return true;
 #endif
+    } catch (...) {
+        // The backend may already own a callback copy. Cancel the shared
+        // lease, not an independent counter; a claimed callback retains its
+        // own cleanup and a cancelled callback cannot write guest memory.
+        lease->Cancel();
+        throw;
+    }
 }
 
 // 0xC797 Ampere host SEM_EXECUTE (0x1b) uses registers 0x17/0x18
@@ -668,7 +725,7 @@ void Puller::ProcessNativeSemaphoreExecute(DmaPusher& dma_pusher, u32 control) {
             dma_pusher.FailNativeSubmission(
                 "Ampere SEM_EXECUTE: GPU producer provenance unavailable");
         }
-        if (!QueueNativeSemaphoreRelease(dma_pusher,
+        if (!QueueNativeSemaphoreRelease(dma_pusher, process_ticket, address, *release_device,
             [channel, memory, ticket = *ticket, process_ticket, address,
              value, backing, mirror, mirror_backing,
              release_device = *release_device] {
@@ -705,8 +762,6 @@ void Puller::ProcessNativeSemaphoreExecute(DmaPusher& dma_pusher, u32 control) {
                         .ReportFault(channel);
                 }
             })) {
-            process_registry.EndGpuSemaphoreRelease(
-                process_ticket, address, *release_device);
             dma_pusher.FailNativeSubmission(
                 "Ampere SEM_EXECUTE requires strict Vulkan retirement");
         }
@@ -1358,7 +1413,7 @@ void Puller::ProcessNativeComputeReportSemaphore(DmaPusher& pusher, u32 control)
             pusher.FailNativeSubmission(
                 "Native Compute report GPU producer provenance unavailable");
         }
-        if (!QueueNativeSemaphoreRelease(pusher,
+        if (!QueueNativeSemaphoreRelease(pusher, process_ticket, address, *release_device,
             [channel, memory, ticket = *ticket, process_ticket, address,
              payload, reduction, reduction_enabled, backing, mirror,
              mirror_backing, release_device = *release_device] {
@@ -1405,8 +1460,6 @@ void Puller::ProcessNativeComputeReportSemaphore(DmaPusher& pusher, u32 control)
 #endif
                 }
             })) {
-            process_registry.EndGpuSemaphoreRelease(
-                process_ticket, address, *release_device);
             pusher.FailNativeSubmission(
                 "Native Compute report requires strict Vulkan retirement");
         }
@@ -1435,7 +1488,7 @@ void Puller::ProcessNativeComputeReportSemaphore(DmaPusher& pusher, u32 control)
                 "Native Compute timestamp GPU producer provenance unavailable");
         }
         if (!QueueNativeSemaphoreRelease(
-                pusher,
+                pusher, process_ticket, address, *release_device,
                 [channel, memory, ticket = *ticket, process_ticket, address, payload,
                  value_backing, timestamp_backing, core = &pusher.system,
                  release_device = *release_device] {
@@ -1478,8 +1531,6 @@ void Puller::ProcessNativeComputeReportSemaphore(DmaPusher& pusher, u32 control)
 #endif
                     }
                 })) {
-            process_registry.EndGpuSemaphoreRelease(
-                process_ticket, address, *release_device);
             pusher.FailNativeSubmission(
                 "Native Compute timestamp requires strict Vulkan retirement");
         }
@@ -1559,7 +1610,7 @@ void Puller::ProcessNativeComputeQmdAt(DmaPusher& pusher, GPUVAddr address,
             !process_registry.BeginGpuSemaphoreRelease(
                 process_ticket, addr, *release_device))
             return false;
-        if (!QueueNativeSemaphoreRelease(pusher,
+        if (!QueueNativeSemaphoreRelease(pusher, process_ticket, addr, *release_device,
             [channel, memory, ticket = *ticket, process_ticket, addr, payload,
              flags, backing, mirror, mirror_backing,
              release_device = *release_device] {
@@ -1616,8 +1667,6 @@ void Puller::ProcessNativeComputeQmdAt(DmaPusher& pusher, GPUVAddr address,
 #endif
                 }
             })) {
-            process_registry.EndGpuSemaphoreRelease(
-                process_ticket, addr, *release_device);
             return false;
         }
         return true;

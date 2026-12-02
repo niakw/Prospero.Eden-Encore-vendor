@@ -116,7 +116,15 @@ assert record_gpu.index("SemaphoreWaiterMatches(*waiter, value)") < record_gpu.i
     "for (std::size_t i = 0; i < entry.gpu_semaphore_value_count; ++i)")
 assert "page == start || page == start + 0x1000" in native_process_registry
 assert puller.count("BeginGpuSemaphoreRelease(") >= 4
-assert puller.count("EndGpuSemaphoreRelease(") >= 8
+assert puller.count("EndGpuSemaphoreRelease(") == 6
+lease_owner = puller.split("struct NativeSemaphoreReleaseLease {", 1)[1].split(
+    "// 0xC797 Ampere host SEM_EXECUTE", 1)[0]
+assert "owned.exchange(false, std::memory_order_acq_rel)" in lease_owner
+assert "~NativeSemaphoreReleaseLease() { Cancel(); }" in lease_owner
+assert lease_owner.count("lease->Cancel();") == 2
+assert "if (lease->Claim())" in lease_owner
+assert "if (!transferred)" in lease_owner
+assert "transferred = true;" in lease_owner
 for token in (
     "PendingNativeAcquireHasGpuProducer(",
     "HasPendingGpuSemaphoreRelease(",

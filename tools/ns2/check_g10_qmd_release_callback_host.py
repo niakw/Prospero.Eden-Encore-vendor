@@ -36,8 +36,12 @@ assert "NativeComputeSemaphoreReduction(" in owner
 assert owner.index("if (!current.IsCurrent(channel, ticket)) return;") < owner.index(
     "throw std::runtime_error(")
 assert owner.index("throw std::runtime_error(") < owner.index("PublishNativeSemaphoreWord(")
+queue_start="struct NativeSemaphoreReleaseLease {"
+assert text.count(queue_start)==1
+queue=queue_start+text.split(queue_start,1)[1].split("// 0xC797 Ampere host SEM_EXECUTE",1)[0]
 cpp=r"""
 #include <cassert>
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <functional>
@@ -64,6 +68,8 @@ template<class F> ScopeExit<F> operator+(ScopeExitTag, F&& f) {
 using u8=std::uint8_t;
 using u32=std::uint32_t;
 using u64=std::uint64_t;
+using GPUVAddr=u64;
+using NativeProcessTicket=unsigned;
 namespace Eden {
 static unsigned failures{};
 static std::exception_ptr last;
@@ -152,9 +158,11 @@ bool PublishNativeSemaphoreWord(
 struct Rasterizer {
     std::vector<std::function<void()>> callbacks;
     bool strict_available{true};
+    bool throw_after_transfer{};
     bool SignalNativeFence(std::function<void()> fn){
         if (!strict_available) return false;
         callbacks.push_back(std::move(fn));
+        if(throw_after_transfer)throw std::runtime_error("fence queue failure");
         return true;
     }
     void RetireOne(){
@@ -169,10 +177,7 @@ struct DmaPusher {
     MemoryManager memory_manager{};
     Rasterizer* rasterizer{};
 };
-static bool QueueNativeSemaphoreRelease(
-    DmaPusher& pusher, std::function<void()>&& completion) {
-    return pusher.rasterizer->SignalNativeFence(std::move(completion));
-}
+__REAL_QUEUE__
 int main() {
     using Registry=Service::Nvidia::Devices::NativeGpuChannelRegistry;
     using ProcessRegistry=Service::Nvidia::Devices::NativeGpuProcessRegistry;
@@ -253,6 +258,19 @@ int main() {
     assert(process_registry.ends==end_before_queue_failure+1);
     assert(process_registry.pending==0);
     renderer.strict_available=true;
+    renderer.throw_after_transfer=true;
+    bool queue_failed=false;
+    try{(void)release(0x1000,89,0);}
+    catch(const std::runtime_error&){queue_failed=true;}
+    assert(queue_failed && renderer.callbacks.size()==1 && process_registry.pending==0);
+    renderer.RetireOne(); // a retained cancelled callback cannot publish
+    assert(pusher.memory_manager.word==30 && process_registry.begins==process_registry.ends);
+    renderer.throw_after_transfer=false;
+    assert(release(0x1000,90,0));
+    assert(process_registry.pending==1);
+    renderer.callbacks.clear(); // shutdown abandons the callback
+    assert(process_registry.pending==0 && process_registry.begins==process_registry.ends);
+    assert(pusher.memory_manager.word==30);
     std::puts("G10_QMD3_REAL_OWNER_RETIRE_CALLBACK_PASS"
               " signal_after_fence=1 reduction_add=1 reduction_max=1"
               " unbacked_preflight=refused"
@@ -263,7 +281,7 @@ int main() {
               " revoked_epoch=no_write"
               " native_vkCmdDispatch=not_exercised");
 }
-""".replace("__EXTRACTED_OWNER__",owner)
+""".replace("__EXTRACTED_OWNER__",owner).replace("__REAL_QUEUE__",queue)
 compilers=list(dict.fromkeys(x for x in
     (shutil.which("clang++"),shutil.which("g++")) if x))
 assert compilers
