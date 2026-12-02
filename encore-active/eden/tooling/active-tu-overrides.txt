@@ -169,6 +169,7 @@ core/hle/service/set/settings.cpp
 core/hle/service/set/settings_server.cpp
 core/hle/service/set/system_settings_server.cpp
 core/hle/service/sm/sm.cpp
+core/hle/service/sm/sm_controller.cpp
 core/hle/service/sockets/bsd.cpp
 core/hle/service/sockets/sfdnsres.cpp
 core/hle/service/sockets/sockets.cpp
