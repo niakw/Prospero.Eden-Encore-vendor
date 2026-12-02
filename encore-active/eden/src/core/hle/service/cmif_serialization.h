@@ -438,11 +438,11 @@ void WriteOutArgument(bool is_domain, CallArguments& args, u8* raw_data, HLERequ
 
 template <bool Domain, typename T, typename... A>
 void CmifReplyWrapImpl(HLERequestContext& ctx, T& t, Result (T::*f)(A...)) {
-    const auto mgr = ctx.GetManager().get();
     // Match ResponseBuilder's request-local wire format, not a mutable
     // manager flag shared by cloned sessions.
     const bool is_domain_request = !ctx.IsTipc() && ctx.HasDomainMessageHeader();
     if constexpr (!Domain) {
+        [[maybe_unused]] const auto mgr = ctx.GetManager();
         ASSERT_MSG(!is_domain_request,
             "Non-domain reply used on domain session\n"
             "Service={} (TIPC={} CmdType={} Cmd={:#08x}\n"
