@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Research-only GPU retirement ownership holder. NOT wired into Vulkan yet.
+// GPU retirement ownership holder used by the native Vulkan buffer cache.
 // A ticket is NOT proof of completion: the consumer MUST supply a monotonic
 // completion snapshot from the real GPU timeline semaphore before collection.
 #pragma once
@@ -31,8 +31,13 @@ public:
     // On failure owner remains with the caller: never accidentally destroy an
     // in-flight VkBuffer or staging allocation while falling back.
     [[nodiscard]] bool TryRetain(Owner&& owner, std::uint64_t submission_tick) {
-        if (!submission_tick || entries_.size() >= Capacity ||
+        if (!submission_tick ||
             (!entries_.empty() && submission_tick < entries_.back().submission_tick))
+            return false;
+        // Capacity is a pressure watermark. Never force submission of the
+        // recording tick merely because all retained owners belong to it.
+        if (entries_.size() >= Capacity &&
+            entries_.front().submission_tick < submission_tick)
             return false;
         entries_.emplace_back(std::move(owner), submission_tick);
         return true;
@@ -59,6 +64,9 @@ public:
         entries_.clear();
     }
     [[nodiscard]] std::size_t Outstanding() const noexcept { return entries_.size(); }
+    [[nodiscard]] std::uint64_t OldestTick() const noexcept {
+        return entries_.empty() ? 0 : entries_.front().submission_tick;
+    }
 private:
     std::deque<Entry> entries_;
 };

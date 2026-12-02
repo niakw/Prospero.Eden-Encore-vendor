@@ -471,20 +471,29 @@ void BufferCacheRuntime::RetainDeletedBuffer(Buffer& deleted) {
     auto owner = std::make_unique<Buffer>(std::move(deleted));
     try {
         const u64 submit_tick = scheduler.CurrentTick();
-        deleted_gpu_buffers.RetireCompleted(
-            scheduler.GetMasterSemaphore().KnownGpuTick());
+        const auto reclaim_completed = [&] {
+            const u64 completed_tick = scheduler.GetMasterSemaphore().KnownGpuTick();
+            // Retire completed aliases before their source allocations. Use a
+            // source snapshot no newer than the alias retirement snapshot.
+            const u64 oldest_pending = deleted_gpu_buffers.OldestTick();
+            if (oldest_pending && oldest_pending <= completed_tick) {
+                multi_range_buffers.DrainRetired(scheduler);
+                deleted_gpu_buffers.RetireCompleted(completed_tick);
+            }
+            return completed_tick;
+        };
+        reclaim_completed();
         if (deleted_gpu_buffers.TryRetain(std::move(owner), submit_tick))
             return;
-        // Bounded at 256 pending deletions: an explicit GPU-finish fallback
-        // is slower, but guarantees safe release without a frame-age guess.
-        scheduler.Finish();
-        const u64 completed_tick = scheduler.GetMasterSemaphore().KnownGpuTick();
-        deleted_gpu_buffers.RetireCompleted(completed_tick);
-        // A broken/lost timeline must NEVER silently release an unadmitted
-        // destination buffer, even when Finish() did not throw.
-        if (completed_tick < submit_tick)
-            throw std::runtime_error("R2: GPU completion did not reach deletion tick");
-        owner.reset();
+        const u64 oldest = deleted_gpu_buffers.OldestTick();
+        // The helper admits same-tick overflow. Pressure from earlier work
+        // may wait for an already-submitted tick, never Finish the draw.
+        if (!oldest || oldest >= submit_tick || submit_tick != scheduler.CurrentTick())
+            throw std::runtime_error("R2: invalid GPU retirement tick");
+        scheduler.Wait(oldest);
+        if (reclaim_completed() < oldest ||
+            !deleted_gpu_buffers.TryRetain(std::move(owner), submit_tick))
+            throw std::runtime_error("R2: GPU retirement admission failed");
     } catch (...) {
         // Submission failure / device loss: never destroy a possibly live
         // Vulkan owner. The application error path handles the exception.
