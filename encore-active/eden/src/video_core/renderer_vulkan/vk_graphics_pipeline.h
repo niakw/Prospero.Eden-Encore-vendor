@@ -153,6 +153,15 @@ public:
     // Reserve graphics descriptor scratch before acquiring both guest caches.
     // No descriptor content is read outside the locks.
     void PreflightDescriptorScratch();
+    // Called only after the mandatory builders have drained, before the
+    // VkPipelineCache owner is destroyed. Cancel all queued optional jobs
+    // before waiting for any individual pipeline destructor.
+    void CancelOptionalOptimization() {
+        const auto state = optimize_state;
+        if (!state) return;
+        std::scoped_lock lock{state->mutex};
+        state->cancelled = true;
+    }
 #endif
 
     bool Configure(bool is_indexed) {

@@ -837,6 +837,15 @@ PipelineCache::~PipelineCache() {
     // Drain them while the cache still owns every pipeline; otherwise member
     // destruction can race a late builder during title teardown.
     workers.WaitForRequests();
+    // Optional optimized builds use a separate worker and borrow the live
+    // VkPipelineCache. Its member is destroyed before graphics_cache.
+    // Cancel the entire backlog first, then join each in its destructor
+    // while the driver cache and other pipeline dependencies are still alive.
+    for (auto& [key, pipeline] : graphics_cache) {
+        if (pipeline) pipeline->CancelOptionalOptimization();
+    }
+    graphics_cache.clear();
+    current_pipeline = nullptr;
     // First-use shader environments are serialized on this worker. Let all
     // accepted writes finish before destroying the worker and VkPipelineCache,
     // or a later launch re-translates shaders that were never persisted.
