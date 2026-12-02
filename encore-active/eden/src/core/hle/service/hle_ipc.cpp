@@ -320,14 +320,16 @@ Result HLERequestContext::WriteToOutgoingCommandBuffer() {
     // The waiting client cannot consume these IDs/handles until SendReplyHLE.
     if (manager->IsDomain() && !outgoing_domain_objects.empty()) {
         try {
-            manager->ReserveDomainHandlers(outgoing_domain_objects.size());
+            if (!manager->ReserveDomainHandlers(outgoing_domain_objects.size())) {
+                return Kernel::ResultOutOfResource;
+            }
         } catch (const std::bad_alloc&) {
             return Kernel::ResultOutOfMemory;
         }
         auto next_id = manager->DomainHandlerCount();
         current_offset = domain_offset - static_cast<u32>(outgoing_domain_objects.size());
         for (const auto& object : outgoing_domain_objects) {
-            cmd_buf[current_offset++] = object ? static_cast<u32_le>(++next_id) : 0;
+            cmd_buf[current_offset++] = object ? static_cast<u32>(++next_id) : 0;
         }
     }
 

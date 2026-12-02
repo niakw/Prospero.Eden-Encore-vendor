@@ -6,7 +6,9 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
+#include <limits>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -138,8 +140,21 @@ public:
         return domain_handlers.at(index);
     }
 
-    void ReserveDomainHandlers(std::size_t additional) {
-        domain_handlers.reserve(domain_handlers.size() + additional);
+    [[nodiscard]] bool ReserveDomainHandlers(std::size_t additional) {
+        const auto limit = std::min(domain_handlers.max_size(),
+                                    static_cast<std::size_t>(std::numeric_limits<u32>::max()));
+        if (domain_handlers.size() > limit || additional > limit - domain_handlers.size()) {
+            return false;
+        }
+        const auto required = domain_handlers.size() + additional;
+        const auto capacity = domain_handlers.capacity();
+        if (required > capacity) {
+            // Reserve geometrically, as ordinary vector growth would, so
+            // frequent domain creation does not copy every existing handler.
+            const auto grown = capacity + std::min(capacity, limit - capacity);
+            domain_handlers.reserve(std::max(required, grown));
+        }
+        return true;
     }
 
     void AppendDomainHandler(SessionRequestHandlerPtr&& handler) {
