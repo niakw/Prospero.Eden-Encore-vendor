@@ -110,13 +110,14 @@ public:
         std::scoped_lock lock{domain_mutex};
         if (!is_domain) {
             domain_handlers = {session_handler};
+            domain_published_end = domain_handlers.size();
             is_domain = true;
         }
     }
 
     std::size_t DomainHandlerCount() const {
         std::scoped_lock lock{domain_mutex};
-        return domain_handlers.size();
+        return domain_published_end;
     }
 
     bool HasSessionHandler() const {
@@ -137,7 +138,7 @@ public:
         SessionRequestHandlerPtr closed;
         {
             std::scoped_lock lock{domain_mutex};
-            if (index < domain_handlers.size()) {
+            if (index < domain_published_end) {
                 closed = std::move(domain_handlers[index]);
             }
         }
@@ -145,7 +146,7 @@ public:
 
     SessionRequestHandlerWeakPtr DomainHandler(std::size_t index) const {
         std::scoped_lock lock{domain_mutex};
-        return index < domain_handlers.size()
+        return index < domain_published_end
                    ? SessionRequestHandlerWeakPtr{domain_handlers[index]}
                    : SessionRequestHandlerWeakPtr{};
     }
@@ -153,8 +154,8 @@ public:
 private:
     friend class HLERequestContext;
 
-    // These two operations are used only by the reply publication transaction
-    // while holding domain_mutex.
+    // Reply slot reservation and completion require domain_mutex. Pending slots
+    // are empty and cannot be dispatched until the reply is committed.
     [[nodiscard]] bool ReserveDomainHandlers(std::size_t additional) {
         const auto limit = std::min(domain_handlers.max_size(),
                                     static_cast<std::size_t>(std::numeric_limits<u32>::max()));
@@ -172,8 +173,16 @@ private:
         return true;
     }
 
-    void AppendDomainHandler(SessionRequestHandlerPtr&& handler) {
-        domain_handlers.emplace_back(std::move(handler));
+    void FinishDomainReplyReservation(std::size_t first, std::size_t count, bool published) {
+        if (published) {
+            domain_published_end = std::max(domain_published_end, first + count);
+        }
+        // Never reuse a published ID, even after its object is closed. Once all
+        // reservations finish, reclaim only the unpublished suffix. Failed
+        // reservations below a published ID remain empty, non-dispatchable slots.
+        if (--domain_pending_replies == 0) {
+            domain_handlers.resize(domain_published_end);
+        }
     }
 
 public:
@@ -208,6 +217,8 @@ private:
     std::atomic_bool is_initialized_for_sm{};
     SessionRequestHandlerPtr session_handler;
     std::vector<SessionRequestHandlerPtr> domain_handlers;
+    std::size_t domain_published_end{};
+    std::size_t domain_pending_replies{};
 
 private:
     Kernel::KernelCore& kernel;

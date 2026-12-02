@@ -313,43 +313,62 @@ Result HLERequestContext::WriteToOutgoingCommandBuffer() {
         cmd_buf[current_offset++] = reserved[i];
     }
 
-    // Prepare all domain IDs and their storage before publishing the reply.
-    // The waiting client cannot consume these IDs/handles until SendReplyHLE.
-    {
-        // Only domain storage and reply publication are serialized. Do not hold
-        // this lock while dispatching services or registering kernel handles.
-        std::unique_lock lock{manager->domain_mutex, std::defer_lock};
-        if (!outgoing_domain_objects.empty()) {
-            lock.lock();
-            if (!manager->is_domain || !HasDomainMessageHeader()) {
-                return Kernel::ResultInvalidState;
-            }
+    // Reserve unique IDs as empty slots, then release the domain lock before
+    // touching guest memory. WriteBlock may enter the rasterizer; it must not
+    // execute while domain_mutex is held.
+    std::size_t domain_first_slot = 0;
+    std::size_t domain_slot_count = 0;
+    SCOPE_EXIT {
+        if (domain_slot_count != 0) {
+            std::scoped_lock lock{manager->domain_mutex};
+            manager->FinishDomainReplyReservation(domain_first_slot, domain_slot_count, false);
+        }
+    };
+    if (!outgoing_domain_objects.empty()) {
+        std::scoped_lock lock{manager->domain_mutex};
+        if (!manager->is_domain || !HasDomainMessageHeader()) {
+            return Kernel::ResultInvalidState;
+        }
+        const auto count = static_cast<std::size_t>(
+            std::count_if(outgoing_domain_objects.begin(), outgoing_domain_objects.end(),
+                          [](const auto& object) { return object != nullptr; }));
+        if (count != 0) {
             try {
-                if (!manager->ReserveDomainHandlers(outgoing_domain_objects.size())) {
+                if (!manager->ReserveDomainHandlers(count)) {
                     return Kernel::ResultOutOfResource;
                 }
+                domain_first_slot = manager->domain_handlers.size();
+                manager->domain_handlers.resize(domain_first_slot + count);
             } catch (const std::bad_alloc&) {
                 return Kernel::ResultOutOfMemory;
             }
-            auto next_id = manager->domain_handlers.size();
-            current_offset = domain_offset - static_cast<u32>(outgoing_domain_objects.size());
-            for (const auto& object : outgoing_domain_objects) {
-                cmd_buf[current_offset++] = object ? static_cast<u32>(++next_id) : 0;
+            ++manager->domain_pending_replies;
+            domain_slot_count = count;
+        }
+        auto next_id = domain_first_slot;
+        current_offset = domain_offset - static_cast<u32>(outgoing_domain_objects.size());
+        for (const auto& object : outgoing_domain_objects) {
+            cmd_buf[current_offset++] = object ? static_cast<u32>(++next_id) : 0;
+        }
+    }
+
+    // A revoked TLS mapping must not publish IDs or transfer handles.
+    if (!memory.WriteBlock(thread->GetTlsAddress(), cmd_buf.data(), write_size * sizeof(u32))) {
+        return Kernel::ResultInvalidCurrentMemory;
+    }
+
+    // The waiting client cannot consume these IDs/handles until SendReplyHLE.
+    // Publishing the preallocated slots cannot allocate or destroy a handler.
+    if (domain_slot_count != 0) {
+        std::scoped_lock lock{manager->domain_mutex};
+        auto index = domain_first_slot;
+        for (auto& object : outgoing_domain_objects) {
+            if (object) {
+                manager->domain_handlers[index++] = std::move(object);
             }
         }
-
-        // A revoked TLS mapping must not publish IDs or transfer handles.
-        if (!memory.WriteBlock(thread->GetTlsAddress(), cmd_buf.data(), write_size * sizeof(u32))) {
-            return Kernel::ResultInvalidCurrentMemory;
-        }
-
-        if (lock.owns_lock()) {
-            for (auto& object : outgoing_domain_objects) {
-                if (object) {
-                    manager->AppendDomainHandler(std::move(object));
-                }
-            }
-        }
+        manager->FinishDomainReplyReservation(domain_first_slot, domain_slot_count, true);
+        domain_slot_count = 0;
     }
 
     std::size_t slot = 0;
