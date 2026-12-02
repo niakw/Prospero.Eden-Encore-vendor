@@ -245,7 +245,15 @@ extern "C" unsigned eden_native_logging_generation() noexcept;
 #endif
 /// @brief Backend that writes to a file passed into the constructor
 struct FileBackend final : public Backend {
-    explicit FileBackend(const std::filesystem::path filename_) noexcept : filename{filename_} {
+    explicit FileBackend(const std::filesystem::path filename_) noexcept
+#ifdef PS5_NATIVE
+        : filename{filename_}
+#endif
+    {
+#ifndef PS5_NATIVE
+        // The rolling PS5 backend retains the path; desktop only needs it here.
+        const auto& filename = filename_;
+#endif
         auto old_filename = filename;
         old_filename += ".old.txt";
 #ifdef PS5_NATIVE
