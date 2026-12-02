@@ -981,6 +981,9 @@ void BufferCache<P>::CommitAsyncFlushesHigh() {
                 const DAddr buffer_end = buffer_start + buffer.SizeBytes();
                 const DAddr new_start = (std::max)(buffer_start, device_addr);
                 const DAddr new_end = (std::min)(buffer_end, device_addr + size);
+                if (new_start >= new_end) {
+                    return;
+                }
                 memory_tracker.ForEachDownloadRange(
                     new_start, new_end - new_start, false,
                     [&](u64 device_addr_out, u64 range_size) {
@@ -1002,8 +1005,15 @@ void BufferCache<P>::CommitAsyncFlushesHigh() {
                             total_size_bytes += (new_size + align - 1) & mask;
                         };
 
-                        gpu_modified_ranges.ForEachInRange(device_addr_out, range_size,
-                                                           add_download);
+                        // The tracker enumerates whole dirty pages, not the
+                        // exact bytes committed to this fence. Intersect both
+                        // ownership domains before allocating staging: otherwise
+                        // N disjoint writes in one page copy each other N times.
+                        const DAddr first = (std::max)(new_start, device_addr_out);
+                        const DAddr last = (std::min)(new_end, device_addr_out + range_size);
+                        if (first < last) {
+                            gpu_modified_ranges.ForEachInRange(first, last - first, add_download);
+                        }
                     });
             });
         });

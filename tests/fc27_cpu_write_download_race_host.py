@@ -786,7 +786,7 @@ template<class T> struct RangeSet {
 }
 struct BufferCopy {u64 src_offset,dst_offset,size;};
 struct Buffer {DAddr addr=16;std::array<u8,224> bytes{};DAddr CpuAddr()const{return addr;}size_t SizeBytes()const{return bytes.size();}void MarkUsage(u64 a,u64 n){assert(a+n<=bytes.size());}void setWriteTick(u64){} };
-struct Tracker {void MarkRegionAsGpuModified(DAddr,u64){} template<class F>void ForEachDownloadRange(DAddr a,u64 n,bool clear,F f){assert(!clear);f(a,n);} };
+struct Tracker {void MarkRegionAsGpuModified(DAddr,u64){} template<class F>void ForEachDownloadRange(DAddr a,u64 n,bool clear,F f){assert(!clear);const DAddr begin=a&~DAddr{63};const DAddr end=(a+n+63)&~DAddr{63};f(begin,end-begin);} };
 struct Staging {unsigned buffer{};u64 offset{};std::span<u8> mapped_span;};
 struct Runtime {
     int failure=0;unsigned copies=0,releases=0,pre=0,post=0;std::vector<std::unique_ptr<std::vector<u8>>> storage;
@@ -820,6 +820,12 @@ int main(){using C=BufferCache<int>;
     for(int f=1;f<=4;++f){C c;c.Set(24,4,0x19);c.CommitAsyncFlushesHigh();for(int i=0;i<10;++i)c.Set(64+i*8,4,0x31);c.runtime.copies=0;c.runtime.failure=f;bool caught=false;try{c.CommitAsyncFlushesHigh();}catch(const std::exception&){caught=true;}assert(caught&&c.async_buffers.size()==1&&c.pending_downloads.size()==1&&!c.committed_gpu_modified_ranges.empty()&&c.gpu_modified_ranges.Intersects(64,4));assert(c.runtime.releases==unsigned(f!=1));c.runtime.failure=0;c.CommitAsyncFlushesHigh();c.PopAsyncBuffers();assert(c.guest[24]==0x19);c.PopAsyncBuffers();for(int i=0;i<10;++i)assert(c.guest[64+i*8]==0x31);assert(c.gpu_modified_ranges.Empty());}
     {C c;c.Set(32,4,0x11);c.Set(48,4,0x22);c.CommitAsyncFlushesHigh();c.fail_write=2;bool caught=false;try{c.PopAsyncBuffers();}catch(const std::exception&){caught=true;}assert(caught&&c.pending_downloads.size()==1&&c.async_buffers.size()==1&&c.async_buffers_death_ring.empty()&&c.gpu_modified_ranges.Intersects(32,4)&&c.gpu_modified_ranges.Intersects(48,4));c.fail_write=0;c.PopAsyncBuffers();assert(c.guest[32]==0x11&&c.guest[48]==0x22&&c.gpu_modified_ranges.Empty());}
     {C c;c.Set(32,4,0x11);c.gpu_modified_ranges.Subtract(32,4);c.CommitAsyncFlushesHigh();assert(c.pending_downloads.empty()&&c.async_buffers.size()==1&&!c.async_buffers.front());c.PopAsyncBuffers();assert(c.async_buffers.empty());}
+    // Eight disjoint writes within a single tracker page: only eight copies.
+    {C c;for(int i=0;i<8;++i)c.Set(64+i*8,4,0x31);c.CommitAsyncFlushesHigh();assert(c.pending_downloads.front().copies.size()==8);assert(c.async_buffers.front()->mapped_span.size()==512);c.PopAsyncBuffers();for(int i=0;i<8;++i){assert(c.guest[64+i*8]==0x31);assert(c.guest[68+i*8]==0);}assert(c.gpu_modified_ranges.Empty());}
+    // A later fence must not capture bytes owned by a prior fence in the same page.
+    {C c;c.Set(64,4,0x11);c.CommitAsyncFlushesHigh();c.Set(72,4,0x22);c.CommitAsyncFlushesHigh();assert(c.pending_downloads.back().copies.size()==1);assert(c.pending_downloads.back().copies.front().src_offset==72);assert(!c.pending_downloads.back().ranges.Intersects(64,4));c.PopAsyncBuffers();assert(c.guest[64]==0x11&&c.guest[72]==0&&c.gpu_modified_ranges.Intersects(72,4));c.PopAsyncBuffers();assert(c.guest[72]==0x22&&c.gpu_modified_ranges.Empty());}
+    // Overlapping writes accumulated before one fence, including page boundary.
+    {C c;c.Set(56,16,0x11);c.AccumulateFlushes();c.Set(64,16,0x22);c.CommitAsyncFlushesHigh();u64 bytes=0;for(auto copy:c.pending_downloads.front().copies)bytes+=copy.size;assert(bytes==24);c.PopAsyncBuffers();for(int i=56;i<64;++i)assert(c.guest[i]==0x11);for(int i=64;i<80;++i)assert(c.guest[i]==0x22);assert(c.gpu_modified_ranges.Empty());}
 }
 """
 with tempfile.TemporaryDirectory(prefix="fc27-buffer-async-ownership-") as td:
