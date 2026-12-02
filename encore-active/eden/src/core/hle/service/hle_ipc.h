@@ -7,14 +7,17 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <array>
 #include <limits>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
 #include <type_traits>
+#include <utility>
 #include <vector>
 #include <boost/container/static_vector.hpp>
 
@@ -99,19 +102,20 @@ public:
     ~SessionRequestManager();
 
     bool IsDomain() const {
+        std::scoped_lock lock{domain_mutex};
         return is_domain;
     }
 
     void ConvertToDomain() {
-        domain_handlers = {session_handler};
-        is_domain = true;
-    }
-
-    void ConvertToDomainOnRequestEnd() {
-        convert_to_domain = true;
+        std::scoped_lock lock{domain_mutex};
+        if (!is_domain) {
+            domain_handlers = {session_handler};
+            is_domain = true;
+        }
     }
 
     std::size_t DomainHandlerCount() const {
+        std::scoped_lock lock{domain_mutex};
         return domain_handlers.size();
     }
 
@@ -128,18 +132,29 @@ public:
     }
 
     void CloseDomainHandler(std::size_t index) {
-        if (index < DomainHandlerCount()) {
-            domain_handlers[index] = nullptr;
-        } else {
-            ASSERT_MSG(false, "Unexpected handler index {}", index);
+        // Release the last reference outside the domain lock: a service destructor
+        // may acquire its own locks or call back into the session machinery.
+        SessionRequestHandlerPtr closed;
+        {
+            std::scoped_lock lock{domain_mutex};
+            if (index < domain_handlers.size()) {
+                closed = std::move(domain_handlers[index]);
+            }
         }
     }
 
     SessionRequestHandlerWeakPtr DomainHandler(std::size_t index) const {
-        ASSERT_MSG(index < DomainHandlerCount(), "Unexpected handler index {}", index);
-        return domain_handlers.at(index);
+        std::scoped_lock lock{domain_mutex};
+        return index < domain_handlers.size()
+                   ? SessionRequestHandlerWeakPtr{domain_handlers[index]}
+                   : SessionRequestHandlerWeakPtr{};
     }
 
+private:
+    friend class HLERequestContext;
+
+    // These two operations are used only by the reply publication transaction
+    // while holding domain_mutex.
     [[nodiscard]] bool ReserveDomainHandlers(std::size_t additional) {
         const auto limit = std::min(domain_handlers.max_size(),
                                     static_cast<std::size_t>(std::numeric_limits<u32>::max()));
@@ -161,6 +176,7 @@ public:
         domain_handlers.emplace_back(std::move(handler));
     }
 
+public:
     void SetSessionHandler(SessionRequestHandlerPtr&& handler) {
         session_handler = std::move(handler);
     }
@@ -179,17 +195,17 @@ public:
     // abstraction, creating a new C++ handler object for each session:
 
     bool GetIsInitializedForSm() const {
-        return is_initialized_for_sm;
+        return is_initialized_for_sm.load();
     }
 
     void SetIsInitializedForSm() {
-        is_initialized_for_sm = true;
+        is_initialized_for_sm.store(true);
     }
 
 private:
-    bool convert_to_domain{};
+    mutable std::mutex domain_mutex;
     bool is_domain{};
-    bool is_initialized_for_sm{};
+    std::atomic_bool is_initialized_for_sm{};
     SessionRequestHandlerPtr session_handler;
     std::vector<SessionRequestHandlerPtr> domain_handlers;
 
@@ -402,6 +418,14 @@ public:
         return manager.lock();
     }
 
+    void ConvertToDomainOnRequestEnd() {
+        convert_to_domain = true;
+    }
+
+    bool TakeDomainConversionRequest() {
+        return std::exchange(convert_to_domain, false);
+    }
+
     bool GetIsDeferred() const {
         return is_deferred;
     }
@@ -449,6 +473,7 @@ private:
     u32 handles_offset{};
     u32 domain_offset{};
     bool is_deferred = false;
+    bool convert_to_domain = false;
 };
 
 } // namespace Service

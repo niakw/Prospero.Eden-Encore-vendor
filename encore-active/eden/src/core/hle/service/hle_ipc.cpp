@@ -74,12 +74,9 @@ Result SessionRequestManager::CompleteSyncRequest(Kernel::KServerSession* server
         result = IPC::ResultSessionClosed;
     }
 
-    if (convert_to_domain) {
-        ASSERT_MSG(!IsDomain(), "ServerSession is already a domain instance.");
-        if (R_SUCCEEDED(result) && !context.GetIsDeferred()) {
-            this->ConvertToDomain();
-        }
-        convert_to_domain = false;
+    if (context.TakeDomainConversionRequest() &&
+        R_SUCCEEDED(result) && !context.GetIsDeferred()) {
+        this->ConvertToDomain();
     }
 
     return result;
@@ -318,26 +315,41 @@ Result HLERequestContext::WriteToOutgoingCommandBuffer() {
 
     // Prepare all domain IDs and their storage before publishing the reply.
     // The waiting client cannot consume these IDs/handles until SendReplyHLE.
-    if (manager->IsDomain() && !outgoing_domain_objects.empty()) {
-        try {
-            if (!manager->ReserveDomainHandlers(outgoing_domain_objects.size())) {
-                return Kernel::ResultOutOfResource;
+    {
+        // Only domain storage and reply publication are serialized. Do not hold
+        // this lock while dispatching services or registering kernel handles.
+        std::unique_lock lock{manager->domain_mutex, std::defer_lock};
+        if (!outgoing_domain_objects.empty()) {
+            lock.lock();
+            if (!manager->is_domain || !HasDomainMessageHeader()) {
+                return Kernel::ResultInvalidState;
             }
-        } catch (const std::bad_alloc&) {
-            return Kernel::ResultOutOfMemory;
+            try {
+                if (!manager->ReserveDomainHandlers(outgoing_domain_objects.size())) {
+                    return Kernel::ResultOutOfResource;
+                }
+            } catch (const std::bad_alloc&) {
+                return Kernel::ResultOutOfMemory;
+            }
+            auto next_id = manager->domain_handlers.size();
+            current_offset = domain_offset - static_cast<u32>(outgoing_domain_objects.size());
+            for (const auto& object : outgoing_domain_objects) {
+                cmd_buf[current_offset++] = object ? static_cast<u32>(++next_id) : 0;
+            }
         }
-        auto next_id = manager->DomainHandlerCount();
-        current_offset = domain_offset - static_cast<u32>(outgoing_domain_objects.size());
-        for (const auto& object : outgoing_domain_objects) {
-            cmd_buf[current_offset++] = object ? static_cast<u32>(++next_id) : 0;
-        }
-    }
 
-    // A revoked TLS mapping must not leak handles or claim a successful reply.
-    // Commit the reserved handles and preallocated domain slots only after
-    // the translated command buffer has been written successfully.
-    if (!memory.WriteBlock(thread->GetTlsAddress(), cmd_buf.data(), write_size * sizeof(u32))) {
-        return Kernel::ResultInvalidCurrentMemory;
+        // A revoked TLS mapping must not publish IDs or transfer handles.
+        if (!memory.WriteBlock(thread->GetTlsAddress(), cmd_buf.data(), write_size * sizeof(u32))) {
+            return Kernel::ResultInvalidCurrentMemory;
+        }
+
+        if (lock.owns_lock()) {
+            for (auto& object : outgoing_domain_objects) {
+                if (object) {
+                    manager->AppendDomainHandler(std::move(object));
+                }
+            }
+        }
     }
 
     std::size_t slot = 0;
@@ -352,13 +364,6 @@ Result HLERequestContext::WriteToOutgoingCommandBuffer() {
     register_objects(outgoing_copy_objects);
     register_objects(outgoing_move_objects);
     committed = true;
-    if (manager->IsDomain()) {
-        for (auto& object : outgoing_domain_objects) {
-            if (object) {
-                manager->AppendDomainHandler(std::move(object));
-            }
-        }
-    }
     return ResultSuccess;
 }
 
