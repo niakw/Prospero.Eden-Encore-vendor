@@ -8,6 +8,10 @@
 
 #include <mutex>
 #include <optional>
+#ifndef PS5_NATIVE
+#include <chrono>
+#include <thread>
+#endif
 #include "dynarmic/backend/x64/xbyak.h"
 
 #include "dynarmic/backend/x64/abi.h"
@@ -78,7 +82,9 @@ void EmitSpinLockUnlock(Xbyak::CodeGenerator& code, Xbyak::Reg64 ptr, Xbyak::Reg
 // the original exchange + full-fence unlock ordering. No executable helper
 // allocation or call_once is needed for compiler-provided lock-free atomics.
 static_assert(__atomic_always_lock_free(sizeof(int), nullptr));
+#ifdef PS5_NATIVE
 extern "C" int sceKernelUsleep(unsigned int);
+#endif
 
 void SpinLock::Lock() noexcept {
     // Keep the exact upstream declaration prefix; the native path does
@@ -92,7 +98,11 @@ void SpinLock::Lock() noexcept {
             if (++spins < 4096)
                 __builtin_ia32_pause();
             else
+#ifdef PS5_NATIVE
                 sceKernelUsleep(50);
+#else
+                std::this_thread::sleep_for(std::chrono::microseconds(50));
+#endif
         }
     }
 }
