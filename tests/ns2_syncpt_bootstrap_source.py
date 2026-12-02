@@ -106,8 +106,31 @@ for needle in (
 assert "m_bootstrap_transfer_memory->Close(kernel);" in cpp
 destroy=cpp.split("void IGraphicsSupervisor::DestroyNativeMemory(HLERequestContext& ctx) {",1)[1].split(
     "\n}\n\nvoid IGraphicsSupervisor::BindNativeTransferMemory",1)[0]
-assert "m_native_transfer_backings.find(packet[2])" in destroy
-assert "transfer->second->Close(kernel);" in destroy
+# Command 112 delegates to the shared retry-safe retirement owner.
+assert "const std::scoped_lock lock{m_native_memory_mutex};" in destroy
+assert "result = ReleaseNativeMemory(packet[2]);" in destroy
+assert destroy.index("lock{m_native_memory_mutex}") < destroy.index("ReleaseNativeMemory(packet[2])")
+retire_native=cpp.split("Result IGraphicsSupervisor::ReleaseNativeMemory(u32 id) {",1)[1].split(
+    "\n}\n\nvoid IGraphicsSupervisor::DestroyNativeMemory",1)[0]
+for needle in (
+    "m_pending_native_releases.try_emplace(",
+    "nvmap.FreeHandleIfUnpinned(id)",
+    "if (!pending->second.nvmap_freed) return Kernel::ResultInvalidState;",
+    "if (!pending->second.lifetime.expired()) return Kernel::ResultBusy;",
+    "m_native_transfer_backings.find(id)",
+    "transfer->second->Close(kernel);",
+    "m_native_transfer_backings.erase(transfer);",
+    "m_pending_native_releases.erase(pending);",
+    "m_native_memory.Destroy(id)",
+):
+    assert needle in retire_native, needle
+assert retire_native.index("m_pending_native_releases.try_emplace(") < retire_native.index(
+    "nvmap.FreeHandleIfUnpinned(id)") < retire_native.index(
+    "if (!pending->second.lifetime.expired())") < retire_native.index(
+    "m_native_transfer_backings.find(id)") < retire_native.index(
+    "transfer->second->Close(kernel);") < retire_native.index(
+    "m_native_transfer_backings.erase(transfer);") < retire_native.index(
+    "m_native_memory.Destroy(id)")
 # Current libounce proves that the bootstrap child handles below are HIPC
 # MOVE descriptors: root 202 sync, 305 VI2, 497 GPU and 1402 nvservices.
 # AddMoveObject transfers the creator reference; no extra KClientSession Open
