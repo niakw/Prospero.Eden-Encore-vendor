@@ -106,6 +106,14 @@ bool DmaPusher::ResumeNativeAcquire() {
     pending.reset();
     return true;
 }
+#else
+bool DmaPusher::ResumeNativeAcquire() {
+    // Host dispatch cannot retire a native-only GPU dependency. Never
+    // report completion if a native wait reaches the host scheduler.
+    if (HasPendingNativeAcquire())
+        throw std::runtime_error("Native GPU acquire unavailable on host");
+    return true;
+}
 #endif
 
 void DmaPusher::DispatchCalls() {

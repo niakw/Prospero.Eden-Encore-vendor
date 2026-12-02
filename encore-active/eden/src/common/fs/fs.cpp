@@ -329,7 +329,11 @@ bool RemoveDirContentsRecursively(const fs::path& path) {
     std::error_code ec;
 
     // TODO (Morph): Replace this with recursive_directory_iterator once it's fixed in MSVC.
+#ifdef PS5_NATIVE
     for (const auto& entry : Eden::ReadNativeDirectory(path, ec)) {
+#else
+    for (const auto& entry : fs::directory_iterator(path, ec)) {
+#endif
         if (ec) {
             LOG_ERROR(Common_Filesystem,
                       "Failed to completely enumerate the directory at path={}, ec_message={}",
@@ -426,7 +430,11 @@ void IterateDirEntries(const std::filesystem::path& path, const DirEntryCallable
 
     std::error_code ec;
     bool callback_error = false;
+#ifdef PS5_NATIVE
     for (auto const& entry : Eden::ReadNativeDirectory(path, ec)) {
+#else
+    for (auto const& entry : fs::directory_iterator(path, ec)) {
+#endif
         if ((True(filter & DirEntryFilter::File) && entry.status().type() == fs::file_type::regular)
         || (True(filter & DirEntryFilter::Directory) && entry.status().type() == fs::file_type::directory)) {
             if (!callback(entry)) {
