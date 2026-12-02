@@ -1823,6 +1823,18 @@ void BufferCache<P>::UpdateVertexBuffer(u32 index) {
         return;
     }
     const auto& array = maxwell3d->regs.vertex_streams[index];
+#ifdef PS5_NATIVE
+    if constexpr (!IS_OPENGL) {
+        if (array.enable == 0) {
+            // Lichii #2215: disabled streams never reach the Vulkan bind loop.
+            // Register writes rearm both dirty flags when the stream is enabled.
+            maxwell3d->dirty.flags[Dirty::VertexBuffer0 + index] = false;
+            channel_state->vertex_buffers[index] = NULL_BINDING;
+            UpdateVertexBufferSlot(index, NULL_BINDING);
+            return;
+        }
+    }
+#endif
     const auto& limit = maxwell3d->regs.vertex_stream_limits[index];
     const GPUVAddr gpu_addr_begin = array.Address();
     const GPUVAddr gpu_addr_end = limit.Address() + 1;
