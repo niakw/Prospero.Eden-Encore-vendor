@@ -289,6 +289,7 @@ video_core/renderer_opengl/gl_rasterizer.cpp
 video_core/renderer_vulkan/blit_image.cpp
 video_core/renderer_vulkan/fixed_pipeline_state.cpp
 video_core/renderer_vulkan/vk_buffer_cache.cpp
+video_core/renderer_vulkan/vk_render_pass_cache.cpp
 video_core/renderer_vulkan/vk_staging_buffer_pool.cpp
 video_core/shader_environment.cpp
 video_core/texture_cache/format_lookup_table.cpp
