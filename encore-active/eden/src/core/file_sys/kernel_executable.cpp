@@ -127,6 +127,11 @@ KIP::KIP(const VirtualFile& file) : status(Loader::ResultStatus::Success) {
             status = Loader::ResultStatus::ErrorBadKIPHeader;
             return;
         }
+        // The BSS has no stored payload. BuildKipCodeSet zero-fills it in
+        // the final image; keeping another full copy here wastes host memory.
+        if (i == 3 && stored == 0) {
+            continue;
+        }
         auto bytes = file->ReadBytes(stored, offset);
         if (bytes.size() != stored) {
             status = Loader::ResultStatus::ErrorBadKIPHeader;
@@ -161,6 +166,10 @@ u64 KIP::GetTitleID() const {
 }
 
 std::vector<u8> KIP::GetSectionDecompressed(u8 index) const {
+    if (index == 3 && status == Loader::ResultStatus::Success &&
+        header.sections[3].compressed_size == 0) {
+        return std::vector<u8>(header.sections[3].decompressed_size);
+    }
     return decompressed_sections[index];
 }
 
