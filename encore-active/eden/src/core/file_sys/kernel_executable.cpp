@@ -111,6 +111,12 @@ KIP::KIP(const VirtualFile& file) : status(Loader::ResultStatus::Success) {
         return;
     }
 
+    // A 64-bit address space requires a 64-bit executable.
+    if (Is39BitAddressSpace() && !Is64Bit()) {
+        status = Loader::ResultStatus::ErrorBadKIPHeader;
+        return;
+    }
+
     u64 offset = sizeof(KIPHeader);
     for (std::size_t i = 0; i < header.sections.size(); ++i) {
         const auto stored = std::size_t(header.sections[i].compressed_size);
