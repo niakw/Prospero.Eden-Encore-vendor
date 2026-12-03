@@ -31,6 +31,7 @@ core/file_sys/fssystem/fssystem_integrity_verification_storage.cpp
 core/file_sys/fssystem/fssystem_nca_file_system_driver.cpp
 core/file_sys/fssystem/fssystem_nca_reader.cpp
 core/file_sys/ips_layer.cpp
+core/file_sys/kernel_executable.cpp
 core/file_sys/partition_filesystem.cpp
 core/file_sys/patch_manager.cpp
 core/file_sys/program_metadata.cpp

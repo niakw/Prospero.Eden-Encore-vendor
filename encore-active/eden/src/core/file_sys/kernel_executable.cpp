@@ -4,7 +4,9 @@
 // SPDX-FileCopyrightText: Copyright 2019 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <cstddef>
 #include <cstring>
+#include <utility>
 
 #include "common/string_util.h"
 #include "core/file_sys/kernel_executable.h"
@@ -16,7 +18,7 @@ namespace FileSys {
 constexpr u32 INI_MAX_KIPS = 0x50;
 
 namespace {
-bool DecompressBLZ(std::vector<u8>& data) {
+bool DecompressBLZ(std::vector<u8>& data, std::size_t expected_size) {
     if (data.size() < 0xC)
         return {};
 
@@ -29,13 +31,22 @@ bool DecompressBLZ(std::vector<u8>& data) {
     std::memcpy(&init_index, data.data() + data_size + 0x4, sizeof(u32));
     std::memcpy(&additional_size, data.data() + data_size + 0x8, sizeof(u32));
 
+    if (compressed_size > data.size() || init_index < 0xC ||
+        init_index > compressed_size || expected_size < data.size() ||
+        additional_size != expected_size - data.size()) {
+        return false;
+    }
+
     const auto start_offset = data.size() - compressed_size;
-    data.resize(compressed_size + additional_size + start_offset);
+    data.resize(expected_size);
 
     std::size_t index = compressed_size - init_index;
-    std::size_t out_index = compressed_size + additional_size;
+    std::size_t out_index = expected_size - start_offset;
 
     while (out_index > 0) {
+        if (index == 0) {
+            return false;
+        }
         --index;
         auto control = data[index + start_offset];
         for (size_t i = 0; i < 8; ++i) {
@@ -67,7 +78,7 @@ bool DecompressBLZ(std::vector<u8>& data) {
                         data[out_index + j + segment_offset + start_offset];
                 }
             } else {
-                if (out_index < 1) {
+                if (index == 0) {
                     return false;
                 }
                 --out_index;
@@ -102,20 +113,32 @@ KIP::KIP(const VirtualFile& file) : status(Loader::ResultStatus::Success) {
 
     u64 offset = sizeof(KIPHeader);
     for (std::size_t i = 0; i < header.sections.size(); ++i) {
-        auto compressed = file->ReadBytes(header.sections[i].compressed_size, offset);
-        offset += header.sections[i].compressed_size;
+        const auto stored = std::size_t(header.sections[i].compressed_size);
+        const auto expected = std::size_t(header.sections[i].decompressed_size);
+        const bool compressed = i < 3 && (header.flags & (1U << i)) != 0;
+        if (offset > file->GetSize() || stored > file->GetSize() - offset ||
+            (!compressed && stored > expected)) {
+            status = Loader::ResultStatus::ErrorBadKIPHeader;
+            return;
+        }
+        auto bytes = file->ReadBytes(stored, offset);
+        if (bytes.size() != stored) {
+            status = Loader::ResultStatus::ErrorBadKIPHeader;
+            return;
+        }
+        offset += stored;
 
-        if (header.sections[i].compressed_size == 0 && header.sections[i].decompressed_size != 0) {
-            decompressed_sections[i] = std::vector<u8>(header.sections[i].decompressed_size);
-        } else if (header.sections[i].compressed_size == header.sections[i].decompressed_size) {
-            decompressed_sections[i] = std::move(compressed);
-        } else {
-            decompressed_sections[i] = compressed;
-            if (!DecompressBLZ(decompressed_sections[i])) {
+        // KIP1 compression is declared by the segment flags, not by comparing
+        // stored and virtual sizes. Uncompressed sections may include zero fill.
+        if (compressed && (stored != 0 || expected != 0)) {
+            if (!DecompressBLZ(bytes, expected)) {
                 status = Loader::ResultStatus::ErrorBLZDecompressionFailed;
                 return;
             }
+        } else {
+            bytes.resize(expected);
         }
+        decompressed_sections[i] = std::move(bytes);
     }
 }
 
