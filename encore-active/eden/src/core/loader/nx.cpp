@@ -5,6 +5,7 @@
 #include <array>
 #include <cstring>
 #include <condition_variable>
+#include <limits>
 #include <mutex>
 #include <optional>
 
@@ -18,6 +19,7 @@
 #include "common/logging.h"
 #include "common/settings.h"
 #include "core/core.h"
+#include "core/file_sys/common_funcs.h"
 #include "core/file_sys/content_archive.h"
 #include "core/file_sys/control_metadata.h"
 #include "core/file_sys/decrypted_nca.h"
@@ -628,17 +630,32 @@ struct AppLoader_NX::Impl {
             status = ResultStatus::ErrorNSPMissingProgramNCA;
             return;
         }
-        program_id = Archive().programs()[pi].id;
+        const u64 catalog_id = Archive().programs()[pi].id;
+        if (program_index > std::numeric_limits<u64>::max() - catalog_id) {
+            status = ResultStatus::ErrorNSPMissingProgramNCA;
+            return;
+        }
+        const u64 expected_id = catalog_id + program_index;
         auto package = SnapshotPackage(base);
         if (package == nullptr) {
             return;
         }
+        auto candidate = std::make_unique<AppLoader_NSP>(package,
+                                                        system->GetFileSystemController(),
+                                                        system->GetContentProvider(), catalog_id,
+                                                        program_index);
+        u64 actual_id{};
+        // NSP may fall back to another program when the requested index is absent.
+        // Do not publish a loader or content under a mismatched NX identity.
+        if (candidate->ReadProgramId(actual_id) != ResultStatus::Success ||
+            actual_id != expected_id) {
+            status = ResultStatus::ErrorNSPMissingProgramNCA;
+            return;
+        }
+        program_id = actual_id;
         // RomFS updates also need the base NCA in the content provider.
-        native_extras.push_back(package);
-        native = std::make_unique<AppLoader_NSP>(std::move(package),
-                                                 system->GetFileSystemController(),
-                                                 system->GetContentProvider(), program_id,
-                                                 program_index);
+        native_extras.push_back(std::move(package));
+        native = std::move(candidate);
         const auto& owner = Archive().applications()[app];
         for (u32 si = owner.first_snapshot; si < owner.first_snapshot + owner.snapshot_count;
              ++si) {
@@ -699,7 +716,12 @@ struct AppLoader_NX::Impl {
         // A program with its own snapshots is selected here; a native snapshot holding every
         // program leaves the index to the NSP.
         if (program_index != 0) {
-            const u64 target = a.programs()[pi].id + program_index;
+            const u64 catalog_id = a.programs()[pi].id;
+            if (program_index > std::numeric_limits<u64>::max() - catalog_id) {
+                status = ResultStatus::ErrorNSPMissingProgramNCA;
+                return;
+            }
+            const u64 target = catalog_id + program_index;
             for (u32 p = owner.first_program;
                  p != Absent && p < owner.first_program + owner.program_count; ++p) {
                 if (a.programs()[p].id == target && Latest(p) != Absent) {
@@ -810,7 +832,7 @@ void AppLoader_NX::RegisterContent(FileSys::ManualContentProvider& provider) con
         return;
     }
     for (const auto& extra : impl->native_extras) {
-        provider.AddEntriesFromContainer(extra, false, impl->program_id);
+        provider.AddEntriesFromContainer(extra, false, FileSys::GetBaseTitleID(impl->program_id));
     }
     // Add-ons converted from NUP packages and extracted dumps have no NCA: their RomFS is
     // served as one.
