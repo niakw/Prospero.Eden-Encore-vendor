@@ -108,20 +108,19 @@ AppLoader::LoadResult AppLoader_KIP::Load(Kernel::KProcess& process,
         return {kip->GetStatus(), {}};
     }
 
-    const auto get_kip_address_space_type = [](const auto& kip_type) {
-        return kip_type.Is64Bit()
-                   ? (kip_type.Is39BitAddressSpace() ? FileSys::ProgramAddressSpaceType::Is39Bit
-                                                     : FileSys::ProgramAddressSpaceType::Is36Bit)
-                   : FileSys::ProgramAddressSpaceType::Is32Bit;
-    };
+    // Execution width and address-space width are independent KIP flags.
+    const auto address_space = kip->Is39BitAddressSpace()
+        ? FileSys::ProgramAddressSpaceType::Is39Bit
+        : FileSys::ProgramAddressSpaceType::Is32Bit;
 
-    const auto address_space = get_kip_address_space_type(*kip);
-
+    // Keep the existing application-path resource and capability policy until
+    // initial-process loading is qualified. Only correct the CPU geometry.
+    const auto defaults = FileSys::ProgramMetadata::GetDefault();
     FileSys::ProgramMetadata metadata;
-    metadata.LoadManual(kip->Is64Bit(), address_space, kip->GetMainThreadPriority(),
-                        kip->GetMainThreadCpuCore(), kip->GetMainThreadStackSize(),
-                        kip->GetTitleID(), 0xFFFFFFFFFFFFFFFF, 0x1FE00000,
-                        kip->GetKernelCapabilities());
+    metadata.LoadManual(kip->Is64Bit(), address_space, defaults.GetMainThreadPriority(),
+                        defaults.GetMainThreadCore(), defaults.GetMainThreadStackSize(),
+                        defaults.GetTitleID(), defaults.GetFilesystemPermissions(),
+                        defaults.GetSystemResourceSize(), defaults.GetKernelCapabilities());
 
     Kernel::CodeSet codeset;
     if (!BuildKipCodeSet(*kip, codeset)) {
@@ -133,7 +132,7 @@ AppLoader::LoadResult AppLoader_KIP::Load(Kernel::KProcess& process,
         ? ::Settings::values.rng_seed.GetValue() : Common::Random::Random64(0)) << 12) & 0xfff000;
 
     // Setup the process code layout
-    if (process.LoadFromMetadata(system.Kernel(), FileSys::ProgramMetadata::GetDefault(), codeset.memory.size(), 0, aslr_offset).IsError()) {
+    if (process.LoadFromMetadata(system.Kernel(), metadata, codeset.memory.size(), 0, aslr_offset).IsError()) {
         return {ResultStatus::ErrorNotInitialized, {}};
     }
     const VAddr base_address = GetInteger(process.GetEntryPoint());
