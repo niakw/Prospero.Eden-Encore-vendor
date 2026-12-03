@@ -5,6 +5,7 @@
 #include <array>
 #include <atomic>
 #include <cstdio>
+#include <functional>
 #include <memory>
 #include <unordered_map>
 #include <utility>
@@ -126,15 +127,18 @@ namespace {
 // detecting a container's filename alone would misclassify NS1 games.
 [[nodiscard]] bool IsSwitch2LaunchProgram(const FileSys::VirtualFile& file,
                                           const FileSys::VirtualFile& direct_extracted_npdm,
-                                          u64 program_id, std::size_t program_index) {
+                                          u64 program_id, std::size_t program_index,
+                                          const std::function<FileSys::VirtualDir(u64, FileSys::VirtualDir)>&
+                                              patch_exefs = {}) {
     if (!file) {
         LOG_INFO(Core, "EDEN_NS2_PREKERNEL_PROBE file=0 directory=0 extracted_npdm=0");
         return false;
     }
-    const auto check_npdm = [](const FileSys::VirtualFile& npdm) {
+    const auto check_npdm = [&](const FileSys::VirtualFile& npdm,
+                                const FileSys::VirtualDir& exefs = {}) {
         if (!npdm) return false;
         FileSys::ProgramMetadata metadata;
-        const auto status = metadata.Load(npdm);
+        auto status = metadata.Load(npdm);
         // Generation selection happens before kernel/device-memory creation.
         // ProgramMetadata marks Switch 2 as soon as the extended ACID body is
         // safely identified; later ACI/FAC/KAC validation still belongs to the
@@ -142,7 +146,18 @@ namespace {
         // success here can silently select the 4 GiB NS1 layout for a genuine
         // NS2 program, causing a monolithic PS5 backing allocation before the
         // loader gets a chance to report the actual metadata error.
-        const bool switch2 = metadata.IsSwitch2();
+        bool switch2 = metadata.IsSwitch2();
+        // Only NCA-backed launches use PatchExeFS in their actual loader.
+        // Classify their effective metadata before selecting guest memory.
+        if (status == Loader::ResultStatus::Success && exefs && patch_exefs) {
+            const auto effective = patch_exefs(metadata.GetTitleID(), exefs);
+            const auto effective_npdm = effective ? effective->GetFile("main.npdm") : nullptr;
+            if (effective_npdm && effective_npdm != npdm) {
+                status = metadata.Reload(effective_npdm);
+                switch2 = status == Loader::ResultStatus::Success
+                    ? metadata.IsSwitch2() : switch2 || metadata.IsSwitch2();
+            }
+        }
         LOG_INFO(Core, "EDEN_NS2_PREKERNEL_NPDM status={} switch2={}",
                  static_cast<unsigned>(status), int(switch2));
         return switch2;
@@ -162,7 +177,7 @@ namespace {
         if (!program || program->GetStatus() != Loader::ResultStatus::Success)
             return false;
         const auto exefs = program->GetExeFS();
-        return check_npdm(exefs ? exefs->GetFile("main.npdm") : nullptr);
+        return check_npdm(exefs ? exefs->GetFile("main.npdm") : nullptr, exefs);
     };
     try {
         // NROs declare the platform in MOD0, not a neighbouring NPDM.
@@ -470,7 +485,13 @@ struct System::Impl {
             virtual_filesystem && IsSwitch2LaunchProgram(
                                       GetGameFileFromPath(virtual_filesystem, filepath),
                                       direct_extracted_npdm,
-                                      params.program_id, params.program_index);
+                                      params.program_id, params.program_index,
+                                      [&](u64 title_id, FileSys::VirtualDir exefs) {
+                                          if (!content_provider) return exefs;
+                                          const FileSys::PatchManager patch_manager(
+                                              title_id, fs_controller, *content_provider);
+                                          return patch_manager.PatchExeFS(std::move(exefs), false);
+                                      });
         if (is_ns2_program) {
             if (!ns2_memory_layout_override &&
                 Settings::values.memory_layout_mode.GetValue() != Settings::MemoryLayout::Memory_12Gb) {

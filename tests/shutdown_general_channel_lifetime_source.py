@@ -33,6 +33,19 @@ def remove_native_gpu_teardown_fix(source: str, relative: str) -> str:
         return source
     if relative != "encore-active/eden/src/core/core.cpp":
         return source
+    # Resolve effective NCA generation before kernel initialization, then retain
+    # the exact historic teardown proof by reversing this independent delta.
+    for previous, current in (
+        ("                                      params.program_id, params.program_index);\n        if (is_ns2_program) {", "                                      params.program_id, params.program_index,\n                                      [&](u64 title_id, FileSys::VirtualDir exefs) {\n                                          if (!content_provider) return exefs;\n                                          const FileSys::PatchManager patch_manager(\n                                              title_id, fs_controller, *content_provider);\n                                          return patch_manager.PatchExeFS(std::move(exefs), false);\n                                      });\n        if (is_ns2_program) {"),
+        ("        return check_npdm(exefs ? exefs->GetFile(\"main.npdm\") : nullptr);\n    };", "        return check_npdm(exefs ? exefs->GetFile(\"main.npdm\") : nullptr, exefs);\n    };"),
+        ("        const bool switch2 = metadata.IsSwitch2();", "        bool switch2 = metadata.IsSwitch2();\n        // Only NCA-backed launches use PatchExeFS in their actual loader.\n        // Classify their effective metadata before selecting guest memory.\n        if (status == Loader::ResultStatus::Success && exefs && patch_exefs) {\n            const auto effective = patch_exefs(metadata.GetTitleID(), exefs);\n            const auto effective_npdm = effective ? effective->GetFile(\"main.npdm\") : nullptr;\n            if (effective_npdm && effective_npdm != npdm) {\n                status = metadata.Reload(effective_npdm);\n                switch2 = status == Loader::ResultStatus::Success\n                    ? metadata.IsSwitch2() : switch2 || metadata.IsSwitch2();\n            }\n        }"),
+        ("        const auto status = metadata.Load(npdm);", "        auto status = metadata.Load(npdm);"),
+        ("    const auto check_npdm = [](const FileSys::VirtualFile& npdm) {", "    const auto check_npdm = [&](const FileSys::VirtualFile& npdm,\n                                const FileSys::VirtualDir& exefs = {}) {"),
+        ("                                          u64 program_id, std::size_t program_index) {\n    if (!file) {", "                                          u64 program_id, std::size_t program_index,\n                                          const std::function<FileSys::VirtualDir(u64, FileSys::VirtualDir)>&\n                                              patch_exefs = {}) {\n    if (!file) {"),
+        ("#include <cstdio>\n", "#include <cstdio>\n#include <functional>\n"),
+    ):
+        assert source.count(current) == 1, (relative, "effective ExeFS generation")
+        source = source.replace(current, previous, 1)
     # Container generation selection is independent of historical teardown.
     # Reverse only the verified pre-kernel delta, preserving the SHA oracle.
     for previous, current in (
