@@ -65,6 +65,7 @@ core/hle/kernel/svc/svc_condition_variable.cpp
 core/hle/kernel/svc/svc_info.cpp
 core/hle/kernel/svc/svc_ipc.cpp
 core/hle/kernel/svc/svc_physical_memory.cpp
+core/hle/kernel/svc/svc_process.cpp
 core/hle/kernel/svc/svc_synchronization.cpp
 core/hle/kernel/svc/svc_thread.cpp
 core/hle/service/acc/acc.cpp

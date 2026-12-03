@@ -57,6 +57,9 @@ endfunction()
 # string(REPLACE). Preserve that fix for the same targets as before.
 encore_replace_core_source(
     "hle/kernel/k_thread.cpp" "core/hle/kernel/k_thread.cpp")
+# Process exit must leave the calling guest thread on both runtime graphs.
+encore_replace_core_source(
+    "hle/kernel/svc/svc_process.cpp" "core/hle/kernel/svc/svc_process.cpp")
 
 # The scheduler, thread ABI and slab mutex changes are an inseparable pair.
 if(EDEN_BLOCKING_GUEST_CONTEXT_LOCKS)

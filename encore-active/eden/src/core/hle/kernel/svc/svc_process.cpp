@@ -18,7 +18,10 @@ void ExitProcess(Core::System& system) {
     ASSERT_MSG(current_process->GetState() == KProcess::State::Running,
                "Process has already exited");
 
+    // Keep global service/GPU teardown on the frontend owner. The SVC
+    // itself must not return to guest instructions after an exit request.
     system.Exit();
+    ExitThread(system);
 }
 
 /// Gets the ID of the specified process or a specified thread's owning process.
