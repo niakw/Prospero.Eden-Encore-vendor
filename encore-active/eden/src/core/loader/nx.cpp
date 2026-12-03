@@ -583,7 +583,8 @@ struct AppLoader_NX::Impl {
         FileSys::ProgramMetadata metadata;
         const auto npdm = exefs->GetFile("main.npdm");
         if (npdm == nullptr || metadata.Load(npdm) != ResultStatus::Success ||
-            metadata.GetTitleID() != program_id) {
+            metadata.GetTitleID() != program_id ||
+            metadata.IsSwitch2() != (Archive().applications()[app].platform == 2)) {
             status = ResultStatus::ErrorBadNPDMHeader;
             return;
         }
