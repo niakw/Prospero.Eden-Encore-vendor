@@ -73,8 +73,22 @@ bool DmaPusher::ResumeNativeInterlistFence() {
 }
 
 bool DmaPusher::ResumeNativeAcquire() {
+    // Scheduler::ResumePendingNative calls this directly, before Step's
+    // submission guard. Check the queued AS lease before polling any parked
+    // inter-list fence, semaphore or NVDRV counter.
+    const auto submission_current = [this] {
+        if (system.IsShuttingDown() || !system.IsPoweredOn()) return false;
+        if (!dma_pushbuffer.empty()) {
+            const auto& lease = dma_pushbuffer.front().native_submission_lease;
+            if (lease && !lease->load(std::memory_order_acquire))
+                FailNativeSubmission("Native GPFIFO address-space lease retired during acquire");
+        }
+        return true;
+    };
+    if (!submission_current()) return false;
     if (!ResumeNativeInterlistFence()) return false;
     if (!puller.ResumeNativeAcquire(*this)) return false;
+    if (!submission_current()) return false;
     if (dma_pushbuffer.empty()) return true;
     auto& pending = dma_pushbuffer.front().native_syncpoint_wait;
     if (!pending) return true;
@@ -92,8 +106,10 @@ bool DmaPusher::ResumeNativeAcquire() {
     // Only the Host1x HOST counter is incremented after real fence
     // retirement. Poll nonblocking, so other channels can submit work.
     rasterizer->ReleaseFences(false);
+    if (!submission_current()) return false;
     const auto completed = system.Host1x().GetSyncpointManager().GetHostSyncpointValue(
         pending->id);
+    if (!submission_current()) return false;
     if (!pending->lease->load(std::memory_order_acquire)) {
         FailNativeSubmission("Native GPFIFO syncpoint wait source recycled");
     }
