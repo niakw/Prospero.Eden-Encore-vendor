@@ -386,8 +386,18 @@ bool DmaPusher::Step() {
                 FailNativeSubmission("Native GPFIFO entry shortened during acquire");
             }
             require_native_submission_lease();
+            // SafeRead can materialize a discontiguous guest range in scratch
+            // storage before an inline CPU acquire observes its release.
+            // Treat that command image like a submit-time snapshot: stop at
+            // the acquire and fetch the unconsumed suffix again coherently.
+            native_using_snapshot = native_channel;
             ProcessCommands(std::span<const CommandHeader>{
                 headers.data(), headers.size()}.subspan(command_resume_offset));
+            native_using_snapshot = false;
+            if (native_snapshot_restart) {
+                native_snapshot_restart = false;
+                return true;
+            }
 #else
             ProcessCommands(headers);
 #endif
