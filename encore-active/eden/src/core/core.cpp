@@ -29,6 +29,7 @@
 #include "core/file_sys/content_archive.h"
 #include "core/file_sys/fs_filesystem.h"
 #include "core/file_sys/submission_package.h"
+#include "core/file_sys/xts_archive.h"
 #include "core/file_sys/patch_manager.h"
 #include "core/file_sys/program_metadata.h"
 #include "core/file_sys/registered_cache.h"
@@ -157,7 +158,7 @@ namespace {
                  int(bool(file)));
         return check_npdm(direct_extracted_npdm);
     }
-    const auto check_program_nca = [&](const std::shared_ptr<FileSys::NCA>& program) {
+    const auto check_program_nca = [&](const auto& program) {
         if (!program || program->GetStatus() != Loader::ResultStatus::Success)
             return false;
         const auto exefs = program->GetExeFS();
@@ -169,14 +170,16 @@ namespace {
             return Loader::AppLoader_NRO::IsSwitch2Nro(file);
         }
         // Retain the existing extracted ExeFS path for both generations.
-        const auto directory = file->GetContainingDirectory();
+        const auto directory = file->GetName() == "main"
+            ? file->GetContainingDirectory() : FileSys::VirtualDir{};
         const auto extracted = directory ? directory->GetFile("main.npdm") : nullptr;
         // Log once per boot without filenames, keys or untrusted NPDM bytes.
         // The later effective loader may see a different patched ExeFS.
         LOG_INFO(Core,
                  "EDEN_NS2_PREKERNEL_PROBE file=1 directory={} extracted_npdm={}",
                  int(bool(directory)), int(bool(extracted)));
-        if (extracted) return check_npdm(extracted);
+        if (extracted && Loader::IdentifyFile(file) == Loader::FileType::DeconstructedRomDirectory)
+            return check_npdm(extracted);
         // NUP is a first-class NS1/NS2 container, but IdentifyFile() in the
         // pinned vendor loader does not know it. The NUP bridge is selected
         // by the native CMake graph and validates the same effective ExeFS.
@@ -209,12 +212,21 @@ namespace {
         }
         case Loader::FileType::NSP: {
             FileSys::NSP nsp{file, program_id, program_index};
-            return nsp.GetStatus() == Loader::ResultStatus::Success &&
-                   check_program_nca(nsp.GetNCA(
-                       nsp.GetProgramTitleID(), FileSys::ContentRecordType::Program));
+            if (nsp.GetStatus() != Loader::ResultStatus::Success) return false;
+            if (nsp.IsExtractedType()) {
+                const auto exefs = nsp.GetExeFS();
+                return check_npdm(exefs ? exefs->GetFile("main.npdm") : nullptr);
+            }
+            return check_program_nca(nsp.GetNCA(
+                nsp.GetProgramTitleID(), FileSys::ContentRecordType::Program));
         }
         case Loader::FileType::NCA:
             return check_program_nca(std::make_shared<FileSys::NCA>(file));
+        case Loader::FileType::NAX: {
+            const FileSys::NAX nax{file};
+            if (nax.GetStatus() != Loader::ResultStatus::Success) return false;
+            return check_program_nca(nax.AsNCA());
+        }
         default:
             return false;
         }

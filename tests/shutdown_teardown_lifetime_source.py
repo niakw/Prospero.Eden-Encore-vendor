@@ -33,6 +33,18 @@ def remove_native_gpu_teardown_fix(source: str, relative: str) -> str:
         return source
     if relative != "encore-active/eden/src/core/core.cpp":
         return source
+    # Container generation selection is independent of historical teardown.
+    # Reverse only the verified pre-kernel delta, preserving the SHA oracle.
+    for previous, current in (
+        ("        case Loader::FileType::NCA:\n            return check_program_nca(std::make_shared<FileSys::NCA>(file));", "        case Loader::FileType::NCA:\n            return check_program_nca(std::make_shared<FileSys::NCA>(file));\n        case Loader::FileType::NAX: {\n            const FileSys::NAX nax{file};\n            if (nax.GetStatus() != Loader::ResultStatus::Success) return false;\n            return check_program_nca(nax.AsNCA());\n        }"),
+        ("            return nsp.GetStatus() == Loader::ResultStatus::Success &&\n                   check_program_nca(nsp.GetNCA(\n                       nsp.GetProgramTitleID(), FileSys::ContentRecordType::Program));", "            if (nsp.GetStatus() != Loader::ResultStatus::Success) return false;\n            if (nsp.IsExtractedType()) {\n                const auto exefs = nsp.GetExeFS();\n                return check_npdm(exefs ? exefs->GetFile(\"main.npdm\") : nullptr);\n            }\n            return check_program_nca(nsp.GetNCA(\n                nsp.GetProgramTitleID(), FileSys::ContentRecordType::Program));"),
+        ("        if (extracted) return check_npdm(extracted);", "        if (extracted && Loader::IdentifyFile(file) == Loader::FileType::DeconstructedRomDirectory)\n            return check_npdm(extracted);"),
+        ("        const auto directory = file->GetContainingDirectory();", "        const auto directory = file->GetName() == \"main\"\n            ? file->GetContainingDirectory() : FileSys::VirtualDir{};"),
+        ("const auto check_program_nca = [&](const std::shared_ptr<FileSys::NCA>& program)", "const auto check_program_nca = [&](const auto& program)"),
+        ("#include \"core/file_sys/submission_package.h\"\n", "#include \"core/file_sys/submission_package.h\"\n#include \"core/file_sys/xts_archive.h\"\n"),
+    ):
+        assert source.count(current) == 1, (relative, "container generation probe")
+        source = source.replace(current, previous, 1)
     # The NRO platform probe precedes kernel initialization, independently
     # of teardown. Reverse exactly this delta for the historical SHA audit.
     nro_probe = "        // NROs declare the platform in MOD0, not a neighbouring NPDM.\n        if (Loader::AppLoader_NRO::IdentifyType(file) == Loader::FileType::NRO) {\n            return Loader::AppLoader_NRO::IsSwitch2Nro(file);\n        }\n"
