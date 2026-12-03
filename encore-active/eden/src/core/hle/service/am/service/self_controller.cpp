@@ -139,7 +139,7 @@ void ISelfController::StubReplyZeroedNx2(HLERequestContext& ctx) {
 
 // NS2-only command 2000: preserve a real kernel copy handle and its lifetime.
 void ISelfController::GetGraphicsSupervisor(HLERequestContext& ctx) {
-#ifdef PS5_NATIVE
+#if defined(PS5_NATIVE) || defined(EDEN_HOST_GSV)
     if (m_graphics_supervisor_session) {
         IPC::ResponseBuilder rb{ctx, 2, 1};
         rb.Push(ResultSuccess.raw);

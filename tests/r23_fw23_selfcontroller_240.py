@@ -88,6 +88,9 @@ previous = legacy.replace(legacy[start:stop], '', 1).replace(
 original=previous.replace(
     '\n        {2400, D<&ISelfController::Unknown240>, "Unknown2400"}, // NS2 u32 input, no output',
     '',1).replace(new,old,1).replace(body,"",1)
+# Reverse only the Linux graph-selection delta before checking historical provenance.
+assert original.count("#if defined(PS5_NATIVE) || defined(EDEN_HOST_GSV)") == 1
+original=original.replace("#if defined(PS5_NATIVE) || defined(EDEN_HOST_GSV)", "#ifdef PS5_NATIVE", 1)
 data=original.encode()
 sha=hashlib.sha1(b"blob "+str(len(data)).encode()+bytes([0])+data).hexdigest()
 assert sha=="09c510db1b30362fabff4bf06ff4a3d38fa118fe",sha
