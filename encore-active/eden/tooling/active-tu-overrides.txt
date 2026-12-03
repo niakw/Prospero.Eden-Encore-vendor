@@ -188,9 +188,11 @@ core/internal_network/network.cpp
 core/internal_network/network_interface.cpp
 core/loader/deconstructed_rom_directory.cpp
 core/loader/loader.cpp
+core/loader/nca.cpp
 core/loader/nro.cpp
 core/loader/nso.cpp
 core/loader/nsp.cpp
+core/loader/xci.cpp
 core/memory.cpp
 core/memory/cheat_engine.cpp
 dynarmic/src/dynarmic/backend/block_range_information.cpp

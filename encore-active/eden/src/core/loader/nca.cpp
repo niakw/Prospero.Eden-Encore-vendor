@@ -272,7 +272,11 @@ ResultStatus AppLoader_NCA::ReadBanner(std::vector<u8>& buffer) {
         return ResultStatus::ErrorNoIcon;
     }
 
-    buffer = logo->GetFile("StartupMovie.gif")->ReadAllBytes();
+    const auto asset = logo->GetFile("StartupMovie.gif");
+    if (!asset) {
+        return ResultStatus::ErrorNoIcon;
+    }
+    buffer = asset->ReadAllBytes();
     return ResultStatus::Success;
 }
 
@@ -286,7 +290,11 @@ ResultStatus AppLoader_NCA::ReadLogo(std::vector<u8>& buffer) {
         return ResultStatus::ErrorNoIcon;
     }
 
-    buffer = logo->GetFile("NintendoLogo.png")->ReadAllBytes();
+    const auto asset = logo->GetFile("NintendoLogo.png");
+    if (!asset) {
+        return ResultStatus::ErrorNoIcon;
+    }
+    buffer = asset->ReadAllBytes();
     return ResultStatus::Success;
 }
 

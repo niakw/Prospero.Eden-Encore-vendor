@@ -93,8 +93,17 @@ AppLoader_XCI::LoadResult AppLoader_XCI::Load(Kernel::KProcess& process, Core::S
 }
 
 ResultStatus AppLoader_XCI::VerifyIntegrity(std::function<bool(size_t, size_t)> progress_callback) {
+    if (xci->GetStatus() != ResultStatus::Success) {
+        return xci->GetStatus();
+    }
     // Verify secure partition, as it is the only thing we can process.
     auto secure_partition = xci->GetSecurePartitionNSP();
+    if (!secure_partition) {
+        return ResultStatus::ErrorXCIMissingPartition;
+    }
+    if (secure_partition->GetStatus() != ResultStatus::Success) {
+        return secure_partition->GetStatus();
+    }
 
     // Get list of all NCAs.
     const auto ncas = secure_partition->GetNCAsCollapsed();
@@ -131,13 +140,23 @@ ResultStatus AppLoader_XCI::ReadRomFS(FileSys::VirtualFile& out_file) {
 }
 
 ResultStatus AppLoader_XCI::ReadUpdateRaw(FileSys::VirtualFile& out_file) {
+    if (xci->GetStatus() != ResultStatus::Success) {
+        return xci->GetStatus();
+    }
+    const auto secure = xci->GetSecurePartitionNSP();
+    if (!secure) {
+        return ResultStatus::ErrorXCIMissingPartition;
+    }
+    if (secure->GetStatus() != ResultStatus::Success) {
+        return secure->GetStatus();
+    }
     u64 program_id{};
     nca_loader->ReadProgramId(program_id);
     if (program_id == 0) {
         return ResultStatus::ErrorXCIMissingProgramNCA;
     }
 
-    const auto read = xci->GetSecurePartitionNSP()->GetNCAFile(
+    const auto read = secure->GetNCAFile(
         FileSys::GetUpdateTitleID(program_id), FileSys::ContentRecordType::Program);
     if (read == nullptr) {
         return ResultStatus::ErrorNoPackedUpdate;
@@ -157,7 +176,17 @@ ResultStatus AppLoader_XCI::ReadProgramId(u64& out_program_id) {
 }
 
 ResultStatus AppLoader_XCI::ReadProgramIds(std::vector<u64>& out_program_ids) {
-    out_program_ids = xci->GetProgramTitleIDs();
+    if (xci->GetStatus() != ResultStatus::Success) {
+        return xci->GetStatus();
+    }
+    const auto secure = xci->GetSecurePartitionNSP();
+    if (!secure) {
+        return ResultStatus::ErrorXCIMissingPartition;
+    }
+    if (secure->GetStatus() != ResultStatus::Success) {
+        return secure->GetStatus();
+    }
+    out_program_ids = secure->GetProgramTitleIDs();
     return ResultStatus::Success;
 }
 
@@ -189,10 +218,19 @@ ResultStatus AppLoader_XCI::ReadControlData(FileSys::NACP& control) {
 }
 
 ResultStatus AppLoader_XCI::ReadManualRomFS(FileSys::VirtualFile& out_file) {
-    const auto nca =
-        xci->GetSecurePartitionNSP()->GetNCA(xci->GetSecurePartitionNSP()->GetProgramTitleID(),
-                                             FileSys::ContentRecordType::HtmlDocument);
-    if (xci->GetStatus() != ResultStatus::Success || nca == nullptr) {
+    if (xci->GetStatus() != ResultStatus::Success) {
+        return xci->GetStatus();
+    }
+    const auto secure = xci->GetSecurePartitionNSP();
+    if (!secure) {
+        return ResultStatus::ErrorXCIMissingPartition;
+    }
+    if (secure->GetStatus() != ResultStatus::Success) {
+        return secure->GetStatus();
+    }
+    const auto nca = secure->GetNCA(secure->GetProgramTitleID(),
+                                    FileSys::ContentRecordType::HtmlDocument);
+    if (nca == nullptr) {
         return ResultStatus::ErrorXCIMissingPartition;
     }
 
