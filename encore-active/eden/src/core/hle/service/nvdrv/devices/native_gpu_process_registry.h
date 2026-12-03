@@ -398,8 +398,7 @@ public:
         // Latch at the real GPU retirement point. A later release can advance
         // the guest word before the parked channel gets another scheduler turn.
         for (auto& waiter : entry.semaphore_waiters) {
-            if (waiter && waiter->gpu_address == gpu_address &&
-                waiter->device_address == word &&
+            if (waiter && waiter->device_address == word &&
                 SemaphoreWaiterMatches(*waiter, value)) {
                 waiter->latched = true;
             }
