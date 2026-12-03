@@ -90,9 +90,6 @@ nvhost_gpu::nvhost_gpu(Core::System& system_, EventInterface& events_interface_,
             !sm_exception_breakpoint_pause_report_event || !error_notifier_event) {
             throw std::bad_alloc{};
         }
-        // AllocateChannel publishes a registry owner. Do it last so an event
-        // allocation failure cannot leave an unreachable channel behind.
-        channel_state = system.GPU().AllocateChannel();
     } catch (...) {
         if (error_notifier_event) events_interface.FreeEvent(error_notifier_event);
         if (sm_exception_breakpoint_pause_report_event)
@@ -386,6 +383,13 @@ void nvhost_gpu::OnOpen(NvCore::SessionId session_id, DeviceFD fd) {
         if (const auto ticket =
                 NativeGpuProcessRegistry::Instance().CaptureTicket(session->process))
             native_generations.emplace(fd, ticket->generation);
+    }
+    // AllocateChannel publishes a GPU registry owner. Do this only after
+    // Module has inserted the FD and all throwing session bookkeeping has
+    // succeeded. If either allocation fails, no orphan channel can remain.
+    // Reopening an existing shared device preserves its existing channel.
+    if (!channel_state) {
+        channel_state = system.GPU().AllocateChannel();
     }
 }
 
