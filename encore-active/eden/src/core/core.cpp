@@ -63,6 +63,7 @@
 #include "core/hle/service/sm/sm.h"
 #include "core/internal_network/network.h"
 #include "core/loader/loader.h"
+#include "core/loader/nca.h"
 #include "core/loader/nro.h"
 #include "core/loader/nx.h"
 #include "core/loader/ns2_svc_trace.h"
@@ -129,7 +130,8 @@ namespace {
                                           const FileSys::VirtualFile& direct_extracted_npdm,
                                           u64 program_id, std::size_t program_index,
                                           const std::function<FileSys::VirtualDir(u64, FileSys::VirtualDir)>&
-                                              patch_exefs = {}) {
+                                              patch_exefs = {},
+                                          const FileSys::ContentProvider* content_provider = nullptr) {
     if (!file) {
         LOG_INFO(Core, "EDEN_NS2_PREKERNEL_PROBE file=0 directory=0 extracted_npdm=0");
         return false;
@@ -176,7 +178,9 @@ namespace {
     const auto check_program_nca = [&](const auto& program) {
         if (!program || program->GetStatus() != Loader::ResultStatus::Success)
             return false;
-        const auto exefs = program->GetExeFS();
+        const auto exefs = content_provider
+            ? Loader::AppLoader_NCA::ResolveProgramExeFS(*program, *content_provider)
+            : program->GetExeFS();
         return check_npdm(exefs ? exefs->GetFile("main.npdm") : nullptr, exefs);
     };
     try {
@@ -491,7 +495,7 @@ struct System::Impl {
                                           const FileSys::PatchManager patch_manager(
                                               title_id, fs_controller, *content_provider);
                                           return patch_manager.PatchExeFS(std::move(exefs), false);
-                                      });
+                                      }, content_provider.get());
         if (is_ns2_program) {
             if (!ns2_memory_layout_override &&
                 Settings::values.memory_layout_mode.GetValue() != Settings::MemoryLayout::Memory_12Gb) {

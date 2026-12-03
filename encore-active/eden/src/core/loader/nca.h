@@ -16,6 +16,7 @@ class System;
 namespace FileSys {
 class NACP;
 class NCA;
+class ContentProvider;
 }
 
 namespace Loader {
@@ -36,6 +37,10 @@ public:
      * @return FileType::NCA, or FileType::Error if the file is not an NCA file.
      */
     static FileType IdentifyType(const FileSys::VirtualFile& nca_file);
+
+    // Shared by the actual loader and the pre-kernel generation probe.
+    [[nodiscard]] static FileSys::VirtualDir ResolveProgramExeFS(
+        const FileSys::NCA& program, const FileSys::ContentProvider& installed);
 
     FileType GetFileType() const override {
         return IdentifyType(file);

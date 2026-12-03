@@ -33,6 +33,15 @@ def remove_native_gpu_teardown_fix(source: str, relative: str) -> str:
         return source
     if relative != "encore-active/eden/src/core/core.cpp":
         return source
+    # Shared NCA ExeFS resolution is independent of historical teardown.
+    for previous, current in (
+        ("                                          return patch_manager.PatchExeFS(std::move(exefs), false);\n                                      });", "                                          return patch_manager.PatchExeFS(std::move(exefs), false);\n                                      }, content_provider.get());"),
+        ("        const auto exefs = program->GetExeFS();", "        const auto exefs = content_provider\n            ? Loader::AppLoader_NCA::ResolveProgramExeFS(*program, *content_provider)\n            : program->GetExeFS();"),
+        ("                                              patch_exefs = {}) {", "                                              patch_exefs = {},\n                                          const FileSys::ContentProvider* content_provider = nullptr) {"),
+        ("#include \"core/loader/loader.h\"\n", "#include \"core/loader/loader.h\"\n#include \"core/loader/nca.h\"\n"),
+    ):
+        assert source.count(current) == 1, (relative, "NCA ExeFS resolver")
+        source = source.replace(current, previous, 1)
     # Resolve effective NCA generation before kernel initialization, then retain
     # the exact historic teardown proof by reversing this independent delta.
     for previous, current in (

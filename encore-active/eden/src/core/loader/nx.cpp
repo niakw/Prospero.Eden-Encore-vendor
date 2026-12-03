@@ -481,11 +481,22 @@ struct AppLoader_NX::Impl {
     // The snapshot the program starts from: its newest enabled update, else its base.
     u32 Latest(u32 pi) const {
         u32 found = Absent;
+        u32 unknown = Absent;
         const auto id = Archive().programs()[pi].id;
         const auto& snapshots = Archive().snapshots();
         for (u32 i = 0; i < snapshots.size(); ++i) {
             const auto& s = snapshots[i];
             if (s.program_index != pi || s.type == AddOn) {
+                continue;
+            }
+            // Unknown snapshot types may remain usable as a fallback, but must
+            // not supersede an explicitly identified base or enabled update.
+            if (s.type != Base && !IsUpdate(s.type)) {
+                if (unknown == Absent || s.numeric_version > snapshots[unknown].numeric_version ||
+                    (s.numeric_version == snapshots[unknown].numeric_version &&
+                     s.type > snapshots[unknown].type)) {
+                    unknown = i;
+                }
                 continue;
             }
             if (IsUpdate(s.type) && UpdateDisabled(id, s.numeric_version)) {
@@ -497,7 +508,7 @@ struct AppLoader_NX::Impl {
                 found = i;
             }
         }
-        return found;
+        return found != Absent ? found : unknown;
     }
 
     // The base snapshot an update depends on.

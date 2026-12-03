@@ -4,7 +4,10 @@
 // SPDX-FileCopyrightText: Copyright 2019 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <array>
+#include <cstddef>
 #include <cstring>
+#include <limits>
 #include "common/settings.h"
 #include "common/random.h"
 #include "core/file_sys/kernel_executable.h"
@@ -18,8 +21,53 @@
 namespace Loader {
 
 namespace {
-constexpr u32 PageAlignSize(u32 size) {
-    return static_cast<u32>((size + Core::Memory::YUZU_PAGEMASK) & ~Core::Memory::YUZU_PAGEMASK);
+constexpr u64 PageAlignSize(u64 size) {
+    return (size + Core::Memory::YUZU_PAGEMASK) & ~u64(Core::Memory::YUZU_PAGEMASK);
+}
+
+bool BuildKipCodeSet(const FileSys::KIP& kip, Kernel::CodeSet& codeset) {
+    const std::array sections{kip.GetTextSection(), kip.GetRODataSection(), kip.GetDataSection()};
+    const std::array offsets{kip.GetTextOffset(), kip.GetRODataOffset(), kip.GetDataOffset()};
+    constexpr u64 MaxSize = std::numeric_limits<u32>::max();
+    if (sections[0].empty()) {
+        return false;
+    }
+
+    u64 image_end = 0;
+    for (std::size_t i = 0; i < sections.size(); ++i) {
+        const u64 offset = offsets[i];
+        const u64 bytes = sections[i].size();
+        if (bytes > MaxSize) {
+            return false;
+        }
+        u64 end = PageAlignSize(offset + bytes);
+        if (i == 2 && kip.GetBSSSize() != 0) {
+            const u64 bss_offset = kip.GetBSSOffset();
+            if (bss_offset < offset + bytes) {
+                return false;
+            }
+            end = PageAlignSize(bss_offset + u64(kip.GetBSSSize()));
+        } else if (bytes == 0) {
+            continue;
+        }
+        if ((offset & Core::Memory::YUZU_PAGEMASK) != 0 || offset < image_end ||
+            end > MaxSize) {
+            return false;
+        }
+        auto& segment = codeset.segments[i];
+        segment.addr = offset;
+        segment.offset = offset;
+        segment.size = static_cast<u32>(end - offset);
+        image_end = end;
+    }
+
+    codeset.memory.resize(static_cast<std::size_t>(image_end));
+    for (std::size_t i = 0; i < sections.size(); ++i) {
+        if (!sections[i].empty()) {
+            std::memcpy(codeset.memory.data() + offsets[i], sections[i].data(), sections[i].size());
+        }
+    }
+    return true;
 }
 } // Anonymous namespace
 
@@ -76,17 +124,9 @@ AppLoader::LoadResult AppLoader_KIP::Load(Kernel::KProcess& process,
                         kip->GetKernelCapabilities());
 
     Kernel::CodeSet codeset;
-    codeset.memory.resize(PageAlignSize(kip->GetBSSOffset()) + kip->GetBSSSize());
-    const auto load_segment = [&codeset](Kernel::CodeSet::Segment& segment, std::span<const u8> data, u32 offset) {
-        segment.addr = offset;
-        segment.offset = offset;
-        segment.size = PageAlignSize(u32(data.size()));
-        std::memcpy(codeset.memory.data() + offset, data.data(), data.size());
-    };
-    load_segment(codeset.CodeSegment(), kip->GetTextSection(), kip->GetTextOffset());
-    load_segment(codeset.RODataSegment(), kip->GetRODataSection(), kip->GetRODataOffset());
-    load_segment(codeset.DataSegment(), kip->GetDataSection(), kip->GetDataOffset());
-    codeset.DataSegment().size += kip->GetBSSSize();
+    if (!BuildKipCodeSet(*kip, codeset)) {
+        return {ResultStatus::ErrorBadKIPHeader, {}};
+    }
 
     // TODO: this is bad form of ASLR, it sucks
     std::uintptr_t aslr_offset = ((::Settings::values.rng_seed_enabled.GetValue()
