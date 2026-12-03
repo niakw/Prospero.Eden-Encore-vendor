@@ -26,7 +26,10 @@ inline bool ApplyNativeGpuProfile(std::span<u8> characteristics, u32 version) {
     }
     const u32_le value{version};
     std::memcpy(characteristics.data() + 0x3c, &value, sizeof(value));
-    std::memcpy(characteristics.data() + 0x40, &value, sizeof(value));
+    const u32_le secondary{
+        characteristics.size() == ExtendedNativeGpuCharacteristicsSize && version == 0x808
+            ? 0x806U : version};
+    std::memcpy(characteristics.data() + 0x40, &secondary, sizeof(secondary));
     const u16_le channel_level{static_cast<u16>(version == 0x808 ? 0x1f : 0x1d)};
     std::memcpy(characteristics.data() + 0x76, &channel_level, sizeof(channel_level));
     return true;
@@ -59,7 +62,18 @@ inline std::array<u8, Size> MakeNativeGpuCharacteristics(
     // request 0x807; default 0x807 caused SDK class-table rejection.
     const u32_le native_sm_version{0x808U};
     std::memcpy(result.data() + 0x3c, &native_sm_version, sizeof(native_sm_version));
-    std::memcpy(result.data() + 0x40, &native_sm_version, sizeof(native_sm_version));
+    // OunceVK 97d70925 nvkmd_nvgpu_native_profile.c validates the
+    // observed 0xd8 native wire profile, including independent Q3c/Q40,
+    // warp field, GPFIFO identity and the duplicate GPC count. Preserve
+    // the older 0xd0 ABI until its own capture proves equivalent fields.
+    constexpr u32_le secondary_version{
+        Size == ExtendedNativeGpuCharacteristicsSize ? 0x806U : 0x808U};
+    std::memcpy(result.data() + 0x40, &secondary_version, sizeof(secondary_version));
+    if constexpr (Size == ExtendedNativeGpuCharacteristicsSize) {
+        constexpr u32_le warp_count{0x60};
+        std::memcpy(result.data() + 0x44, &warp_count, sizeof(warp_count));
+        std::memcpy(result.data() + 0x98, result.data() + 0x0c, sizeof(u32_le));
+    }
     // Native GA10F does not advertise legacy big-page size/mask values.
     // OunceVK import_as rejects either nonzero field before importing the VM.
     // This changes only the public native capability reply: 4 KiB mappings
@@ -82,7 +96,8 @@ inline std::array<u8, Size> MakeNativeGpuCharacteristics(
     // reaching the authenticated GPFIFO puller (Eglantine nx2 comparison).
     constexpr u32_le ampere_3d{0xc797};
     constexpr u32_le ampere_compute{0xc7c0};
-    constexpr u32_le ampere_gpfifo{0xc56f};
+    constexpr u32_le ampere_gpfifo{
+        Size == ExtendedNativeGpuCharacteristicsSize ? 0xc76fU : 0xc56fU};
     constexpr u32_le ampere_dma{0xc7b5};
     std::memcpy(result.data() + 0x5c, &ampere_3d, sizeof(ampere_3d));
     std::memcpy(result.data() + 0x60, &ampere_compute, sizeof(ampere_compute));

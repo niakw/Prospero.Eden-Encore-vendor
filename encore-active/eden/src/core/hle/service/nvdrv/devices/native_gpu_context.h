@@ -48,7 +48,11 @@ inline std::optional<u32> GetNativeGpuContextSlot(u32 identity) {
     case 0xc797: return 1;
     case 0xc7c0: return 2;
     case 0xc7b5: return 4;
-    case 0xc56f: return 5;
+    // Native 0xd0 and 0xd8 control profiles advertise distinct channel
+    // class IDs. Both use the same allocation-metadata slot; this does
+    // not claim that every method of either class is implemented.
+    case 0xc56f:
+    case 0xc76f: return 5;
     default: return std::nullopt;
     }
 }
