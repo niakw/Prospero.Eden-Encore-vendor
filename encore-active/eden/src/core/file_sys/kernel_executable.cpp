@@ -233,13 +233,23 @@ u32 KIP::GetBSSOffset() const {
     return header.sections[3].offset;
 }
 
+u64 KIP::GetStoredSize() const {
+    u64 size = sizeof(KIPHeader);
+    for (const auto& section : header.sections) {
+        size += u64(section.compressed_size);
+    }
+    return size;
+}
+
 INI::INI(const VirtualFile& file) : status(Loader::ResultStatus::Success) {
-    if (file->GetSize() < sizeof(INIHeader) || file->ReadObject(&header) != sizeof(INIHeader)) {
+    if (!file || file->GetSize() < sizeof(INIHeader) ||
+        file->ReadObject(&header) != sizeof(INIHeader)) {
         status = Loader::ResultStatus::ErrorBadINIHeader;
         return;
     }
 
-    if (header.magic != Common::MakeMagic('I', 'N', 'I', '1')) {
+    if (header.magic != Common::MakeMagic('I', 'N', 'I', '1') ||
+        header.size < sizeof(INIHeader) || header.size > file->GetSize()) {
         status = Loader::ResultStatus::ErrorBadINIHeader;
         return;
     }
@@ -249,15 +259,29 @@ INI::INI(const VirtualFile& file) : status(Loader::ResultStatus::Success) {
         return;
     }
 
+    const u64 end = header.size;
     u64 offset = sizeof(INIHeader);
+    std::vector<KIP> parsed;
     for (std::size_t i = 0; i < header.kip_count; ++i) {
-        const auto kip_file =
-            std::make_shared<OffsetVfsFile>(file, file->GetSize() - offset, offset);
-        KIP kip(kip_file);
-        if (kip.GetStatus() == Loader::ResultStatus::Success) {
-            kips.push_back(std::move(kip));
+        if (end - offset < sizeof(KIPHeader)) {
+            status = Loader::ResultStatus::ErrorBadINIHeader;
+            return;
         }
+        const auto kip_file = std::make_shared<OffsetVfsFile>(file, end - offset, offset);
+        KIP kip(kip_file);
+        if (kip.GetStatus() != Loader::ResultStatus::Success) {
+            status = kip.GetStatus();
+            return;
+        }
+        const u64 stored_size = kip.GetStoredSize();
+        if (stored_size > end - offset) {
+            status = Loader::ResultStatus::ErrorBadINIHeader;
+            return;
+        }
+        offset += stored_size;
+        parsed.push_back(std::move(kip));
     }
+    kips = std::move(parsed);
 }
 
 Loader::ResultStatus INI::GetStatus() const {

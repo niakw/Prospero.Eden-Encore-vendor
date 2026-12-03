@@ -61,6 +61,7 @@ public:
 
     std::string GetName() const;
     u64 GetTitleID() const;
+    u64 GetStoredSize() const;
     std::vector<u8> GetSectionDecompressed(u8 index) const;
 
     // Executable Flags
