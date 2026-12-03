@@ -24,7 +24,9 @@
 #include "video_core/renderer_vulkan/vk_descriptor_buffer.h"
 #include "video_core/renderer_vulkan/vk_descriptor_pool.h"
 #include "video_core/renderer_vulkan/vk_fence_manager.h"
+#ifdef PS5_NATIVE
 #include "video_core/renderer_vulkan/msaa_color_shadow_pass.h"
+#endif
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
 #include "video_core/renderer_vulkan/vk_query_cache.h"
 #include "video_core/renderer_vulkan/vk_render_pass_cache.h"
@@ -246,6 +248,7 @@ private:
     BlitImageHelper blit_image;
     RenderPassCache render_pass_cache;
 
+#ifdef PS5_NATIVE
     // Native-only verified full-target guest clear. The shadow pass is
     // optional; no renderer should fabricate a guest render-target clear
     // when this owner has not been armed by a real 1x colour attachment.
@@ -260,6 +263,7 @@ private:
     };
     std::optional<NativeMsaaClear> native_msaa_clear{};
     std::unique_ptr<MsaaColorClearShadowPass> native_msaa_shadow{};
+#endif
 
     TextureCacheRuntime texture_cache_runtime;
     TextureCache texture_cache;
