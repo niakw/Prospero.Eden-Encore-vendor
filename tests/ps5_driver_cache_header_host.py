@@ -21,6 +21,7 @@ assert native_save.index("cache_size > kNativeDriverCacheStagingLimit") < native
 assert native_save.index("std::filesystem::remove(staging, cleanup_error);") < native_save.index("std::filesystem::rename(staging, filename, rename_error);")
 cpp = r"""
 #include <algorithm>
+#include <atomic>
 #include <array>
 #include <cassert>
 #include <cstdint>
@@ -95,7 +96,9 @@ constexpr std::array<char,8> VULKAN_CACHE_MAGIC_NUMBER{'y','u','z','u','v','k','
 struct PipelineCache {
     Device device;
     vk::PipelineCache LoadVulkanPipelineCache(const std::filesystem::path&, u32);
-    static void SerializeVulkanPipelineCache(const std::filesystem::path&,
+    std::atomic_bool flush_worker_failed{false};
+    std::atomic_size_t last_cache_size{17};
+    void SerializeVulkanPipelineCache(const std::filesystem::path&,
                                              const vk::PipelineCache&, u32);
 };
 """ + helper + save + reader + r"""
@@ -147,7 +150,9 @@ int main() {
     };
     const auto old = read_bytes(file);
     const auto reject_save = [&](vk::PipelineCache driver) {
+        cache.flush_worker_failed.store(false);
         cache.SerializeVulkanPipelineCache(file, driver, 19);
+        assert(cache.flush_worker_failed.load() && cache.last_cache_size.load() == 17);
         assert(read_bytes(file) == old);
         assert(!std::filesystem::exists("driver.bin.new"));
     };
@@ -162,7 +167,25 @@ int main() {
     driver.returned_size = 31; reject_save(driver);
     driver.returned_size = 34; reject_save(driver);
     driver.returned_size = 32;
+    // Force staging open and rename failures without damaging the old file.
+    std::filesystem::create_directory("driver.bin.new");
+    std::ofstream("driver.bin.new/blocker").put('x');
+    cache.flush_worker_failed.store(false);
     cache.SerializeVulkanPipelineCache(file, driver, 19);
+    assert(cache.flush_worker_failed.load() && cache.last_cache_size.load() == 17);
+    assert(read_bytes(file) == old);
+    std::filesystem::remove_all("driver.bin.new");
+    std::filesystem::create_directory("blocked.bin");
+    std::ofstream("blocked.bin/blocker").put('x');
+    cache.flush_worker_failed.store(false);
+    cache.SerializeVulkanPipelineCache("blocked.bin", driver, 19);
+    assert(cache.flush_worker_failed.load() && cache.last_cache_size.load() == 17);
+    assert(std::filesystem::exists("blocked.bin/blocker"));
+    assert(!std::filesystem::exists("blocked.bin.new"));
+    std::filesystem::remove_all("blocked.bin");
+    cache.flush_worker_failed.store(false);
+    cache.SerializeVulkanPipelineCache(file, driver, 19);
+    assert(!cache.flush_worker_failed.load() && cache.last_cache_size.load() == 32);
     const auto saved = read_bytes(file);
     assert(saved.size() == 12 + 32);
     assert(std::equal(old.begin(), old.begin() + 12, saved.begin()));
@@ -181,4 +204,4 @@ with tempfile.TemporaryDirectory(prefix="driver-cache-native-") as tmp:
                         "-fno-sanitize-recover=all", str(file), "-o", str(exe)],
                        check=True, cwd=work, timeout=60)
         subprocess.run([str(exe)], check=True, cwd=work, timeout=30)
-print("NATIVE_DRIVER_CACHE_HEADER_HOST_PASS valid=1 mismatch=5 oversized_sparse=1 driver_reject=1 rejected_saves=8 complete_save=1 O0=1 O2=1 mock_driver=1")
+print("NATIVE_DRIVER_CACHE_HEADER_HOST_PASS valid=1 mismatch=5 oversized_sparse=1 driver_reject=1 rejected_saves=10 complete_save=1 receipt=1 O0=1 O2=1 mock_driver=1")

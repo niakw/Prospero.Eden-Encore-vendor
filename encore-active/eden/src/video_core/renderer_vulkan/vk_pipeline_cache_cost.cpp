@@ -1715,9 +1715,11 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
     if (use_vulkan_pipeline_cache) {
         SerializeVulkanPipelineCache(vulkan_pipeline_cache_filename, vulkan_pipeline_cache,
                                      CACHE_VERSION);
+#ifndef PS5_NATIVE
         size_t size = 0;
         vulkan_pipeline_cache.Read(&size, nullptr);
         last_cache_size.store(size, std::memory_order_relaxed);
+#endif
         last_flush = std::chrono::steady_clock::now();
     }
 
@@ -1764,9 +1766,11 @@ void PipelineCache::QueueVulkanPipelineCacheFlush() {
             try {
                 SerializeVulkanPipelineCache(vulkan_pipeline_cache_filename, vulkan_pipeline_cache,
                                              CACHE_VERSION);
+#ifndef PS5_NATIVE
                 size_t size = 0;
                 vulkan_pipeline_cache.Read(&size, nullptr);
                 last_cache_size.store(size, std::memory_order_relaxed);
+#endif
             } catch (const std::exception& error) {
 #ifdef PS5_NATIVE
                 // Signal a new checkpoint, but only the GPU owner may update
@@ -2843,6 +2847,16 @@ void PipelineCache::SerializeVulkanPipelineCache(const std::filesystem::path& fi
                                                  u32 cache_version) {
     auto timer = Eden::Performance::VulkanTimer(18);
 #ifdef PS5_NATIVE
+    // A soft rejection (including a failed rename) must reach the same
+    // owner-thread retry handoff as an exception. Publish the exact size
+    // only after the staging file is successfully installed.
+    struct SaveReceipt {
+        std::atomic_bool& failed;
+        bool saved{};
+        ~SaveReceipt() {
+            if (!saved) failed.store(true, std::memory_order_release);
+        }
+    } receipt{flush_worker_failed};
     // The foreground title may exit while background serializer work exists.
     // Serialize staged files to one writer at a time. Never erase the
     // previously verified driver cache in a write/rename failure path.
@@ -2892,6 +2906,8 @@ void PipelineCache::SerializeVulkanPipelineCache(const std::filesystem::path& fi
             std::filesystem::remove(staging, cleanup_error);
             return;
         }
+        last_cache_size.store(cache_size, std::memory_order_relaxed);
+        receipt.saved = true;
         LOG_INFO(Render_Vulkan, "Saved PS5 driver pipeline cache atomically: {}",
                  Common::FS::PathToUTF8String(filename));
     } catch (const std::exception& error) {
