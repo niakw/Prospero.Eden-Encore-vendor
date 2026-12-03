@@ -93,17 +93,17 @@ void NvMap::UnmapHandle(Handle& handle_description) {
     // Free and unmap the handle from Host1x GMMU
     if (handle_description.pin_virt_address) {
         host1x.gmmu_manager.Unmap(static_cast<GPUVAddr>(handle_description.pin_virt_address),
-                            handle_description.aligned_size);
+                            handle_description.size);
         host1x.Allocator().Free(handle_description.pin_virt_address,
                                 static_cast<u32>(handle_description.aligned_size));
         handle_description.pin_virt_address = 0;
     }
 
     // Free and unmap the handle from the SMMU
-    const size_t map_size = handle_description.aligned_size;
+    const size_t map_size = handle_description.size;
     if (!handle_description.in_heap) {
         auto& smmu = host1x.MemoryManager();
-        size_t aligned_up = Common::AlignUp(map_size, BIG_PAGE_SIZE);
+        size_t aligned_up = Common::AlignUp(handle_description.aligned_size, BIG_PAGE_SIZE);
         smmu.Unmap(handle_description.d_address, map_size);
         smmu.Free(handle_description.d_address, static_cast<size_t>(aligned_up));
         handle_description.d_address = 0;
@@ -183,7 +183,7 @@ DAddr NvMap::PinHandle(NvMap::Handle::Id handle, bool low_area_pin) {
             const u32 address = host1x.Allocator().Allocate(u32(handle_description->aligned_size));
             if (!address) return false;
             host1x.gmmu_manager.Map(GPUVAddr(address), handle_description->d_address,
-                                    handle_description->aligned_size);
+                                    handle_description->size);
             handle_description->pin_virt_address = address;
         }
         return true;
@@ -222,12 +222,16 @@ DAddr NvMap::PinHandle(NvMap::Handle::Id handle, bool low_area_pin) {
             return 0;
         }
         const VAddr vaddress = handle_description->address;
-        const size_t map_size = handle_description->aligned_size;
-        if (session->has_preallocated_area && session->mapper->IsInBounds(vaddress, map_size)) {
+        // Alignment reserves device VA; it does not extend the CPU allocation.
+        // Padded handles need a private VA reservation so their unmapped tail
+        // cannot alias a neighboring handle through the shared heap mapper.
+        const size_t map_size = handle_description->size;
+        if (map_size == handle_description->aligned_size && session->has_preallocated_area &&
+            session->mapper->IsInBounds(vaddress, map_size)) {
             handle_description->d_address = session->mapper->Map(vaddress, map_size);
             handle_description->in_heap = true;
         } else {
-            size_t aligned_up = Common::AlignUp(map_size, BIG_PAGE_SIZE);
+            size_t aligned_up = Common::AlignUp(handle_description->aligned_size, BIG_PAGE_SIZE);
             // A queued handle may be locked by another thread that is about
             // to acquire unmap_queue_lock. Never block on that handle while
             // holding the queue mutex: it would invert the lock order.
