@@ -4,6 +4,7 @@
 // SPDX-FileCopyrightText: Copyright 2018 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <utility>
 #include <vector>
 
 #include "common/common_types.h"
@@ -39,17 +40,17 @@ AppLoader_NSP::AppLoader_NSP(FileSys::VirtualFile file_,
     } else {
         const auto control_nca =
             nsp->GetNCA(FileSys::GetBaseTitleID(nsp->GetProgramTitleID()), FileSys::ContentRecordType::Control);
-        if (control_nca == nullptr || control_nca->GetStatus() != ResultStatus::Success) {
-            return;
+        // Control metadata is optional; executable admission belongs to the Program NCA.
+        if (control_nca && control_nca->GetStatus() == ResultStatus::Success) {
+            std::tie(nacp_file, icon_file) = [this, &content_provider, &control_nca, &fsc] {
+                const FileSys::PatchManager pm{FileSys::GetBaseTitleID(nsp->GetProgramTitleID()), fsc, content_provider};
+                return pm.ParseControlNCA(*control_nca);
+            }();
         }
 
-        std::tie(nacp_file, icon_file) = [this, &content_provider, &control_nca, &fsc] {
-            const FileSys::PatchManager pm{FileSys::GetBaseTitleID(nsp->GetProgramTitleID()), fsc, content_provider};
-            return pm.ParseControlNCA(*control_nca);
-        }();
-
-        secondary_loader = std::make_unique<AppLoader_NCA>(
-            nsp->GetNCAFile(nsp->GetProgramTitleID(), FileSys::ContentRecordType::Program));
+        if (auto program = nsp->GetNCAFile(nsp->GetProgramTitleID(), FileSys::ContentRecordType::Program)) {
+            secondary_loader = std::make_unique<AppLoader_NCA>(std::move(program));
+        }
     }
 }
 
@@ -120,6 +121,9 @@ AppLoader_NSP::LoadResult AppLoader_NSP::Load(Kernel::KProcess& process, Core::S
         return {ResultStatus::ErrorNSPMissingProgramNCA, {}};
     }
 
+    if (!secondary_loader) {
+        return {ResultStatus::ErrorNSPMissingProgramNCA, {}};
+    }
     const auto result = secondary_loader->Load(process, system);
     if (result.first != ResultStatus::Success) {
         return result;
@@ -179,7 +183,7 @@ ResultStatus AppLoader_NSP::VerifyIntegrity(std::function<bool(size_t, size_t)> 
 }
 
 ResultStatus AppLoader_NSP::ReadRomFS(FileSys::VirtualFile& out_file) {
-    return secondary_loader->ReadRomFS(out_file);
+    return secondary_loader ? secondary_loader->ReadRomFS(out_file) : ResultStatus::ErrorNotInitialized;
 }
 
 ResultStatus AppLoader_NSP::ReadUpdateRaw(FileSys::VirtualFile& out_file) {
@@ -255,15 +259,15 @@ ResultStatus AppLoader_NSP::ReadManualRomFS(FileSys::VirtualFile& out_file) {
 }
 
 ResultStatus AppLoader_NSP::ReadBanner(std::vector<u8>& buffer) {
-    return secondary_loader->ReadBanner(buffer);
+    return secondary_loader ? secondary_loader->ReadBanner(buffer) : ResultStatus::ErrorNotInitialized;
 }
 
 ResultStatus AppLoader_NSP::ReadLogo(std::vector<u8>& buffer) {
-    return secondary_loader->ReadLogo(buffer);
+    return secondary_loader ? secondary_loader->ReadLogo(buffer) : ResultStatus::ErrorNotInitialized;
 }
 
 ResultStatus AppLoader_NSP::ReadNSOModules(Modules& modules) {
-    return secondary_loader->ReadNSOModules(modules);
+    return secondary_loader ? secondary_loader->ReadNSOModules(modules) : ResultStatus::ErrorNotInitialized;
 }
 
 } // namespace Loader
