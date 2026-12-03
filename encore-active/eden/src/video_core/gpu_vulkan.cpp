@@ -125,7 +125,7 @@ struct GPU::Impl {
     }
 
     void ReleaseChannel(Control::ChannelState& to_release) {
-#if defined(PS5_NATIVE)
+        // The canonical host scheduler and worker also implement ordered retirement.
         // TickWork also runs inside draws, under Scheduler::Push's shared
         // epoch lease and GPU execution mutex. RetireChannel needs both
         // locks exclusively. Queue a distinct, blocking FIFO worker command
@@ -150,11 +150,6 @@ struct GPU::Impl {
             if (it != channels.end() && it->second == owner)
                 channels.erase(it);
         }, is_async);
-#else
-        // Host/non-PS5 scheduler has no native epoch-retirement API.
-        // Preserve its original behavior; no platform-wide ABI change.
-        UNIMPLEMENTED();
-#endif
     }
 
     /// Binds a renderer to the GPU.

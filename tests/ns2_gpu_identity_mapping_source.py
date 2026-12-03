@@ -1471,6 +1471,9 @@ for gpu_owner in (gpu_cpp, (R/"encore-active/eden/src/video_core/gpu_gl_native.c
     assert "if (current_channel == owner.get()) {" in release
     assert "current_channel = nullptr;" in release
     assert "bound_channel = -1;" in release
+    if gpu_owner == gpu_cpp:
+        assert "UNIMPLEMENTED()" not in release
+        assert "#if" not in release, "canonical host must retire channels through the same FIFO boundary"
     assert "std::atomic<u64> last_sync_fence{};" in gpu_owner
     assert "last_sync_fence.load(std::memory_order_acquire)" in gpu_owner
     assert "current_sync_fence.load(std::memory_order_acquire)" in gpu_owner
