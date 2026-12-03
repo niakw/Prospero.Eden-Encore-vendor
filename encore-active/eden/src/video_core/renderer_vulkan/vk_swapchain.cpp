@@ -170,13 +170,14 @@ bool Swapchain::AcquireNextImage(u32 game_frame_presents) {
         break;
     case VK_ERROR_OUT_OF_DATE_KHR:
         is_outdated = true;
-        break;
+        // No image was acquired; do not touch the previous image's tick.
+        return true;
     case VK_ERROR_SURFACE_LOST_KHR:
         vk::Check(result);
         break;
     default:
         LOG_ERROR(Render_Vulkan, "vkAcquireNextImageKHR returned {}", string_VkResult(result));
-        break;
+        throw vk::Exception(result);
     }
 
     const auto wait_with_frame_pacing = [this, game_frame_presents] {
@@ -211,7 +212,9 @@ bool Swapchain::AcquireNextImage(u32 game_frame_presents) {
 
     resource_ticks[image_index] = scheduler.CurrentTick();
 
-    return is_suboptimal || is_outdated;
+    // SUBOPTIMAL still acquired an image and signaled its semaphore.
+    // Present that image; NeedsRecreation handles the next frame.
+    return is_outdated;
 }
 
 void Swapchain::Present(VkSemaphore render_semaphore) {
