@@ -403,8 +403,11 @@ NvResult nvhost_as_gpu::ImportNativeVm(const NativeVmImport& params) {
     IoctlAllocAsEx layout{};
     layout.big_page_size = 0x20000;
     layout.va_range_start = NativeNs2GpuVaStart;
-    layout.va_range_end = NativeNs2GpuVaEnd;
-    layout.va_range_split = NativeNs2GpuVaSmallSplit;
+    // Import version 5 explicitly grants only [user_first,user_end).
+    // Keep the 40-bit GMMU (Log2Ceil(user_end)) but do not publish or
+    // allocate a second VA region beyond this VM's imported user window.
+    layout.va_range_end = params.user_end;
+    layout.va_range_split = params.user_end;
     const auto initialized = AllocAsEx(layout);
     if (initialized != NvResult::Success) return initialized;
 
@@ -1375,16 +1378,31 @@ NvResult nvhost_as_gpu::Nx2GetSyncpointShimInfo(IoctlNx2SyncpointShimInfo& param
         return NvResult::NotSupported;
     }
 
-    const u64 address = vm.va_range_end - VM::YUZU_PAGESIZE;
-    if (!Common::IsAligned(address, u64{VM::YUZU_PAGESIZE})) {
+    // OunceVK native_va.c admits a page-strided shim at the imported
+    // VM's exclusive user end. The backing is the read-only Host1x
+    // counter view, not an ordinary guest page allocation. Preserve the
+    // historical packed shim for non-imported address spaces.
+    const bool imported = m_native_vm_id != 0;
+    const u32 stride = imported ? Tegra::MemoryManager::NativePagedSyncpointStride
+                                : sizeof(u32);
+    const u64 address = imported ? vm.va_range_end
+                                 : vm.va_range_end - VM::YUZU_PAGESIZE;
+    if (!Common::IsAligned(address, u64{VM::YUZU_PAGESIZE}) ||
+        (imported && (address != NativeNs2GpuVaSmallSplit ||
+                      vm.va_range_split != address ||
+                      u64{Tegra::MemoryManager::NumShimSyncpoints} * stride >
+                          NativeNs2GpuVaEnd - address))) {
         return NvResult::BadValue;
     }
     if (!nx2_syncpoint_shim) {
-        gmmu->SetNativeSyncpointShim(address);
+        if (imported)
+            gmmu->SetNativePagedSyncpointShim(address);
+        else
+            gmmu->SetNativeSyncpointShim(address);
         nx2_syncpoint_shim = true;
     }
     params.address = address;
-    params.stride = sizeof(u32);
+    params.stride = stride;
     params.count = Tegra::MemoryManager::NumShimSyncpoints;
     LOG_INFO(Service_NVDRV, "EDEN_NS2_SYNCPOINT_SHIM address={:#x} stride={} count={}",
              address, params.stride, params.count);
@@ -2564,6 +2582,12 @@ void nvhost_as_gpu::GetVARegionsImpl(IoctlGetVaRegions& params) {
             .pages = vm.big_page_allocator->GetVALimit() - vm.big_page_allocator->GetVAStart(),
         },
     };
+    if (m_native_vm_id && params.regions[1].pages == 0) {
+        // Imported VM exposes one nonempty 4-KiB region. An empty second
+        // region is invalid under the guest's VA admission contract.
+        params.buf_size = sizeof(VaRegion);
+        params.regions[1] = {};
+    }
 }
 
 NvResult nvhost_as_gpu::GetVARegions1(IoctlGetVaRegions& params) {
@@ -2592,7 +2616,8 @@ NvResult nvhost_as_gpu::GetVARegions3(IoctlGetVaRegions& params, std::span<VaReg
 
     GetVARegionsImpl(params);
 
-    const size_t num_regions = (std::min)(params.regions.size(), regions.size());
+    const size_t num_regions =
+        (std::min)(static_cast<size_t>(params.buf_size) / sizeof(VaRegion), regions.size());
     for (size_t i = 0; i < num_regions; i++) {
         regions[i] = params.regions[i];
     }

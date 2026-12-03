@@ -72,6 +72,14 @@ MemoryManager::MemoryManager(Core::System& system_, u64 address_space_bits_, GPU
 {}
 
 void MemoryManager::SetNativeSyncpointShim(GPUVAddr address) {
+    native_syncpoint_stride.store(sizeof(u32), std::memory_order_relaxed);
+    native_syncpoint_shim.store(address, std::memory_order_release);
+}
+
+void MemoryManager::SetNativePagedSyncpointShim(GPUVAddr address) {
+    // The address-space owner installs this geometry once, before the
+    // channel can consume it. Publish stride before the release-store base.
+    native_syncpoint_stride.store(NativePagedSyncpointStride, std::memory_order_relaxed);
     native_syncpoint_shim.store(address, std::memory_order_release);
 }
 
@@ -348,13 +356,21 @@ std::optional<DAddr> MemoryManager::GpuToCpuAddress(GPUVAddr addr, std::size_t s
 
 template <typename T>
 T MemoryManager::Read(GPUVAddr addr) const {
-    if constexpr (sizeof(T) == sizeof(u32)) {
-        const GPUVAddr shim = native_syncpoint_shim.load(std::memory_order_acquire);
-        constexpr u64 shim_bytes = u64{NumShimSyncpoints} * sizeof(u32);
-        if (shim != 0 && addr >= shim && addr - shim < shim_bytes &&
-            Common::IsAligned(addr - shim, sizeof(u32))) {
-            return static_cast<T>(system.Host1x().GetSyncpointManager().GetGuestSyncpointValue(
-                static_cast<u32>((addr - shim) / sizeof(u32))));
+    const GPUVAddr shim = native_syncpoint_shim.load(std::memory_order_acquire);
+    if (shim != 0 && addr >= shim) {
+        const u64 stride = GetNativeSyncpointShimStride();
+        const u64 shim_bytes = u64{NumShimSyncpoints} * stride;
+        const u64 offset = addr - shim;
+        if (offset < shim_bytes && sizeof(T) <= shim_bytes - offset) {
+            if constexpr (sizeof(T) == sizeof(u32)) {
+                if (offset % stride == 0) {
+                    return static_cast<T>(system.Host1x().GetSyncpointManager()
+                        .GetGuestSyncpointValue(static_cast<u32>(offset / stride)));
+                }
+            }
+            T shim_value{};
+            ReadBlockUnsafe(addr, &shim_value, sizeof(T));
+            return shim_value;
         }
     }
 
@@ -494,26 +510,34 @@ void MemoryManager::ReadBlockImpl(GPUVAddr gpu_src_addr, void* dest_buffer, std:
         return;
     }
 
-    // NVN's syncpoint shim is deliberately not backed by guest/device RAM. Serve reads wholly
-    // inside its 192 u32 words directly from Host1x; all ordinary NS1 addresses keep this path.
+    // The virtual shim has no writable guest/device RAM backing. Each
+    // stride exposes one real Host1x u32 counter; padding is reserved zero.
     const GPUVAddr shim = native_syncpoint_shim.load(std::memory_order_acquire);
-    constexpr u64 shim_bytes = u64{NumShimSyncpoints} * sizeof(u32);
-    if (shim != 0 && gpu_src_addr >= shim && gpu_src_addr - shim < shim_bytes &&
-        size <= shim_bytes - (gpu_src_addr - shim)) {
-        auto* out = static_cast<u8*>(dest_buffer);
+    if (shim != 0 && gpu_src_addr >= shim) {
+        const std::size_t stride = GetNativeSyncpointShimStride();
+        const u64 shim_bytes = u64{NumShimSyncpoints} * stride;
         u64 rel = gpu_src_addr - shim;
-        std::size_t remaining = size;
-        while (remaining != 0) {
-            const u32 value = system.Host1x().GetSyncpointManager().GetGuestSyncpointValue(
-                static_cast<u32>(rel / sizeof(u32)));
-            const std::size_t in_word = static_cast<std::size_t>(rel % sizeof(u32));
-            const std::size_t amount = (std::min)(remaining, sizeof(u32) - in_word);
-            std::memcpy(out, reinterpret_cast<const u8*>(&value) + in_word, amount);
-            out += amount;
-            rel += amount;
-            remaining -= amount;
+        if (rel < shim_bytes && size <= shim_bytes - rel) {
+            auto* out = static_cast<u8*>(dest_buffer);
+            std::size_t remaining = size;
+            while (remaining != 0) {
+                const std::size_t in_stride = static_cast<std::size_t>(rel % stride);
+                const std::size_t amount = (std::min)(remaining, stride - in_stride);
+                std::size_t copied = 0;
+                if (in_stride < sizeof(u32)) {
+                    const u32 value = system.Host1x().GetSyncpointManager()
+                        .GetGuestSyncpointValue(static_cast<u32>(rel / stride));
+                    copied = (std::min)(amount, sizeof(u32) - in_stride);
+                    std::memcpy(out, reinterpret_cast<const u8*>(&value) + in_stride, copied);
+                }
+                if (copied < amount)
+                    std::memset(out + copied, 0, amount - copied);
+                out += amount;
+                rel += amount;
+                remaining -= amount;
+            }
+            return;
         }
-        return;
     }
     auto set_to_zero = [&]([[maybe_unused]] std::size_t page_index, [[maybe_unused]] std::size_t offset, std::size_t copy_amount) {
         std::memset(dest_buffer, 0, copy_amount);

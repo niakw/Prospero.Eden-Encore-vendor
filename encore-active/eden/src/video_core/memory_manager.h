@@ -52,6 +52,11 @@ public:
         return native_syncpoint_shim.load(std::memory_order_acquire);
     }
     static constexpr u32 NumShimSyncpoints = 192;
+    static constexpr u32 NativePagedSyncpointStride = 0x1000;
+    void SetNativePagedSyncpointShim(GPUVAddr address);
+    [[nodiscard]] u32 GetNativeSyncpointShimStride() const noexcept {
+        return native_syncpoint_stride.load(std::memory_order_relaxed);
+    }
 
     /// Switch 2 lays out block-linear surfaces with the console's GOB swizzle.
     /// Disabled by default so the unified binary keeps Maxwell/NS1 layout.
@@ -250,6 +255,7 @@ private:
 
     static std::atomic<size_t> unique_identifier_generator;
     std::atomic<GPUVAddr> native_syncpoint_shim{0};
+    std::atomic<u32> native_syncpoint_stride{sizeof(u32)};
 
     Common::ScratchBuffer<u8> tmp_buffer;
 };

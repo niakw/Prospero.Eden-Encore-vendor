@@ -575,8 +575,9 @@ NvResult nvhost_gpu::GetUserSyncpoint(IoctlGetUserSyncpoint& params, DeviceFD fd
     // syncpoint shim in the exact GMMU bound to this channel. Never return
     // an invented GPU VA: NVN subsequently dereferences this address.
     const GPUVAddr shim = channel_state->memory_manager->GetNativeSyncpointShim();
+    const u64 stride = channel_state->memory_manager->GetNativeSyncpointShimStride();
     if (!shim || shim > std::numeric_limits<GPUVAddr>::max() -
-                             u64{channel_syncpoint} * sizeof(u32))
+                             u64{channel_syncpoint} * stride)
         return NvResult::InvalidState;
     // NVIDIA's nvgpu_channel_get_user_syncpoint returns the CURRENT
     // Host1x syncpoint read (syncpt_read_ext_check), not the projected
@@ -586,7 +587,7 @@ NvResult nvhost_gpu::GetUserSyncpoint(IoctlGetUserSyncpoint& params, DeviceFD fd
     // the shim address returned below.
     const u32 current = system.Host1x().GetSyncpointManager()
                             .GetGuestSyncpointValue(channel_syncpoint);
-    params.gpu_va = shim + u64{channel_syncpoint} * sizeof(u32);
+    params.gpu_va = shim + u64{channel_syncpoint} * stride;
     params.syncpoint_id = channel_syncpoint;
     params.syncpoint_max = current;
     return NvResult::Success;
