@@ -60,6 +60,8 @@ encore_replace_core_source(
 # Process exit must leave the calling guest thread on both runtime graphs.
 encore_replace_core_source(
     "hle/kernel/svc/svc_process.cpp" "core/hle/kernel/svc/svc_process.cpp")
+# Preserve the real SDMC executable path in homebrew argv[0].
+encore_replace_core_source("loader/nro.cpp" "core/loader/nro.cpp")
 
 # The scheduler, thread ABI and slab mutex changes are an inseparable pair.
 if(EDEN_BLOCKING_GUEST_CONTEXT_LOCKS)

@@ -15,6 +15,7 @@
 #include "common/alignment.h"
 #include "common/common_funcs.h"
 #include "common/common_types.h"
+#include "common/fs/path_util.h"
 #include "common/logging.h"
 #include "common/settings.h"
 #include "common/random.h"
@@ -152,8 +153,26 @@ static constexpr u32 PageAlignSize(u32 size) {
     return static_cast<u32>((size + Core::Memory::YUZU_PAGEMASK) & ~Core::Memory::YUZU_PAGEMASK);
 }
 
+// Only translate a real SDMC-resident executable into the guest namespace.
+static std::string NroArgvZero(const FileSys::VfsFile& file) {
+    std::error_code ec;
+    const auto relative = std::filesystem::relative(
+        std::filesystem::path{file.GetFullPath()},
+        Common::FS::GetEdenPath(Common::FS::EdenPath::SDMCDir), ec);
+    if (ec || relative.empty() || relative.is_absolute() ||
+        relative == "." || *relative.begin() == "..") {
+        return "homebrew";
+    }
+    const auto name = relative.generic_string();
+    // The homebrew ABI uses double-quoted arguments, not shell escaping.
+    if (name.find_first_of("\"\r\n") != std::string::npos) {
+        return "homebrew";
+    }
+    return "\"sdmc:/" + name + "\"";
+}
+
 static bool LoadNroImpl(Core::System& system, Kernel::KProcess& process,
-                        const std::vector<u8>& data) {
+                        const std::vector<u8>& data, const FileSys::VfsFile& file) {
     if (data.size() < sizeof(NroHeader)) {
         return {};
     }
@@ -210,7 +229,7 @@ static bool LoadNroImpl(Core::System& system, Kernel::KProcess& process,
     std::optional<size_t> exit_process_offset_in_image;
     const auto& program_args = Settings::values.program_args.GetValue();
     if (!program_args.empty()) {
-        argv_string = "homebrew ";
+        argv_string = NroArgvZero(file) + " ";
         argv_string += program_args;
         argv_string.push_back('\0');
 
@@ -329,7 +348,7 @@ static bool LoadNroImpl(Core::System& system, Kernel::KProcess& process,
 
 bool AppLoader_NRO::LoadNro(Core::System& system, Kernel::KProcess& process,
                             const FileSys::VfsFile& nro_file) {
-    return LoadNroImpl(system, process, nro_file.ReadAllBytes());
+    return LoadNroImpl(system, process, nro_file.ReadAllBytes(), nro_file);
 }
 
 AppLoader_NRO::LoadResult AppLoader_NRO::Load(Kernel::KProcess& process, Core::System& system) {
