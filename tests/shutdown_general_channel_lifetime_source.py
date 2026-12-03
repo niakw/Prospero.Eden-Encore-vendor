@@ -33,6 +33,13 @@ def remove_native_gpu_teardown_fix(source: str, relative: str) -> str:
         return source
     if relative != "encore-active/eden/src/core/core.cpp":
         return source
+    # The NRO platform probe precedes kernel initialization, independently
+    # of teardown. Reverse exactly this delta for the historical SHA audit.
+    nro_probe = "        // NROs declare the platform in MOD0, not a neighbouring NPDM.\n        if (Loader::AppLoader_NRO::IdentifyType(file) == Loader::FileType::NRO) {\n            return Loader::AppLoader_NRO::IsSwitch2Nro(file);\n        }\n"
+    nro_include = "#include \"core/loader/nro.h\"\n"
+    assert source.count(nro_probe) == 1, (relative, "NRO generation probe")
+    assert source.count(nro_include) == 1, (relative, "NRO declaration")
+    source = source.replace(nro_probe, "", 1).replace(nro_include, "", 1)
     # Remove the current NS2 post-load process trace only from the
     # historical source reconstruction (not the compiled runtime).
     ns2_process_trace_block = r"""        // Standalone ExeFS registers NS2 SVC tracing in its loader; other
