@@ -91,9 +91,10 @@ public:
     /**
      * @brief Complete submitted channel increments that were dropped by device teardown.
      *
-     * Call only after the channel worker is stopped, so nothing can increment this
-     * syncpoint concurrently. Each Host1x bank is advanced only for a bounded
-     * shortfall, preserving unrelated/wrapped values.
+     * Call only after the channel worker is stopped, and retain the reservation
+     * until this call returns. No concurrent increments for this channel.
+     * Each Host1x bank is advanced only for a bounded shortfall, preserving
+     * unrelated/wrapped values. Host1x callbacks run without reservation_lock.
      */
     u32 CompleteSyncpoint(u32 id);
 

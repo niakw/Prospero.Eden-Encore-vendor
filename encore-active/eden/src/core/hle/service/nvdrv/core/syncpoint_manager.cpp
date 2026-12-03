@@ -106,6 +106,7 @@ bool SyncpointManager::IsSyncpointAllocated(u32 id) const {
 }
 
 bool SyncpointManager::HasSyncpointExpired(u32 id, u32 threshold) const {
+    const std::scoped_lock lock{reservation_lock};
     const SyncpointInfo& syncpoint{syncpoints.at(id)};
 
     if (!syncpoint.reserved) {
@@ -123,6 +124,7 @@ bool SyncpointManager::HasSyncpointExpired(u32 id, u32 threshold) const {
 }
 
 u32 SyncpointManager::IncrementSyncpointMaxExt(u32 id, u32 amount) {
+    const std::scoped_lock lock{reservation_lock};
     auto& syncpoint = syncpoints.at(id);
 
     if (!syncpoint.reserved) {
@@ -134,6 +136,7 @@ u32 SyncpointManager::IncrementSyncpointMaxExt(u32 id, u32 amount) {
 }
 
 u32 SyncpointManager::ReadSyncpointMinValue(u32 id) {
+    const std::scoped_lock lock{reservation_lock};
     auto& syncpoint = syncpoints.at(id);
 
     if (!syncpoint.reserved) {
@@ -145,6 +148,7 @@ u32 SyncpointManager::ReadSyncpointMinValue(u32 id) {
 }
 
 u32 SyncpointManager::UpdateMin(u32 id) {
+    const std::scoped_lock lock{reservation_lock};
     auto& syncpoint = syncpoints.at(id);
 
     if (!syncpoint.reserved) {
@@ -157,18 +161,23 @@ u32 SyncpointManager::UpdateMin(u32 id) {
 }
 
 u32 SyncpointManager::CompleteSyncpoint(u32 id) {
-    auto& syncpoint = syncpoints.at(id);
-
-    if (!syncpoint.reserved) {
-        ASSERT(false);
-        return 0;
+    u32 max{};
+    {
+        const std::scoped_lock lock{reservation_lock};
+        const auto& syncpoint = syncpoints.at(id);
+        if (!syncpoint.reserved) {
+            ASSERT(false);
+            return 0;
+        }
+        max = syncpoint.counter_max.load(std::memory_order_relaxed);
     }
-
+    // The caller stopped the NVDEC/VIC worker and retains the reservation.
+    // Never hold reservation_lock across Host1x increments: they can invoke
+    // callbacks that query the NVDRV syncpoint manager again.
     // A close can drop queued NVDEC/VIC lists after their fence maximum was
     // reserved. Complete only a small, plausible channel-owned deficit; a large
     // wrapped/unrelated gap is left untouched rather than fabricating progress.
     constexpr u32 MaxShortfall = 1U << 16;
-    const u32 max = syncpoint.counter_max.load(std::memory_order_relaxed);
     auto& host1x_syncpoints = host1x.GetSyncpointManager();
     const auto complete = [&](u32 value, auto&& increment, const char* bank) {
         const u32 shortfall = max - value;
@@ -195,6 +204,7 @@ u32 SyncpointManager::CompleteSyncpoint(u32 id) {
 }
 
 NvFence SyncpointManager::GetSyncpointFence(u32 id) {
+    const std::scoped_lock lock{reservation_lock};
     auto& syncpoint = syncpoints.at(id);
 
     if (!syncpoint.reserved) {
