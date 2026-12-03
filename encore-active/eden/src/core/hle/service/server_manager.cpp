@@ -159,8 +159,10 @@ Result ServerManager::RegisterNamedService(const std::string& service_name,
                                            u32 max_sessions) {
     // Add the new server to sm: and get the moved server port.
     Kernel::KServerPort* server_port{};
-    R_ASSERT(m_system.ServiceManager().RegisterService(std::addressof(server_port), service_name,
-                                                       max_sessions, handler_factory));
+    // RegisterService can fail (e.g. duplicate names). A soft assertion
+    // must not publish a null port into the server's synchronization list.
+    R_TRY(m_system.ServiceManager().RegisterService(std::addressof(server_port), service_name,
+                                                    max_sessions, handler_factory));
 
     // We are taking ownership of the server port, so don't open it.
     auto* server = new Port(m_system.Kernel(), server_port, std::move(handler_factory));
