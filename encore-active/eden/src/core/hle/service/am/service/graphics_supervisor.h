@@ -23,6 +23,7 @@ class IGraphicsSupervisor final : public ServiceFramework<IGraphicsSupervisor> {
 public:
     IGraphicsSupervisor(Core::System& system, Kernel::KProcess* process, u64 aruid);
     ~IGraphicsSupervisor() override;
+    [[nodiscard]] std::weak_ptr<void> GetLifetimeToken() const { return m_lifetime_token; }
     Result HandleSyncRequest(Kernel::KServerSession& session, HLERequestContext& ctx) override;
     struct PresentImage {
         std::array<u32,16> layout{};
@@ -105,6 +106,9 @@ private:
     void GetCpuVideoImageDescriptor(HLERequestContext& ctx);
     [[nodiscard]] std::shared_ptr<Nvidia::Devices::nvhost_as_gpu>
         FindRegisteredGpuAddressSpace(u32 fd);
+    // First member, destroyed last: a new root cannot be admitted while
+    // this handler still owns GSV resources, even during its destructor.
+    const std::shared_ptr<void> m_lifetime_token{std::make_shared<int>(0)};
     Kernel::KProcess* const m_process;
     GraphicsSupervisorBootstrap::State m_bootstrap;
     const u64 m_aruid;

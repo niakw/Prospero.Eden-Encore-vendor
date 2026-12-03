@@ -52,8 +52,17 @@ assert entry.index("SCOPE_EXIT {") < entry.index(
     "transferred_to_server = true;") < entry.index(
     "m_graphics_supervisor_session = &session->GetClientSession();")
 assert entry.count("catch (const std::bad_alloc&)") == 2
-assert entry.count("IPC::ResponseBuilder rb{ctx, 2, 1};") == 2
-assert entry.count("rb.PushCopyObjects(ctx, m_graphics_supervisor_session);") == 2
+assert entry.count("IPC::ResponseBuilder rb{ctx, 2, 1};") == 1
+assert entry.count("rb.PushCopyObjects(ctx, m_graphics_supervisor_session);") == 1
+assert entry.count("rb.Push(RootBusy.raw);") == 2
+assert "constexpr Result RootBusy{0x280f3};" in entry
+assert entry.index("GetReferenceCount() != 1") < entry.index("retired->Close(kernel);") < entry.index("!m_graphics_supervisor_lifetime.expired()") < entry.index("std::make_shared<IGraphicsSupervisor>")
+assert "lifetime = handler->GetLifetimeToken();" in entry
+assert "m_graphics_supervisor_lifetime = std::move(lifetime);" in entry
+assert "std::weak_ptr<void> m_graphics_supervisor_lifetime;" in h
+gsv_header = (file.parent / "graphics_supervisor.h").read_text()
+assert "GetLifetimeToken() const { return m_lifetime_token; }" in gsv_header
+assert gsv_header.index("m_lifetime_token{") < gsv_header.index("Kernel::KProcess* const m_process;")
 assert '#include "common/scope_exit.h"' in s and "#include <new>" in s
 
 # Review the current Lichii command table, then reverse its exact entries
@@ -91,6 +100,16 @@ original=previous.replace(
 # Reverse only the Linux graph-selection delta before checking historical provenance.
 assert original.count("#if defined(PS5_NATIVE) || defined(EDEN_HOST_GSV)") == 1
 original=original.replace("#if defined(PS5_NATIVE) || defined(EDEN_HOST_GSV)", "#ifdef PS5_NATIVE", 1)
+# Reverse the exact runtime lifetime correction only on the historical audit copy.
+old_reopen = "    if (m_graphics_supervisor_session) {\n        IPC::ResponseBuilder rb{ctx, 2, 1};\n        rb.Push(ResultSuccess.raw);\n        rb.PushCopyObjects(ctx, m_graphics_supervisor_session);\n        return;\n    }"
+new_reopen = "    // libounce gsv.c retries AM 2000 with 0x280f3 while the old root closes.\n    // The creator reference is needed for the COPY reply, but must not keep\n    // a closed guest root permanently initialized. Service dispatch holds\n    // the SelfController lock throughout this check and reply publication.\n    constexpr Result RootBusy{0x280f3};\n    if (m_graphics_supervisor_session) {\n        if (m_graphics_supervisor_session->GetReferenceCount() != 1 &&\n            !m_graphics_supervisor_session->GetParent()->IsServerClosed()) {\n            IPC::ResponseBuilder rb{ctx, 2};\n            rb.Push(RootBusy.raw);\n            return;\n        }\n        auto* retired = m_graphics_supervisor_session;\n        m_graphics_supervisor_session = nullptr;\n        retired->Close(kernel);\n    }\n    // ServerManager destroys the handler asynchronously. Child interfaces\n    // may also retain it. Wait for actual resource retirement; never reset\n    // a live GSV state or admit another root over its resources.\n    if (!m_graphics_supervisor_lifetime.expired()) {\n        IPC::ResponseBuilder rb{ctx, 2};\n        rb.Push(RootBusy.raw);\n        return;\n    }"
+assert original.count(new_reopen) == 1
+original = original.replace(new_reopen, old_reopen, 1)
+for added_line in ("    std::weak_ptr<void> lifetime;\n",
+                   "        lifetime = handler->GetLifetimeToken();\n",
+                   "    m_graphics_supervisor_lifetime = std::move(lifetime);\n"):
+    assert original.count(added_line) == 1
+    original = original.replace(added_line, "", 1)
 data=original.encode()
 sha=hashlib.sha1(b"blob "+str(len(data)).encode()+bytes([0])+data).hexdigest()
 assert sha=="09c510db1b30362fabff4bf06ff4a3d38fa118fe",sha

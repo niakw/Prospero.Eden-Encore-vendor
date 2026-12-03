@@ -92,6 +92,7 @@ private:
     Result Unknown240(u32 in_val);
 
     Kernel::KClientSession* m_graphics_supervisor_session{};
+    std::weak_ptr<void> m_graphics_supervisor_lifetime;
     Kernel::KProcess* const m_process;
     const std::shared_ptr<Applet> m_applet;
     u32 m_input_detection_source_set{};

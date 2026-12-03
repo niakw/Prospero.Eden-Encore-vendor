@@ -140,10 +140,28 @@ void ISelfController::StubReplyZeroedNx2(HLERequestContext& ctx) {
 // NS2-only command 2000: preserve a real kernel copy handle and its lifetime.
 void ISelfController::GetGraphicsSupervisor(HLERequestContext& ctx) {
 #if defined(PS5_NATIVE) || defined(EDEN_HOST_GSV)
+    // libounce gsv.c retries AM 2000 with 0x280f3 while the old root closes.
+    // The creator reference is needed for the COPY reply, but must not keep
+    // a closed guest root permanently initialized. Service dispatch holds
+    // the SelfController lock throughout this check and reply publication.
+    constexpr Result RootBusy{0x280f3};
     if (m_graphics_supervisor_session) {
-        IPC::ResponseBuilder rb{ctx, 2, 1};
-        rb.Push(ResultSuccess.raw);
-        rb.PushCopyObjects(ctx, m_graphics_supervisor_session);
+        if (m_graphics_supervisor_session->GetReferenceCount() != 1 &&
+            !m_graphics_supervisor_session->GetParent()->IsServerClosed()) {
+            IPC::ResponseBuilder rb{ctx, 2};
+            rb.Push(RootBusy.raw);
+            return;
+        }
+        auto* retired = m_graphics_supervisor_session;
+        m_graphics_supervisor_session = nullptr;
+        retired->Close(kernel);
+    }
+    // ServerManager destroys the handler asynchronously. Child interfaces
+    // may also retain it. Wait for actual resource retirement; never reset
+    // a live GSV state or admit another root over its resources.
+    if (!m_graphics_supervisor_lifetime.expired()) {
+        IPC::ResponseBuilder rb{ctx, 2};
+        rb.Push(RootBusy.raw);
         return;
     }
     Kernel::KScopedResourceReservation reservation{
@@ -159,9 +177,11 @@ void ISelfController::GetGraphicsSupervisor(HLERequestContext& ctx) {
     // leave the quota and both KSession endpoints untouched.
     auto& server = ctx.GetManager()->GetServerManager();
     std::shared_ptr<SessionRequestManager> manager;
+    std::weak_ptr<void> lifetime;
     try {
         auto handler = std::make_shared<IGraphicsSupervisor>(
             system, m_process, m_applet->aruid.pid);
+        lifetime = handler->GetLifetimeToken();
         manager = std::make_shared<SessionRequestManager>(kernel, server);
         manager->SetSessionHandler(std::move(handler));
     } catch (const std::bad_alloc&) {
@@ -206,6 +226,7 @@ void ISelfController::GetGraphicsSupervisor(HLERequestContext& ctx) {
         return;
     }
     transferred_to_server = true;
+    m_graphics_supervisor_lifetime = std::move(lifetime);
     m_graphics_supervisor_session = &session->GetClientSession();
     IPC::ResponseBuilder rb{ctx, 2, 1};
     rb.Push(ResultSuccess.raw);
