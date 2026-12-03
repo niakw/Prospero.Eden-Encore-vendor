@@ -126,7 +126,6 @@ NvResult nvmap::IocAlloc(IocAllocParams& params, DeviceFD fd) {
         return NvResult::InsufficientMemory;
     }
 
-#ifdef PS5_NATIVE
     // A zero CPU backing cannot be pinned into the guest process address space.
     // Do not report success with a handle whose pages do not exist: FC27's
     // observed failure otherwise cascades into writes to address 0.
@@ -135,7 +134,6 @@ NvResult nvmap::IocAlloc(IocAllocParams& params, DeviceFD fd) {
                   params.handle, handle_description->size);
         return NvResult::BadValue;
     }
-#endif
 
     // Never manufacture an NVDRV session when the caller supplies a stale FD.
     // Verify ownership before Handle::Alloc mutates its allocated state.
@@ -155,7 +153,7 @@ NvResult nvmap::IocAlloc(IocAllocParams& params, DeviceFD fd) {
     }
     bool is_out_io{};
     auto* const process = session->process;
-#ifdef PS5_NATIVE
+    // Both Linux and PS5 must execute the device lock even in release builds.
     const auto map_result = process->GetPageTable().LockForMapDeviceAddressSpace(
         &is_out_io, handle_description->address, handle_description->size,
         Kernel::KMemoryPermission::None, true, false);
@@ -173,13 +171,6 @@ NvResult nvmap::IocAlloc(IocAllocParams& params, DeviceFD fd) {
         }
         return NvResult::BadValue;
     }
-#else
-    ASSERT(process->GetPageTable()
-               .LockForMapDeviceAddressSpace(&is_out_io, handle_description->address,
-                                             handle_description->size,
-                                             Kernel::KMemoryPermission::None, true, false)
-               .IsSuccess());
-#endif
     return result;
 }
 
@@ -293,7 +284,8 @@ NvResult nvmap::IocFree(IocFreeParams& params, DeviceFD fd) {
     }
     if (auto freeInfo{file.FreeHandle(params.handle, false)}) {
         auto* const process = session->process;
-        if (freeInfo->can_unlock) {
+        // Unallocated or rolled-back handles never acquired a device lock.
+        if (freeInfo->can_unlock && freeInfo->address != 0) {
             ASSERT(process->GetPageTable()
                        .UnlockForDeviceAddressSpace(freeInfo->address, freeInfo->size)
                        .IsSuccess());

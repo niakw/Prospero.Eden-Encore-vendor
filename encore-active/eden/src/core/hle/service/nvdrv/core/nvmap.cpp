@@ -175,6 +175,7 @@ DAddr NvMap::PinHandle(NvMap::Handle::Id handle, bool low_area_pin) {
 
     std::scoped_lock lock(handle_description->mutex);
     if (handle_description->native_retired) return 0;
+    if (!handle_description->allocated || !handle_description->address) return 0;
     const auto map_low_area = [&]() -> bool {
         if (handle_description->pin_virt_address == 0) {
             if (handle_description->aligned_size > std::numeric_limits<u32>::max())
