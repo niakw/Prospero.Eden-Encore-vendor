@@ -7,6 +7,8 @@
 #include <functional>
 #include <list>
 #include <mutex>
+#include <memory>
+#include <utility>
 #include <optional>
 #include <stop_token>
 #include <thread>
@@ -17,6 +19,37 @@ namespace Tegra::Host1x {
 class SyncpointManager {
 public:
     static constexpr size_t NUM_MAX_SYNCPOINTS = 192;
+    // Keep an ID unavailable to NVDRV until every already-published GPU
+    // retirement callback for it has finished or been destroyed. This
+    // counter state can outlive Host1x during exceptional renderer teardown.
+    class GpuRetirementLease {
+        using Counts = std::array<std::atomic<u32>, NUM_MAX_SYNCPOINTS>;
+        friend class SyncpointManager;
+        std::shared_ptr<Counts> counts;
+        u32 id{};
+        GpuRetirementLease(std::shared_ptr<Counts> state, u32 value)
+            : counts{std::move(state)}, id{value} {
+            counts->at(id).fetch_add(1, std::memory_order_acq_rel);
+        }
+    public:
+        GpuRetirementLease() = default;
+        GpuRetirementLease(const GpuRetirementLease& other)
+            : counts{other.counts}, id{other.id} {
+            if (counts) counts->at(id).fetch_add(1, std::memory_order_acq_rel);
+        }
+        GpuRetirementLease(GpuRetirementLease&&) noexcept = default;
+        ~GpuRetirementLease() {
+            if (counts) counts->at(id).fetch_sub(1, std::memory_order_acq_rel);
+        }
+    };
+    [[nodiscard]] GpuRetirementLease CaptureGpuRetirement(u32 id) const {
+        if (id >= NUM_MAX_SYNCPOINTS) return {};
+        return GpuRetirementLease{gpu_retirement_counts, id};
+    }
+    [[nodiscard]] bool HasPendingGpuRetirement(u32 id) const {
+        return id < NUM_MAX_SYNCPOINTS &&
+               gpu_retirement_counts->at(id).load(std::memory_order_acquire) != 0;
+    }
     u32 GetGuestSyncpointValue(u32 id) const {
         return id < NUM_MAX_SYNCPOINTS ? syncpoints_guest[id].load(std::memory_order_acquire) : 0;
     }
@@ -108,6 +141,8 @@ private:
         ActionHandle running{};
         std::thread::id thread{std::this_thread::get_id()};
     };
+    std::shared_ptr<std::array<std::atomic<u32>, NUM_MAX_SYNCPOINTS>> gpu_retirement_counts =
+        std::make_shared<std::array<std::atomic<u32>, NUM_MAX_SYNCPOINTS>>();
     std::array<std::atomic<u32>, NUM_MAX_SYNCPOINTS> syncpoints_guest{};
     std::array<std::atomic<u32>, NUM_MAX_SYNCPOINTS> syncpoints_host{};
     std::array<std::atomic<u64>, NUM_MAX_SYNCPOINTS> native_guest_counts{};

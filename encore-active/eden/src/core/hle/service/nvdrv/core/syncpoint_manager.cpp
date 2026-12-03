@@ -50,7 +50,8 @@ u32 SyncpointManager::ReserveSyncpoint(u32 id, bool client_managed) {
 
 u32 SyncpointManager::FindFreeSyncpoint() {
     for (u32 i{1}; i < syncpoints.size(); i++) {
-        if (!syncpoints[i].reserved) {
+        if (!syncpoints[i].reserved &&
+            !host1x.GetSyncpointManager().HasPendingGpuRetirement(i)) {
             return i;
         }
     }
@@ -60,16 +61,18 @@ u32 SyncpointManager::FindFreeSyncpoint() {
 
 u32 SyncpointManager::AllocateSyncpoint(bool client_managed) {
     std::lock_guard lock(reservation_lock);
-    return ReserveSyncpoint(FindFreeSyncpoint(), client_managed);
+    const u32 id = FindFreeSyncpoint();
+    return id != 0 ? ReserveSyncpoint(id, client_managed) : 0;
 }
 
 // NS2 decoder-only path: scan and reserve under the SAME mutex. Checking
 // free IDs outside this lock would race other GPU/NVDEC allocations; the
-// legacy allocator asserts and may reserve ID 0 when the pool is full.
+// legacy allocator still asserts on exhaustion; neither path reserves ID 0.
 u32 SyncpointManager::TryAllocateSyncpoint(bool client_managed) {
     std::lock_guard lock(reservation_lock);
     for (u32 id{1}; id < syncpoints.size(); ++id) {
-        if (!syncpoints[id].reserved) {
+        if (!syncpoints[id].reserved &&
+            !host1x.GetSyncpointManager().HasPendingGpuRetirement(id)) {
             return ReserveSyncpoint(id, client_managed);
         }
     }
