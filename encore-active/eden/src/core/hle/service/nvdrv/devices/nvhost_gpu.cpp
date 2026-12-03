@@ -74,14 +74,34 @@ Tegra::CommandHeader BuildFenceAction(Tegra::Engines::Puller::FenceOperation op,
 nvhost_gpu::nvhost_gpu(Core::System& system_, EventInterface& events_interface_,
                        NvCore::Container& core_)
     : nvdevice{system_}, events_interface{events_interface_}, core{core_},
-      syncpoint_manager{core_.GetSyncpointManager()}, nvmap{core.GetNvMapFile()},
-      channel_state{system.GPU().AllocateChannel()} {
-    channel_syncpoint = syncpoint_manager.AllocateSyncpoint(false);
-    sm_exception_breakpoint_int_report_event =
-        events_interface.CreateEvent("GpuChannelSMExceptionBreakpointInt");
-    sm_exception_breakpoint_pause_report_event =
-        events_interface.CreateEvent("GpuChannelSMExceptionBreakpointPause");
-    error_notifier_event = events_interface.CreateEvent("GpuChannelErrorNotifier");
+      syncpoint_manager{core_.GetSyncpointManager()}, nvmap{core.GetNvMapFile()} {
+    // Reserve a real syncpoint before allocating a GPU channel or events.
+    // Retired IDs may still be owned by Vulkan callbacks; zero is a sentinel,
+    // never a usable channel fence. The Module builder refuses this object.
+    channel_syncpoint = syncpoint_manager.TryAllocateSyncpoint(false);
+    if (channel_syncpoint == 0) return;
+    try {
+        sm_exception_breakpoint_int_report_event =
+            events_interface.CreateEvent("GpuChannelSMExceptionBreakpointInt");
+        sm_exception_breakpoint_pause_report_event =
+            events_interface.CreateEvent("GpuChannelSMExceptionBreakpointPause");
+        error_notifier_event = events_interface.CreateEvent("GpuChannelErrorNotifier");
+        if (!sm_exception_breakpoint_int_report_event ||
+            !sm_exception_breakpoint_pause_report_event || !error_notifier_event) {
+            throw std::bad_alloc{};
+        }
+        // AllocateChannel publishes a registry owner. Do it last so an event
+        // allocation failure cannot leave an unreachable channel behind.
+        channel_state = system.GPU().AllocateChannel();
+    } catch (...) {
+        if (error_notifier_event) events_interface.FreeEvent(error_notifier_event);
+        if (sm_exception_breakpoint_pause_report_event)
+            events_interface.FreeEvent(sm_exception_breakpoint_pause_report_event);
+        if (sm_exception_breakpoint_int_report_event)
+            events_interface.FreeEvent(sm_exception_breakpoint_int_report_event);
+        syncpoint_manager.FreeSyncpoint(channel_syncpoint);
+        throw;
+    }
 }
 
 void nvhost_gpu::SignalNativeChannelFault(void* context) noexcept {
@@ -98,6 +118,7 @@ void nvhost_gpu::SignalNativeChannelFault(void* context) noexcept {
 }
 
 nvhost_gpu::~nvhost_gpu() {
+    if (channel_syncpoint == 0) return;
     // Normal guest close retires the channel from OnClose when its last FD
     // disappears. If teardown bypassed OnClose, preserve the same ordering
     // here while the ChannelState and NVDRV resources are still alive.

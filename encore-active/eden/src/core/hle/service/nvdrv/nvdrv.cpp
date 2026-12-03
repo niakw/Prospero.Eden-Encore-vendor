@@ -153,6 +153,7 @@ Module::Module(Core::System& system)
     };
     builders["/dev/nvhost-gpu"] = [this, &system](DeviceFD fd) {
         auto device = std::make_shared<Devices::nvhost_gpu>(system, events_interface, container);
+        if (!device->HasChannelSyncpoint()) return open_files.end();
         return open_files.emplace(fd, std::move(device)).first;
     };
     builders["/dev/nvhost-ctrl-gpu"] = [this, &system](DeviceFD fd) {
@@ -249,7 +250,9 @@ DeviceFD Module::Open(const std::string& device_name, NvCore::SessionId session_
 
     const DeviceFD fd = next_fd++;
     auto& builder = it->second;
-    auto device = builder(fd)->second;
+    const auto device_it = builder(fd);
+    if (device_it == open_files.end()) return INVALID_NVDRV_FD;
+    auto device = device_it->second;
 
     try {
         device->OnOpen(session_id, fd);

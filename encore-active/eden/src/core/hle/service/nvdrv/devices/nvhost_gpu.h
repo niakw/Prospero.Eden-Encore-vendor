@@ -46,6 +46,7 @@ public:
     explicit nvhost_gpu(Core::System& system_, EventInterface& events_interface_,
                         NvCore::Container& core);
     ~nvhost_gpu() override;
+    [[nodiscard]] bool HasChannelSyncpoint() const noexcept { return channel_syncpoint != 0; }
 
     NvResult Ioctl1(DeviceFD fd, Ioctl command, std::span<const u8> input,
                     std::span<u8> output) override;
@@ -316,7 +317,7 @@ private:
     // GSV epoch. The entry count is retained so late promotion can re-run the
     // native ring-size admission instead of trusting a legacy-only success.
     ::Common::unordered_map<DeviceFD, u32> pre_native_gpfifo_entries;
-    u32 channel_syncpoint;
+    u32 channel_syncpoint{};
     u32 native_submit_logs{};
     // An authenticated NS2 /dev/nvhost-gpu channel retains its selected
     // logical runlist until this NVDRV device is closed.
@@ -326,9 +327,9 @@ private:
     std::mutex native_error_event_mutex;
 
     // Events
-    Kernel::KEvent* sm_exception_breakpoint_int_report_event;
-    Kernel::KEvent* sm_exception_breakpoint_pause_report_event;
-    Kernel::KEvent* error_notifier_event;
+    Kernel::KEvent* sm_exception_breakpoint_int_report_event{};
+    Kernel::KEvent* sm_exception_breakpoint_pause_report_event{};
+    Kernel::KEvent* error_notifier_event{};
 };
 
 } // namespace Service::Nvidia::Devices
