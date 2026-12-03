@@ -406,9 +406,10 @@ public:
         }
         for (std::size_t i = 0; i < entry.gpu_semaphore_value_count; ++i) {
             auto& published = entry.gpu_semaphore_values[i];
-            if (published.valid && published.device_address == word &&
+            if (published.device_address == word &&
                 published.gpu_page == page) {
                 published.value = value;
+                published.valid = true;
                 return;
             }
         }
