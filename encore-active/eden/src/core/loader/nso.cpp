@@ -15,11 +15,13 @@
 #include "common/common_funcs.h"
 #include "common/hex_util.h"
 #include "common/logging.h"
+#include "common/random.h"
 #include "common/lz4_compression.h"
 #include "common/settings.h"
 #include "common/swap.h"
 #include "core/core.h"
 #include "core/file_sys/patch_manager.h"
+#include "core/file_sys/program_metadata.h"
 #include "core/hle/kernel/code_set.h"
 #include "core/hle/kernel/k_page_table.h"
 #include "core/hle/kernel/k_process.h"
@@ -316,6 +318,23 @@ AppLoader_NSO::LoadResult AppLoader_NSO::Load(Kernel::KProcess& process, Core::S
     }
 
     modules.clear();
+
+    // Standalone NSO has no NPDM. Use the existing default NS1 profile,
+    // but allocate its code layout before the materialized module pass.
+    // NS2 applications must use their authoritative ExeFS/NPDM route.
+    if (!file) {
+        return {ResultStatus::ErrorNullFile, {}};
+    }
+    const auto code_size = LoadModule(process, system, *file, 0, true, false);
+    if (!code_size || !*code_size || (*code_size & Core::Memory::YUZU_PAGEMASK)) {
+        return {ResultStatus::ErrorLoadingNSO, {}};
+    }
+    const auto metadata = FileSys::ProgramMetadata::GetDefault();
+    const std::uintptr_t aslr_offset = ((::Settings::values.rng_seed_enabled.GetValue()
+        ? ::Settings::values.rng_seed.GetValue() : Common::Random::Random64(0)) << 14) & 0xffc000;
+    if (process.LoadFromMetadata(system.Kernel(), metadata, *code_size, 0, aslr_offset).IsError()) {
+        return {ResultStatus::ErrorUnableToParseKernelMetadata, {}};
+    }
 
     // Load module
     const VAddr base_address = GetInteger(process.GetEntryPoint());
