@@ -17,14 +17,19 @@ helper_begin = core.index("[[nodiscard]] bool IsSwitch2LaunchProgram(")
 helper_end = core.index("\n} // namespace", helper_begin)
 helper = core[helper_begin:helper_end]
 
-probe = """const auto status = metadata.Load(npdm);"""
-switch2 = """const bool switch2 = metadata.IsSwitch2();"""
+probe = """auto status = metadata.Load(npdm);"""
+switch2 = """bool switch2 = metadata.IsSwitch2();"""
 diagnostic = """EDEN_NS2_PREKERNEL_NPDM status={} switch2={}"""
 
 assert probe in helper
 assert switch2 in helper
 assert diagnostic in helper
-assert helper.index(probe) < helper.index(switch2) < helper.index("return switch2;")
+effective_guard = "if (status == Loader::ResultStatus::Success && exefs && patch_exefs)"
+effective_reload = "status = metadata.Reload(effective_npdm);"
+assert helper.index(probe) < helper.index(switch2) < helper.index(effective_guard)
+assert helper.index(effective_guard) < helper.index(effective_reload) < helper.index("return switch2;")
+assert "switch2 || metadata.IsSwitch2()" in helper
+assert core.index("patch_manager.PatchExeFS(std::move(exefs), false)") < core.index("InitializeKernel(system);")
 assert "metadata.Load(npdm) == Loader::ResultStatus::Success &&" not in helper
 # Stay aligned with Eglantine/Lichii: generation comes from the parsed extended
 # ACID layout, never merely from an 0x04 program-id prefix.
