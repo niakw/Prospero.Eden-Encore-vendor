@@ -11,6 +11,7 @@
 #include <cstring>
 #include <deque>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <thread>
 #include <queue>
@@ -71,16 +72,21 @@ public:
         uncommitted_operations.emplace_back(std::move(func));
     }
 
-    void SignalFence(std::function<void()>&& func) {
-        const bool delay_fence = Settings::IsGPUFenceBehaviorDefault() ? Settings::IsGPULevelHigh() : Settings::IsGPUFenceBehaviorBalanced() || Settings::IsGPUFenceBehaviorAccurate();
+    // A forced drain must not retire on a stub or an early policy callback.
+    // Preserve the ordinary NS1/desktop fence policy for every other call.
+    void SignalFence(std::function<void()>&& func, bool force_retirement = false) {
+        const bool delay_fence = force_retirement ||
+            (Settings::IsGPUFenceBehaviorDefault() ? Settings::IsGPULevelHigh() :
+             Settings::IsGPUFenceBehaviorBalanced() || Settings::IsGPUFenceBehaviorAccurate());
         const bool should_flush = ShouldFlush();
         if constexpr (!can_async_check) {
             TryReleasePendingFences<false>();
         }
         CommitAsyncFlushes();
-        TFence new_fence = CreateFence(!should_flush);
+        TFence new_fence = CreateFence(!force_retirement && !should_flush);
+        std::unique_lock queue_lock{guard, std::defer_lock};
         if constexpr (can_async_check) {
-            guard.lock();
+            queue_lock.lock();
         }
         if (delay_fence) {
             uncommitted_operations.emplace_back(std::move(func));
@@ -95,7 +101,7 @@ public:
             rasterizer.FlushCommands();
         }
         if constexpr (can_async_check) {
-            guard.unlock();
+            queue_lock.unlock();
             cv.notify_all();
         }
         rasterizer.InvalidateGPUCache();
@@ -173,18 +179,22 @@ public:
             if (!force) {
                 return;
             }
-            std::mutex wait_mutex;
-            std::condition_variable wait_cv;
-            std::atomic<bool> wait_finished{};
-            std::function<void()> func([&] {
-                std::scoped_lock lk(wait_mutex);
-                wait_finished.store(true, std::memory_order_relaxed);
-                wait_cv.notify_all();
+            // A queued callback can outlive an exceptional caller. Keep the
+            // completion state owned by the callback as in the PS5 drain.
+            struct WaitState {
+                std::mutex mutex;
+                std::condition_variable cv;
+                bool finished{};
+            };
+            auto state = std::make_shared<WaitState>();
+            std::function<void()> func([state] {
+                std::scoped_lock lk(state->mutex);
+                state->finished = true;
+                state->cv.notify_all();
             });
-            SignalFence(std::move(func));
-            std::unique_lock lk(wait_mutex);
-            wait_cv.wait(
-                lk, [&wait_finished] { return wait_finished.load(std::memory_order_relaxed); });
+            SignalFence(std::move(func), true);
+            std::unique_lock lk(state->mutex);
+            state->cv.wait(lk, [&state] { return state->finished; });
         }
     }
 
