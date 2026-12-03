@@ -150,7 +150,13 @@ public:
     ~DmaPusher();
 
     void Push(CommandList&& entries) {
+        // A submission copied while an earlier CPU dependency was pending
+        // may reach the GPU worker only after that dependency resumed.
+        const bool stale_snapshot = entries.native_submission_lease &&
+            !entries.command_lists.empty() &&
+            entries.snapshot_epoch != NativeSnapshotEpoch();
         dma_pushbuffer.push(std::move(entries));
+        native_snapshot_refresh_pending |= stale_snapshot;
     }
 
     void DispatchCalls();
@@ -185,6 +191,7 @@ public:
             return;
         }
         native_snapshot_epoch.fetch_add(1, std::memory_order_release);
+        native_snapshot_refresh_pending = true;
         native_snapshot_resume_safe = false;
         if (native_using_snapshot)
             native_snapshot_restart = true;
@@ -206,6 +213,7 @@ private:
     static constexpr u32 non_puller_methods = 0x40;
     static constexpr u32 max_subchannels = 8;
     bool Step();
+    void RefreshQueuedNativeSnapshots();
     void ProcessCommands(std::span<const CommandHeader> commands);
     // This header is only selected for the authenticated native NS2 source
     // graph. The cursor is an ABI field in BOTH core and video_core, even
@@ -238,7 +246,13 @@ private:
 public:
     Common::ScratchBuffer<CommandHeader> command_headers; ///< Buffer for list of commands fetched at once
 
-    std::queue<CommandList> dma_pushbuffer; ///< Queue of command lists to be processed
+    struct CommandQueue : std::queue<CommandList> {
+        template <typename Func>
+        void ForEach(Func&& func) {
+            for (auto& list : this->c) func(list);
+        }
+    };
+    CommandQueue dma_pushbuffer; ///< Queue of command lists to be processed
     std::size_t dma_pushbuffer_subindex{};  ///< Index within a command list within the pushbuffer
 
     struct DmaState {
@@ -278,6 +292,7 @@ public:
     bool native_snapshot_resume_safe{};
     bool native_using_snapshot{};
     bool native_snapshot_restart{};
+    bool native_snapshot_refresh_pending{};
 
     VideoCore::RasterizerInterface* rasterizer = nullptr;
 

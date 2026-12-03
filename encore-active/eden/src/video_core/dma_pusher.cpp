@@ -197,6 +197,11 @@ bool DmaPusher::Step() {
     if (!ResumeNativeAcquire()) {
         return false;
     }
+    if (native_snapshot_refresh_pending) {
+        RefreshQueuedNativeSnapshots();
+        if (system.IsShuttingDown() || !system.IsPoweredOn()) return false;
+        require_native_submission_lease();
+    }
 #endif
 
     CommandList& command_list = dma_pushbuffer.front();
@@ -713,6 +718,62 @@ void DmaPusher::CallMultiMethod(const u32* base_start, u32 num_methods) {
         subchannel->CallMultiMethod(system, dma_state.method, base_start, num_methods, dma_state.method_count);
     }
 }
+
+#ifdef PS5_NATIVE
+void DmaPusher::RefreshQueuedNativeSnapshots() {
+    const u64 epoch = NativeSnapshotEpoch();
+    bool first = true;
+    dma_pushbuffer.ForEach([&](CommandList& list) {
+        const size_t first_entry = first
+            ? dma_pushbuffer_subindex + (command_resume_offset != 0 ? 1 : 0)
+            : 0;
+        first = false;
+        if (!list.native_submission_lease || list.snapshot_epoch == epoch ||
+            list.command_lists.empty()) {
+            return;
+        }
+        const auto current = [&] {
+            return system.IsPoweredOn() && !system.IsShuttingDown() &&
+                   list.native_submission_lease->load(std::memory_order_acquire);
+        };
+        if (!current()) return;
+        // Reuse the storage allocated by NVDRV. Never refresh an entry that
+        // has already been consumed (even partially), and never replace the
+        // coherent live-read path for GPU-written commands.
+        if (list.submitted_valid.size() != list.command_lists.size() ||
+            list.submitted_offsets.size() != list.command_lists.size()) {
+            FailNativeSubmission("Native GPFIFO refresh snapshot metadata invalid");
+        }
+        for (size_t i = 0; i < list.command_lists.size(); ++i) {
+            list.submitted_valid[i] = 0;
+            if (i < first_entry) continue;
+            if (!current()) return;
+            const auto& header = list.command_lists[i];
+            const size_t words = static_cast<size_t>(header.size);
+            if (words == 0) continue;
+            const size_t offset = list.submitted_offsets[i];
+            if (offset > list.submitted_words.size() ||
+                words > list.submitted_words.size() - offset) {
+                FailNativeSubmission("Native GPFIFO refresh snapshot bounds invalid");
+            }
+            const size_t bytes = words * sizeof(CommandHeader);
+            if (!memory_manager.IsFullyMappedRange(header.addr, bytes) ||
+                memory_manager.IsMemoryDirty(header.addr, bytes)) {
+                continue;
+            }
+            auto* destination = list.submitted_words.data() + offset;
+            memory_manager.ReadBlockUnsafe(header.addr, destination, bytes);
+            if (!current()) return;
+            // Keep the existing all-zero and GPU-dirty fallback contract.
+            list.submitted_valid[i] = std::any_of(
+                destination, destination + words,
+                [](const CommandHeader& word) { return word.argument != 0; });
+        }
+        list.snapshot_epoch = epoch;
+    });
+    native_snapshot_refresh_pending = false;
+}
+#endif
 
 void DmaPusher::BindRasterizer(VideoCore::RasterizerInterface* rasterizer_) {
     rasterizer = rasterizer_;
