@@ -6,6 +6,7 @@
 // SPDX-FileCopyrightText: Copyright 2018 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <atomic>
 #include <chrono>
 #include <fmt/ranges.h>
 #include <string_view>
@@ -321,6 +322,28 @@ Result ServiceFrameworkBase::HandleSyncRequest(Kernel::KServerSession& session,
     // memory that may be shutting down as well.
     if (system.IsPoweredOn() && !ctx.GetIsDeferred()) {
         const auto publication_result = ctx.WriteToOutgoingCommandBuffer();
+#if defined(EDEN_HOST_GSV) && !defined(PS5_NATIVE)
+        // The Linux corpus reaches delegated NVDRV but exits before a frame.
+        // Observe only the graphics IPC reply result and transport status,
+        // never request payloads, handles, addresses or guest memory.
+        const std::string_view owner{service_name};
+        const auto type = ctx.GetCommandType();
+        if ((type == IPC::CommandType::Request ||
+             type == IPC::CommandType::RequestWithContext ||
+             (ctx.IsTipc() && type != IPC::CommandType::TIPC_Close)) &&
+            (owner == "ISelfController" || owner == "IGraphicsSupervisor" ||
+             owner == "IVi2Session" || owner == "nx2:nvsrv" ||
+             owner == "nx2:syncpt" || owner == "IGpuSession" || owner == "IGpuWorker")) {
+            static std::atomic<unsigned> replies{0};
+            const auto sequence = replies.fetch_add(1, std::memory_order_relaxed) + 1;
+            const auto offset = ctx.GetDataPayloadOffset();
+            if (sequence <= 256 && offset > 0 && offset < IPC::COMMAND_BUFFER_LENGTH) {
+                LOG_INFO(Service, "EDEN_HOST_NS2_IPC_REPLY owner={} cmd={} result={:#x} transport={:#x}",
+                         owner, ctx.GetCommand(), ctx.CommandBuffer()[offset],
+                         publication_result.raw);
+            }
+        }
+#endif
         if (R_FAILED(publication_result)) {
             return publication_result;
         }
