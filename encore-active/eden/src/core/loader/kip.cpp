@@ -29,7 +29,7 @@ bool BuildKipCodeSet(const FileSys::KIP& kip, Kernel::CodeSet& codeset) {
     const std::array sections{kip.GetTextSection(), kip.GetRODataSection(), kip.GetDataSection()};
     const std::array offsets{kip.GetTextOffset(), kip.GetRODataOffset(), kip.GetDataOffset()};
     constexpr u64 MaxSize = std::numeric_limits<u32>::max();
-    if (sections[0].empty()) {
+    if (sections[0].empty() || offsets[0] != 0) {
         return false;
     }
 
