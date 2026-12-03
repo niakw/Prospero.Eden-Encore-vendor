@@ -292,7 +292,9 @@ video_core/renderer_vulkan/vk_buffer_cache.cpp
 video_core/renderer_vulkan/vk_graphics_pipeline.cpp
 video_core/renderer_vulkan/vk_pipeline_cache.cpp
 video_core/renderer_vulkan/vk_render_pass_cache.cpp
+video_core/renderer_vulkan/vk_scheduler.cpp
 video_core/renderer_vulkan/vk_staging_buffer_pool.cpp
+video_core/renderer_vulkan/vk_swapchain.cpp
 video_core/shader_environment.cpp
 video_core/texture_cache/format_lookup_table.cpp
 video_core/texture_cache/util.cpp
