@@ -1134,25 +1134,22 @@ assert unmap.index("if (it == mapping_map.end()) {") < unmap.index(
     "auto const mapping = it->second;")
 assert "map_buffer_offsets.erase(offset_it);" in unmap
 
-# Dynamic native GPU mappings reserve ceil(bytes/page) units; unmap
-# must return the same number even for a partially filled final page.
-unmap_bytes=unmap.split("if (!mapping.fixed) {",1)[1].split(
-    "// Sparse mappings shouldn't be fully unmapped",1)[0]
-for needle in (
-    "NativeGpuProcessRegistry::Instance().Contains(m_native_process)",
-    "Common::AlignUp(mapping.size,",
-    "mapping.big_page ? vm.big_page_size : VM::YUZU_PAGESIZE",
-    ": mapping.size;",
-    "rounded_size >> page_size_bits",
-):
-    assert needle in unmap_bytes, needle
-assert unmap_bytes.index("Common::AlignUp(mapping.size,") < unmap_bytes.index(
-    "allocator.Free(")
+# Both Maxwell and Ampere dynamic GPU mappings reserve ceil(bytes/page).
+# The native and portable retirement branches must return the same VA units.
+native_unmap, legacy_unmap = unmap.split(
+    "        if (!mapping.fixed) {", 2)[1:]
+assert "Common::AlignUp(mapping.size, u64{page_size})" in native_unmap
+assert "u32(rounded >> page_bits)" in native_unmap
+assert "const u64 rounded_size = Common::AlignUp(" in legacy_unmap
+assert "mapping.size, mapping.big_page ? vm.big_page_size : VM::YUZU_PAGESIZE);" in legacy_unmap
+assert "u32(rounded_size >> page_size_bits)" in legacy_unmap
+assert legacy_unmap.index("Common::AlignUp(") < legacy_unmap.index("allocator.Free(")
+assert "rounded_size = native" not in legacy_unmap
 for page in (0x1000,0x20000):
     for size in (1,page-1,page,page+1,page*2-1,page*2):
         reserved=(size+page-1)//page
-        old_freed=size//page
-        assert reserved == old_freed+(1 if size%page else 0)
+        freed=((size+page-1)&~(page-1))//page
+        assert reserved == freed
 
 
 # Native NS2 sparse 4K ioctl allocates only guest GPU VA, never
