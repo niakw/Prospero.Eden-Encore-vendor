@@ -385,10 +385,16 @@ bind = gpu.split("    void BindRenderer(", 1)[1].split("\n    }", 1)[0]
 assert bind.index("gmmu_manager.BindRasterizer(") < bind.index("ActivateMappingCallbacks();")
 assert gmmu.count("NativeRendererLifetime::MappingCallbackLease lease;") == 3
 unmap = gmmu.split("void MemoryManager::Unmap(", 1)[1].split("\n}", 1)[0]
-assert unmap.index("if (lease)") < unmap.index("rasterizer->UnmapMemory(") < unmap.index("page_stash.clear();") < unmap.index("BigPageTableOp(")
+assert unmap.index("if (lease && rasterizer)") < unmap.index("rasterizer->UnmapMemory(") < unmap.index("page_stash.clear();") < unmap.index("BigPageTableOp(")
 smmu_unmap = smmu.split("::Unmap(DAddr address, size_t size)", 1)[1].split("\n}", 1)[0]
-assert smmu_unmap.index("if (lease)") < smmu_unmap.index("device_inter->InvalidateRegion(") < smmu_unmap.index("std::scoped_lock lk(mapping_guard)")
+assert smmu_unmap.index("if (lease && device_inter)") < smmu_unmap.index("device_inter->InvalidateRegion(") < smmu_unmap.index("std::scoped_lock lk(mapping_guard)")
 assert "AtomicStorePhysical(entry, 0)" in smmu_unmap
+for owner in ("gpu_vulkan.cpp", "gpu_gl_host.cpp", "gpu_gl_host_dev.cpp"):
+    portable = (ROOT / "encore-active/eden/src/video_core" / owner).read_text()
+    destroy = portable.split("    ~Impl() {", 1)[1].split("\n    }", 1)[0]
+    bind = portable.split("    void BindRenderer(", 1)[1].split("\n    }", 1)[0]
+    assert destroy.index("gpu_thread.Stop();") < destroy.index("RetireMappingCallbacks();") < destroy.index("renderer.reset();"), owner
+    assert bind.index("gmmu_manager.BindRasterizer(") < bind.index("ActivateMappingCallbacks();"), owner
 print("NATIVE_RENDERER_MAPPING_RETIREMENT_SOURCE_PASS")
 
 # Compile the actual runtime header, including concurrent retirement and
