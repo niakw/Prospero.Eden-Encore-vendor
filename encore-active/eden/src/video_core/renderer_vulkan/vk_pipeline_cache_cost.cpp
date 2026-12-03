@@ -1763,6 +1763,20 @@ void PipelineCache::QueueVulkanPipelineCacheFlush() {
                 std::atomic_bool& in_flight;
                 ~ReleaseFlush() { in_flight.store(false, std::memory_order_release); }
             } release{flush_in_flight};
+#ifdef PS5_NATIVE
+            // RADV serializes cache objects under the same internal lock used
+            // by compilation lookups/inserts. Do not start an optional full
+            // snapshot while mandatory first-use work is already pending.
+            // Re-arm the existing quota/cooldown; never sleep on this worker,
+            // which also owns mandatory shader environment persistence.
+            // This is an admission check, not mutual exclusion with a build
+            // that starts after the check.
+            if (pending_first_use_graphics_builds.load(std::memory_order_acquire) != 0 ||
+                pending_first_use_compute_builds.load(std::memory_order_acquire) != 0) {
+                flush_worker_failed.store(true, std::memory_order_release);
+                return;
+            }
+#endif
             try {
                 SerializeVulkanPipelineCache(vulkan_pipeline_cache_filename, vulkan_pipeline_cache,
                                              CACHE_VERSION);
@@ -1919,8 +1933,7 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
     // The optional optimizer must yield to foreground graphics translation
     // even before the first-use Vulkan pipeline reaches the worker queue.
     // Disk prewarm passes build_in_parallel=false and remains uncounted.
-    GraphicsTranslationPriorityScope translation_priority{
-        build_in_parallel && ::Eden::DevVulkan::fast_first_pipelines};
+    GraphicsTranslationPriorityScope translation_priority{build_in_parallel};
 #endif
     auto hash = key.Hash();
     LOG_DEBUG(Render_Vulkan, "{:#016x}", hash);
@@ -2473,8 +2486,7 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline() {
     // Reserve priority before guest shader environment reads and pool reset.
     // The inner translation scope overlaps this reservation, so there is no
     // idle gap for speculative Vulkan optimization before the first-use build.
-    GraphicsTranslationPriorityScope first_use_preparation_priority{
-        ::Eden::DevVulkan::fast_first_pipelines};
+    GraphicsTranslationPriorityScope first_use_preparation_priority{true};
 #endif
 #ifdef PS5_NATIVE
     // Research-only real GPU bridge: feed the maintained Vulkan

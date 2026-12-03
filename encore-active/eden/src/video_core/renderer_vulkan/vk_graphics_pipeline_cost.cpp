@@ -501,24 +501,23 @@ GraphicsPipeline::GraphicsPipeline(
     build_task = std::move(func);
     if (worker_thread) {
 #ifdef PS5_NATIVE
-        if (::Eden::DevVulkan::fast_first_pipelines) {
-            pending_first_use_graphics_builds.fetch_add(1, std::memory_order_release);
-            try {
-                worker_thread->QueueWork([this] {
-                    SCOPE_EXIT {
-                        pending_first_use_graphics_builds.fetch_sub(1, std::memory_order_release);
-                    };
-                    RunBuild();
-                });
-            } catch (...) {
-                pending_first_use_graphics_builds.fetch_sub(1, std::memory_order_release);
-                throw;
-            }
-        } else
-#endif
-        {
-            worker_thread->QueueWork([this] { RunBuild(); });
+        // Every queued first-use build is mandatory, including the full
+        // optimization path when the fast-first comparison setting is off.
+        pending_first_use_graphics_builds.fetch_add(1, std::memory_order_release);
+        try {
+            worker_thread->QueueWork([this] {
+                SCOPE_EXIT {
+                    pending_first_use_graphics_builds.fetch_sub(1, std::memory_order_release);
+                };
+                RunBuild();
+            });
+        } catch (...) {
+            pending_first_use_graphics_builds.fetch_sub(1, std::memory_order_release);
+            throw;
         }
+#else
+        worker_thread->QueueWork([this] { RunBuild(); });
+#endif
         build_handed_off = true;
     } else {
         build_handed_off = true;
