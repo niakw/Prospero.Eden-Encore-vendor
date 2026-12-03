@@ -271,11 +271,15 @@ Result ServiceFrameworkBase::HandleSyncRequest(Kernel::KServerSession& session,
     case IPC::CommandType::RequestWithContext:
     case IPC::CommandType::Request: {
         {
+#ifdef PS5_NATIVE
             const bool profile_hle = ::Eden::Performance::detailed_gpu_profile.load(std::memory_order_relaxed);
             const auto hle_start = profile_hle ? ::Eden::Performance::NowNs() : 0;
+#endif
         InvokeRequest(ctx);
+#ifdef PS5_NATIVE
             if (profile_hle)
                 ::Eden::Performance::RecordHle(service_name, ctx.GetCommand(), ::Eden::Performance::NowNs() - hle_start);
+#endif
             if (::Eden::Performance::trace_fs_callers.load(std::memory_order_relaxed) && std::string_view{service_name} == "IFileSystem") {
                 std::string frames;
                 for (const auto& entry : Core::GetBacktrace(&ctx.GetThread()))
@@ -289,11 +293,15 @@ Result ServiceFrameworkBase::HandleSyncRequest(Kernel::KServerSession& session,
     default:
         if (ctx.IsTipc()) {
         {
+#ifdef PS5_NATIVE
             const bool profile_hle = ::Eden::Performance::detailed_gpu_profile.load(std::memory_order_relaxed);
             const auto hle_start = profile_hle ? ::Eden::Performance::NowNs() : 0;
+#endif
             InvokeRequestTipc(ctx);
+#ifdef PS5_NATIVE
             if (profile_hle)
                 ::Eden::Performance::RecordHle(service_name, ctx.GetCommand(), ::Eden::Performance::NowNs() - hle_start);
+#endif
             if (::Eden::Performance::trace_fs_callers.load(std::memory_order_relaxed) && std::string_view{service_name} == "IFileSystem") {
                 std::string frames;
                 for (const auto& entry : Core::GetBacktrace(&ctx.GetThread()))
