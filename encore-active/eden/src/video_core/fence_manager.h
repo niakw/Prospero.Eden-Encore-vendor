@@ -108,8 +108,14 @@ public:
     }
 
     void SignalSyncPoint(u32 value) {
+        // NVDRV must not reuse an ID while this completion still owns it.
+        // Match the native fence owner's lease; preserve legacy fence policy.
+        std::function<void()> func(
+            [this, value, lease = syncpoint_manager.CaptureGpuRetirement(value)] {
+                (void)lease;
+                syncpoint_manager.IncrementHost(value);
+            });
         syncpoint_manager.IncrementGuest(value);
-        std::function<void()> func([this, value] { syncpoint_manager.IncrementHost(value); });
         SignalFence(std::move(func));
     }
 
@@ -154,7 +160,10 @@ public:
         // The native host/GSV edge below is attached only to this real fence.
         TFence new_fence = CreateFence(false);
         std::function<void()> retire(
-            [this, value] { syncpoint_manager.IncrementHost(value); });
+            [this, value, lease = syncpoint_manager.CaptureGpuRetirement(value)] {
+                (void)lease;
+                syncpoint_manager.IncrementHost(value);
+            });
 
         if constexpr (can_async_check) {
             guard.lock();
