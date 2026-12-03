@@ -38,6 +38,9 @@ public:
      */
     static FileType IdentifyType(const FileSys::VirtualFile& nro_file);
 
+    // True only for a recognized libounce Switch 2 target declaration.
+    static bool IsSwitch2Nro(const FileSys::VirtualFile& file);
+
     bool IsHomebrew();
 
     FileType GetFileType() const override {

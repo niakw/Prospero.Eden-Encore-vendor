@@ -61,6 +61,7 @@
 #include "core/hle/service/sm/sm.h"
 #include "core/internal_network/network.h"
 #include "core/loader/loader.h"
+#include "core/loader/nro.h"
 #include "core/loader/nx.h"
 #include "core/loader/ns2_svc_trace.h"
 #include "nup_v1_native_vfs.h"
@@ -163,6 +164,10 @@ namespace {
         return check_npdm(exefs ? exefs->GetFile("main.npdm") : nullptr);
     };
     try {
+        // NROs declare the platform in MOD0, not a neighbouring NPDM.
+        if (Loader::AppLoader_NRO::IdentifyType(file) == Loader::FileType::NRO) {
+            return Loader::AppLoader_NRO::IsSwitch2Nro(file);
+        }
         // Retain the existing extracted ExeFS path for both generations.
         const auto directory = file->GetContainingDirectory();
         const auto extracted = directory ? directory->GetFile("main.npdm") : nullptr;

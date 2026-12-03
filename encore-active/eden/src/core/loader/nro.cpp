@@ -4,10 +4,12 @@
 // SPDX-FileCopyrightText: Copyright 2018 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstring>
 #include <optional>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -22,6 +24,7 @@
 #include "common/swap.h"
 #include "core/core.h"
 #include "core/file_sys/control_metadata.h"
+#include "core/file_sys/program_metadata.h"
 #include "core/file_sys/romfs_factory.h"
 #include "core/file_sys/vfs/vfs_offset.h"
 #include "core/hle/kernel/code_set.h"
@@ -147,6 +150,56 @@ bool AppLoader_NRO::IsHomebrew() {
     }
     return nro_header.magic_ext1 == Common::MakeMagic('H', 'O', 'M', 'E') &&
            nro_header.magic_ext2 == Common::MakeMagic('B', 'R', 'E', 'W');
+}
+
+// libounce NroOunceInfo v1 (9382b1ec, 2026-11-13), in MOD0's known
+// extension records. This is a declared target, not a signature or entitlement.
+static bool NroTargetsSwitch2(std::span<const u8> bytes, size_t file_size) {
+    if (bytes.size() < 0x80) {
+        return false;
+    }
+    const auto word = [&](size_t offset) -> u32 {
+        return u32{bytes[offset]} | (u32{bytes[offset + 1]} << 8) |
+               (u32{bytes[offset + 2]} << 16) | (u32{bytes[offset + 3]} << 24);
+    };
+    const size_t declared_size = word(0x18);
+    const size_t text_size = word(0x24);
+    if (word(0x10) != Common::MakeMagic('N', 'R', 'O', '0') ||
+        declared_size < 0x80 || declared_size > file_size || word(0x20) != 0 ||
+        text_size < 0x80 || text_size > declared_size) {
+        return false;
+    }
+    const size_t limit = (std::min)({bytes.size(), text_size, size_t{0x1000}});
+    const size_t mod0 = word(4);
+    constexpr size_t mod0_size = 0x1c;
+    constexpr size_t extension_size = 0xc;
+    if (mod0 < 0x80 || mod0 > limit || limit - mod0 < mod0_size ||
+        word(mod0) != Common::MakeMagic('M', 'O', 'D', '0')) {
+        return false;
+    }
+    size_t offset = mod0 + mod0_size;
+    for (unsigned index = 0; index < 8 && limit - offset >= extension_size;
+         ++index, offset += extension_size) {
+        const u32 magic = word(offset);
+        if (magic == Common::MakeMagic('O', 'U', 'N', '0')) {
+            return word(offset + 4) == 2 && word(offset + 8) == 1;
+        }
+        if (magic != Common::MakeMagic('L', 'N', 'Y', '0') &&
+            magic != Common::MakeMagic('L', 'N', 'Y', '1') &&
+            magic != Common::MakeMagic('L', 'N', 'Y', '2')) {
+            return false;
+        }
+    }
+    return false;
+}
+
+bool AppLoader_NRO::IsSwitch2Nro(const FileSys::VirtualFile& file) {
+    if (!file) {
+        return false;
+    }
+    const size_t file_size = file->GetSize();
+    const auto prefix = file->ReadBytes((std::min)(file_size, size_t{0x1000}), 0);
+    return NroTargetsSwitch2(prefix, file_size);
 }
 
 static constexpr u32 PageAlignSize(u32 size) {
@@ -299,7 +352,10 @@ static bool LoadNroImpl(Core::System& system, Kernel::KProcess& process,
 
     // Setup the process code layout
     if (process
-            .LoadFromMetadata(system.Kernel(), FileSys::ProgramMetadata::GetDefault(), image_size, fastmem_base, aslr_offset)
+            .LoadFromMetadata(system.Kernel(),
+                              FileSys::ProgramMetadata::GetDefaultForHomebrew(
+                                  NroTargetsSwitch2(data, data.size())),
+                              image_size, fastmem_base, aslr_offset)
             .IsError()) {
         return false;
     }

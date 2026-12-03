@@ -62,6 +62,14 @@ public:
     /// we do not have an NPDM file
     static ProgramMetadata GetDefault();
 
+    // NROs have no NPDM. Their validated target declaration selects the
+    // guest generation, not an extended ACID or additional permissions.
+    static ProgramMetadata GetDefaultForHomebrew(bool switch2) {
+        auto result = GetDefault();
+        result.is_switch2 = switch2;
+        return result;
+    }
+
     Loader::ResultStatus Load(VirtualFile file);
     Loader::ResultStatus Reload(VirtualFile file);
 
@@ -72,7 +80,7 @@ public:
                     KernelCapabilityDescriptors capabilities);
 
     bool Is64BitProgram() const;
-    /// True when the NPDM uses the Switch 2 ACID layout.
+    /// True for Switch 2 NPDMs or a recognized Switch 2 homebrew target.
     bool IsSwitch2() const {
         return is_switch2;
     }
