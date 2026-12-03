@@ -17,6 +17,7 @@
 #include "common/settings.h"
 #include "common/settings_enums.h"
 #include "core/core.h"
+#include "core/native_renderer_lifetime.h"
 #include "core/core_timing.h"
 #include "core/gpu_dirty_memory_manager.h"
 #include "core/frontend/emu_window.h"
@@ -75,6 +76,11 @@ struct GPU::Impl {
         // Join the PS5 GPU worker before any renderer resources are released.
         NotifyShutdown();
         gpu_thread.Stop();
+#ifndef PS5_NATIVE
+        // Service-owned page tables may outlive the renderer. Retire only
+        // after the GPU worker joins, without holding renderer/cache locks.
+        if (renderer) ::Eden::NativeRendererLifetime::RetireMappingCallbacks();
+#endif
         renderer.reset();
     }
 
@@ -157,6 +163,9 @@ struct GPU::Impl {
         renderer = std::move(renderer_);
         system.Host1x().memory_manager.BindInterface(renderer->ReadRasterizer());
         system.Host1x().gmmu_manager.BindRasterizer(renderer->ReadRasterizer());
+#ifndef PS5_NATIVE
+        ::Eden::NativeRendererLifetime::ActivateMappingCallbacks();
+#endif
     }
 
     /// Flush all current written commands into the host GPU for execution.

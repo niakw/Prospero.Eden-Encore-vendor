@@ -17,6 +17,7 @@
 #include "common/settings.h"
 #include "common/settings_enums.h"
 #include "core/core.h"
+#include "core/native_renderer_lifetime.h"
 #include "core/core_timing.h"
 #include "core/frontend/emu_window.h"
 #include "core/frontend/graphics_context.h"
@@ -71,6 +72,9 @@ struct GPU::Impl {
             renderer->Context().MakeCurrent();
             glFinish();
         }
+        // Service-owned page tables may outlive the renderer. Retire only
+        // after the GPU worker joins, without holding renderer/cache locks.
+        if (renderer) ::Eden::NativeRendererLifetime::RetireMappingCallbacks();
         renderer.reset();
     }
 
@@ -119,6 +123,7 @@ struct GPU::Impl {
         renderer = std::move(renderer_);
         system.Host1x().memory_manager.BindInterface(renderer->ReadRasterizer());
         system.Host1x().gmmu_manager.BindRasterizer(renderer->ReadRasterizer());
+        ::Eden::NativeRendererLifetime::ActivateMappingCallbacks();
     }
 
     /// Flush all current written commands into the host GPU for execution.

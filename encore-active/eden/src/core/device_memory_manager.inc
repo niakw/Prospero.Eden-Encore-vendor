@@ -27,9 +27,9 @@
 #include "core/ns2_egl_continuity_guard.h"
 #endif
 #include "core/memory.h"
+#include "core/native_renderer_lifetime.h"
 #ifdef PS5_NATIVE
 #include "core/hle/kernel/board/nintendo/nx/k_system_control.h"
-#include "core/native_renderer_lifetime.h"
 #include "gpu_fault_rate_limit.h"
 #endif
 
@@ -396,11 +396,9 @@ void DeviceMemoryManager<Traits>::Unmap(DAddr address, size_t size) {
     size_t start_page_d = address >> Memory::YUZU_PAGEBITS;
     size_t num_pages = Common::AlignUp(size, Memory::YUZU_PAGESIZE) >> Memory::YUZU_PAGEBITS;
     {
-#ifdef PS5_NATIVE
         const ::Eden::NativeRendererLifetime::MappingCallbackLease lease;
-        if (lease)
-#endif
-        device_inter->InvalidateRegion(address, size);
+        if (lease && device_inter)
+            device_inter->InvalidateRegion(address, size);
     }
     // A guest CPU write can publish the page-untrack after dropping the
     // BufferCache mutex. Do not recycle this GPU backing until every such

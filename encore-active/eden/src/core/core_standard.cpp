@@ -432,15 +432,20 @@ struct System::Impl {
         core_timing.SyncPause(false);
         Network::CancelPendingSocketOperations();
         kernel.SuspendEmulation(true);
+        // Keep SM's NVDRV factories (and their Module/Container) alive while
+        // the GPU still holds address-space leases. Stop service producers
+        // first, but release GPU channels before the NVMap owner or KProcess.
+        if (service_manager) service_manager->Close();
         kernel.CloseServices();
-        kernel.ShutdownCores();
         services.reset();
+        gpu_core.reset();
+        if (service_manager) service_manager->ReleaseRegisteredHandlersForShutdown();
+        kernel.ShutdownCores();
         service_manager.reset();
         fs_controller.Reset();
         core_timing.ClearPendingEvents();
         app_loader.reset();
         audio_core.reset();
-        gpu_core.reset();
         host1x_core.reset();
         perf_stats.reset();
         cpu_manager.Shutdown();
