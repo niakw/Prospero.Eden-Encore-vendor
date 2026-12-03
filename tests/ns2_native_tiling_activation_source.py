@@ -46,6 +46,11 @@ shim_declarations = ("""    // Lichii 12125bc / NX2 #46: guest NVN reads Host1x 
         return native_syncpoint_shim.load(std::memory_order_acquire);
     }
     static constexpr u32 NumShimSyncpoints = 192;
+    static constexpr u32 NativePagedSyncpointStride = 0x1000;
+    void SetNativePagedSyncpointShim(GPUVAddr address);
+    [[nodiscard]] u32 GetNativeSyncpointShimStride() const noexcept {
+        return native_syncpoint_stride.load(std::memory_order_relaxed);
+    }
 
 """)
 combined_api = api.replace("    /// Switch 2 lays out block-linear surfaces",
@@ -53,13 +58,16 @@ combined_api = api.replace("    /// Switch 2 lays out block-linear surfaces",
 expected = pinned.replace(dtor, combined_api, 1).replace(raster, raster + "\n    bool native_tiling{};\n", 1).replace(
     "    static std::atomic<size_t> unique_identifier_generator;\n",
     "    static std::atomic<size_t> unique_identifier_generator;\n"
-    "    std::atomic<GPUVAddr> native_syncpoint_shim{0};\n", 1)
+    "    std::atomic<GPUVAddr> native_syncpoint_shim{0};\n"
+    "    std::atomic<u32> native_syncpoint_stride{sizeof(u32)};\n", 1)
 assert overlay == expected, "native-tiling MemoryManager drift beyond reviewed upstream API"
 assert overlay.count("bool native_tiling{};") == 1
 assert overlay.count("EnableNativeTiling()") == 1
 assert overlay.count("UsesNativeTiling() const") == 1
 for name in ("SetNativeSyncpointShim", "GetNativeSyncpointShim",
-             "NumShimSyncpoints", "native_syncpoint_shim"):
+             "NumShimSyncpoints", "native_syncpoint_shim",
+             "NativePagedSyncpointStride", "SetNativePagedSyncpointShim",
+             "GetNativeSyncpointShimStride", "native_syncpoint_stride"):
     assert name in overlay and name not in pinned, name
 assert "EnqueueDeferredCPUWrite" not in overlay  # never activate experimental bridge
 

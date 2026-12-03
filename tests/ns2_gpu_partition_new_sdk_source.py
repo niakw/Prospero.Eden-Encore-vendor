@@ -180,8 +180,8 @@ for marker in ("u32{params.version} != 5","u32{params.vm_id} == 0",
                "u64{params.user_end} != NativeNs2GpuVaSmallSplit",
                "FindRegisteredVmOwner(","layout.big_page_size = 0x20000;",
                "layout.va_range_start = NativeNs2GpuVaStart;",
-               "layout.va_range_end = NativeNs2GpuVaEnd;",
-               "layout.va_range_split = NativeNs2GpuVaSmallSplit;",
+               "layout.va_range_end = params.user_end;",
+               "layout.va_range_split = params.user_end;",
                "AllocAsEx(layout)","BindImportedAddressSpace("):
     assert marker in native_import,marker
 assert native_import.index("FindRegisteredVmOwner(") < native_import.index("AllocAsEx(layout)") < native_import.index("BindImportedAddressSpace(")
