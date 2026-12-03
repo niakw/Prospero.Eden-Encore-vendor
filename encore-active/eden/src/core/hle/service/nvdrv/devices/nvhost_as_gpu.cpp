@@ -1785,6 +1785,13 @@ bool nvhost_as_gpu::FreeMappingLocked(u64 offset) noexcept {
             map_buffer_offsets.erase(offset);
             return true;
         }
+        // Maxwell also needs its GPU PTE retired before the last physical
+        // pin or dynamic VA reservation can be returned.
+        if (mapping.sparse_alloc) {
+            gmmu->MapSparse(offset, mapping.size, mapping.big_page);
+        } else {
+            gmmu->Unmap(offset, mapping.size);
+        }
         if (!mapping.fixed) {
             auto& allocator{mapping.big_page ? *vm.big_page_allocator : *vm.small_page_allocator};
             u32 page_size_bits{mapping.big_page ? vm.big_page_size_bits : VM::PAGE_SIZE_BITS};
@@ -1793,13 +1800,6 @@ bool nvhost_as_gpu::FreeMappingLocked(u64 offset) noexcept {
             allocator.Free(u32(mapping.offset >> page_size_bits), u32(aligned_size >> page_size_bits));
         }
         nvmap.UnpinHandle(mapping.handle);
-        // Sparse mappings shouldn't be fully unmapped, just returned to their sparse state
-        // Only FreeSpace can unmap them fully
-        if (mapping.sparse_alloc) {
-            gmmu->MapSparse(offset, mapping.size, mapping.big_page);
-        } else {
-            gmmu->Unmap(offset, mapping.size);
-        }
         mapping_map.erase(offset);
         // FreeSpace also retires the UnmapBuffer ioctl lookup. Leaving the
         // old offset in map_buffer_offsets would make a later guest unmap
@@ -2464,9 +2464,7 @@ NvResult nvhost_as_gpu::UnmapBuffer(IoctlUnmapBuffer& params) {
         // A fixed mapping may have been explicitly UnmapBuffer'd before
         // FreeSpace. Retire its allocation ledger reference now so the
         // later FreeSpace cannot try to unpin an already retired mapping.
-        if (m_native_process &&
-            NativeGpuProcessRegistry::Instance().Contains(m_native_process) &&
-            mapping.fixed) {
+        if (mapping.fixed) {
             auto owner = NativeGpuAllocation::FindContaining(
                 allocation_map, static_cast<u64>(params.offset), mapping.size);
             if (owner != allocation_map.end()) {

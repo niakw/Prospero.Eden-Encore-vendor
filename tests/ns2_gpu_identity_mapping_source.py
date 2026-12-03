@@ -1145,6 +1145,13 @@ assert "mapping.size, mapping.big_page ? vm.big_page_size : VM::YUZU_PAGESIZE);"
 assert "u32(rounded_size >> page_size_bits)" in legacy_unmap
 assert legacy_unmap.index("Common::AlignUp(") < legacy_unmap.index("allocator.Free(")
 assert "rounded_size = native" not in legacy_unmap
+# FreeSpace must retire PTEs before recycling backing on either ABI.
+legacy_free = free_map.split("        if (native) {", 1)[1].split(
+    "            return true;\n        }", 1)[1]
+assert legacy_free.index("gmmu->Unmap(") < legacy_free.index("allocator.Free(") < legacy_free.index("nvmap.UnpinHandle(")
+# Explicit unmap removes the fixed-allocation reverse index on NS1 too.
+assert "if (mapping.fixed) {\n            auto owner = NativeGpuAllocation::FindContaining(" in legacy_unmap
+assert legacy_unmap.index("mappings.erase(") < legacy_unmap.index("nvmap.UnpinHandle(")
 for page in (0x1000,0x20000):
     for size in (1,page-1,page,page+1,page*2-1,page*2):
         reserved=(size+page-1)//page
