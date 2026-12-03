@@ -660,6 +660,7 @@ void IGpuWorker::NormalMapGpuMemory4K(HLERequestContext& ctx) {
     std::array<GW::U32, 18> command{};
     std::copy_n(packet, command.size(), command.begin());
     Result result = Kernel::ResultInvalidCombination;
+    u32 selected{};
     if (const auto request = GW::DecodeMap(command)) {
         const std::scoped_lock lock{m_mutex, m_shared->mutex};
         result = Kernel::ResultNotFound;
@@ -771,13 +772,17 @@ void IGpuWorker::NormalMapGpuMemory4K(HLERequestContext& ctx) {
                 }
             }
         }
+        if (result.IsSuccess())
+            selected = request->selected_kind;
     }
     TraceNs2WorkerResult(static_cast<unsigned>(ctx.GetCommand()), result.raw);
-    // NormalMapGpuMemory4K completes through its slot event. Unlike 212,
-    // its TIPC response carries only Result; an extra kind word shifts the
-    // caller's ABI and can corrupt the return path after otherwise valid maps.
-    IPC::ResponseBuilder rb{ctx, 2};
+    // libounce gsvGpuMap uses tipcDispatchInOut(211, ..., kind).
+    // Return the committed guest kind, not its translated backend PTE kind.
+    // The result remains the first TIPC word; the kind is an output word
+    // only, and failures never advertise a successfully selected kind.
+    IPC::ResponseBuilder rb{ctx, 3};
     rb.Push(result.raw);
+    rb.Push(selected);
 }
 
 void IGpuWorker::NormalModifyGpuMemory4K(HLERequestContext& ctx) {

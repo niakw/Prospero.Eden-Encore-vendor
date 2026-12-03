@@ -170,18 +170,19 @@ shared=(R/"encore-active/eden/src/core/hle/service/am/service/gpu_worker_shared.
 worker=(R/"encore-active/eden/src/core/hle/service/am/service/gpu_worker.cpp").read_text()
 worker_hdr=(R/"encore-active/eden/src/core/hle/service/am/service/gpu_worker.h").read_text()
 registration=(R/"encore-active/eden/src/core/hle/service/am/service/gpu_memory_registration.h").read_text()
-# Lichii/Eglantine worker 211 (NormalMapGpuMemory4K) completes through the
-# request's word-17 job slot and returns Result only. Selected memory kind is
-# a 212 (NormalModifyGpuMemory4K) output and must never leak into 211's reply.
+# libounce gsvGpuMap reads the selected kind after worker 211 succeeds.
+# Both 211 and 212 signal completion on the actual slot and return the
+# selected guest kind only after the mapping transaction has succeeded.
 map211=worker.split("void IGpuWorker::NormalMapGpuMemory4K(HLERequestContext& ctx) {",1)[1].split(
     "void IGpuWorker::NormalModifyGpuMemory4K(HLERequestContext& ctx) {",1)[0]
 mod212=worker.split("void IGpuWorker::NormalModifyGpuMemory4K(HLERequestContext& ctx) {",1)[1].split(
     "void IGpuWorker::NormalUnmapGpuMemory4K(HLERequestContext& ctx) {",1)[0]
 assert "m_shared->events[request->notification]->Signal(kernel);" in map211
-assert "IPC::ResponseBuilder rb{ctx, 2};" in map211
-assert "rb.Push(result.raw);" in map211
-assert "rb.Push(selected);" not in map211
-assert "u32 selected{};" not in map211
+assert "IPC::ResponseBuilder rb{ctx, 3};" in map211
+assert "u32 selected{};" in map211
+assert "if (result.IsSuccess())\n            selected = request->selected_kind;" in map211
+assert map211.index("ledger.CommitPrepared(staged_ledger)") < map211.index("selected = request->selected_kind;")
+assert map211.index("rb.Push(result.raw);") < map211.index("rb.Push(selected);")
 assert "IPC::ResponseBuilder rb{ctx, 3};" in mod212
 assert "rb.Push(selected);" in mod212
 # A 215/216 GMMU page-table OOM can poison an ALREADY-BACKED 214 AS.
