@@ -647,7 +647,10 @@ for needle in ("std::unique_lock epoch_lock(scheduling_guard);",
                "channels.erase(it);"):
     assert needle in retire,needle
 release=gpu_cpp.split("void ReleaseChannel(Control::ChannelState& to_release) {",1)[1].split("\n    }",1)[0]
-assert "#if defined(PS5_NATIVE)" in release and "#else" in release
+# The canonical Vulkan owner now shares ordered retirement with Linux.
+# The separate PS5 dual-backend owner retains its native conditional.
+# Check the actual FIFO contract below, not an obsolete platform guard.
+assert "#if" not in release and "UNIMPLEMENTED()" not in release
 # A draw calls TickWork while holding scheduler leases: a retirement may
 # never be published through that inline sync queue. The native worker FIFO
 # command holds a shared owner and acknowledges only after actual retirement.
