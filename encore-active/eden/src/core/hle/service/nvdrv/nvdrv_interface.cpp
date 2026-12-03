@@ -72,6 +72,13 @@ void NVDRV::Ioctl1(HLERequestContext& ctx) {
     const auto input_buffer = ctx.ReadBuffer(0);
 
     const auto nv_result = nvdrv->Ioctl1(fd, command, input_buffer, output_buffer);
+#ifndef PS5_NATIVE
+    // Keep host qualification failure details without enabling verbose gameplay logging.
+    if (nv_result != NvResult::Success) {
+        LOG_WARNING(Service_NVDRV, "Host NVDRV request failed: ioctl1 fd={} command={:#x} result={:#x}",
+                    fd, command.raw, static_cast<u32>(nv_result));
+    }
+#endif
     if (command.is_out != 0) {
         ctx.WriteBuffer(output_buffer);
     }
@@ -99,6 +106,13 @@ void NVDRV::Ioctl2(HLERequestContext& ctx) {
 
     const auto nv_result =
         nvdrv->Ioctl2(fd, command, input_buffer, input_inlined_buffer, output_buffer);
+#ifndef PS5_NATIVE
+    // Keep host qualification failure details without enabling verbose gameplay logging.
+    if (nv_result != NvResult::Success) {
+        LOG_WARNING(Service_NVDRV, "Host NVDRV request failed: ioctl2 fd={} command={:#x} result={:#x}",
+                    fd, command.raw, static_cast<u32>(nv_result));
+    }
+#endif
     if (command.is_out != 0) {
         ctx.WriteBuffer(output_buffer);
     }
@@ -126,6 +140,13 @@ void NVDRV::Ioctl3(HLERequestContext& ctx) {
 
     const auto nv_result =
         nvdrv->Ioctl3(fd, command, input_buffer, output_buffer, inline_output_buffer);
+#ifndef PS5_NATIVE
+    // Keep host qualification failure details without enabling verbose gameplay logging.
+    if (nv_result != NvResult::Success) {
+        LOG_WARNING(Service_NVDRV, "Host NVDRV request failed: ioctl3 fd={} command={:#x} result={:#x}",
+                    fd, command.raw, static_cast<u32>(nv_result));
+    }
+#endif
     if (command.is_out != 0) {
         ctx.WriteBuffer(output_buffer, 0);
         ctx.WriteBuffer(inline_output_buffer, 1);
