@@ -2001,6 +2001,7 @@ NvResult nvhost_as_gpu::MapBufferEx(IoctlMapBufferEx& params) {
     std::scoped_lock lock(mutex);
 
     if (!vm.initialised) {
+        LOG_WARNING(Service_NVDRV, "MapBufferEx rejected: address space not initialized");
         return NvResult::BadValue;
     }
 
@@ -2026,6 +2027,7 @@ NvResult nvhost_as_gpu::MapBufferEx(IoctlMapBufferEx& params) {
         // These two ioctl fields are SIGNED; reject negative input before
         // conversion, address arithmetic or locating an existing mapping.
         if (params.offset < 0 || params.buffer_offset < 0) {
+            LOG_WARNING(Service_NVDRV, "MapBufferEx rejected: negative remap offset");
             return NvResult::BadValue;
         }
         const u64 gpu_base = static_cast<u64>(params.offset);
@@ -2099,6 +2101,7 @@ NvResult nvhost_as_gpu::MapBufferEx(IoctlMapBufferEx& params) {
 
     auto handle{nvmap.GetHandle(params.handle)};
     if (!handle) {
+        LOG_WARNING(Service_NVDRV, "MapBufferEx rejected: unknown NvMap handle {:#x}", params.handle);
         return NvResult::BadValue;
     }
     // An authenticated NS2 GPU AS may only bind actually allocated NVMap
@@ -2135,8 +2138,15 @@ NvResult nvhost_as_gpu::MapBufferEx(IoctlMapBufferEx& params) {
 
     const u64 size{params.mapping_size ? params.mapping_size : handle->orig_size};
     if (!NativeGpuAllocation::ContainsSubrange(handle->orig_size,
-                                               params.buffer_offset, size))
+                                               params.buffer_offset, size)) {
+        LOG_WARNING(Service_NVDRV,
+                    "MapBufferEx rejected: subrange outside NvMap allocation, "
+                    "flags={:#x}, original_size={}, aligned_size={}, buffer_offset={}, "
+                    "requested_size={}",
+                    static_cast<u32>(params.flags), handle->orig_size, handle->aligned_size,
+                    params.buffer_offset, params.mapping_size);
         return NvResult::BadValue;
+    }
     // Validate the fixed GPU allocation BEFORE pinning NvMap. Refusing
     // an invalid ioctl after PinHandle leaked its underlying GPU pin.
     auto fixed_alloc = allocation_map.end();
