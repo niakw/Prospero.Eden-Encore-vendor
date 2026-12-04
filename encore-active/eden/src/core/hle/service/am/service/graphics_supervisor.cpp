@@ -943,18 +943,20 @@ private:
         rb.Push<u32>(result.IsSuccess()
                           ? GraphicsSupervisorProtocol::Vi2SdrPaperWhiteNits : 0);
     }
+    // RegisterClientState owns a 32-bit notification slot ledger. Index zero
+    // is reserved by libounce; advertise only the real 1..31 capacity.
+    static constexpr u32 Vi2NotificationLimit = 31;
     void Limit(HLERequestContext& ctx) {
         const auto* p=ctx.CommandBuffer();
         const u32 command = ctx.GetCommand();
         const Result result = p[0] == 16 + command && p[1] == 0
             ? ResultSuccess : Kernel::ResultInvalidCombination;
-        // The NS2 SDK probes display/notification capacity before any
-        // client buffer can be submitted. Returning zero for commands 1/3
-        // advertises a nonexistent display and can abort VI2 initialization.
-        // Lichii's reviewed nx2:vi2 replies one for both, and seven for
-        // the timestamp/request-group count (TIPC 5). Encore exposes one
-        // real default VI display; never report capacity on invalid input.
-        const u32 available = command == 5 ? 7u : 1u;
+        // libounce 9382b1ec reserves index zero and allocates one display
+        // notification plus two layer notifications from command 1's limit.
+        // A limit of one prevents that layer from being created at all.
+        // Retain the reviewed commercial SDK command 3/5 replies.
+        const u32 available = command == 1 ? Vi2NotificationLimit :
+                              command == 5 ? 7u : 1u;
         IPC::ResponseBuilder rb{ctx, 3};
         rb.Push(result.raw);
         rb.Push<u32>(result.IsSuccess() ? available : 0u);
@@ -984,22 +986,39 @@ private:
     void Event(HLERequestContext& ctx) {
         const auto* p=ctx.CommandBuffer();
         Result result=Kernel::ResultInvalidCombination;
-        // Switch 2 SDKs use different notification masks here. Real Lichii
-        // nx2 guest captures send cmd 11 with data words [2]=1, [3]=1.
-        // The old zero-only predicate rejected those valid requests and
-        // returned no copy handle; subsequent WaitSynchronization loops
-        // could only fail with InvalidHandle (0xe401). Match the reviewed
-        // VI2 event service: command identity, not an invented payload mask,
-        // determines whether this session may return its readable event.
+        // libounce sends the negotiated notification limit as ONE word and
+        // reads a MOVE handle. The commercial two-word request reviewed in
+        // Lichii/EglantinePS5 expects COPY. Distinguish the wire contract,
+        // not program IDs, and preserve the existing legacy reply.
+        const bool move_reply = p[0] == 0x1b && p[1] == 1 &&
+                                p[2] == Vi2NotificationLimit;
         if (p[0] == 0x1b) {
             if(!m_event)m_event=m_context.CreateEvent("Vi2Notify");
             result=m_event?ResultSuccess:Kernel::ResultOutOfResource;
             if(m_event&&std::ranges::any_of(m_notes,[](u32 note){return note!=0;}))
                 m_event->Signal(kernel);
         }
-        // VI2 notification cmd 11, like vsync 31/32, returns a COPY
-        // event handle. A moved handle changes the guest TIPC handle
-        // descriptor and can strand the SDK notification waiter.
+        if (result.IsSuccess() && move_reply) {
+            auto& readable = m_event->GetReadableEvent();
+            if (readable.Open(kernel)) {
+                // Outgoing MOVE owns an independent reference. The service
+                // retains its original readable side for subsequent replies.
+                try {
+                    IPC::ResponseBuilder rb{ctx,2,0,1};
+                    rb.Push(result.raw);
+                    rb.PushMoveObjects(ctx,readable);
+                    return;
+                } catch (const std::bad_alloc&) {
+                    readable.Close(kernel);
+                    result = Kernel::ResultOutOfResource;
+                } catch (...) {
+                    readable.Close(kernel);
+                    throw;
+                }
+            } else {
+                result = Kernel::ResultInvalidState;
+            }
+        }
         if (result.IsSuccess()) {
             IPC::ResponseBuilder rb{ctx,2,1,0};
             rb.Push(result.raw);
