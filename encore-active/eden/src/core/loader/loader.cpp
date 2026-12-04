@@ -151,12 +151,13 @@ FileType IdentifyFile(FileSys::VirtualFile file) {
     } else if (const auto nso_type = IdentifyFileLoader<AppLoader_NSO>(file)) {
         // NSO has a plaintext signature; avoid speculative NCA crypto probing.
         return *nso_type;
+    } else if (const auto kip_type = IdentifyFileLoader<AppLoader_KIP>(file)) {
+        // KIP1 is plaintext too; never speculate on NCA crypto for this format.
+        return *kip_type;
     } else if (const auto nca_type = IdentifyFileLoader<AppLoader_NCA>(file)) {
         return *nca_type;
     } else if (const auto nax_type = IdentifyFileLoader<AppLoader_NAX>(file)) {
         return *nax_type;
-    } else if (const auto kip_type = IdentifyFileLoader<AppLoader_KIP>(file)) {
-        return *kip_type;
     } else {
         return FileType::Unknown;
     }
