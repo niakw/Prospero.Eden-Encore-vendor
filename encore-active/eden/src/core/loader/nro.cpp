@@ -20,6 +20,11 @@
 #include "common/fs/path_util.h"
 #include "common/logging.h"
 #include "common/settings.h"
+#ifdef EDEN_NS2_GUEST_COUNTER
+#include "common/cpu_features.h"
+#include "common/scope_exit.h"
+#include "encore/guest_counter_policy.h"
+#endif
 #include "common/random.h"
 #include "common/swap.h"
 #include "core/core.h"
@@ -350,12 +355,22 @@ static bool LoadNroImpl(Core::System& system, Kernel::KProcess& process,
     std::uintptr_t aslr_offset = ((::Settings::values.rng_seed_enabled.GetValue()
         ? ::Settings::values.rng_seed.GetValue() : Common::Random::Random64(0)) << 12) & 0xfff000;
 
-    // Setup the process code layout
+    // Setup the process code layout using the validated NRO generation.
+    const auto metadata = FileSys::ProgramMetadata::GetDefaultForHomebrew(
+        NroTargetsSwitch2(data, data.size()));
+#ifdef EDEN_NS2_GUEST_COUNTER
+    const bool previous_switch2 = Eden::GuestCounter::Rate() == Eden::GuestCounter::Switch2Hz;
+    bool clock_committed = false;
+    SCOPE_EXIT {
+        if (!clock_committed)
+            Eden::GuestCounter::SelectProgram(previous_switch2, Common::g_cpu_caps.tsc_frequency);
+    };
+    // LoadFromMetadata constructs the JIT interfaces. Set CNTFRQ before
+    // that handoff, rather than after a guest core has baked in its rate.
+    Eden::GuestCounter::SelectProgram(metadata.IsSwitch2(), Common::g_cpu_caps.tsc_frequency);
+#endif
     if (process
-            .LoadFromMetadata(system.Kernel(),
-                              FileSys::ProgramMetadata::GetDefaultForHomebrew(
-                                  NroTargetsSwitch2(data, data.size())),
-                              image_size, fastmem_base, aslr_offset)
+            .LoadFromMetadata(system.Kernel(), metadata, image_size, fastmem_base, aslr_offset)
             .IsError()) {
         return false;
     }
@@ -399,6 +414,9 @@ static bool LoadNroImpl(Core::System& system, Kernel::KProcess& process,
         process.SetMainThreadHandleAddr(Kernel::KProcessAddress{config_addr + kMainThreadHandleValueOffset});
     }
 
+#ifdef EDEN_NS2_GUEST_COUNTER
+    clock_committed = true;
+#endif
     return true;
 }
 
