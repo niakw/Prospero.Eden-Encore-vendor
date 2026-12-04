@@ -8,9 +8,7 @@
 #include <mutex>
 #include <optional>
 #include <span>
-#ifdef PS5_NATIVE
 #include "core/hle/service/nvdrv/devices/native_gpu_context.h"
-#endif
 #include <string>
 #include <utility>
 #include "common/logging.h"
@@ -42,13 +40,10 @@ public:
         return Stub(fd, command, input, output, inline_output);
     }
     void OnOpen(NvCore::SessionId session, DeviceFD fd) override {
-#ifdef PS5_NATIVE
         tsg_owner = session;
-#endif
         LOG_WARNING(Service_NVDRV, "(STUBBED) {} opened as fd {}", name, fd);
     }
     void OnClose(DeviceFD) override {
-#ifdef PS5_NATIVE
         (void)SetTsgEnabled(false);
         const std::scoped_lock lock{tsg_mutex};
         tsg_bindings.fill(std::nullopt);
@@ -56,10 +51,10 @@ public:
         tsg_interleave_level = 0;
         tsg_timeslice_us = 1024;
         tsg_owner.reset();
-#endif
     }
 private:
-#ifdef PS5_NATIVE
+    // The guest TSG ABI is shared by Linux and PS5. The same owner and epoch
+    // checks apply before either backend can admit a native channel.
     // Switch 2 NVGPU_TSG_IOCTL_BIND_CHANNEL(_EX) really links a GPU channel
     // FD to a process-owned TSG subcontext. Unlike the old generic stub, no
     // foreign FD, invalid VEID or duplicate conflicting association succeeds.
@@ -230,13 +225,10 @@ private:
             return NvResult::NotImplemented;
         }
     }
-#endif
     NvResult Stub(DeviceFD fd, Ioctl command, std::span<const u8> input,
                   std::span<u8> output, std::span<u8> inline_output) {
-#ifdef PS5_NATIVE
         if (name == "/dev/nvhost-tsg-gpu")
             return TsgIoctl(command, input, output);
-#endif
         LOG_WARNING(Service_NVDRV,
                     "(NOT IMPLEMENTED) {} fd={} ioctl={:08X} group={:01X} command={:02X} in={:#x}",
                     name, fd, command.raw, command.group, command.cmd, input.size());
@@ -250,7 +242,6 @@ private:
     std::string name;
     TsgChannelVerifier verify_channel;
     TsgChannelController control_channel;
-#ifdef PS5_NATIVE
     std::mutex tsg_mutex;
     std::optional<NvCore::SessionId> tsg_owner;
     std::array<std::optional<NativeTsgBinding>, NativeGpuSubcontextCount>
@@ -260,6 +251,5 @@ private:
     // channel binding. Values are retained as real TSG configuration state.
     u32 tsg_interleave_level{};
     u32 tsg_timeslice_us{1024};
-#endif
 };
 } // namespace Service::Nvidia::Devices
