@@ -297,10 +297,12 @@ video_core/renderer_opengl/gl_rasterizer.cpp
 video_core/renderer_vulkan/blit_image.cpp
 video_core/renderer_vulkan/fixed_pipeline_state.cpp
 video_core/renderer_vulkan/present/layer.cpp
+video_core/renderer_vulkan/renderer_vulkan.cpp
 video_core/renderer_vulkan/vk_buffer_cache.cpp
 video_core/renderer_vulkan/vk_graphics_pipeline.cpp
 video_core/renderer_vulkan/vk_master_semaphore.cpp
 video_core/renderer_vulkan/vk_pipeline_cache.cpp
+video_core/renderer_vulkan/vk_present_manager.cpp
 video_core/renderer_vulkan/vk_query_cache.cpp
 video_core/renderer_vulkan/vk_rasterizer.cpp
 video_core/renderer_vulkan/vk_render_pass_cache.cpp
