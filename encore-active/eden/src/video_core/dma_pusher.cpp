@@ -7,9 +7,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <stdexcept>
-#ifdef PS5_NATIVE
 #include "gpu_failure.h"
-#endif
 #include "common/logging.h"
 #include "common/settings.h"
 #include "core/core.h"
@@ -20,10 +18,8 @@
 #include "video_core/gpu.h"
 #include "video_core/guest_memory.h"
 #include "core/hle/service/nvdrv/devices/native_gpu_channel_registry.h"
-#ifdef PS5_NATIVE
 #include "core/hle/service/nvdrv/devices/native_gpu_fetch_admission.h"
 #include "video_core/host1x/host1x.h"
-#endif
 #include "video_core/memory_manager.h"
 #include "video_core/rasterizer_interface.h"
 
@@ -56,7 +52,6 @@ DmaPusher::DmaPusher(Core::System& system_, MemoryManager& memory_manager_, Cont
 
 DmaPusher::~DmaPusher() = default;
 
-#ifdef PS5_NATIVE
 bool DmaPusher::ResumeNativeInterlistFence() {
     if (!native_interlist_fence) return true;
     // The strict Vulkan fence retires on its independent fence thread.
@@ -122,44 +117,27 @@ bool DmaPusher::ResumeNativeAcquire() {
     pending.reset();
     return true;
 }
-#else
-bool DmaPusher::ResumeNativeAcquire() {
-    // Host dispatch cannot retire a native-only GPU dependency. Never
-    // report completion if a native wait reaches the host scheduler.
-    if (HasPendingNativeAcquire())
-        throw std::runtime_error("Native GPU acquire unavailable on host");
-    return true;
-}
-#endif
 
 void DmaPusher::DispatchCalls() {
-#ifdef PS5_NATIVE
     if (!Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance().IsNative(
             &channel_state)) {
         dma_pushbuffer_subindex = 0; // Preserve exact NS1 submission behavior.
     }
-#else
-    dma_pushbuffer_subindex = 0;
-#endif
     dma_state.is_last_call = true;
     while (system.IsPoweredOn()) {
-#ifdef PS5_NATIVE
         if (system.IsShuttingDown()) {
             break;
         }
-#endif
         if (!Step()) {
             break;
         }
     }
-#ifdef PS5_NATIVE
     // Shutdown is cancellation, not a completed guest submission. Never
     // flush/publish command-list completion after the main process has begun
     // tearing the GPU worker down.
     if (!system.IsPoweredOn() || system.IsShuttingDown()) {
         return;
     }
-#endif
     system.GPU().FlushCommands();
     system.GPU().OnCommandListEnd();
 }
@@ -179,7 +157,6 @@ bool DmaPusher::Step() {
     if (!ib_enable || dma_pushbuffer.empty()) {
         return false;
     }
-#ifdef PS5_NATIVE
     if (system.IsShuttingDown() || !system.IsPoweredOn()) {
         return false;
     }
@@ -202,7 +179,6 @@ bool DmaPusher::Step() {
         if (system.IsShuttingDown() || !system.IsPoweredOn()) return false;
         require_native_submission_lease();
     }
-#endif
 
     CommandList& command_list = dma_pushbuffer.front();
 
@@ -212,15 +188,12 @@ bool DmaPusher::Step() {
     if (prefetch_size == 0 && command_list_size == 0) {
         dma_pushbuffer.pop();
         dma_pushbuffer_subindex = 0;
-#ifdef PS5_NATIVE
         command_resume_offset = 0;
         native_snapshot_resume_safe = false;
-#endif
         return true;
     }
 
     if (prefetch_size > 0) {
-#ifdef PS5_NATIVE
         if (command_resume_offset > prefetch_size) {
             FailNativeSubmission("Native GPFIFO prefetch resume cursor invalid");
         }
@@ -236,9 +209,6 @@ bool DmaPusher::Step() {
         }
         command_resume_offset = 0;
         native_snapshot_resume_safe = false;
-#else
-        ProcessCommands(command_list.prefetch_command_list);
-#endif
         dma_pushbuffer.pop();
         return true;
     }
@@ -250,29 +220,22 @@ bool DmaPusher::Step() {
     if (signal_sync && !synced) {
         std::unique_lock lk(sync_mutex);
         while (!synced && !system.IsShuttingDown()) {
-#ifdef PS5_NATIVE
             // A failed GPU worker cannot deliver this pending fence.
             if (auto failure = ::Eden::PeekGpuFailure())
                 std::rethrow_exception(failure);
-#endif
             sync_cv.wait_for(lk, std::chrono::milliseconds(10));
         }
-#ifdef PS5_NATIVE
         // A failure published together with the final notification must not
         // be mistaken for a successful DMA fence acknowledgement.
         if (auto failure = ::Eden::PeekGpuFailure())
             std::rethrow_exception(failure);
-#endif
         if (system.IsShuttingDown()) return false;
         signal_sync = false;
         synced = false;
-#ifdef PS5_NATIVE
         require_native_submission_lease();
-#endif
     }
 
     if (header.size > 0) {
-#ifdef PS5_NATIVE
         // Command headers are validated by NVDRV at submission, but the
         // address space can change before the GPU worker consumes the live
         // command words. Revalidate after the inter-list fence wait and
@@ -287,7 +250,6 @@ bool DmaPusher::Step() {
                 })) {
             LOG_ERROR(HW_GPU, "Native GPFIFO command unmapped at fetch: address={:#x} words={}",
                       dma_state.dma_get, static_cast<u64>(header.size));
-#ifdef PS5_NATIVE
             // Returning false silently finishes DispatchCalls; its caller
             // would then publish a completed GPU queue fence and process
             // later syncpoint increments for work that was never executed.
@@ -295,9 +257,6 @@ bool DmaPusher::Step() {
             // records its fatal cause and requests worker stop before any
             // queue fence is signaled. No exception leaves the OS thread.
             FailNativeSubmission("Native GPFIFO command unmapped at GPU fetch");
-#else
-            return false;
-#endif
         }
 
         const bool native_channel =
@@ -318,7 +277,6 @@ bool DmaPusher::Step() {
                 ResolveSplitMethod(header.addr, park_call);
             }
         }
-#endif
         if (subchannels[dma_state.subchannel] && dma_state.method_count) {
             const auto engine = subchannel_type[dma_state.subchannel];
             const bool kepler_payload = engine == Engines::EngineTypes::KeplerCompute && dma_state.method == ComputeInline && dma_state.non_incrementing;
@@ -329,7 +287,6 @@ bool DmaPusher::Step() {
             }
         }
         bool use_safe = Settings::IsDMALevelDefault() ? Settings::IsGPULevelHigh() : Settings::IsDMALevelSafe();
-#ifdef PS5_NATIVE
         // P2.7: C7x0 native GPFIFO command words can have been produced by
         // an earlier GPU dispatch. A guest setting for UNSAFE DMA must never
         // bypass GPU cache coherency for an authenticated NS2 channel.
@@ -378,10 +335,8 @@ bool DmaPusher::Step() {
                 return true;
             }
         } else
-#endif
         if (use_safe) {
             Tegra::Memory::GpuGuestMemory<Tegra::CommandHeader, Tegra::Memory::GuestMemoryFlags::SafeRead>headers(memory_manager, dma_state.dma_get, header.size, &command_headers);
-#ifdef PS5_NATIVE
             if (command_resume_offset > headers.size()) {
                 FailNativeSubmission("Native GPFIFO entry shortened during acquire");
             }
@@ -398,25 +353,17 @@ bool DmaPusher::Step() {
                 native_snapshot_restart = false;
                 return true;
             }
-#else
-            ProcessCommands(headers);
-#endif
         } else {
             Tegra::Memory::GpuGuestMemory<Tegra::CommandHeader, Tegra::Memory::GuestMemoryFlags::UnsafeRead>headers(memory_manager, dma_state.dma_get, header.size, &command_headers);
-#ifdef PS5_NATIVE
             if (command_resume_offset > headers.size()) {
                 FailNativeSubmission("Native GPFIFO entry shortened during acquire");
             }
             require_native_submission_lease();
             ProcessCommands(std::span<const CommandHeader>{
                 headers.data(), headers.size()}.subspan(command_resume_offset));
-#else
-            ProcessCommands(headers);
-#endif
         }
     }
 
-#ifdef PS5_NATIVE
     if (system.IsShuttingDown() || !system.IsPoweredOn()) {
         return false;
     }
@@ -432,9 +379,7 @@ bool DmaPusher::Step() {
     }
     command_resume_offset = 0;
     native_snapshot_resume_safe = false;
-#endif
     if (++dma_pushbuffer_subindex >= command_list_size) {
-#ifdef PS5_NATIVE
         if (Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance().IsNative(
                 &channel_state)) {
             // A parked method is valid only inside the submission that split
@@ -442,7 +387,6 @@ bool DmaPusher::Step() {
             // frame's command header as stale register data.
             parked_methods.clear();
         }
-#endif
         dma_pushbuffer.pop();
         dma_pushbuffer_subindex = 0;
     } else {
@@ -494,11 +438,8 @@ bool DmaPusher::Step() {
 }
 
 void DmaPusher::ProcessCommands(std::span<const CommandHeader> commands) {
-#ifdef PS5_NATIVE
     const size_t offset_before = command_resume_offset;
-#endif
     for (size_t index = 0; index < commands.size();) {
-#ifdef PS5_NATIVE
         // ShutdownMainProcess can begin while a long native pushbuffer is
         // already executing. Return to Step without consuming another guest
         // word; Step then refuses to publish this submission as completed.
@@ -511,18 +452,14 @@ void DmaPusher::ProcessCommands(std::span<const CommandHeader> commands) {
         if (const auto& lease = dma_pushbuffer.front().native_submission_lease;
             lease && !lease->load(std::memory_order_acquire))
             FailNativeSubmission("Native GPFIFO address-space lease retired mid-dispatch");
-#endif
         // Data word of methods command
         if (dma_state.method_count && dma_state.non_incrementing) {
             auto const& command_header = commands[index]; //must ref (MUltiMethod re)
             dma_state.dma_word_offset = u32(
-#ifdef PS5_NATIVE
                 offset_before +
-#endif
                 index) * sizeof(u32);
             u32 max_write = u32(std::min<std::size_t>(
                 index + dma_state.method_count, commands.size()) - index);
-#ifdef PS5_NATIVE
             // No puller batching across a native SEM_EXECUTE: it may park
             // the channel after its first word.
             if (dma_state.method < non_puller_methods &&
@@ -530,7 +467,6 @@ void DmaPusher::ProcessCommands(std::span<const CommandHeader> commands) {
                     &channel_state)) {
                 max_write = 1;
             }
-#endif
             CallMultiMethod(&command_header.argument, max_write);
             dma_state.method_count -= max_write;
             dma_state.is_last_call = true;
@@ -538,9 +474,7 @@ void DmaPusher::ProcessCommands(std::span<const CommandHeader> commands) {
         } else if (dma_state.method_count) {
             auto const command_header = commands[index]; //can copy
             dma_state.dma_word_offset = u32(
-#ifdef PS5_NATIVE
                 offset_before +
-#endif
                 index) * sizeof(u32);
             dma_state.is_last_call = dma_state.method_count <= 1;
             CallMethod(command_header.argument);
@@ -580,7 +514,6 @@ void DmaPusher::ProcessCommands(std::span<const CommandHeader> commands) {
             }
             index++;
         }
-#ifdef PS5_NATIVE
         if (HasPendingNativeAcquire() || native_snapshot_restart) {
             // All words through the semaphore were consumed, but nothing
             // following it. A pending acquire parks the channel; an immediate
@@ -588,7 +521,6 @@ void DmaPusher::ProcessCommands(std::span<const CommandHeader> commands) {
             command_resume_offset = offset_before + index;
             return;
         }
-#endif
     }
 }
 
@@ -762,7 +694,6 @@ void DmaPusher::CallMultiMethod(const u32* base_start, u32 num_methods) {
     }
 }
 
-#ifdef PS5_NATIVE
 void DmaPusher::RefreshQueuedNativeSnapshots() {
     const u64 epoch = NativeSnapshotEpoch();
     bool first = true;
@@ -816,7 +747,6 @@ void DmaPusher::RefreshQueuedNativeSnapshots() {
     });
     native_snapshot_refresh_pending = false;
 }
-#endif
 
 void DmaPusher::BindRasterizer(VideoCore::RasterizerInterface* rasterizer_) {
     rasterizer = rasterizer_;
