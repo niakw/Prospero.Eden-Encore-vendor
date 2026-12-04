@@ -103,7 +103,7 @@ void Layer::ConfigureDraw(const Device& device, PresentPushConstants* out_push_c
     };
 
     if (!use_accelerated) {
-        UpdateRawImage(framebuffer, image_index);
+        UpdateRawImage(rasterizer, framebuffer, image_index);
     }
 
     VkImage source_image = texture_info ? texture_info->image : *raw_images[image_index];
@@ -283,13 +283,13 @@ void Layer::UpdateDescriptorSet(const Device& device, VkImageView image_view, Vk
     device.GetLogical().UpdateDescriptorSets(std::array{sampler_write}, {});
 }
 
-void Layer::UpdateRawImage(const Tegra::FramebufferConfig& framebuffer, size_t image_index) {
+void Layer::UpdateRawImage(RasterizerVulkan& rasterizer,
+                           const Tegra::FramebufferConfig& framebuffer, size_t image_index) {
     const std::span<u8> mapped_span = buffer.Mapped();
 
     const u64 image_offset = GetRawImageOffset(framebuffer, image_index);
 
     const DAddr framebuffer_addr = framebuffer.address + framebuffer.offset;
-    const u8* const host_ptr = device_memory.GetPointer<u8>(framebuffer_addr);
 
     // TODO(Rodrigo): Read this from HLE
     constexpr u32 block_height_log2 = 4;
@@ -298,9 +298,29 @@ void Layer::UpdateRawImage(const Tegra::FramebufferConfig& framebuffer, size_t i
     const u64 tiled_size{Tegra::Texture::CalculateSize(
         true, bytes_per_pixel, framebuffer.stride, framebuffer.height, 1, block_height_log2, 0)};
     const auto linear_span = mapped_span.subspan(image_offset, linear_size);
-    if (host_ptr) {
+    // Validate the entire device address extent before a fragmented read.
+    constexpr u64 address_limit = u64{1} << Tegra::MaxwellDeviceTraits::device_virtual_bits;
+    if (framebuffer.address < address_limit &&
+        framebuffer.offset < address_limit - framebuffer.address &&
+        tiled_size <= address_limit - framebuffer_addr &&
+        device_memory.GetSpan(framebuffer_addr, 1)) {
+        // The raw fallback must observe GPU-owned bytes before unswizzling.
+        // GetPointer only proves the first page, not the complete tiled span.
+        std::vector<u8> fragmented_source;
+        const u8* source = device_memory.GetSpan(framebuffer_addr, tiled_size);
+        if (source) {
+            rasterizer.FlushRegion(framebuffer_addr, tiled_size);
+            source = device_memory.GetSpan(framebuffer_addr, tiled_size);
+        }
+        if (!source) {
+            // ReadBlock flushes both GPU caches and walks the actual mappings.
+            // No extra full-frame CPU copy on the contiguous fast path.
+            fragmented_source.resize(tiled_size);
+            device_memory.ReadBlock(framebuffer_addr, fragmented_source.data(), tiled_size);
+            source = fragmented_source.data();
+        }
         Tegra::Texture::UnswizzleTexture(
-            linear_span, std::span(host_ptr, tiled_size),
+            linear_span, std::span(source, tiled_size),
             bytes_per_pixel, framebuffer.width, framebuffer.height, 1, block_height_log2, 0, 1,
             framebuffer.native_tiling);
     } else {
