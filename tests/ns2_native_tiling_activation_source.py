@@ -20,6 +20,7 @@ framebuffer_pinned = (root / "sources/eden/src/video_core/framebuffer_config.h")
 framebuffer_active = (root / "encore-active/eden/src/video_core/framebuffer_config.h").read_text()
 nvdisp = (root / "encore-active/eden/src/core/hle/service/nvdrv/devices/nvdisp_disp0.cpp").read_text()
 present = (root / "encore-active/eden/src/video_core/renderer_vulkan/vulkan_present_layer.cpp").read_text()
+portable_present = (root / "encore-active/eden/src/video_core/renderer_vulkan/present/layer.cpp").read_text()
 puller = (root / "encore-active/eden/src/video_core/engines/puller.cpp").read_text()
 
 dtor = "    ~MemoryManager();\n"
@@ -188,6 +189,13 @@ for marker in (
 assert "framebuffer.native_tiling" in present
 raw_upload = present.split("void Layer::UpdateRawImage(", 1)[1]
 assert raw_upload.index("framebuffer.native_tiling") > raw_upload.index("Tegra::Texture::UnswizzleTexture(")
+# The byte-verified Linux staged tree also uses the maintained NvDisp and
+# FramebufferConfig. Its portable fallback must not silently decode as NS1.
+portable_upload = portable_present.split("void Layer::UpdateRawImage(", 1)[1]
+portable_calls = re.findall(r"Tegra::Texture::UnswizzleTexture\([\s\S]*?\);", portable_upload)
+assert len(portable_calls) == 1, "portable presentation decoder owner changed"
+assert re.search(r",\s*1,\s*framebuffer\.native_tiling\s*\);$", portable_calls[0]), (
+    "portable UpdateRawImage lost the authenticated framebuffer GOB layout")
 # Ampere SEMAPHORED RELEASE_SIZE (bit 24) writes exactly one u32.
 # Maxwell/NS1 keeps the historical long report with timestamp.
 trigger = puller.split("void Puller::ProcessSemaphoreTriggerMethod(", 1)[1].split(
