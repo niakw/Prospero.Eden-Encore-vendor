@@ -336,7 +336,6 @@ void Puller::ProcessBindMethod(DmaPusher& dma_pusher, const MethodCall& method_c
 void Puller::ProcessFenceActionMethod(DmaPusher& dma_pusher) {
     switch (regs.fence_action.op) {
     case Puller::FenceOperation::Acquire:
-#ifdef PS5_NATIVE
         // No native syncpoint wait is scheduled here. Releasing rasterizer
         // fences is not equivalent to an ACQUIRE, and returning would
         // acknowledge guest GPU work that is still blocked.
@@ -344,7 +343,6 @@ void Puller::ProcessFenceActionMethod(DmaPusher& dma_pusher) {
                 &dma_pusher.channel_state)) {
             dma_pusher.FailNativeSubmission("Native GPFIFO FENCE_ACTION acquire unsupported");
         }
-#endif
         // A completed host syncpoint is an already-retired dependency.
         // Draining every Vulkan fence again only serializes unrelated work.
         // Keep the historical full drain for an unresolved Maxwell/NS1
@@ -360,7 +358,6 @@ void Puller::ProcessFenceActionMethod(DmaPusher& dma_pusher) {
         }
         break;
     case Puller::FenceOperation::Increment:
-#ifdef PS5_NATIVE
         if (Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance().IsNative(
                 &dma_pusher.channel_state)) {
             // OunceVK treats "producer target reached, GPU marker stale" as a
@@ -373,16 +370,13 @@ void Puller::ProcessFenceActionMethod(DmaPusher& dma_pusher) {
             }
             break;
         }
-#endif
         dma_pusher.rasterizer->SignalSyncPoint(regs.fence_action.syncpoint_id);
         break;
     default:
-#ifdef PS5_NATIVE
         if (Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance().IsNative(
                 &dma_pusher.channel_state)) {
             dma_pusher.FailNativeSubmission("Native GPFIFO FENCE_ACTION operation unsupported");
         }
-#endif
         UNIMPLEMENTED_MSG("Unimplemented operation {}", regs.fence_action.op.Value());
         break;
     }

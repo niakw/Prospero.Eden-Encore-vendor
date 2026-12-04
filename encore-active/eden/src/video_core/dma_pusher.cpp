@@ -392,7 +392,6 @@ bool DmaPusher::Step() {
     } else {
         const bool explicit_sync = command_list.command_lists[dma_pushbuffer_subindex].sync;
         const bool user_sync = Settings::values.sync_memory_operations.GetValue();
-#ifdef PS5_NATIVE
         // A native NS2 GPFIFO fence is part of the guest-visible ordering
         // contract, not an optional host quality preset. Its previous
         // Compute/3D writes must retire BEFORE the next live command list
@@ -400,13 +399,9 @@ bool DmaPusher::Step() {
         signal_sync = explicit_sync &&
             (user_sync || Service::Nvidia::Devices::NativeGpuChannelRegistry::
                               Instance().IsNative(&channel_state));
-#else
-        signal_sync = explicit_sync && user_sync;
-#endif
     }
 
     if (signal_sync) {
-#ifdef PS5_NATIVE
         // An NS2 explicit inter-list dependency needs actual GPU retirement,
         // not the renderer's configurable immediate/cache-only fence.
         // The next Step used to block on the callback anyway; wait once here
@@ -426,7 +421,6 @@ bool DmaPusher::Step() {
             }
             return true;
         }
-#endif
         rasterizer->SignalFence([this]() {
             std::scoped_lock lk(sync_mutex);
             synced = true;

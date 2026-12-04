@@ -859,6 +859,16 @@ void RasterizerVulkan::SignalSyncPoint(u32 value) {
     fence_manager.SignalSyncPoint(value);
 }
 
+bool RasterizerVulkan::SignalNativeSyncPoint(u32 value) {
+    fence_manager.SignalNativeSyncPoint(value);
+    return true;
+}
+
+bool RasterizerVulkan::SignalNativeFence(std::function<void()>&& func) {
+    fence_manager.SignalNativeFence(std::move(func));
+    return true;
+}
+
 void RasterizerVulkan::SignalReference() {
     fence_manager.SignalReference();
 }

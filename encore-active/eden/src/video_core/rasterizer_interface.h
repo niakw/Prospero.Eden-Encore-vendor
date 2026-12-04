@@ -93,7 +93,6 @@ public:
     /// Signal a GPU based syncpoint as a fence
     virtual void SignalSyncPoint(u32 value) = 0;
 
-#ifdef PS5_NATIVE
     // Native Ampere completion must retire behind a real renderer fence.
     // Non-Vulkan backends fail closed rather than publishing an early GSV
     // counter; the production PS5 Vulkan rasterizer overrides this method.
@@ -105,7 +104,6 @@ public:
     virtual bool SignalNativeFence(std::function<void()>&&) {
         return false;
     }
-#endif
 
     /// Signal a GPU based reference as point
     virtual void SignalReference() = 0;

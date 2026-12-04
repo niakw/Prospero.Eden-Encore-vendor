@@ -7,14 +7,19 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <exception>
+#include <memory>
+#include "gpu_failure.h"
 #include <condition_variable>
 #include <cstring>
 #include <deque>
 #include <functional>
-#include <memory>
 #include <mutex>
 #include <thread>
 #include <queue>
+#include <utility>
 
 #include "common/common_types.h"
 #include "common/settings.h"
@@ -72,44 +77,58 @@ public:
         uncommitted_operations.emplace_back(std::move(func));
     }
 
-    // A forced drain must not retire on a stub or an early policy callback.
-    // Preserve the ordinary NS1/desktop fence policy for every other call.
     void SignalFence(std::function<void()>&& func, bool force_retirement = false) {
-        const bool delay_fence = force_retirement ||
-            (Settings::IsGPUFenceBehaviorDefault() ? Settings::IsGPULevelHigh() :
-             Settings::IsGPUFenceBehaviorBalanced() || Settings::IsGPUFenceBehaviorAccurate());
-        const bool should_flush = ShouldFlush();
-        if constexpr (!can_async_check) {
-            TryReleasePendingFences<false>();
-        }
-        CommitAsyncFlushes();
-        TFence new_fence = CreateFence(!force_retirement && !should_flush);
         std::unique_lock queue_lock{guard, std::defer_lock};
-        if constexpr (can_async_check) {
-            queue_lock.lock();
+        try {
+            if (auto failure = ::Eden::PeekGpuFailure()) std::rethrow_exception(failure);
+            // A forced drain is an actual host retirement point, independent
+            // of the optional early guest-fence policy used for ordinary work.
+            const bool delay_fence = force_retirement ||
+                (Settings::IsGPUFenceBehaviorDefault() ? Settings::IsGPULevelHigh() :
+                 Settings::IsGPUFenceBehaviorBalanced() || Settings::IsGPUFenceBehaviorAccurate());
+            const bool should_flush = ShouldFlush();
+            if constexpr (!can_async_check) {
+                TryReleasePendingFences<false>();
+            }
+            CommitAsyncFlushes();
+            TFence new_fence = CreateFence(!force_retirement && !should_flush);
+            if constexpr (can_async_check) queue_lock.lock();
+            if (auto failure = ::Eden::PeekGpuFailure()) std::rethrow_exception(failure);
+            if (delay_fence) {
+                uncommitted_operations.emplace_back(std::move(func));
+            }
+            QueueFence(new_fence);
+            fences.emplace(std::move(new_fence), std::move(uncommitted_operations),
+                           force_retirement);
+            if (!delay_fence) {
+                func();
+            }
+            if (should_flush) {
+                rasterizer.FlushCommands();
+            }
+            if constexpr (can_async_check) {
+                queue_lock.unlock();
+                cv.notify_all();
+            }
+            rasterizer.InvalidateGPUCache();
+        } catch (...) {
+            // A partial cache or fence publication cannot be retried in this title.
+            if (!::Eden::PeekGpuFailure()) {
+                ::Eden::RecordGpuFailure(std::current_exception());
+            }
+            if constexpr (can_async_check) {
+                // Synchronize notification with the consumer's wait predicate,
+                // including failures before the normal queue lock was taken.
+                if (!queue_lock.owns_lock()) queue_lock.lock();
+                queue_lock.unlock();
+                cv.notify_all();
+            }
+            throw;
         }
-        if (delay_fence) {
-            uncommitted_operations.emplace_back(std::move(func));
-        }
-        pending_operations.emplace_back(std::move(uncommitted_operations));
-        QueueFence(new_fence);
-        if (!delay_fence) {
-            func();
-        }
-        fences.push(std::move(new_fence));
-        if (should_flush) {
-            rasterizer.FlushCommands();
-        }
-        if constexpr (can_async_check) {
-            queue_lock.unlock();
-            cv.notify_all();
-        }
-        rasterizer.InvalidateGPUCache();
     }
 
     void SignalSyncPoint(u32 value) {
-        // NVDRV must not reuse an ID while this completion still owns it.
-        // Match the native fence owner's lease; preserve legacy fence policy.
+        if (auto failure = ::Eden::PeekGpuFailure()) std::rethrow_exception(failure);
         std::function<void()> func(
             [this, value, lease = syncpoint_manager.CaptureGpuRetirement(value)] {
                 (void)lease;
@@ -119,67 +138,91 @@ public:
         SignalFence(std::move(func));
     }
 
-#ifdef PS5_NATIVE
-    // NS2/Ounce completion joins the producer counter with a semaphore marker
-    // written by the guest GPU. Never let the native counter retire through
-    // SignalFence's Immediate/Fast callback or through a stubbed cache fence:
-    // both can run before the recorded Vulkan marker reaches guest memory.
-    // Maxwell keeps SignalSyncPoint above, including its historical fence
-    // behavior and performance policy.
-    // Native C7xx GPU-visible semaphore writes are dependencies, not
-    // performance-policy callbacks. Never publish them before a real Vulkan
-    // fence, even under Fast/Immediate guest settings. Keep the historical
-    // SignalFence policy for Switch 1 and host-only fallback paths.
+    // Native C7xx semaphore completion must be published behind a real GPU
+    // fence. Keep the shutdown overlay's exception-safe queue publication so
+    // a failed QueueFence cannot leave a partially visible guest completion.
     void SignalNativeFence(std::function<void()>&& complete) {
-        if constexpr (!can_async_check) {
-            TryReleasePendingFences<false>();
+        std::unique_lock queue_lock{guard, std::defer_lock};
+        try {
+            if (auto failure = ::Eden::PeekGpuFailure()) std::rethrow_exception(failure);
+            if constexpr (!can_async_check) {
+                TryReleasePendingFences<false>();
+            }
+            CommitAsyncFlushes();
+            TFence new_fence = CreateFence(false);
+            if constexpr (can_async_check) queue_lock.lock();
+            if (auto failure = ::Eden::PeekGpuFailure()) std::rethrow_exception(failure);
+            uncommitted_operations.emplace_back(std::move(complete));
+            // InnerFence::Queue records the scheduler tick and flushes it.
+            QueueFence(new_fence);
+            fences.emplace(std::move(new_fence), std::move(uncommitted_operations), true);
+            if constexpr (can_async_check) {
+                queue_lock.unlock();
+                cv.notify_all();
+            }
+            rasterizer.InvalidateGPUCache();
+        } catch (...) {
+            // A partial cache or fence publication cannot be retried in this title.
+            if (!::Eden::PeekGpuFailure()) {
+                ::Eden::RecordGpuFailure(std::current_exception());
+            }
+            if constexpr (can_async_check) {
+                // Synchronize notification with the consumer's wait predicate,
+                // including failures before the normal queue lock was taken.
+                if (!queue_lock.owns_lock()) queue_lock.lock();
+                queue_lock.unlock();
+                cv.notify_all();
+            }
+            throw;
         }
-        CommitAsyncFlushes();
-        TFence new_fence = CreateFence(false);
-        if constexpr (can_async_check) {
-            guard.lock();
-        }
-        uncommitted_operations.emplace_back(std::move(complete));
-        pending_operations.emplace_back(std::move(uncommitted_operations));
-        QueueFence(new_fence);
-        fences.push(std::move(new_fence));
-        if constexpr (can_async_check) {
-            guard.unlock();
-            cv.notify_all();
-        }
-        rasterizer.InvalidateGPUCache();
     }
 
+    // Native Ampere completion must retire behind a real GPU fence, even
+    // when Maxwell's configured policy permits an immediate/stubbed fence.
+    // Preserve the shutdown overlay's failure-aware queue publication.
     void SignalNativeSyncPoint(u32 value) {
-        if constexpr (!can_async_check) {
-            TryReleasePendingFences<false>();
+        std::unique_lock queue_lock{guard, std::defer_lock};
+        try {
+            if (auto failure = ::Eden::PeekGpuFailure()) std::rethrow_exception(failure);
+            if constexpr (!can_async_check) {
+                TryReleasePendingFences<false>();
+            }
+            CommitAsyncFlushes();
+            TFence new_fence = CreateFence(false);
+            std::function<void()> retire(
+                [this, value, lease = syncpoint_manager.CaptureGpuRetirement(value)] {
+                    (void)lease;
+                    syncpoint_manager.IncrementHost(value);
+                });
+            if constexpr (can_async_check) queue_lock.lock();
+            if (auto failure = ::Eden::PeekGpuFailure()) std::rethrow_exception(failure);
+            uncommitted_operations.emplace_back(std::move(retire));
+            // InnerFence::Queue records the scheduler tick and flushes it.
+            QueueFence(new_fence);
+            fences.emplace(std::move(new_fence), std::move(uncommitted_operations), true);
+            // Do not advance the admitted guest counter for a rejected fence.
+            // The queue lock still prevents host retirement before this increment.
+            syncpoint_manager.IncrementGuest(value);
+            if constexpr (can_async_check) {
+                queue_lock.unlock();
+                cv.notify_all();
+            }
+            rasterizer.InvalidateGPUCache();
+        } catch (...) {
+            // A partial cache or fence publication cannot be retried in this title.
+            if (!::Eden::PeekGpuFailure()) {
+                ::Eden::RecordGpuFailure(std::current_exception());
+            }
+            if constexpr (can_async_check) {
+                // Synchronize notification with the consumer's wait predicate,
+                // including failures before the normal queue lock was taken.
+                if (!queue_lock.owns_lock()) queue_lock.lock();
+                queue_lock.unlock();
+                cv.notify_all();
+            }
+            throw;
         }
-        CommitAsyncFlushes();
-
-        // Allocate the backend fence before publishing the guest/max-like edge.
-        // The native host/GSV edge below is attached only to this real fence.
-        TFence new_fence = CreateFence(false);
-        std::function<void()> retire(
-            [this, value, lease = syncpoint_manager.CaptureGpuRetirement(value)] {
-                (void)lease;
-                syncpoint_manager.IncrementHost(value);
-            });
-
-        if constexpr (can_async_check) {
-            guard.lock();
-        }
-        uncommitted_operations.emplace_back(std::move(retire));
-        syncpoint_manager.IncrementGuest(value);
-        pending_operations.emplace_back(std::move(uncommitted_operations));
-        QueueFence(new_fence);
-        fences.push(std::move(new_fence));
-        if constexpr (can_async_check) {
-            guard.unlock();
-            cv.notify_all();
-        }
-        rasterizer.InvalidateGPUCache();
     }
-#endif
 
     void WaitPendingFences([[maybe_unused]] bool force) {
         if constexpr (!can_async_check) {
@@ -188,14 +231,15 @@ public:
             if (!force) {
                 return;
             }
-            // A queued callback can outlive an exceptional caller. Keep the
-            // completion state owned by the callback as in the PS5 drain.
+            // An exceptional waiter may return before a queued callback is
+            // destroyed. The callback must own its completion state.
             struct WaitState {
                 std::mutex mutex;
                 std::condition_variable cv;
                 bool finished{};
             };
             auto state = std::make_shared<WaitState>();
+            if (auto failure = ::Eden::PeekGpuFailure()) std::rethrow_exception(failure);
             std::function<void()> func([state] {
                 std::scoped_lock lk(state->mutex);
                 state->finished = true;
@@ -203,7 +247,12 @@ public:
             });
             SignalFence(std::move(func), true);
             std::unique_lock lk(state->mutex);
-            state->cv.wait(lk, [&state] { return state->finished; });
+            while (!state->finished) {
+                if (auto failure = ::Eden::PeekGpuFailure()) std::rethrow_exception(failure);
+                state->cv.wait_for(lk, std::chrono::milliseconds(10),
+                                   [&state] { return state->finished; });
+            }
+            if (auto failure = ::Eden::PeekGpuFailure()) std::rethrow_exception(failure);
         }
     }
 
@@ -214,18 +263,34 @@ protected:
         : rasterizer{rasterizer_}, gpu{gpu_}, syncpoint_manager{gpu.Host1x().GetSyncpointManager()},
           texture_cache{texture_cache_}, buffer_cache{buffer_cache_}, query_cache{query_cache_} {
         if constexpr (can_async_check) {
-            fence_thread =
-                std::jthread([this](std::stop_token token) { ReleaseThreadFunc(token); });
+            fence_thread = std::jthread([this](std::stop_token token) {
+                try { ReleaseThreadFunc(token); }
+                catch (...) {
+                    if (!::Eden::PeekGpuFailure()) {
+                        ::Eden::RecordGpuFailure(std::current_exception());
+                    }
+                    cv.notify_all();
+                }
+            });
         }
     }
 
-    virtual ~FenceManager() {
+    // The derived Vulkan owner calls this before its virtual dispatch
+    // table and scheduler reference disappear. Base fallback also covers
+    // a partially constructed derived instance.
+    void StopFenceThread() {
         if constexpr (can_async_check) {
-            fence_thread.request_stop();
+            if (!fence_thread.joinable()) return;
+            {
+                std::scoped_lock lock{guard};
+                fence_thread.request_stop();
+            }
             cv.notify_all();
             fence_thread.join();
         }
     }
+
+    virtual ~FenceManager() { StopFenceThread(); }
 
     /// Creates a Fence Interface, does not create a backend fence if 'is_stubbed' is
     /// true
@@ -248,25 +313,28 @@ private:
     template <bool force_wait>
     void TryReleasePendingFences() {
         while (!fences.empty()) {
-            TFence& current_fence = fences.front();
-            if (ShouldWait() && !IsFenceSignaled(current_fence)) {
+            if (auto failure = ::Eden::PeekGpuFailure()) std::rethrow_exception(failure);
+            auto& entry = fences.front();
+            TFence& current_fence = entry.fence;
+            if ((force_wait || entry.strict || ShouldWait()) && !IsFenceSignaled(current_fence)) {
                 if constexpr (force_wait) {
                     WaitFence(current_fence);
                 } else {
                     return;
                 }
             }
+            if (auto failure = ::Eden::PeekGpuFailure()) std::rethrow_exception(failure);
             PopAsyncFlushes();
-            auto operations = std::move(pending_operations.front());
-            pending_operations.pop_front();
-            for (auto& operation : operations) {
+            auto retired = std::move(entry);
+            fences.pop();
+            for (auto& operation : retired.operations) {
+                if (auto failure = ::Eden::PeekGpuFailure()) std::rethrow_exception(failure);
                 operation();
             }
             {
                 std::unique_lock lock(ring_guard);
-                delayed_destruction_ring.Push(std::move(current_fence));
+                delayed_destruction_ring.Push(std::move(retired.fence));
             }
-            fences.pop();
         }
     }
 
@@ -280,22 +348,28 @@ private:
         while (!stop_token.stop_requested()) {
             {
                 std::unique_lock lock(guard);
-                cv.wait(lock, [&] { return stop_token.stop_requested() || !fences.empty(); });
-                if (stop_token.stop_requested()) [[unlikely]] {
+                cv.wait(lock, [&] {
+                    return stop_token.stop_requested() || !fences.empty() ||
+                           static_cast<bool>(::Eden::PeekGpuFailure());
+                });
+                if (stop_token.stop_requested() || ::Eden::PeekGpuFailure()) [[unlikely]] {
                     return;
                 }
-                current_fence = std::move(fences.front());
-                current_operations = std::move(pending_operations.front());
+                current_fence = std::move(fences.front().fence);
+                current_operations.swap(fences.front().operations);
                 fences.pop();
-                pending_operations.pop_front();
             }
             if (!current_fence->IsStubbed()) {
                 WaitFence(current_fence);
             }
+            if (stop_token.stop_requested()) return;
+            if (auto failure = ::Eden::PeekGpuFailure()) std::rethrow_exception(failure);
             PopAsyncFlushes();
             for (auto& operation : current_operations) {
+                if (auto failure = ::Eden::PeekGpuFailure()) std::rethrow_exception(failure);
                 operation();
             }
+            current_operations.clear();
             {
                 std::unique_lock lock(ring_guard);
                 delayed_destruction_ring.Push(std::move(current_fence));
@@ -318,24 +392,61 @@ private:
     void PopAsyncFlushes() {
         {
             std::scoped_lock lock{buffer_cache.mutex, texture_cache.mutex};
-            texture_cache.PopAsyncFlushes();
-            buffer_cache.PopAsyncFlushes();
+            // Recheck under the cache locks, not only before waiting on them.
+            if (auto failure = ::Eden::PeekGpuFailure()) std::rethrow_exception(failure);
+            try {
+                texture_cache.PopAsyncFlushes();
+                buffer_cache.PopAsyncFlushes();
+            } catch (...) {
+                // Publish failure before another thread can enter these caches.
+                ::Eden::RecordGpuFailure(std::current_exception());
+                throw;
+            }
         }
-        query_cache.PopAsyncFlushes();
+        if (auto failure = ::Eden::PeekGpuFailure()) std::rethrow_exception(failure);
+        try {
+            query_cache.PopAsyncFlushes();
+        } catch (...) {
+            ::Eden::RecordGpuFailure(std::current_exception());
+            throw;
+        }
     }
 
     void CommitAsyncFlushes() {
         {
             std::scoped_lock lock{buffer_cache.mutex, texture_cache.mutex};
-            texture_cache.CommitAsyncFlushes();
-            buffer_cache.CommitAsyncFlushes();
+            // Recheck under the cache locks, not only before waiting on them.
+            if (auto failure = ::Eden::PeekGpuFailure()) std::rethrow_exception(failure);
+            try {
+                texture_cache.CommitAsyncFlushes();
+                buffer_cache.CommitAsyncFlushes();
+            } catch (...) {
+                // Publish failure before another thread can enter these caches.
+                ::Eden::RecordGpuFailure(std::current_exception());
+                throw;
+            }
         }
-        query_cache.CommitAsyncFlushes();
+        if (auto failure = ::Eden::PeekGpuFailure()) std::rethrow_exception(failure);
+        try {
+            query_cache.CommitAsyncFlushes();
+        } catch (...) {
+            ::Eden::RecordGpuFailure(std::current_exception());
+            throw;
+        }
     }
 
-    std::queue<TFence> fences;
+    // A fence and its operations are one FIFO element. Allocation or backend
+    // submission failure can no longer desynchronize two independent queues.
+    struct PendingFence {
+        TFence fence;
+        std::deque<std::function<void()>> operations;
+        bool strict;
+
+        PendingFence(TFence&& f, std::deque<std::function<void()>>&& ops, bool force)
+            : fence{std::move(f)}, operations{std::move(ops)}, strict{force} {}
+    };
+    std::queue<PendingFence> fences;
     std::deque<std::function<void()>> uncommitted_operations;
-    std::deque<std::deque<std::function<void()>>> pending_operations;
 
     std::mutex guard;
     std::mutex ring_guard;
