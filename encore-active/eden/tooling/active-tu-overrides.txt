@@ -26,6 +26,7 @@ core/crypto/key_manager.cpp
 core/file_sys/bis_factory.cpp
 core/file_sys/card_image.cpp
 core/file_sys/content_archive.cpp
+core/file_sys/control_metadata.cpp
 core/file_sys/fsmitm_romfsbuild.cpp
 core/file_sys/fssystem/fssystem_integrity_verification_storage.cpp
 core/file_sys/fssystem/fssystem_nca_file_system_driver.cpp
