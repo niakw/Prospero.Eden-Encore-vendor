@@ -108,18 +108,6 @@ bool SyncpointManager::IsSyncpointAllocated(u32 id) const {
     return syncpoints[id].reserved;
 }
 
-bool SyncpointManager::IsSyncpointRetired(u32 id, u32 threshold) const {
-    // VI2 returns backing only after actual GPU retirement, not a cached
-    // NVDRV minimum or the earlier producer-visible increment.
-    const std::scoped_lock lock{reservation_lock};
-    if (id == 0 || id >= syncpoints.size() || !syncpoints[id].reserved) {
-        return false;
-    }
-    const u32 retired = host1x.GetSyncpointManager().GetHostSyncpointValue(id);
-    // Native low-word fence ordering uses a modular half-range comparison.
-    return ((retired - threshold) & 0x80000000U) == 0;
-}
-
 bool SyncpointManager::HasSyncpointExpired(u32 id, u32 threshold) const {
     const std::scoped_lock lock{reservation_lock};
     const SyncpointInfo& syncpoint{syncpoints.at(id)};
@@ -231,6 +219,18 @@ NvFence SyncpointManager::GetSyncpointFence(u32 id) {
         .id = static_cast<s32>(id),
         .value = syncpoint.counter_max,
     };
+}
+
+bool SyncpointManager::IsSyncpointRetired(u32 id, u32 threshold) const {
+    // VI2 returns backing only after actual GPU retirement, not a cached
+    // NVDRV minimum or the earlier producer-visible increment.
+    const std::scoped_lock lock{reservation_lock};
+    if (id == 0 || id >= syncpoints.size() || !syncpoints[id].reserved) {
+        return false;
+    }
+    const u32 retired = host1x.GetSyncpointManager().GetHostSyncpointValue(id);
+    // Native low-word fence ordering uses a modular half-range comparison.
+    return ((retired - threshold) & 0x80000000U) == 0;
 }
 
 } // namespace Service::Nvidia::NvCore
