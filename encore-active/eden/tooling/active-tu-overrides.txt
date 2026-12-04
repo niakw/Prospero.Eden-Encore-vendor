@@ -189,6 +189,7 @@ core/internal_network/network_interface.cpp
 core/loader/deconstructed_rom_directory.cpp
 core/loader/kip.cpp
 core/loader/loader.cpp
+core/loader/nax.cpp
 core/loader/nca.cpp
 core/loader/nro.cpp
 core/loader/nso.cpp

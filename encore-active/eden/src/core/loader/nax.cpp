@@ -80,6 +80,22 @@ ResultStatus AppLoader_NAX::ReadProgramId(u64& out_program_id) {
     return nca_loader->ReadProgramId(out_program_id);
 }
 
+ResultStatus AppLoader_NAX::ReadTitle(std::string& out_title) {
+    const auto status = nax->GetStatus();
+    if (status != ResultStatus::Success) {
+        return status;
+    }
+    return nca_loader->ReadTitle(out_title);
+}
+
+ResultStatus AppLoader_NAX::ReadControlData(FileSys::NACP& out_control) {
+    const auto status = nax->GetStatus();
+    if (status != ResultStatus::Success) {
+        return status;
+    }
+    return nca_loader->ReadControlData(out_control);
+}
+
 ResultStatus AppLoader_NAX::ReadBanner(std::vector<u8>& buffer) {
     return nca_loader->ReadBanner(buffer);
 }
