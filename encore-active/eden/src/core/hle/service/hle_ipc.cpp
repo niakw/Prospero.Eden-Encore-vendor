@@ -149,7 +149,16 @@ HLERequestContext::HLERequestContext(Kernel::KernelCore& kernel_, Core::Memory::
     cmd_buf[0] = 0;
 }
 
-HLERequestContext::~HLERequestContext() = default;
+HLERequestContext::~HLERequestContext() {
+    // The writer releases and clears these references on both success and
+    // failure. A request abandoned before publication still owns its MOVE
+    // references; COPY references remain borrowed from the service.
+    for (auto* object : outgoing_move_objects) {
+        if (object) {
+            object->Close(kernel);
+        }
+    }
+}
 
 Result HLERequestContext::ConvertToDomainOnRequestEnd() {
     R_TRY(GetManager()->PrepareDomainConversion());
