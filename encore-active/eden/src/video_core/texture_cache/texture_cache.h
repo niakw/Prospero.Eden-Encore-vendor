@@ -2061,22 +2061,17 @@ std::pair<typename P::ImageView*, bool> TextureCache<P>::TryFindFramebufferImage
         return {};
     }
     const auto& image_map_ids = it->second;
-#ifdef PS5_NATIVE
     // Keep the best admissible view during the scan: no small_vector growth or
     // second pass while the compositor owns texture_cache.mutex.
     ImageId freshest_id{};
     bool freshest_found = false;
     std::uint64_t freshest_tick{};
-#else
-    boost::container::small_vector<ImageId, 4> valid_image_ids;
-#endif
     for (const ImageMapId map_id : image_map_ids) {
         const ImageMapView& map = slot_map_views[map_id];
         const ImageBase& image = slot_images[map.image_id];
         if (image.cpu_addr != cpu_addr) {
             continue;
         }
-#ifdef PS5_NATIVE
         // A remapped image or one dirtied by guest CPU writes cannot be
         // sampled as an unchanged accelerated display framebuffer. Fall back
         // to the guest-memory upload until its Vulkan image is refreshed.
@@ -2092,11 +2087,9 @@ std::pair<typename P::ImageView*, bool> TextureCache<P>::TryFindFramebufferImage
         if (True(image.flags & (ImageFlagBits::Remapped | ImageFlagBits::CpuModified))) {
             return {};
         }
-#endif
         if (image.image_view_ids.empty()) {
             continue;
         }
-#ifdef PS5_NATIVE
         // Match ranges::max_element: the first candidate wins equal ticks.
         if (!freshest_found ||
             freshest_tick < image.modification_tick) {
@@ -2104,9 +2097,6 @@ std::pair<typename P::ImageView*, bool> TextureCache<P>::TryFindFramebufferImage
             freshest_tick = image.modification_tick;
             freshest_found = true;
         }
-#else
-        valid_image_ids.push_back(map.image_id);
-#endif
     }
 
     const auto view_format = [&]() {
@@ -2132,7 +2122,6 @@ std::pair<typename P::ImageView*, bool> TextureCache<P>::TryFindFramebufferImage
                               slot_images[image_id].IsRescaled());
     };
 
-#ifdef PS5_NATIVE
     if (freshest_found) [[likely]] {
         // A newer incompatible alias must not create an invalid Vulkan view,
         // nor silently promote an older compatible image. Preserve the raw
@@ -2144,18 +2133,6 @@ std::pair<typename P::ImageView*, bool> TextureCache<P>::TryFindFramebufferImage
         }
         return GetImageViewForFramebuffer(freshest_id);
     }
-#else
-    if (valid_image_ids.size() == 1) [[likely]] {
-        return GetImageViewForFramebuffer(valid_image_ids.front());
-    }
-
-    if (valid_image_ids.size() > 0) [[unlikely]] {
-        auto most_recent = std::ranges::max_element(valid_image_ids, [&](auto a, auto b) {
-            return slot_images[a].modification_tick < slot_images[b].modification_tick;
-        });
-        return GetImageViewForFramebuffer(*most_recent);
-    }
-#endif
     return {};
 }
 

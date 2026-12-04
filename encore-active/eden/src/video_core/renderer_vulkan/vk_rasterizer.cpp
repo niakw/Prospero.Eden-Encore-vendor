@@ -998,6 +998,11 @@ std::optional<FramebufferTextureInfo> RasterizerVulkan::AccelerateDisplay(
     if (!framebuffer_addr) {
         return {};
     }
+    // Publish queued CPU/GPU remaps before inspecting cached image flags.
+    // Invalidation may acquire texture_cache.mutex itself.
+    if (gpu_memory) {
+        gpu_memory->FlushCaching();
+    }
     std::scoped_lock lock{texture_cache.mutex};
     const auto [image_view, scaled] =
         texture_cache.TryFindFramebufferImageView(config, framebuffer_addr);
@@ -1005,13 +1010,15 @@ std::optional<FramebufferTextureInfo> RasterizerVulkan::AccelerateDisplay(
         return {};
     }
 
-    query_cache.NotifySegment(false);
-
     const auto& resolution = Settings::values.resolution_info;
 
     FramebufferTextureInfo info{};
     info.image = image_view->ImageHandle();
     info.image_view = image_view->Handle(Shader::TextureType::Color2D);
+    if (info.image == VK_NULL_HANDLE || info.image_view == VK_NULL_HANDLE) {
+        return {};
+    }
+    query_cache.NotifySegment(false);
     info.width = image_view->size.width;
     info.height = image_view->size.height;
     info.scaled_width = scaled ? resolution.ScaleUp(info.width) : info.width;
