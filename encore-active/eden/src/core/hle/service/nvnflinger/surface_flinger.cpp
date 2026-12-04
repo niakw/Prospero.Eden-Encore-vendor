@@ -4,6 +4,9 @@
 // SPDX-FileCopyrightText: Copyright 2024 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+#include <cstdio>
+#endif
 #include <algorithm>
 
 #include "core/core.h"
@@ -62,9 +65,15 @@ bool SurfaceFlinger::ComposeDisplay(s32* out_swap_interval, f32* out_compose_spe
                                     u64 display_id) {
     auto* const display = this->FindDisplay(display_id);
     if (!display || !display->stack.HasLayers()) {
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+        std::fputs("EDEN_HOST_FRAME stage=surface_no_layers\n", stderr);
+#endif
         return false;
     }
 
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+    std::fputs("EDEN_HOST_FRAME stage=surface_compose_enter\n", stderr);
+#endif
     *out_swap_interval =
         m_composer.ComposeLocked(out_compose_speed_scale, *display,
                                  *nvdrv->GetDevice<Nvidia::Devices::nvdisp_disp0>(disp_fd));

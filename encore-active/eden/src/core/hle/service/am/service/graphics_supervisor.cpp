@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Successful NS2 supervisor commands have real kernel IPC backing, but
 // NO native NVDRV address space, event, worker, queue or PS5 rendering path.
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+#include <cstdio>
+#endif
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -1449,6 +1452,9 @@ private:
         }
     }
     void Present(HLERequestContext& ctx) {
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+        std::fputs("EDEN_HOST_FRAME stage=vi2_present_enter\n", stderr);
+#endif
         const auto* p=ctx.CommandBuffer();Result result=Kernel::ResultInvalidCombination;
         u64 mask{};
         if(p[0]==0xf5&&p[1]==24){
@@ -1611,12 +1617,18 @@ private:
                                         }
                                         if(c->producer->QueueBuffer(idx,input,&output)==
                                             android::Status::NoError){
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+                                            std::fputs("EDEN_HOST_FRAME stage=vi2_queue_accepted\n", stderr);
+#endif
                                             c->queued[slot]=idx;c->images[slot]=p[5];
                                             c->recorders[slot]=static_cast<u8>(p[18] & 0xf);
                                             c->queued_modules[slot]=img->module;
                                             c->retained[slot]=buffer;
                                             c->available&=~(u64{1}<<slot);result=ResultSuccess;
                                         }else{
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+                                            std::fputs("EDEN_HOST_FRAME stage=vi2_queue_rejected\n", stderr);
+#endif
                                             c->producer->CancelBuffer(idx,input.fence);
                                             result=Kernel::ResultInvalidState;
                                         }

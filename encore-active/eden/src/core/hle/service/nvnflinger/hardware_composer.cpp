@@ -4,6 +4,9 @@
 // SPDX-FileCopyrightText: Copyright 2024 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+#include <cstdio>
+#endif
 #include <algorithm>
 #include <optional>
 
@@ -63,10 +66,19 @@ u32 HardwareComposer::ComposeLocked(f32* out_speed_scale, Display& display,
     // acknowledged early releases can race the display and tear.
     if (std::none_of(display.stack.layers.begin(), display.stack.layers.end(),
                      [](const auto& layer) { return layer->visible; })) {
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+        std::fputs("EDEN_HOST_FRAME stage=composer_no_visible_layers\n", stderr);
+#endif
         return 1;
     }
 
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+    std::fputs("EDEN_HOST_FRAME stage=composer_wait_previous_enter\n", stderr);
+#endif
     nvdisp.WaitForComposite();
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+    std::fputs("EDEN_HOST_FRAME stage=composer_wait_previous_return\n", stderr);
+#endif
     this->ReleaseFramebuffersLocked(display);
 
     // Determine the number of vsync periods to wait before composing again.
@@ -104,11 +116,17 @@ u32 HardwareComposer::ComposeLocked(f32* out_speed_scale, Display& display,
 
         // If we failed, skip this layer.
         if (result == CacheStatus::NoBufferAvailable) {
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+            std::fputs("EDEN_HOST_FRAME stage=composer_no_buffer\n", stderr);
+#endif
             continue;
         }
 
         // If we acquired a new buffer, we need to present.
         if (result == CacheStatus::BufferAcquired) {
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+            std::fputs("EDEN_HOST_FRAME stage=composer_acquired\n", stderr);
+#endif
             has_acquired_buffer = true;
         }
 
@@ -160,7 +178,13 @@ u32 HardwareComposer::ComposeLocked(f32* out_speed_scale, Display& display,
                          [&](const HwcLayer& l, const HwcLayer& r) { return l.z_index < r.z_index; });
 
         // Composite.
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+        std::fputs("EDEN_HOST_FRAME stage=composer_submit_enter\n", stderr);
+#endif
         nvdisp.Composite(composition_stack);
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+        std::fputs("EDEN_HOST_FRAME stage=composer_submit_return\n", stderr);
+#endif
     }
 
     // Advance by 1 frame (60 FPS compositing)

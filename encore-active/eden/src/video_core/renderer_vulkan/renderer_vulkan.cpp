@@ -4,6 +4,9 @@
 // SPDX-FileCopyrightText: Copyright 2018 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+#include <cstdio>
+#endif
 #include <algorithm>
 #include <array>
 #include <cstring>
@@ -195,18 +198,33 @@ RendererVulkan::~RendererVulkan() {
 }
 
 void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebuffers) {
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+    std::fputs("EDEN_HOST_FRAME stage=renderer_composite_enter\n", stderr);
+#endif
     SCOPE_EXIT {
         render_window.OnFrameDisplayed();
     };
 
     RenderAppletCaptureLayer(framebuffers);
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+    std::fputs("EDEN_HOST_FRAME stage=renderer_applet_capture_return\n", stderr);
+#endif
 
     if (!render_window.IsShown()) {
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+        std::fputs("EDEN_HOST_FRAME stage=renderer_hidden\n", stderr);
+#endif
         return;
     }
 
     RenderScreenshot(framebuffers);
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+    std::fputs("EDEN_HOST_FRAME stage=renderer_get_frame_enter\n", stderr);
+#endif
     Frame* frame = present_manager.GetRenderFrame();
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+    std::fputs("EDEN_HOST_FRAME stage=renderer_get_frame_return\n", stderr);
+#endif
 
     scheduler.RequestOutsideRenderPassOperationContext();
     blit_swapchain.DrawToFrame(device, rasterizer, frame, framebuffers,
@@ -230,7 +248,13 @@ void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebu
 
     scheduler.Flush(*frame->render_ready);
 
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+    std::fputs("EDEN_HOST_FRAME stage=renderer_present_enter\n", stderr);
+#endif
     present_manager.Present(frame);
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+    std::fputs("EDEN_HOST_FRAME stage=renderer_present_return\n", stderr);
+#endif
 #ifdef HAS_LSFG
     scheduler.DispatchWork();
 #endif
@@ -289,9 +313,15 @@ vk::Buffer RendererVulkan::RenderToBuffer(std::span<const Tegra::FramebufferConf
 
 void RendererVulkan::RenderScreenshot(std::span<const Tegra::FramebufferConfig> framebuffers) {
     if (!renderer_settings.screenshot_requested) {
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+        std::fputs("EDEN_HOST_FRAME stage=renderer_screenshot_not_requested\n", stderr);
+#endif
         return;
     }
 
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+    std::fputs("EDEN_HOST_FRAME stage=renderer_screenshot_enter\n", stderr);
+#endif
     const auto screenshot_layers = Tegra::FilterLayerStack(
         framebuffers, renderer_settings.screenshot_layer_stack, screenshot_layer_scratch);
 
@@ -301,6 +331,9 @@ void RendererVulkan::RenderScreenshot(std::span<const Tegra::FramebufferConfig> 
 
     std::memcpy(renderer_settings.screenshot_bits, dst_buffer.Mapped().data(),
                 dst_buffer.Mapped().size());
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+    std::fputs("EDEN_HOST_FRAME stage=renderer_screenshot_readback_complete\n", stderr);
+#endif
     renderer_settings.screenshot_complete_callback(false);
     renderer_settings.screenshot_requested = false;
 }

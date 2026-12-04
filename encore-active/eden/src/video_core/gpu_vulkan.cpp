@@ -4,6 +4,9 @@
 // SPDX-FileCopyrightText: Copyright 2018 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+#include <cstdio>
+#endif
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -402,7 +405,13 @@ struct GPU::Impl {
         pending_composite_fence = RequestSyncOperation(
             [this, current_request_counter, num_fences, composite_layers = std::move(layers),
              composite_fences = std::move(fences)] {
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+                std::fputs("EDEN_HOST_FRAME stage=gpu_composite_request_execute\n", stderr);
+#endif
                 if (num_fences == 0) {
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+                    std::fputs("EDEN_HOST_FRAME stage=gpu_composite_no_fence\n", stderr);
+#endif
                     renderer->Composite(composite_layers);
                     return;
                 }
@@ -415,6 +424,9 @@ struct GPU::Impl {
                         }
                         free_swap_counters.push_back(current_request_counter);
                     }
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+                    std::fputs("EDEN_HOST_FRAME stage=gpu_composite_fences_reached\n", stderr);
+#endif
                     renderer->Composite(composite_layers);
                 };
                 for (size_t i = 0; i < num_fences; i++) {

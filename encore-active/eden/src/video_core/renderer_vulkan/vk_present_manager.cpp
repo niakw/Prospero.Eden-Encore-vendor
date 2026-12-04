@@ -4,6 +4,9 @@
 // SPDX-FileCopyrightText: Copyright 2023 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+#include <cstdio>
+#endif
 #include "common/settings.h"
 #include "common/thread.h"
 #include "core/frontend/emu_window.h"
@@ -553,7 +556,13 @@ void PresentManager::CopyToSwapchainImpl(Frame* frame) {
     }
 
     // Present
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+    std::fputs("EDEN_HOST_FRAME stage=swapchain_present_enter\n", stderr);
+#endif
     swapchain.Present(render_semaphore);
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+    std::fputs("EDEN_HOST_FRAME stage=swapchain_present_return\n", stderr);
+#endif
 }
 
 } // namespace Vulkan

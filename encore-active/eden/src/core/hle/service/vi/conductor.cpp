@@ -7,6 +7,9 @@
 // SPDX-FileCopyrightText: Copyright 2024 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+#include <cstdio>
+#endif
 #include <algorithm>
 
 #include "common/adpf.h"
@@ -36,6 +39,9 @@ Conductor::Conductor(Core::System& system, Container& container, DisplayList& di
             "ScreenComposition",
             [this](s64 time,
                    std::chrono::nanoseconds ns_late) -> std::optional<std::chrono::nanoseconds> {
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+                std::fputs("EDEN_HOST_FRAME stage=vsync_timer_signal\n", stderr);
+#endif
                 m_signal.Set();
                 return std::chrono::nanoseconds(this->GetNextTicks());
             });
@@ -77,6 +83,9 @@ void Conductor::UnlinkVsyncEvent(u64 display_id, Event* event) {
 }
 
 void Conductor::ProcessVsync() {
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+    std::fputs("EDEN_HOST_FRAME stage=vsync_process\n", stderr);
+#endif
     Common::PollThreadPolicies();
     Common::ADPF::SetTargetWorkDuration(std::chrono::nanoseconds{this->GetFramePeriodNs()});
 
