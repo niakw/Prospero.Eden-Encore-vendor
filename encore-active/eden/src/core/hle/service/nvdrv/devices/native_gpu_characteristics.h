@@ -30,7 +30,10 @@ inline bool ApplyNativeGpuProfile(std::span<u8> characteristics, u32 version) {
         characteristics.size() == ExtendedNativeGpuCharacteristicsSize && version == 0x808
             ? 0x806U : version};
     std::memcpy(characteristics.data() + 0x40, &secondary, sizeof(secondary));
-    const u16_le channel_level{static_cast<u16>(version == 0x808 ? 0x1f : 0x1d)};
+    const u16_le channel_level{static_cast<u16>(
+        version == 0x808
+            ? (characteristics.size() == ExtendedNativeGpuCharacteristicsSize ? 0x20 : 0x1f)
+            : 0x1d)};
     std::memcpy(characteristics.data() + 0x76, &channel_level, sizeof(channel_level));
     return true;
 }
@@ -104,10 +107,15 @@ inline std::array<u8, Size> MakeNativeGpuCharacteristics(
     std::memcpy(result.data() + 0x64, &ampere_gpfifo, sizeof(ampere_gpfifo));
     std::memcpy(result.data() + 0x6c, &ampere_dma, sizeof(ampere_dma));
     constexpr std::array<s16, 9> levels{
-        0x1c, // GPU control: GetGpuTime
+        // The extended Q profile has real GET_ENGINE_INFO (0x1f) and
+        // CHANNEL_OPEN (0x20) handlers in nvhost_ctrl_gpu.cpp/nvhost_gpu.cpp.
+        // OunceVK f5afcd27 rejects lower levels before issuing CHANNEL_OPEN.
+        // These are the interface levels, not a promise that every lower
+        // optional ioctl or the complete GPU execution path is implemented.
+        Size == ExtendedNativeGpuCharacteristicsSize ? 0x1f : 0x1c,
         0xb,  // TSG: extended channel binding with subcontext identity
         -1,   // GPU debugger device is unavailable
-        Size == ExtendedNativeGpuCharacteristicsSize ? 0x1f : 0x1d, // Channel interface
+        Size == ExtendedNativeGpuCharacteristicsSize ? 0x20 : 0x1d, // Channel interface
         0x14, // Address space: Remap
         0, 0, 0, 0, // Additional interfaces have not been implemented.
     };
