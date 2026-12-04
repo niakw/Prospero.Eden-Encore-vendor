@@ -1183,6 +1183,9 @@ private:
         rb.Push(result.raw);
     }
     void Notifications(HLERequestContext& ctx) {
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+        std::fputs("EDEN_HOST_FRAME stage=vi2_notifications_enter\n", stderr);
+#endif
         Result result=Kernel::ResultInvalidSize;
         if(ctx.GetWriteBufferSize()>=sizeof(m_notes)){
             ctx.WriteBuffer(m_notes);m_notes.fill(0);
@@ -1314,6 +1317,9 @@ private:
                     if(result.IsSuccess())c->layer=layer;
                 }
                 if(result.IsSuccess())mask=c->available;
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+                std::fputs("EDEN_HOST_FRAME stage=vi2_availability_reply\n", stderr);
+#endif
             }
         }
         IPC::ResponseBuilder rb{ctx,4};rb.Push(result.raw);rb.Push(mask);
@@ -1394,6 +1400,11 @@ private:
     void Release() {
         for (auto& c : m_clients) {
             if (!c.producer) continue;
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+            if (std::ranges::any_of(c.queued, [](const auto& queued) { return queued.has_value(); })) {
+                std::fputs("EDEN_HOST_FRAME stage=vi2_release_poll_pending\n", stderr);
+            }
+#endif
             // This Eden Nvnflinger version exposes DetachNextBuffer, not
             // upstream NS2's GetReleasedBufferFence/DetachReleasedBuffer.
             // Only Free buffers can be detached by that API.
@@ -1404,6 +1415,9 @@ private:
                     android::Status::NoError) break;
                 for (u32 slot=0;slot<c.queued.size();++slot) {
                     if (c.retained[slot] && c.retained[slot]==buffer) {
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+                        std::fputs("EDEN_HOST_FRAME stage=vi2_release_detached\n", stderr);
+#endif
                         c.release_fences[slot]=release_fence;
                         break;
                     }
@@ -1448,6 +1462,9 @@ private:
                 c.retained[slot].reset();
                 c.available|=u64{1}<<slot;
                 Signal(c.available_bit);
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+                std::fputs("EDEN_HOST_FRAME stage=vi2_release_available\n", stderr);
+#endif
             }
         }
     }

@@ -7,6 +7,9 @@
 // Parts of this implementation were based on:
 // https://cs.android.com/android/platform/superproject/+/android-5.1.1_r38:frameworks/native/libs/gui/BufferQueueConsumer.cpp
 
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+#include <cstdio>
+#endif
 #include "common/assert.h"
 #include "common/logging.h"
 #include "core/hle/service/nvnflinger/buffer_item.h"
@@ -171,6 +174,9 @@ Status BufferQueueConsumer::ReleaseBuffer(s32 slot, u64 frame_number, const Fenc
             // by properly waiting for the fence in the BufferItemConsumer.
             // slots[slot].fence = release_fence;
             slots[slot].buffer_state = BufferState::Free;
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+            std::fputs("EDEN_HOST_FRAME stage=buffer_queue_released\n", stderr);
+#endif
 
             listener = core->connected_producer_listener;
 
