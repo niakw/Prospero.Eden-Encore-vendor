@@ -1007,6 +1007,7 @@ private:
                     IPC::ResponseBuilder rb{ctx,2,0,1};
                     rb.Push(result.raw);
                     rb.PushMoveObjects(ctx,readable);
+                    m_move_event_reply = true;
                     return;
                 } catch (const std::bad_alloc&) {
                     readable.Close(kernel);
@@ -1023,6 +1024,7 @@ private:
             IPC::ResponseBuilder rb{ctx,2,1,0};
             rb.Push(result.raw);
             rb.PushCopyObjects(ctx,m_event->GetReadableEvent());
+            m_move_event_reply = false;
         } else {
             IPC::ResponseBuilder rb{ctx,2};
             rb.Push(result.raw);
@@ -1048,11 +1050,38 @@ private:
             rb.Push(status.raw);
             return;
         }
-        auto* event = m_native_events[*slot];
-        if (event) {
+        // libounce 9382b1ec uses MOVE for 31 as well as 11. Preserve the
+        // commercial COPY contract and command 32 duplication. The successful
+        // notification negotiation determines the session's event reply dialect.
+        const auto reply_event = [&](Kernel::KEvent* target) {
+            auto& readable = target->GetReadableEvent();
+            if (command == 31 && m_move_event_reply) {
+                Result result = Kernel::ResultInvalidState;
+                if (readable.Open(kernel)) {
+                    try {
+                        IPC::ResponseBuilder rb{ctx, 2, 0, 1};
+                        rb.Push(ResultSuccess.raw);
+                        rb.PushMoveObjects(ctx, readable);
+                        return;
+                    } catch (const std::bad_alloc&) {
+                        readable.Close(kernel);
+                        result = Kernel::ResultOutOfResource;
+                    } catch (...) {
+                        readable.Close(kernel);
+                        throw;
+                    }
+                }
+                IPC::ResponseBuilder rb{ctx, 2};
+                rb.Push(result.raw);
+                return;
+            }
             IPC::ResponseBuilder rb{ctx, 2, 1, 0};
             rb.Push(ResultSuccess.raw);
-            rb.PushCopyObjects(ctx, event->GetReadableEvent());
+            rb.PushCopyObjects(ctx, readable);
+        };
+        auto* event = m_native_events[*slot];
+        if (event) {
+            reply_event(event);
             return;
         }
         // Reserve the owners and the callback list BEFORE creating a kernel
@@ -1113,9 +1142,7 @@ private:
         }
         // Assign the stable indexed identity after every fallible operation.
         m_native_events[*slot] = event;
-        IPC::ResponseBuilder rb{ctx, 2, 1, 0};
-        rb.Push(ResultSuccess.raw);
-        rb.PushCopyObjects(ctx, event->GetReadableEvent());
+        reply_event(event);
     }
     void ConfigureNativeDisplayEvent(HLERequestContext& ctx) {
         const u32 command = ctx.GetCommand();
@@ -1631,6 +1658,7 @@ private:
     std::array<u32,32> m_notes{};
     KernelHelpers::ServiceContext m_context;
     Kernel::KEvent* m_event{};
+    bool m_move_event_reply{};
     Kernel::KEvent* m_present_wait_event{};
     Tegra::Host1x::SyncpointManager::ActionHandle m_present_wait_handle{};
     u32 m_present_wait_syncpoint{Tegra::Host1x::SyncpointManager::NUM_MAX_SYNCPOINTS};
