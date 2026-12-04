@@ -1444,8 +1444,7 @@ private:
                     const auto& point=fence.fences[i];
                     if (point.id == -1) continue;
                     auto& syncpoints=module->GetContainer().GetSyncpointManager();
-                    if (!syncpoints.IsSyncpointAllocated(point.id) ||
-                        !syncpoints.HasSyncpointExpired(point.id,point.value)) {
+                    if (!syncpoints.IsSyncpointRetired(point.id,point.value)) {
                         done=false;break;
                     }
                 }

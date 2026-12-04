@@ -25,7 +25,8 @@ fence_block = supervisor.split("const std::size_t fence_count = fence.num_fences
 assert fence_block.index("if (fence_count > fence.fences.size()) continue;") < (
     fence_block.index("const auto& point=fence.fences[i];"))
 assert "if (!done) continue;" in fence_block
-assert "HasSyncpointExpired(point.id,point.value)" in fence_block
+assert "IsSyncpointRetired(point.id,point.value)" in fence_block
+assert "HasSyncpointExpired(" not in fence_block
 
 fixture = r"""
 #include <cassert>
@@ -63,6 +64,74 @@ int main() {
     }
 }
 """
+
+manager = (root / "encore-active/eden/src/core/hle/service/nvdrv/core/syncpoint_manager.cpp").read_text()
+def extract(signature):
+    assert manager.count(signature) == 1
+    return signature + manager.split(signature, 1)[1].split("\n}\n", 1)[0] + "\n}\n"
+
+retirement_fixture = r"""
+#include <array>
+#include <cassert>
+#include <cstdint>
+#include <mutex>
+using u32 = std::uint32_t;
+using s32 = std::int32_t;
+#define ASSERT(x) assert(x)
+
+struct CounterBank {
+    std::array<u32, 4> host{};
+    std::array<u32, 4> guest{};
+    u32 GetHostSyncpointValue(u32 id) const { return host.at(id); }
+};
+struct Host1x {
+    CounterBank bank;
+    const CounterBank& GetSyncpointManager() const { return bank; }
+};
+struct SyncpointInfo {
+    bool reserved{};
+    bool interface_managed{};
+    u32 counter_min{};
+    u32 counter_max{};
+};
+struct SyncpointManager {
+    mutable std::mutex reservation_lock;
+    Host1x host1x;
+    std::array<SyncpointInfo, 4> syncpoints{};
+    bool HasSyncpointExpired(u32, u32) const;
+    bool IsSyncpointRetired(u32, u32) const;
+};
+__OLD__
+__LIVE__
+
+int main() {
+    SyncpointManager m;
+    auto& p = m.syncpoints[1];
+    p = {true, true, 0, 0};
+    m.host1x.bank.guest[1] = 100;
+    m.host1x.bank.host[1] = 99;
+    assert(!m.IsSyncpointRetired(1, 100)); // producer alone is insufficient
+    m.host1x.bank.host[1] = 100;
+    assert(!m.HasSyncpointExpired(1, 100)); // reproduce stale cached minimum
+    assert(m.IsSyncpointRetired(1, 100));
+    assert(p.counter_min == 0); // no mutation of legacy cached query state
+    p.interface_managed = false;
+    p.counter_max = 120;
+    assert(!m.IsSyncpointRetired(1, 101));
+    assert(m.IsSyncpointRetired(1, 100));
+    m.host1x.bank.host[1] = 0xfffffffeU;
+    assert(!m.IsSyncpointRetired(1, 1));
+    m.host1x.bank.host[1] = 1;
+    assert(m.IsSyncpointRetired(1, 0xffffffffU));
+    p.reserved = false;
+    assert(!m.IsSyncpointRetired(1, 0));
+    assert(!m.IsSyncpointRetired(0, 0));
+    assert(!m.IsSyncpointRetired(4, 0));
+    assert(!m.IsSyncpointRetired(0xffffffffU, 0));
+}
+""".replace("__OLD__", extract("bool SyncpointManager::HasSyncpointExpired(u32 id, u32 threshold) const {")).replace(
+    "__LIVE__", extract("bool SyncpointManager::IsSyncpointRetired(u32 id, u32 threshold) const {"))
+
 compilers = [c for c in (shutil.which("clang++"), shutil.which("g++")) if c]
 assert compilers, "C++20 host compiler missing"
 with tempfile.TemporaryDirectory(prefix="eden-vi2-fence-u32-") as directory:
@@ -88,5 +157,18 @@ with tempfile.TemporaryDirectory(prefix="eden-vi2-fence-u32-") as directory:
                         "-fno-sanitize-recover=all", "-I", str(tmp), str(cpp),
                         "-o", str(exe)], check=True, timeout=45)
         subprocess.run([str(exe)], check=True, timeout=20)
+    cpp = tmp / "retirement.cpp"
+    cpp.write_text(retirement_fixture)
+    for compiler in compilers:
+        for opt in ("-O0", "-O2"):
+            exe = tmp / (Path(compiler).name + "-retirement" + opt)
+            subprocess.run([compiler, "-std=c++20", opt, "-Wall", "-Wextra",
+                            "-Werror", "-fsanitize=undefined",
+                            "-fno-sanitize-recover=all", str(cpp), "-o", str(exe)],
+                           check=True, timeout=45)
+            subprocess.run([str(exe)], check=True, timeout=20)
+            print("VI2_LIVE_GPU_RETIREMENT_PASS", Path(compiler).name, opt,
+                  "stale_min_reproduced=1 producer_only_rejected=1 invalid_rejected=1 wrap=1",
+                  flush=True)
 print("VI2_UNSIGNED_FENCE_COUNT_BOUNDS_PASS actual_header_u32=1 max=4 "
       "invalid_high_rejected=1 skip_unsafe_release=1")
