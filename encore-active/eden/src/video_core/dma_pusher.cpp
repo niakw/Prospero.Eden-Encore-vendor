@@ -19,8 +19,8 @@
 #include "video_core/engines/maxwell_3d.h"
 #include "video_core/gpu.h"
 #include "video_core/guest_memory.h"
-#ifdef PS5_NATIVE
 #include "core/hle/service/nvdrv/devices/native_gpu_channel_registry.h"
+#ifdef PS5_NATIVE
 #include "core/hle/service/nvdrv/devices/native_gpu_fetch_admission.h"
 #include "video_core/host1x/host1x.h"
 #endif
@@ -681,6 +681,23 @@ void DmaPusher::CallMethod(u32 argument) {
 #endif
             return;
         }
+        // Native Ampere MME and QMD use the Puller-owned decoder, not the
+        // Maxwell/Kepler execution mask or register bounds. Preserve the
+        // legacy NS1 path below and never dispatch a retired Ampere bind.
+        if (puller.UsesAmpereEngine(dma_state.subchannel)) {
+            if (!Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance().IsNative(
+                    &channel_state)) {
+                FailNativeSubmission("Native Ampere engine owner retired");
+            }
+            if (!subchannel->method_sink.empty()) {
+                subchannel->ConsumeSink(system);
+            }
+            subchannel->current_dma_segment = dma_state.dma_get + dma_state.dma_word_offset;
+            puller.CallEngineMethod(*this, Engines::Puller::MethodCall{
+                dma_state.method, argument, dma_state.subchannel, dma_state.method_count,
+            });
+            return;
+        }
         if (!IsKeplerRegisterMethodValid(subchannel_type[dma_state.subchannel], dma_state.method)) {
             LOG_ERROR(HW_GPU, "Invalid Kepler GPU method {:#x} on subchannel {}",
                       dma_state.method, dma_state.subchannel);
@@ -716,6 +733,22 @@ void DmaPusher::CallMultiMethod(const u32* base_start, u32 num_methods) {
                 FailNativeSubmission("Native GPFIFO method on unbound subchannel");
             }
 #endif
+            return;
+        }
+        // Native Ampere MME and QMD use the Puller-owned decoder, not the
+        // Maxwell/Kepler execution mask or register bounds. Preserve the
+        // legacy NS1 path below and never dispatch a retired Ampere bind.
+        if (puller.UsesAmpereEngine(dma_state.subchannel)) {
+            if (!Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance().IsNative(
+                    &channel_state)) {
+                FailNativeSubmission("Native Ampere engine owner retired");
+            }
+            if (!subchannel->method_sink.empty()) {
+                subchannel->ConsumeSink(system);
+            }
+            subchannel->current_dma_segment = dma_state.dma_get + dma_state.dma_word_offset;
+            puller.CallEngineMultiMethod(*this, dma_state.method, dma_state.subchannel,
+                                         base_start, num_methods, dma_state.method_count);
             return;
         }
         if (!IsKeplerRegisterMethodValid(subchannel_type[dma_state.subchannel], dma_state.method)) {

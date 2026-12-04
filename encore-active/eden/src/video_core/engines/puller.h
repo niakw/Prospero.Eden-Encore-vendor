@@ -81,6 +81,15 @@ public:
     void CallEngineMethod(DmaPusher& dma_pusher, const MethodCall& method_call);
     void CallEngineMultiMethod(DmaPusher& dma_pusher, u32 method, u32 subchannel, const u32* base_start, u32 amount, u32 methods_pending);
 
+    // Route the authenticated Ampere engine classes before legacy method
+    // masks and Kepler register bounds. The caller rechecks the channel epoch.
+    [[nodiscard]] bool UsesAmpereEngine(u32 subchannel) const noexcept {
+        if (subchannel >= bound_engines.size()) return false;
+        const auto engine = bound_engines[subchannel];
+        return engine == static_cast<EngineID>(0xc797) ||
+               engine == static_cast<EngineID>(0xc7c0);
+    }
+
     // Native NS2 GPFIFO only: a failed acquire parks the channel without
     // consuming the remaining guest methods. Maxwell/NS1 never parks here.
     [[nodiscard]] bool HasPendingNativeAcquire() const noexcept {
