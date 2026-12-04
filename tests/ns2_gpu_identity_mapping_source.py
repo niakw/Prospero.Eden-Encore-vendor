@@ -985,12 +985,14 @@ strict=fence_manager.split("void SignalNativeSyncPoint(u32 value) {",1)[1].split
 for token in ("CreateFence(false)",
               "syncpoint_manager.IncrementGuest(value);",
               "syncpoint_manager.IncrementHost(value);",
-              "pending_operations.emplace_back(std::move(uncommitted_operations));",
+              "fences.emplace(std::move(new_fence), std::move(uncommitted_operations), true)",
               "QueueFence(new_fence)"):
     assert token in strict,token
 assert "Settings::IsGPUFenceBehavior" not in strict
-assert strict.index("CreateFence(false)") < strict.index(
-    "syncpoint_manager.IncrementGuest(value);") < strict.index("QueueFence(new_fence)")
+assert strict.index("CreateFence(false)") < strict.index("QueueFence(new_fence)") < strict.index(
+    "fences.emplace(std::move(new_fence), std::move(uncommitted_operations), true)") < strict.index("syncpoint_manager.IncrementGuest(value);")
+assert "::Eden::RecordGpuFailure(std::current_exception());" in strict
+assert "pending_operations" not in fence_manager
 assert "virtual bool SignalNativeSyncPoint(u32)" in raster_abi
 assert "return false;" in raster_abi.split(
     "virtual bool SignalNativeSyncPoint(u32)",1)[1].split("\n    }",1)[0]
@@ -1007,15 +1009,19 @@ strict_release=fence_manager.split(
 )[1].split("\n    }",1)[0]
 for token in ("CreateFence(false)", "CommitAsyncFlushes();",
               "uncommitted_operations.emplace_back(std::move(complete));",
-              "pending_operations.emplace_back(std::move(uncommitted_operations));",
+              "fences.emplace(std::move(new_fence), std::move(uncommitted_operations), true)",
               "QueueFence(new_fence)"):
     assert token in strict_release,token
 assert "Settings::IsGPUFenceBehavior" not in strict_release
 assert strict_release.index("CreateFence(false)") < strict_release.index(
-    "QueueFence(new_fence)")
+    "QueueFence(new_fence)") < strict_release.index("fences.emplace(std::move(new_fence), std::move(uncommitted_operations), true)")
+assert "::Eden::RecordGpuFailure(std::current_exception());" in strict_release
 assert "virtual bool SignalNativeFence(std::function<void()>&&)" in raster_abi
 assert "bool SignalNativeFence(std::function<void()>&& func) override;" in vulkan_h
 assert "fence_manager.SignalNativeFence(std::move(func));" in vulkan_cpp
+host_vulkan_cpp=(R/"encore-active/eden/src/video_core/renderer_vulkan/vk_rasterizer.cpp").read_text()
+assert "fence_manager.SignalNativeFence(std::move(func));" in host_vulkan_cpp
+assert "fence_manager.SignalNativeSyncPoint(value);" in host_vulkan_cpp
 assert native_puller.count("QueueNativeSemaphoreRelease(")==5
 assert "SignalNativeFence(std::move(completion))" in native_puller
 assert "Native Compute report requires strict Vulkan retirement" in native_puller
