@@ -353,7 +353,8 @@ void MasterSemaphore::WaitThread(std::stop_token token) {
             free_queue.push_front(std::move(fence));
             gpu_tick.store(host_tick, std::memory_order_release);
         }
-        gpu_tick.notify_one();
+        // Multiple consumers can wait for the same final GPU tick.
+        gpu_tick.notify_all();
     }
 }
 
