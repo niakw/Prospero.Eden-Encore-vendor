@@ -178,6 +178,16 @@ void Layer::CreateRawImages(const Device& device, const Tegra::FramebufferConfig
 void Layer::RefreshResources(const Device& device, const Tegra::FramebufferConfig& framebuffer) {
     if (framebuffer.width == raw_width && framebuffer.height == raw_height &&
         framebuffer.pixel_format == pixel_format && !raw_images.empty()) {
+        if (buffer.Mapped().size() == CalculateBufferSize(framebuffer)) {
+            return;
+        }
+        // A pitch change changes the staging slot size even when the image
+        // geometry is unchanged. Retire its previous users before replacement.
+        const auto last_tick = std::max_element(resource_ticks.begin(), resource_ticks.end());
+        if (last_tick != resource_ticks.end() && *last_tick != 0) {
+            scheduler.Wait(*last_tick);
+        }
+        CreateStagingBuffer(device, framebuffer);
         return;
     }
 
