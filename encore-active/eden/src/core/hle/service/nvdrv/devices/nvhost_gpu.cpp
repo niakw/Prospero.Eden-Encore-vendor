@@ -1336,6 +1336,17 @@ NvResult nvhost_gpu::SubmitGPFIFOImpl(IoctlSubmitGpfifo& params, Tegra::CommandL
         : (flags.fence_increment.Value() != 0 ? 2U : 0U) +
           (flags.increment_value.Value() != 0 ? u32{params.fence.value} : 0U);
     params.fence.value = syncpoint_manager.IncrementSyncpointMaxExt(channel_syncpoint, increment);
+#ifndef PS5_NATIVE
+    if (native) {
+        static std::atomic<u32> host_samples{};
+        const u32 sample = host_samples.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (sample <= 32 || (sample & (sample - 1)) == 0) {
+            LOG_INFO(Service_NVDRV, "EDEN_HOST_NS2_SYNCPT_TARGET sample={} id={} target={} increment={} completion={} entries={}",
+                     sample, static_cast<u32>(params.fence.id), static_cast<u32>(params.fence.value),
+                     increment, native_completion, entries.command_lists.size());
+        }
+    }
+#endif
     push_gpu_entries(std::move(entries));
 
     if (flags.fence_increment.Value()) {

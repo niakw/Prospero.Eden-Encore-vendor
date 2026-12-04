@@ -5,9 +5,7 @@
 // SPDX-FileCopyrightText: 2022 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-#ifdef PS5_NATIVE
 #include "gpu_failure.h"
-#endif
 #include "common/assert.h"
 #include "common/scope_exit.h"
 #include "common/logging.h"
@@ -466,7 +464,6 @@ static CoherentNativeSemaphoreValue ReadCoherentNativeSemaphore(
         dma_pusher.FailNativeSubmission("Ampere SEM_EXECUTE: acquire page remapped during read");
     }
     bool gpu_produced = false;
-#ifdef PS5_NATIVE
     const auto channel_ticket =
         Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance()
             .CaptureTicket(&dma_pusher.channel_state);
@@ -484,7 +481,6 @@ static CoherentNativeSemaphoreValue ReadCoherentNativeSemaphore(
     }
     gpu_produced = process_registry.IsGpuProducedSemaphoreValue(
         process_ticket, address, *cpu_address, observed);
-#endif
     return {observed, *cpu_address, gpu_produced};
 }
 
@@ -495,7 +491,6 @@ static CoherentNativeSemaphoreValue ReadCoherentNativeSemaphore(
 bool Puller::PendingNativeAcquireHasGpuProducer(
     const DmaPusher& dma_pusher) const {
     if (!pending_native_acquire) return false;
-#ifdef PS5_NATIVE
     const auto& pending = *pending_native_acquire;
     const auto ticket =
         Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance()
@@ -507,9 +502,6 @@ bool Puller::PendingNativeAcquireHasGpuProducer(
     return Service::Nvidia::Devices::NativeGpuProcessRegistry::Instance()
         .HasPendingGpuSemaphoreRelease(
             ProcessTicket(*ticket), pending.address, pending.cpu_address);
-#else
-    return false;
-#endif
 }
 
 // Called only by the native GPFIFO scheduler when a parked submission is
@@ -518,16 +510,13 @@ bool Puller::ResumeNativeAcquire(DmaPusher& dma_pusher) {
     if (!pending_native_acquire) {
         return true;
     }
-#ifdef PS5_NATIVE
     // ShutdownMainProcess marks the system down before joining the GPU worker.
     // A parked acquire must therefore stop polling before any Vulkan fence
     // drain/readback can strand that join.
     if (dma_pusher.system.IsShuttingDown() || !dma_pusher.system.IsPoweredOn()) {
         return false;
     }
-#endif
     const auto& pending = *pending_native_acquire;
-#ifdef PS5_NATIVE
     auto& registry = Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance();
     const auto ticket = registry.CaptureTicket(&dma_pusher.channel_state);
     if (!ticket || !pending.process ||
@@ -537,13 +526,11 @@ bool Puller::ResumeNativeAcquire(DmaPusher& dma_pusher) {
         !registry.IsCurrent(&dma_pusher.channel_state, *ticket)) {
         dma_pusher.FailNativeSubmission("Ampere SEM_EXECUTE: parked acquire channel epoch retired");
     }
-#endif
     const auto cpu_before = dma_pusher.memory_manager.GpuToCpuAddress(
         pending.address, sizeof(u32));
     if (!cpu_before || *cpu_before != pending.cpu_address) {
         dma_pusher.FailNativeSubmission("Ampere SEM_EXECUTE: parked acquire backing remapped");
     }
-#ifdef PS5_NATIVE
     auto& process_registry =
         Service::Nvidia::Devices::NativeGpuProcessRegistry::Instance();
     const auto process_ticket = ProcessTicket(*ticket);
@@ -557,7 +544,6 @@ bool Puller::ResumeNativeAcquire(DmaPusher& dma_pusher) {
         pending_native_acquire.reset();
         return true;
     }
-#endif
     // Native RELEASE callbacks already retire on the fence manager's GPU
     // fence thread. Do not synchronously drain every outstanding fence while
     // polling a parked acquire: the exact semaphore read below stays coherent,
@@ -574,11 +560,9 @@ bool Puller::ResumeNativeAcquire(DmaPusher& dma_pusher) {
     if (!*ready) {
         return false;
     }
-#ifdef PS5_NATIVE
     process_registry.RemoveSemaphoreWaiter(
         process_ticket, &dma_pusher.channel_state,
         ticket->channel_generation);
-#endif
     // GPU-produced semaphore values preserve the submit-time command image.
     // CPU/unknown releases invalidate it before this parked channel resumes.
     dma_pusher.NoteNativeAcquireResolved(observed.gpu_produced);
@@ -587,8 +571,7 @@ bool Puller::ResumeNativeAcquire(DmaPusher& dma_pusher) {
 }
 
 // One release contract for C797 SEM_EXECUTE, C7C0 report semaphore and
-// QMD3 completion. On PS5 native, every write requires a real backend fence;
-// the non-PS5 host fallback retains the pre-existing generic policy.
+// QMD3 completion. Every native write requires a real backend fence.
 // One reservation per queued release, even if std::function is copied.
 // Claim transfers the cleanup to the existing retirement callback. Cancel
 // only consumes an unclaimed reservation; dropping the final callback copy
@@ -637,17 +620,12 @@ template <typename Completion>
                     body();
                 }
             };
-#ifdef PS5_NATIVE
         const bool accepted = pusher.rasterizer &&
             pusher.rasterizer->SignalNativeFence(std::move(completion));
         if (!accepted) {
             lease->Cancel();
         }
         return accepted;
-#else
-        pusher.rasterizer->SignalFence(std::move(completion));
-        return true;
-#endif
     } catch (...) {
         // The backend may already own a callback copy. Cancel the shared
         // lease, not an independent counter; a claimed callback retains its
@@ -681,7 +659,6 @@ void Puller::ProcessNativeSemaphoreExecute(DmaPusher& dma_pusher, u32 control) {
         if (!dma_pusher.memory_manager.GpuToCpuAddress(address, sizeof(u32))) {
             dma_pusher.FailNativeSubmission("Ampere SEM_EXECUTE: release has no CPU backing");
         }
-#ifdef PS5_NATIVE
         // QueryCacheBase retains a raw CPU pointer until fence retirement.
         // That pointer can belong to a NEW process after an NVMap/GMMU
         // rebinding. Native Ampere releases must instead authenticate both
@@ -759,12 +736,6 @@ void Puller::ProcessNativeSemaphoreExecute(DmaPusher& dma_pusher, u32 control) {
             dma_pusher.FailNativeSubmission(
                 "Ampere SEM_EXECUTE requires strict Vulkan retirement");
         }
-#else
-        // Desktop/NS1 legacy QueryCache semantics remain unchanged.
-        dma_pusher.rasterizer->Query(
-            address, VideoCommon::QueryType::Payload,
-            VideoCommon::QueryPropertiesFlags::IsAFence, value, 0);
-#endif
         return;
     }
     // Invalid native controls must not flush unrelated GPU work before
@@ -783,7 +754,6 @@ void Puller::ProcessNativeSemaphoreExecute(DmaPusher& dma_pusher, u32 control) {
     // entire fence queue and could leave ShutdownMainProcess blocked in
     // gpu_thread.Stop(). Read only the exact coherent semaphore; if its
     // producer has not retired yet, park this channel and run other queues.
-#ifdef PS5_NATIVE
     const auto acquire_ticket =
         Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance()
             .CaptureTicket(&dma_pusher.channel_state);
@@ -815,14 +785,11 @@ void Puller::ProcessNativeSemaphoreExecute(DmaPusher& dma_pusher, u32 control) {
                 acquire_ticket->channel_generation);
         }
     };
-#endif
     const auto observed = ReadCoherentNativeSemaphore(dma_pusher, address);
-#ifdef PS5_NATIVE
     if (observed.cpu_address != *acquire_device) {
         dma_pusher.FailNativeSubmission(
             "Ampere SEM_EXECUTE: acquire backing changed during waiter registration");
     }
-#endif
     const auto ready = NativeSemaphore::AcquireReady(
         operation, observed.value, value);
     if (!ready) {
@@ -831,16 +798,11 @@ void Puller::ProcessNativeSemaphoreExecute(DmaPusher& dma_pusher, u32 control) {
     if (!*ready) {
         // Do not advance past an unfulfilled GPU wait. DMA retains the
         // current command cursor and the scheduler can run other channels.
-#ifdef PS5_NATIVE
         pending_native_acquire = PendingNativeAcquire{
             address, value, operation, observed.cpu_address,
             acquire_ticket->process, acquire_ticket->generation,
             acquire_ticket->channel_generation};
         keep_waiter = true;
-#else
-        pending_native_acquire = PendingNativeAcquire{
-            address, value, operation, observed.cpu_address};
-#endif
         return;
     }
     // Even an acquire already satisfied when parsed can separate a command

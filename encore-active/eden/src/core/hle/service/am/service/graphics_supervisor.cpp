@@ -327,6 +327,18 @@ private:
             ? static_cast<u64>(system.Host1x().GetSyncpointManager()
                                    .GetGuestSyncpointValue(syncpoint))
             : std::numeric_limits<u64>::max();
+#ifndef PS5_NATIVE
+        // Bounded host qualification: correlate the queried producer with
+        // NVDRV's reserved target, without changing counter semantics.
+        const auto sample = ++m_counter_queries;
+        if (sample <= 32 || (sample & (sample - 1)) == 0) {
+            LOG_INFO(Service_NVDRV, "EDEN_HOST_NS2_SYNCPT_QUERY sample={} id={} guest={} retired={}",
+                     sample, syncpoint, value,
+                     syncpoint < HostSyncpoints
+                         ? system.Host1x().GetSyncpointManager().GetHostSyncpointValue(syncpoint)
+                         : 0U);
+        }
+#endif
         NativeTipcReplyWords(ctx, {static_cast<u32>(value), static_cast<u32>(value >> 32), 0});
     }
     void GetSlotEvent(HLERequestContext& ctx) {
@@ -444,6 +456,9 @@ private:
     u32 m_configured_slots{MaxSlots};
     std::shared_ptr<SharedState> m_shared = std::make_shared<SharedState>();
     std::atomic<u32> m_trace_count{};
+#ifndef PS5_NATIVE
+    u64 m_counter_queries{};
+#endif
 };
 
 struct NativeSyncptState : std::enable_shared_from_this<NativeSyncptState> {
