@@ -247,7 +247,8 @@ assert gpu_open.index("m_gpu_sessions.reserve(m_gpu_sessions.size() + 1);") < gp
 
 # A real default VI display exists. Native VI2 capacity commands 1 and 3
 # must not report zero, which prevents some NS2 clients from opening a
-# display/notification endpoint. Lichii nx2:vi2 returns 1,1,7 for 1,3,5.
+# display/notification endpoint. Lichii and Eglantine return 1,1,7;
+# libounce needs an inclusive index limit backed by the real 32-bit ledger.
 # Native VI2 command 53 must record compositor-released buffers, not
 # invent a success timestamp on an unconsumed QueueBuffer.
 vi2 = cpp[vi2_begin:cpp.index("class INativeChatGsvSession final", vi2_begin)]
@@ -257,7 +258,14 @@ assert '{53,&IVi2Session::GetRecordedTimestamps,"GetRecordedTimestamps"}' in vi2
 # The old [2]==0 gate dropped the handle and led to SVC 0x18/E401 loops.
 vi2_notification = vi2.split("void Event(HLERequestContext& ctx) {", 1)[1].split("\n    }", 1)[0]
 assert "if (p[0] == 0x1b) {" in vi2_notification
-assert "p[1]==" not in vi2_notification and "p[2]==" not in vi2_notification
+assert "const bool move_reply = p[0] == 0x1b && p[1] == 1 &&" in vi2_notification
+assert "p[2] == Vi2NotificationLimit;" in vi2_notification
+assert "if (result.IsSuccess() && move_reply)" in vi2_notification
+assert "IPC::ResponseBuilder rb{ctx,2,0,1};" in vi2_notification
+assert "readable.Open(kernel)" in vi2_notification
+assert "rb.PushMoveObjects(ctx,readable);" in vi2_notification
+assert vi2_notification.count("readable.Close(kernel);") == 2
+assert vi2_notification.index("readable.Open(kernel)") < vi2_notification.index("rb.PushMoveObjects(ctx,readable);")
 assert 'm_context.CreateEvent("Vi2Notify")' in vi2_notification
 assert "IPC::ResponseBuilder rb{ctx,2,1,0};" in vi2_notification
 assert "rb.PushCopyObjects(ctx,m_event->GetReadableEvent());" in vi2_notification
@@ -296,9 +304,13 @@ vi2_capacity = cpp[vi2_begin:].split("void Limit(HLERequestContext& ctx) {",1)[1
     "\n    }",1)[0]
 for check in ("const u32 command = ctx.GetCommand();",
               "p[0] == 16 + command && p[1] == 0",
-              "const u32 available = command == 5 ? 7u : 1u;",
+              "const u32 available = command == 1 ? Vi2NotificationLimit :",
+              "command == 5 ? 7u : 1u;",
               "rb.Push<u32>(result.IsSuccess() ? available : 0u);"):
     assert check in vi2_capacity, check
+assert "static constexpr u32 Vi2NotificationLimit = 31;" in vi2
+assert "u32 m_slots{};" in vi2
+assert "p[4]<32&&p[5]<32" in vi2
 for handler in ('{1,&IVi2Session::Limit,"GetNotificationLimit"}',
                 '{3,&IVi2Session::Limit,"GetSessionLimit"}',
                 '{5,&IVi2Session::Limit,"GetRequestGroupLimit"}'):
@@ -473,7 +485,7 @@ for marker in (
 assert "ResultNotImplemented" not in gpu_time_child
 assert "void OpenGpuTimeSession(HLERequestContext& ctx);" in hdr
 
-print("NS2_SYNCPT_BOOTSTRAP_SOURCE_PASS graphics_frame=1101,1102,1111,1112,1113 native_memory=113-transfer-owner donated_usage=498 supervisor=202,204 syncpt=0,1,22,103,201,202 vi2_handshake=1 vi2_capacity=1,1,7 session_rollback=1 mirror=1 direct_host1x=1")
+print("NS2_SYNCPT_BOOTSTRAP_SOURCE_PASS graphics_frame=1101,1102,1111,1112,1113 native_memory=113-transfer-owner donated_usage=498 supervisor=202,204 syncpt=0,1,22,103,201,202 vi2_handshake=1 vi2_capacity=31,1,7 vi2_event_copy_move=1 session_rollback=1 mirror=1 direct_host1x=1")
 
 # NS2 PS5 ee5d6d57: SDK aborts with 0x4201 immediately after 1501.
 # SwitchBrew identifies context create/init; Lichii 05412e6 routes both to
