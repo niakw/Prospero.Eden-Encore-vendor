@@ -26,7 +26,7 @@ bool PartitionFilesystem::Header::HasValidMagicValue() const {
 
 PartitionFilesystem::PartitionFilesystem(VirtualFile file) {
     // At least be as large as the header
-    if (file->GetSize() < sizeof(Header)) {
+    if (!file || file->GetSize() < sizeof(Header)) {
         status = Loader::ResultStatus::ErrorBadPFSHeader;
         return;
     }
@@ -65,6 +65,7 @@ PartitionFilesystem::PartitionFilesystem(VirtualFile file) {
     const std::span<const char> strtab{
         reinterpret_cast<const char*>(file_data.data()) + strtab_offset, pfs_header.strtab_size};
     content_offset = strtab_offset + pfs_header.strtab_size;
+    const u64 content_size = file->GetSize() - content_offset;
     for (u32 i = 0; i < pfs_header.num_entries; i++) {
         FSEntry entry;
 
@@ -74,6 +75,14 @@ PartitionFilesystem::PartitionFilesystem(VirtualFile file) {
             sizes.clear();
             pfs_files.clear();
             status = Loader::ResultStatus::ErrorBadPFSHeader;
+            return;
+        }
+        // Do not publish a virtual member beyond the available container payload.
+        if (entry.offset > content_size || entry.size > content_size - entry.offset) {
+            offsets.clear();
+            sizes.clear();
+            pfs_files.clear();
+            status = Loader::ResultStatus::ErrorIncorrectPFSFileSize;
             return;
         }
         const auto name_bytes = strtab.subspan(entry.strtab_offset);
