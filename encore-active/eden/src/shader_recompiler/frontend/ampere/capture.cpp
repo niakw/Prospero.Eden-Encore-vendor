@@ -324,6 +324,14 @@ NativeCaptureResult CaptureNativeShader(
             result.first_error_offset = header_bytes + static_cast<u32>(
                 (std::min)(u64{result.image.failed_native_offset},
                            u64{std::numeric_limits<u32>::max() - header_bytes}));
+            const u32 failed = result.image.failed_native_offset;
+            if (result.image.status == MaxwellImageStatus::LoweringFailed &&
+                failed % sizeof(Instruction) == 0 &&
+                failed / sizeof(Instruction) < native.size()) {
+                const auto& words = native[failed / sizeof(Instruction)].words;
+                result.failed_lowering_instruction =
+                    std::array<u32, 4>{words[0], words[1], words[2], words[3]};
+            }
             return result;
         }
         // The capture may extend beyond the actual translation unit;

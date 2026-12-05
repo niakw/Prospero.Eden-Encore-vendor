@@ -601,11 +601,18 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipeline() {
             if (!captured.Ready() || !captured.image.diagnostic_cache_key ||
                 !registry.IsGraphicsCurrent(maxwell3d, *ticket)) {
                 static std::atomic<unsigned> rejected{0};
-                if (rejected.fetch_add(1, std::memory_order_relaxed) < 8)
+                if (rejected.fetch_add(1, std::memory_order_relaxed) < 8) {
+                    const auto words = captured.failed_lowering_instruction.value_or(
+                        std::array<u32, 4>{});
                     LOG_WARNING(Render_Vulkan,
-                                "NS2 portable native shader capture refused: stage={} status={} offset={:#x}",
+                                "NS2 portable native shader capture refused: stage={} status={} offset={:#x} image={} lower={} bytes={} word_valid={} words={:08x}:{:08x}:{:08x}:{:08x}",
                                 static_cast<u32>(stage), static_cast<unsigned>(captured.status),
-                                captured.first_error_offset);
+                                captured.first_error_offset, static_cast<unsigned>(captured.image.status),
+                                static_cast<unsigned>(captured.image.lowering_status),
+                                captured.captured_native_bytes,
+                                captured.failed_lowering_instruction.has_value(),
+                                words[0], words[1], words[2], words[3]);
+                }
                 stages_valid = false;
                 break;
             }
@@ -681,9 +688,14 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipeline() {
                     }
                     main_pools.ReleaseContents();
                     Shader::Ampere::NativeSpirvCbufBoundsScope native_bounds;
+                    // The portable GraphicsPipeline destructor does not join
+                    // a queued builder capturing this. This native candidate
+                    // can be discarded by the source/ticket replay below.
+                    // Finish the cold build before that possible destruction;
+                    // published pipelines and the NS1 async policy are unchanged.
                     auto pipeline = CreateGraphicsPipeline(main_pools, graphics_key,
                         std::span<Shader::Environment* const>{ptrs.data(), envs.size()},
-                        nullptr, true, false);
+                        nullptr, false, false);
                     if (!pipeline || !registry.IsGraphicsCurrent(maxwell3d, *ticket) ||
                         (maxwell3d->regs.reg_array[0x114c / 4] & 1U))
                         return nullptr;

@@ -2,6 +2,7 @@
 #pragma once
 // Research-only, bounded guest GPU memory capture of native Ampere
 // graphics shaders. The resulting image is not an executing GPU pipeline.
+#include <array>
 #include <cstddef>
 #include <optional>
 #include <span>
@@ -34,6 +35,9 @@ struct NativeCaptureResult {
     NativeCaptureStatus status{NativeCaptureStatus::InvalidInput};
     u32 captured_native_bytes{};
     u32 first_error_offset{};
+    // Original, already captured instruction only for a precise lowering
+    // failure. No second GMMU read and no claim for mapping/replay failures.
+    std::optional<std::array<u32, 4>> failed_lowering_instruction{};
     MaxwellShaderImage image{};
     // Immutable original QMD program bytes kept until Vulkan dispatch.
     // Graphics still has its own SPH/CBUF owner; compute has no SPH.
