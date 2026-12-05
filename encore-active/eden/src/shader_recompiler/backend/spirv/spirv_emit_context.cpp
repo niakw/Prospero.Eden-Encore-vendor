@@ -1444,18 +1444,21 @@ void EmitContext::DefineConstantBufferIndirectFunctions(const Info& info) {
             return func;
         }
 
-        // The stock collector supplies all fourteen Maxwell banks. The
-        // reviewed native QMD3 Compute bridge removes unavailable banks
-        // 8..13 from reflection before SPIR-V emission. Derive the switch
-        // extent from those actual contiguous descriptors: never emit an
-        // OpAccessChain through an absent uniform-variable ID. No NS1
-        // behavior changes when the normal fourteen banks are declared.
+        // Native graphics retains the collector's fourteen indirect banks.
+        // Native compute uses the eight-bank QMD3 launch layout instead.
+        // Direct graphics banks 14..17 do not extend the indirect selector.
+        const u32 bank_limit = stage == Stage::Compute
+            ? Shader::Ampere::kNativeQmdIndirectCbufBanks
+            : static_cast<u32>(Info::MAX_INDIRECT_CBUFS);
         std::array<Id, Info::MAX_INDIRECT_CBUFS> buf_labels{};
         std::array<Sirit::Literal, Info::MAX_INDIRECT_CBUFS> buf_literals{};
         std::array<u32, Info::MAX_INDIRECT_CBUFS> bank_indices{};
         u32 bank_count{};
-        for (u32 bank = 0; bank < Info::MAX_INDIRECT_CBUFS; ++bank) {
+        for (u32 bank = 0; bank < bank_limit; ++bank) {
             if (!(info.constant_buffer_mask & (u32{1} << bank))) continue;
+            if (!Sirit::ValidId(cbufs[bank].*member_ptr)) {
+                throw NotImplementedException("Indirect native CBUF has no declared uniform");
+            }
             buf_labels[bank_count] = OpLabel();
             buf_literals[bank_count] = Sirit::Literal{bank};
             bank_indices[bank_count] = bank;
@@ -1463,24 +1466,14 @@ void EmitContext::DefineConstantBufferIndirectFunctions(const Info& info) {
         }
         if (!bank_count)
             throw std::runtime_error("Indirect CBUF has no reflected uniform banks");
-        // Maxwell's original out-of-range default is bank zero. A sparse
-        // QMD3 bank set must not alias an absent bank to unrelated memory.
-        const Id invalid_label{bank_count < Info::MAX_INDIRECT_CBUFS
-                                   ? OpLabel() : buf_labels[0]};
-        // GetCbuf() passes an offset in *elements*, not bytes. The generated
-        // uniform array has exactly 0x10000 / bytes_per_element entries.
-        // An unchecked dynamic offset would emit an out-of-bounds SPIR-V
-        // OpAccessChain even when its CBUF bank is genuine and fully mapped.
-        // For native QMD3 only, route invalid offsets through the SAME
-        // constant-zero default as disabled banks. Do not mask/wrap them
-        // into a different valid guest address.
-        const Id selector{[&] {
-            if (bank_count == Info::MAX_INDIRECT_CBUFS)
-                return binding; // preserve the historical Maxwell path
-            const Id valid_offset{OpULessThan(
-                U1, offset, Const(0x10000U / bytes_per_element))};
-            return OpSelect(U32[1], valid_offset, binding, Const(~u32{0}));
-        }()};
+
+        // A complete graphics mask must use the same native offset and
+        // invalid-selector handling as a sparse compute mask. The Maxwell
+        // compatibility default above is deliberately confined to NS1.
+        const Id invalid_label{OpLabel()};
+        const Id valid_offset{OpULessThan(
+            U1, offset, Const(0x10000U / bytes_per_element))};
+        const Id selector{OpSelect(U32[1], valid_offset, binding, Const(~u32{0}))};
         OpSelectionMerge(merge_label, spv::SelectionControlMask::MaskNone);
         OpSwitch(selector, invalid_label,
                  std::span{buf_literals}.first(bank_count),
@@ -1492,10 +1485,8 @@ void EmitContext::DefineConstantBufferIndirectFunctions(const Info& info) {
             const Id result{OpLoad(buffer_type, access_chain)};
             OpReturnValue(result);
         }
-        if (bank_count < Info::MAX_INDIRECT_CBUFS) {
-            AddLabel(invalid_label);
-            OpReturnValue(ConstantNull(buffer_type));
-        }
+        AddLabel(invalid_label);
+        OpReturnValue(ConstantNull(buffer_type));
         AddLabel(merge_label);
         OpUnreachable();
         OpFunctionEnd();
