@@ -74,7 +74,7 @@ void SyncpointManager::DeregisterWrappingGuestAction(
 
 SyncpointManager::ActionHandle SyncpointManager::RegisterNativeGuestAction(
     u32 id, u64 target, bool wide, std::function<void()>&& action) {
-    if (id >= NUM_MAX_SYNCPOINTS) return {};
+    if (id >= NativeSyncpointCount) return {};
     {
         std::scoped_lock lk(guard);
         if (!IsNativeGuestActionReady(native_guest_counts[id].load(std::memory_order_relaxed),
@@ -91,7 +91,7 @@ SyncpointManager::ActionHandle SyncpointManager::RegisterNativeGuestAction(
 }
 
 void SyncpointManager::DeregisterNativeGuestAction(u32 id, const ActionHandle& handle) {
-    if (id < NUM_MAX_SYNCPOINTS) DeregisterAction(native_guest_actions[id], handle);
+    if (id < NativeSyncpointCount) DeregisterAction(native_guest_actions[id], handle);
 }
 
 void SyncpointManager::DeregisterGuestAction(u32 id, const ActionHandle& handle) {
@@ -124,6 +124,36 @@ void SyncpointManager::IncrementHost(u32 id) {
     // from this completed value so producer target + GPU marker stay ordered.
     Increment(syncpoints_host[id], wait_host_cv, host_action_storage[id], id);
 }
+std::optional<u32> SyncpointManager::TryAllocateNativeDisplayRelease() {
+    std::scoped_lock lk(guard);
+    for (u32 id = NativeDisplayReleaseBegin; id < NativeSyncpointCount; ++id) {
+        auto& used = display_release_used[id - NativeDisplayReleaseBegin];
+        if (!used && native_guest_actions[id].empty() &&
+            native_guest_counts[id].load(std::memory_order_relaxed) < (~u64{0} - 1)) {
+            used = true;
+            return id;
+        }
+    }
+    return {};
+}
+
+void SyncpointManager::FreeNativeDisplayRelease(u32 id) {
+    if (!IsNativeDisplayReleaseId(id)) return;
+    std::scoped_lock lk(guard);
+    // Keep an ID quarantined if any unresolved wait remains. Completed
+    // thresholds are never reset, including across clean client reuse.
+    if (native_guest_actions[id].empty())
+        display_release_used[id - NativeDisplayReleaseBegin] = false;
+}
+
+void SyncpointManager::IncrementNativeDisplayRelease(u32 id) {
+    if (!IsNativeDisplayReleaseId(id)) return;
+    // Reuse the audited native publish/mirror/callback ordering, not the
+    // command parser's legacy guest progress or a fabricated GPU fence.
+    Increment(display_release_low[id - NativeDisplayReleaseBegin], wait_host_cv,
+              display_release_unused_legacy_actions, id);
+}
+
 void SyncpointManager::WaitGuest(u32 id, u32 expected) {
     if (id >= NUM_MAX_SYNCPOINTS) return;
     Wait(syncpoints_guest[id], wait_guest_cv, expected);

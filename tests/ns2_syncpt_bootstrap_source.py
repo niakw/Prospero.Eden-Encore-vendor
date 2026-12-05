@@ -528,7 +528,7 @@ assert "if (memory) system.Host1x().GetSyncpointManager().SetGuestMirror({});" i
 slot_owner=cpp.split("class INativeSyncptSession",1)[1].split("struct NativeSyncptState",1)[0]
 assert "std::numeric_limits<u64>::max();" in slot_owner
 assert "GraphicsSupervisorProtocol::DecodeSyncpointWait(" in slot_owner
-assert slot_owner.index("Cancel(request);",slot_owner.index("void RequestSlotEvent")) < slot_owner.index("if (syncpoint >= HostSyncpoints)")
+assert slot_owner.index("Cancel(request);",slot_owner.index("void RequestSlotEvent")) < slot_owner.index("if (syncpoint >= Syncpoints::NativeSyncpointCount)")
 cancel=slot_owner.split("bool Cancel(SlotRequest& request)",1)[1]
 assert "if (request.handle != 0)" in cancel
 assert "DeregisterNativeGuestAction" in cancel and "DeregisterWrappingGuestAction" in cancel

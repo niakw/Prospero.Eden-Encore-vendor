@@ -18,14 +18,14 @@ assert '::Eden::GpuDeferredWrite::Queue deferred_cpu_write_queue;' in mmh
 assert "EnableNativeTiling()" in native and "UsesNativeTiling() const" in native
 assert "EnqueueDeferredCPUWrite" not in native
 for s in ("void MemoryManager::SetNativeSyncpointShim",
-          "GetGuestSyncpointValue(",
+          "GetNativeShimSyncpointValue(",
           "native_syncpoint_shim.load(std::memory_order_acquire)",
           "shim_bytes"):
     assert s in mmc,s
 for s in ("case 0xb:", "Nx2GetSyncpointShimInfo",
           "vm.va_range_end - VM::YUZU_PAGESIZE",
           "gmmu->SetNativeSyncpointShim(address)",
-          "params.count = Tegra::MemoryManager::NumShimSyncpoints;",
+          "params.count = Tegra::MemoryManager::NumNativeShimSyncpoints;",
           "EDEN_NS2_SYNCPOINT_SHIM"):
     assert s in asc,s
 assert "IoctlNx2SyncpointShimInfo" in ash
@@ -46,10 +46,11 @@ for token in (
     "if (imported)\n            gmmu->SetNativePagedSyncpointShim(address);\n        else\n            gmmu->SetNativeSyncpointShim(address);",
     "params.address = address;",
     "params.stride = stride;",
-    "params.count = Tegra::MemoryManager::NumShimSyncpoints;",
+    "params.count = Tegra::MemoryManager::NumNativeShimSyncpoints;",
 ):
     assert token in block, token
 for token in (
+    "static constexpr u32 NumNativeShimSyncpoints = 288;",
     "static constexpr u32 NativePagedSyncpointStride = 0x1000;",
     "void SetNativePagedSyncpointShim(GPUVAddr address);",
     "GetNativeSyncpointShimStride() const noexcept",
@@ -68,7 +69,7 @@ scalar=mmc.split("T MemoryManager::Read(GPUVAddr addr) const {",1)[1].split("\n}
 read=mmc.split("void MemoryManager::ReadBlockImpl(",1)[1].split("auto set_to_zero",1)[0]
 for token in (
     "const u64 stride = GetNativeSyncpointShimStride();",
-    "const u64 shim_bytes = u64{NumShimSyncpoints} * stride;",
+    "const u64 shim_bytes = u64{NumNativeShimSyncpoints} * stride;",
     "offset < shim_bytes && sizeof(T) <= shim_bytes - offset",
     "offset % stride == 0",
     "static_cast<u32>(offset / stride)",
@@ -77,7 +78,7 @@ for token in (
     assert token in scalar, token
 for token in (
     "const std::size_t stride = GetNativeSyncpointShimStride();",
-    "const u64 shim_bytes = u64{NumShimSyncpoints} * stride;",
+    "const u64 shim_bytes = u64{NumNativeShimSyncpoints} * stride;",
     "rel < shim_bytes && size <= shim_bytes - rel",
     "rel % stride",
     "stride - in_stride",
@@ -110,4 +111,4 @@ for token in ("UsesNativeAbi(fd)", "ValidateChannelOwner(fd, program_id)",
 assert "GetSyncpointFence(channel_syncpoint)" not in sync
 assert sync.index("GetNativeSyncpointShim()") < sync.index("GetNativeSyncpointShimStride()") < sync.index("params.gpu_va = shim")
 assert sync.index("GetGuestSyncpointValue(channel_syncpoint)") < sync.index("params.syncpoint_max = current")
-print("NS2_SYNCPOINT_SHIM_SOURCE_PASS ioctl=0xB words=192 compact_stride=4 imported_stride=4096 physical_bytes=0 upstream=12125bc pinned_eden=immutable selected_header=native_tiling_production experimental_guest_bridge=separate")
+print("NS2_SYNCPOINT_SHIM_SOURCE_PASS ioctl=0xB host1x=192 native_words=288 compact_stride=4 imported_stride=4096 physical_bytes=0 upstream=12125bc pinned_eden=immutable selected_header=native_tiling_production experimental_guest_bridge=separate")

@@ -53,6 +53,29 @@ void operator delete(void* ptr,std::size_t) noexcept { std::free(ptr); }
 int main(){
   {
     SyncpointManager m;
+    static_assert(SyncpointManager::NUM_MAX_SYNCPOINTS==192);
+    static_assert(SyncpointManager::NativeSyncpointCount==288);
+    const auto id=m.TryAllocateNativeDisplayRelease();
+    assert(id && *id==192);
+    assert(m.GetGuestSyncpointValue(*id)==0);
+    unsigned calls=0;
+    u64 mirror=0;
+    m.SetGuestMirror([&](u32 i,u64 value){if(i==*id) mirror=value;});
+    assert(m.RegisterNativeGuestAction(*id,2,true,[&]{++calls;})!=0);
+    m.IncrementGuest(1);m.IncrementHost(1);
+    assert(m.GetNativeGuestSyncpointValue(*id)==0 && calls==0);
+    m.IncrementNativeDisplayRelease(*id);
+    assert(m.GetNativeShimSyncpointValue(*id)==1 && mirror==1 && calls==0);
+    m.IncrementNativeDisplayRelease(*id);
+    assert(m.GetNativeGuestSyncpointValue(*id)==2 && mirror==2 && calls==1);
+    m.FreeNativeDisplayRelease(*id);
+    const auto reused=m.TryAllocateNativeDisplayRelease();
+    assert(reused==id && m.GetNativeGuestSyncpointValue(*reused)==2);
+    for(u32 i=193;i<288;++i) assert(m.TryAllocateNativeDisplayRelease()==i);
+    assert(!m.TryAllocateNativeDisplayRelease());
+  }
+  {
+    SyncpointManager m;
     std::promise<void> entered, release, waited;
     auto entered_f=entered.get_future(), waited_f=waited.get_future();
     m.RegisterGuestAction(5,1,[&]{entered.set_value(); release.get_future().wait();});

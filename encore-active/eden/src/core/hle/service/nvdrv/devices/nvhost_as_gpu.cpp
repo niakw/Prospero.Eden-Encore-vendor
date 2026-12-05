@@ -1390,7 +1390,7 @@ NvResult nvhost_as_gpu::Nx2GetSyncpointShimInfo(IoctlNx2SyncpointShimInfo& param
     if (!Common::IsAligned(address, u64{VM::YUZU_PAGESIZE}) ||
         (imported && (address != NativeNs2GpuVaSmallSplit ||
                       vm.va_range_split != address ||
-                      u64{Tegra::MemoryManager::NumShimSyncpoints} * stride >
+                      u64{Tegra::MemoryManager::NumNativeShimSyncpoints} * stride >
                           NativeNs2GpuVaEnd - address))) {
         return NvResult::BadValue;
     }
@@ -1403,7 +1403,7 @@ NvResult nvhost_as_gpu::Nx2GetSyncpointShimInfo(IoctlNx2SyncpointShimInfo& param
     }
     params.address = address;
     params.stride = stride;
-    params.count = Tegra::MemoryManager::NumShimSyncpoints;
+    params.count = Tegra::MemoryManager::NumNativeShimSyncpoints;
     LOG_INFO(Service_NVDRV, "EDEN_NS2_SYNCPOINT_SHIM address={:#x} stride={} count={}",
              address, params.stride, params.count);
     return NvResult::Success;

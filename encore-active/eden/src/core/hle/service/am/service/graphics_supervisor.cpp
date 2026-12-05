@@ -326,10 +326,12 @@ private:
         // syncpoint increment, matching Lichii/Eglantine and hardware's
         // producer-counter contract. The strict renderer-retired 64-bit
         // counter remains available for explicitly wide (mode 1) waits.
-        const u64 value = syncpoint < HostSyncpoints
-            ? static_cast<u64>(system.Host1x().GetSyncpointManager()
-                                   .GetGuestSyncpointValue(syncpoint))
-            : std::numeric_limits<u64>::max();
+        auto& manager = system.Host1x().GetSyncpointManager();
+        const bool display_release = manager.IsNativeDisplayReleaseId(syncpoint);
+        const u64 value = display_release ? manager.GetNativeGuestSyncpointValue(syncpoint)
+            : syncpoint < HostSyncpoints
+                ? static_cast<u64>(manager.GetGuestSyncpointValue(syncpoint))
+                : std::numeric_limits<u64>::max();
 #ifndef PS5_NATIVE
         // Bounded host qualification: correlate the queried producer with
         // NVDRV's reserved target, without changing counter semantics.
@@ -342,7 +344,8 @@ private:
                          : 0U);
         }
 #endif
-        NativeTipcReplyWords(ctx, {static_cast<u32>(value), static_cast<u32>(value >> 32), 0});
+        NativeTipcReplyWords(ctx, {static_cast<u32>(value), static_cast<u32>(value >> 32),
+                                   display_release ? 1U : 0U});
     }
     void GetSlotEvent(HLERequestContext& ctx) {
         const u32 slot = ctx.CommandBuffer()[2];
@@ -395,9 +398,15 @@ private:
         auto& request = m_requests[slot];
         Cancel(request);
         event->Clear(system.Kernel());
-        if (syncpoint >= HostSyncpoints) {
+        using Syncpoints = Tegra::Host1x::SyncpointManager;
+        if (syncpoint >= Syncpoints::NativeSyncpointCount) {
             event->Signal(system.Kernel());
             NativeTipcReplyWords(ctx, {});
+            return;
+        }
+        if (Syncpoints::IsNativeDisplayReleaseId(syncpoint) && !wait->wide) {
+            IPC::ResponseBuilder rb{ctx, 2};
+            rb.Push(Kernel::ResultInvalidCombination.raw);
             return;
         }
         request.syncpoint = syncpoint;
@@ -471,6 +480,7 @@ struct NativeSyncptState : std::enable_shared_from_this<NativeSyncptState> {
     static constexpr u32 RwSummaryOffset = 0x0;
     static constexpr u32 RwBitsOffset = 0x100;
     static constexpr u32 HostSyncpoints = Tegra::Host1x::SyncpointManager::NUM_MAX_SYNCPOINTS;
+    static constexpr u32 NativeSyncpoints = Tegra::Host1x::SyncpointManager::NativeSyncpointCount;
     static constexpr std::chrono::nanoseconds PollInterval{std::chrono::microseconds{500}};
 
     NativeSyncptState(Core::System& system_, Kernel::KProcess* process_)
@@ -572,7 +582,7 @@ struct NativeSyncptState : std::enable_shared_from_this<NativeSyncptState> {
         auto& manager = system.Host1x().GetSyncpointManager();
         bool any = false;
         manager.WithGuestValuesStable([&] {
-            const u32 limit = std::min(count, HostSyncpoints);
+            const u32 limit = std::min(count, NativeSyncpoints);
             for (u32 id=0; id<limit; ++id) {
                 const u64 value = manager.GetNativeGuestSyncpointValue(id);
                 const u64 address = ro_address + ValuesOffset + u64{id} * 8;
@@ -615,7 +625,7 @@ struct NativeSyncptState : std::enable_shared_from_this<NativeSyncptState> {
             [weak](u32 id,u64 value) {
                 if (auto self=weak.lock();
                     self && !self->stopped.load(std::memory_order_acquire) &&
-                    self->memory && id<std::min(self->count,HostSyncpoints)) {
+                    self->memory && id<std::min(self->count,NativeSyncpoints)) {
                     self->memory->Write64(self->ro_address + ValuesOffset + u64{id}*8, value);
                 }
             });
@@ -637,7 +647,7 @@ struct NativeSyncptState : std::enable_shared_from_this<NativeSyncptState> {
     u64 rw_address{};
     u64 ro_address{};
     u32 count{};
-    std::array<u64,HostSyncpoints> polled_values{};
+    std::array<u64,NativeSyncpoints> polled_values{};
     std::shared_ptr<Core::Timing::EventType> poll;
     std::atomic<bool> stopped{false};
 };
@@ -651,6 +661,8 @@ class IVi2Session final : public ServiceFramework<IVi2Session> {
         u32 signals{};
         u32 release_bit{};
         u32 available_bit{};
+        std::optional<u32> release_counter;
+        GraphicsSupervisorProtocol::Vi2ReleaseLedger releases;
         std::array<float,3> output_levels{};
         bool output_levels_set{};
         std::optional<u64> display;
@@ -759,6 +771,14 @@ public:
             for (auto& c:m_clients)
                 if (c.layer) m_vi->GetContainer()->DestroyManagedLayer(*c.layer);
             if (m_display) m_vi->CloseDisplay(*m_display);
+        }
+        // A session destroyed with in-flight images cannot recycle its
+        // counter or announce fake completion. Clean clients return the ID;
+        // abnormal teardown quarantines it until Host1x is destroyed.
+        for (auto& c : m_clients) {
+            if (c.release_counter &&
+                std::ranges::none_of(c.queued, [](auto x) { return x.has_value(); }))
+                system.Host1x().GetSyncpointManager().FreeNativeDisplayRelease(*c.release_counter);
         }
         m_context.CloseEvent(m_event);
     }
@@ -1237,9 +1257,14 @@ private:
                 result=Kernel::ResultOutOfResource;
                 auto it=std::ranges::find(m_clients,u64{0},&Client::token);
                 if(it!=m_clients.end()){
-                    it->token=id;it->signals=slots;
-                    it->release_bit=p[4];it->available_bit=p[5];
-                    m_slots|=slots;result=ResultSuccess;
+                    auto& syncpoints=system.Host1x().GetSyncpointManager();
+                    if (const auto counter=syncpoints.TryAllocateNativeDisplayRelease()) {
+                        it->release_counter=counter;
+                        it->releases.last_issued=syncpoints.GetNativeGuestSyncpointValue(*counter);
+                        it->token=id;it->signals=slots;
+                        it->release_bit=p[4];it->available_bit=p[5];
+                        m_slots|=slots;result=ResultSuccess;
+                    }
                 }
             }
         }
@@ -1256,6 +1281,8 @@ private:
                     if(c->layer&&m_vi)m_vi->GetContainer()->DestroyManagedLayer(*c->layer);
                     Signal(c->release_bit);
                     if(m_endpoint==c->token)m_endpoint.reset();
+                    if (c->release_counter)
+                        system.Host1x().GetSyncpointManager().FreeNativeDisplayRelease(*c->release_counter);
                     m_slots&=~c->signals;*c={};result=ResultSuccess;
                 }
             }
@@ -1423,10 +1450,14 @@ private:
                     }
                 }
             }
-            for (u32 slot=0;slot<c.queued.size();++slot) {
-                if (!c.queued[slot] || !c.release_fences[slot]) continue;
+            if (!c.release_counter) continue;
+            auto& release_syncpoints=system.Host1x().GetSyncpointManager();
+            while (const auto oldest=c.releases.Oldest(
+                       release_syncpoints.GetNativeGuestSyncpointValue(*c.release_counter))) {
+                const u32 slot=*oldest;
+                if (!c.queued[slot] || !c.release_fences[slot]) break;
                 auto module=c.queued_modules[slot];
-                if (!module) continue;
+                if (!module) break;
                 const auto& fence=*c.release_fences[slot];
                 // A producer fence has four fixed syncpoint entries.
                 // Reject an invalid reported count before indexing them;
@@ -1438,7 +1469,7 @@ private:
                 // retain the NVMap image until its entire reported fence
                 // array is known to fit and every syncpoint has expired.
                 const std::size_t fence_count = fence.num_fences;
-                if (fence_count > fence.fences.size()) continue;
+                if (fence_count > fence.fences.size()) break;
                 bool done=true;
                 for (std::size_t i=0;i<fence_count;++i) {
                     const auto& point=fence.fences[i];
@@ -1448,7 +1479,11 @@ private:
                         done=false;break;
                     }
                 }
-                if (!done) continue;
+                if (!done) break;
+                // The oldest frame is detached and all of its fences have
+                // retired. Publish exactly one ordered display release.
+                release_syncpoints.IncrementNativeDisplayRelease(*c.release_counter);
+                c.releases.Retire(slot);
                 // Retire recorders only after a fence-complete producer release.
                 const u32 recorder = c.recorders[slot];
                 if (recorder > 0 && recorder <= m_recorded_ticks.size())
@@ -1473,13 +1508,15 @@ private:
 #endif
         const auto* p=ctx.CommandBuffer();Result result=Kernel::ResultInvalidCombination;
         u64 mask{};
+        std::array<u32,4> dependency{};
         if(p[0]==0xf5&&p[1]==24){
             Release();
             Client* c=Find(W(p,2));result=Kernel::ResultNotFound;
             if(c){
                 const u32 slot=GraphicsSupervisorProtocol::DecodeBufferSlot(p[4]);
                 result=Kernel::ResultInvalidState;
-                if(slot<15&&c->display&&c->layer&&!c->queued[slot]){
+                if(slot<15&&c->display&&c->layer&&!c->queued[slot]&&
+                   c->release_counter&&c->releases.CanIssue(slot)){
                     const auto img=m_owner->GetPresentImage(p[5]);
                     result=Kernel::ResultNotFound;
                     if(img){
@@ -1640,6 +1677,10 @@ private:
                                             c->recorders[slot]=static_cast<u8>(p[18] & 0xf);
                                             c->queued_modules[slot]=img->module;
                                             c->retained[slot]=buffer;
+                                            const u64 threshold=c->releases.Issue(slot);
+                                            dependency={~*c->release_counter, 1U,
+                                                        static_cast<u32>(threshold),
+                                                        static_cast<u32>(threshold >> 32)};
                                             c->available&=~(u64{1}<<slot);result=ResultSuccess;
                                         }else{
 #if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
@@ -1658,7 +1699,7 @@ private:
             }
         }
         IPC::ResponseBuilder rb{ctx,8};rb.Push(result.raw);rb.Push(mask);
-        for(u32 i=0;i<4;++i)rb.Push<u32>(0);
+        for(const u32 word:dependency)rb.Push(word);
     }
     void Cancel(HLERequestContext& ctx) {
         const auto* p=ctx.CommandBuffer();Result result=Kernel::ResultInvalidCombination;

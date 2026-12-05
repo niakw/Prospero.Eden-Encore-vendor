@@ -52,6 +52,8 @@ public:
         return native_syncpoint_shim.load(std::memory_order_acquire);
     }
     static constexpr u32 NumShimSyncpoints = 192;
+    // The virtual NS2 window also exposes VI2 release IDs 0xc0..0x11f.
+    static constexpr u32 NumNativeShimSyncpoints = 288;
     static constexpr u32 NativePagedSyncpointStride = 0x1000;
     void SetNativePagedSyncpointShim(GPUVAddr address);
     [[nodiscard]] u32 GetNativeSyncpointShimStride() const noexcept {

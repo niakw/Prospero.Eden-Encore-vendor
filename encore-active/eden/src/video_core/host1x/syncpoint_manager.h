@@ -19,6 +19,15 @@ namespace Tegra::Host1x {
 class SyncpointManager {
 public:
     static constexpr size_t NUM_MAX_SYNCPOINTS = 192;
+    // VI2 uses class-0x11 display release counters, separate from the
+    // legacy Host1x/NVDRV allocation pool (0..191).
+    static constexpr u32 NativeDisplayReleaseBegin = 0xc0;
+    static constexpr u32 NativeSyncpointCount = 0x120;
+    static constexpr u32 NativeDisplayReleaseCount = NativeSyncpointCount - NativeDisplayReleaseBegin;
+    static_assert(NUM_MAX_SYNCPOINTS == NativeDisplayReleaseBegin);
+    static constexpr bool IsNativeDisplayReleaseId(u32 id) {
+        return id >= NativeDisplayReleaseBegin && id < NativeSyncpointCount;
+    }
     // Keep an ID unavailable to NVDRV until every already-published GPU
     // retirement callback for it has finished or been destroyed. This
     // counter state can outlive Host1x during exceptional renderer teardown.
@@ -56,8 +65,20 @@ public:
     // Native NS2 observes the complete producer count; legacy NVDRV
     // keeps its original low-word interface and ordering.
     u64 GetNativeGuestSyncpointValue(u32 id) const {
-        return id < NUM_MAX_SYNCPOINTS ? native_guest_counts[id].load(std::memory_order_acquire) : ~u64{0};
+        return id < NativeSyncpointCount ? native_guest_counts[id].load(std::memory_order_acquire) : ~u64{0};
     }
+    // The virtual NS2 GPU shim exposes the original producer words plus
+    // the low word of the display-owned, full-width retirement timeline.
+    u32 GetNativeShimSyncpointValue(u32 id) const {
+        return IsNativeDisplayReleaseId(id)
+            ? static_cast<u32>(GetNativeGuestSyncpointValue(id))
+            : GetGuestSyncpointValue(id);
+    }
+    std::optional<u32> TryAllocateNativeDisplayRelease();
+    // Only the serialized VI2 owner calls these after its real release.
+    // An abandoned counter with outstanding work is never recycled.
+    void FreeNativeDisplayRelease(u32 id);
+    void IncrementNativeDisplayRelease(u32 id);
     static constexpr bool IsNativeGuestActionReady(u64 current, u64 target, bool wide) {
         return wide ? current >= target
                     : ((static_cast<u32>(current) - static_cast<u32>(target)) & 0x80000000U) == 0;
@@ -145,8 +166,12 @@ private:
         std::make_shared<std::array<std::atomic<u32>, NUM_MAX_SYNCPOINTS>>();
     std::array<std::atomic<u32>, NUM_MAX_SYNCPOINTS> syncpoints_guest{};
     std::array<std::atomic<u32>, NUM_MAX_SYNCPOINTS> syncpoints_host{};
-    std::array<std::atomic<u64>, NUM_MAX_SYNCPOINTS> native_guest_counts{};
-    std::array<std::list<RegisteredAction>, NUM_MAX_SYNCPOINTS> native_guest_actions;
+    std::array<std::atomic<u64>, NativeSyncpointCount> native_guest_counts{};
+    std::array<std::list<RegisteredAction>, NativeSyncpointCount> native_guest_actions;
+    std::array<bool, NativeDisplayReleaseCount> display_release_used{};
+    std::array<std::atomic<u32>, NativeDisplayReleaseCount> display_release_low{};
+    // No legacy actions are registered on this separate class of counter.
+    std::list<RegisteredAction> display_release_unused_legacy_actions;
     std::array<std::list<RegisteredAction>, NUM_MAX_SYNCPOINTS> wrapping_guest_actions;
     std::array<std::list<RegisteredAction>, NUM_MAX_SYNCPOINTS> guest_action_storage;
     std::array<std::list<RegisteredAction>, NUM_MAX_SYNCPOINTS> host_action_storage;

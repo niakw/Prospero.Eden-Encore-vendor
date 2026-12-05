@@ -45,6 +45,30 @@ constexpr u32 Vi2SdrPeakNits = 400;
 constexpr u32 Vi2SdrPaperWhiteNits = 203;
 
 
+// One monotonically increasing, full-width release timeline per VI2 client.
+// Slots are independently retired by the compositor, but the timeline may
+// publish only the oldest outstanding threshold. No allocation after queueing.
+struct Vi2ReleaseLedger {
+    std::array<u64, 15> pending{};
+    u64 last_issued{};
+
+    [[nodiscard]] bool CanIssue(u32 slot) const noexcept {
+        return slot < pending.size() && !pending[slot] &&
+               last_issued < std::numeric_limits<u64>::max() - 1;
+    }
+    // Called only after QueueBuffer accepts a slot prevalidated by CanIssue.
+    u64 Issue(u32 slot) noexcept {
+        return pending[slot] = ++last_issued;
+    }
+    [[nodiscard]] std::optional<u32> Oldest(u64 retired) const noexcept {
+        if (retired >= last_issued) return {};
+        const auto it = std::find(pending.begin(), pending.end(), retired + 1);
+        if (it == pending.end()) return {};
+        return static_cast<u32>(it - pending.begin());
+    }
+    void Retire(u32 slot) noexcept { pending[slot] = 0; }
+};
+
 constexpr size_t RequestGroupCount = 8;
 
 enum class RequestGroupDuplicateStatus {

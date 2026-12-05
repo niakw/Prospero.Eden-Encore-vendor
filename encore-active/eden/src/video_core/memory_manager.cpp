@@ -359,13 +359,13 @@ T MemoryManager::Read(GPUVAddr addr) const {
     const GPUVAddr shim = native_syncpoint_shim.load(std::memory_order_acquire);
     if (shim != 0 && addr >= shim) {
         const u64 stride = GetNativeSyncpointShimStride();
-        const u64 shim_bytes = u64{NumShimSyncpoints} * stride;
+        const u64 shim_bytes = u64{NumNativeShimSyncpoints} * stride;
         const u64 offset = addr - shim;
         if (offset < shim_bytes && sizeof(T) <= shim_bytes - offset) {
             if constexpr (sizeof(T) == sizeof(u32)) {
                 if (offset % stride == 0) {
                     return static_cast<T>(system.Host1x().GetSyncpointManager()
-                        .GetGuestSyncpointValue(static_cast<u32>(offset / stride)));
+                        .GetNativeShimSyncpointValue(static_cast<u32>(offset / stride)));
                 }
             }
             T shim_value{};
@@ -515,7 +515,7 @@ void MemoryManager::ReadBlockImpl(GPUVAddr gpu_src_addr, void* dest_buffer, std:
     const GPUVAddr shim = native_syncpoint_shim.load(std::memory_order_acquire);
     if (shim != 0 && gpu_src_addr >= shim) {
         const std::size_t stride = GetNativeSyncpointShimStride();
-        const u64 shim_bytes = u64{NumShimSyncpoints} * stride;
+        const u64 shim_bytes = u64{NumNativeShimSyncpoints} * stride;
         u64 rel = gpu_src_addr - shim;
         if (rel < shim_bytes && size <= shim_bytes - rel) {
             auto* out = static_cast<u8*>(dest_buffer);
@@ -526,7 +526,7 @@ void MemoryManager::ReadBlockImpl(GPUVAddr gpu_src_addr, void* dest_buffer, std:
                 std::size_t copied = 0;
                 if (in_stride < sizeof(u32)) {
                     const u32 value = system.Host1x().GetSyncpointManager()
-                        .GetGuestSyncpointValue(static_cast<u32>(rel / stride));
+                        .GetNativeShimSyncpointValue(static_cast<u32>(rel / stride));
                     copied = (std::min)(amount, sizeof(u32) - in_stride);
                     std::memcpy(out, reinterpret_cast<const u8*>(&value) + in_stride, copied);
                 }

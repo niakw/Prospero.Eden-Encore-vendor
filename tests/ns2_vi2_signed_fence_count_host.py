@@ -17,16 +17,20 @@ assert "u32 num_fences{};" in header
 assert "std::array<Service::Nvidia::NvFence, 4> fences{};" in header
 assert "static_assert(sizeof(Fence) == 36" in header
 assert "const std::size_t fence_count = fence.num_fences;" in supervisor
-assert "if (fence_count > fence.fences.size()) continue;" in supervisor
+assert "if (fence_count > fence.fences.size()) break;" in supervisor
 assert "for (std::size_t i=0;i<fence_count;++i)" in supervisor
 assert "fence.num_fences < 0" not in supervisor
 fence_block = supervisor.split("const std::size_t fence_count = fence.num_fences;", 1)[1].split(
     "c.queued[slot].reset();", 1)[0]
-assert fence_block.index("if (fence_count > fence.fences.size()) continue;") < (
+assert fence_block.index("if (fence_count > fence.fences.size()) break;") < (
     fence_block.index("const auto& point=fence.fences[i];"))
-assert "if (!done) continue;" in fence_block
+assert "if (!done) break;" in fence_block
 assert "IsSyncpointRetired(point.id,point.value)" in fence_block
 assert "HasSyncpointExpired(" not in fence_block
+assert fence_block.index("if (!done) break;") < fence_block.index("IncrementNativeDisplayRelease(")
+assert fence_block.index("IncrementNativeDisplayRelease(") < fence_block.index("c.releases.Retire(slot)")
+protocol=(root/"encore-active/eden/src/core/hle/service/am/service/graphics_supervisor_protocol.h").read_text()
+ledger="struct Vi2ReleaseLedger {"+protocol.split("struct Vi2ReleaseLedger {",1)[1].split("\n};",1)[0]+"\n};"
 
 fixture = r"""
 #include <cassert>
@@ -34,13 +38,18 @@ fixture = r"""
 #include <cstdint>
 #include <limits>
 #include <type_traits>
+#include <algorithm>
+#include <array>
+#include <optional>
 #include "core/hle/service/nvnflinger/ui/fence.h"
+using u64=std::uint64_t;
+__LEDGER__
 
 using Service::android::Fence;
 static_assert(sizeof(Fence) == 36);
 static_assert(std::is_unsigned_v<decltype(Fence{}.num_fences)>);
 
-// The shipping fence-count check, with the loop's continue replaced by return.
+// The shipping fence-count check, with the loop's break replaced by return.
 // The real header's 4-element array is used, not a synthetic length.
 static bool CanInspect(const Fence& fence, std::size_t* inspected) {
     const std::size_t fence_count = fence.num_fences;
@@ -53,6 +62,19 @@ static bool CanInspect(const Fence& fence, std::size_t* inspected) {
 }
 
 int main() {
+    Vi2ReleaseLedger ledger;
+    ledger.last_issued=0xffffffffULL;
+    assert(ledger.CanIssue(12) && !ledger.CanIssue(15));
+    assert(ledger.Issue(12)==0x100000000ULL && !ledger.CanIssue(12));
+    assert(ledger.Issue(2)==0x100000001ULL);
+    // Slot 2 may be detached first, but the timeline cannot publish it yet.
+    assert(ledger.Oldest(0xffffffffULL)==12);
+    ledger.Retire(12);
+    assert(ledger.Oldest(0x100000000ULL)==2);
+    ledger.Retire(2);
+    assert(!ledger.Oldest(0x100000001ULL) && ledger.CanIssue(12));
+    ledger.last_issued=std::numeric_limits<u64>::max()-1;
+    assert(!ledger.CanIssue(0));
     for (std::uint32_t n : {0u, 1u, 2u, 3u, 4u, 5u, 100u,
                              std::numeric_limits<std::uint32_t>::max()}) {
         Fence f{};
@@ -63,7 +85,7 @@ int main() {
         assert(inspected == (good ? n : 0));
     }
 }
-"""
+""".replace("__LEDGER__",ledger)
 
 manager = (root / "encore-active/eden/src/core/hle/service/nvdrv/core/syncpoint_manager.cpp").read_text()
 def extract(signature):
