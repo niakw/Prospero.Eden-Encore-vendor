@@ -205,7 +205,7 @@ for path in RASTERS:
     assert "buffer_cache.WriteMemory(addr, size, false);" in unmap, path
     assert "buffer_cache.WriteMemory(addr, size);" not in unmap, path
 
-iterator_start=BASE.index("    template <typename Func>\n    static void ForEachEnabledBit(")
+iterator_start=BASE.index("    template <typename Mask, typename Func>\n    static void ForEachEnabledBit(")
 iterator_end=BASE.index("\n\n    template <typename Func>\n    void ForEachBufferInRange(", iterator_start)
 iterator_method=BASE[iterator_start:iterator_end]
 assert "enabled_mask &= enabled_mask - 1;" in iterator_method
@@ -262,12 +262,12 @@ public:
 };
 """ + method + r"""
 int main(){
-    // Source-extracted binding iteration, including the high (31st) bit.
-    const auto check_mask=[](u32 mask) {
+    // Exercise the actual iterator for both legacy u32 and shared SSBO u64 masks.
+    const auto check_mask=[](auto mask) {
         std::vector<u32> actual;
         BufferCache<>::ForEachEnabledBit(mask, [&](u32 i){actual.push_back(i);});
         u32 expected_count=0;
-        for (u32 remaining=mask; remaining!=0; remaining &= remaining-1) {
+        for (auto remaining=mask; remaining!=0; remaining &= remaining-1) {
             assert(expected_count<actual.size());
             assert(actual[expected_count++]==static_cast<u32>(std::countr_zero(remaining)));
         }
@@ -277,6 +277,10 @@ int main(){
         check_mask(mask);
     }
     for (u32 mask=0; mask<65536; ++mask) check_mask(mask*0x9e3779b9u);
+    for (u64 mask: std::array<u64,7>{0,1,u64{1}<<31,u64{1}<<32,u64{1}<<63,~u64{0},0xaaaaaaaa55555555ULL}) {
+        check_mask(mask);
+    }
+    for (u64 mask=0; mask<65536; ++mask) check_mask(mask*0x9e3779b97f4a7c15ULL);
     {
         BufferCache<> c;
         events.clear();
