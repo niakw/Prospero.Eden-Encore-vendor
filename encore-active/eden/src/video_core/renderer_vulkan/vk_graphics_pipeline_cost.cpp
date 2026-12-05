@@ -1146,7 +1146,7 @@ bool GraphicsPipeline::ConfigureDraw(const RescalingPushConstant& rescaling,
                              rescaling_data.data());
         // Pipeline transitions can change the push-constant stage range
         // even while the scale value is unchanged (classic/task/mesh).
-        if (update_rescaling || bind_pipeline) {
+        if (update_rescaling || bind_pipeline || (use_optimized != optimized_at_record)) {
             const f32 config_down_factor{Settings::values.resolution_info.down_factor};
             const f32 scale_down_factor{is_rescaling ? config_down_factor : 1.0f};
             cmdbuf.PushConstants(*pipeline_layout, push_stages,
@@ -1168,7 +1168,9 @@ bool GraphicsPipeline::ConfigureDraw(const RescalingPushConstant& rescaling,
         } else if (uses_push_descriptor) {
             cmdbuf.PushDescriptorSetWithTemplateKHR(*descriptor_update_template, *pipeline_layout,
                                                     0, descriptor_data);
-        } else if (update_descriptors) {
+        } else if (update_descriptors || (use_optimized != optimized_at_record)) {
+            // A late successful optimized build may be the first callback
+            // that actually publishes the recorded descriptor payload.
             const VkDescriptorSet descriptor_set{descriptor_allocator.Commit()};
             const vk::Device& dev{device.GetLogical()};
             dev.UpdateDescriptorSet(descriptor_set, *descriptor_update_template, descriptor_data);

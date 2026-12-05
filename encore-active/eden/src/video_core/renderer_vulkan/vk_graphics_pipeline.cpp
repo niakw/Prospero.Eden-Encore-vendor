@@ -669,15 +669,17 @@ bool GraphicsPipeline::ConfigureDraw(const RescalingPushConstant& rescaling,
                       rescaling_data = rescaling.Data(), is_rescaling, update_rescaling,
                       uses_render_area = render_area.uses_render_area,
                       render_area_data = render_area.words](vk::CommandBuffer cmdbuf) {
-        // A failed asynchronous build must not consume a previous pipeline's
-        // bindings or record constants/descriptors against an invalid layout.
-        if (!CanExecuteDraw()) {
-            return;
-        }
+        // Publish the independent descriptor-buffer chunk even if this
+        // pipeline failed: the scheduler already cached the chunk selection.
         if (bind_descriptor_buffer) {
             const VkDescriptorBufferBindingInfoEXT binding_info{
                 descriptor_buffer_ring.BindingInfo(descriptor_buffer_chunk)};
             cmdbuf.BindDescriptorBuffersEXT(binding_info);
+        }
+        // A failed asynchronous build must not consume a previous pipeline's
+        // bindings or record constants/descriptors against an invalid layout.
+        if (!CanExecuteDraw()) {
+            return;
         }
         if (bind_pipeline) {
             cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_GRAPHICS, *pipeline);
@@ -685,7 +687,9 @@ bool GraphicsPipeline::ConfigureDraw(const RescalingPushConstant& rescaling,
         cmdbuf.PushConstants(*pipeline_layout, VK_SHADER_STAGE_ALL_GRAPHICS,
                              RESCALING_LAYOUT_WORDS_OFFSET, sizeof(rescaling_data),
                              rescaling_data.data());
-        if (update_rescaling) {
+        // A failed preceding pipeline may have skipped this push even
+        // though the scheduler cached the new rescaling value.
+        if (update_rescaling || bind_pipeline) {
             const f32 config_down_factor{Settings::values.resolution_info.down_factor};
             const f32 scale_down_factor{is_rescaling ? config_down_factor : 1.0f};
             cmdbuf.PushConstants(*pipeline_layout, VK_SHADER_STAGE_ALL_GRAPHICS,
