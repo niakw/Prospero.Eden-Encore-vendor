@@ -55,9 +55,7 @@ inline constexpr u32 kNativeQmdIndirectCbufBanks = 8;
                 continue;
             const auto bank = inst.Arg(0);
             if (!bank.IsImmediate() || bank.Type() != Shader::IR::Type::U32 ||
-                bank.U32() >= info.storage_buffers_descriptors.size() ||
-                bank.U32() >= info.nvn_buffer_used.size() ||
-                !info.nvn_buffer_used.test(bank.U32()))
+                !Shader::IsOrderedNvnStorageBinding(info, bank.U32()))
                 return false;
             const auto& storage = info.storage_buffers_descriptors[bank.U32()];
             if (!storage.is_written || storage.count != 1 ||
@@ -79,16 +77,9 @@ inline constexpr u32 kNativeQmdIndirectCbufBanks = 8;
                 info.constant_buffer_used_sizes[storage.cbuf_index] <
                     storage.cbuf_offset + 16U)
                 return false;
-            // The native NVN Compute accessor indexes descriptors by
-            // FLATTENED SSBO slot. A valid-looking slot whose actual
-            // reflected address belongs to another slot must never
-            // silently redirect an atomic write. 0x310 is supplied by
-            // the real QMD3 Compute collector, not inferred from a game.
-            if ((info.nvn_buffer_base & 15U) ||
-                info.nvn_buffer_base > 0x10000U - 16U ||
-                bank.U32() > (0x10000U - 16U - info.nvn_buffer_base) / 16U ||
-                storage.cbuf_offset != info.nvn_buffer_base + bank.U32() * 16U)
-                return false;
+            // IsOrderedNvnStorageBinding authenticates the same compact
+            // slot order as the global pointer rewrite, including gaps
+            // in the guest NVN mask. The live span check remains separate.
             if (opcode >= Opcode::StorageAtomicIAdd32x2 &&
                 opcode <= Opcode::StorageAtomicExchange32x2)
                 return false; // Shared emitter's U32x2 read+store is NOT atomic.

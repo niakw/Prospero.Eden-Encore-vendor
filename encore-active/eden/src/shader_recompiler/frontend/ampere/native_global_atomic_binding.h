@@ -145,6 +145,7 @@ struct Address {
             if (!address || !max_offset || address->bank >= 8 ||
                 !(info.constant_buffer_mask & (1U << address->bank)) ||
                 (address->descriptor & 15U) ||
+                address->descriptor > 0x10000U - 16U ||
                 (*max_offset & (width - 1U)) ||
                 *max_offset > std::numeric_limits<u32>::max() - width)
                 return false;
@@ -168,14 +169,10 @@ struct Address {
                     slot = i;
                 }
             }
-            if (!slot || *slot >= info.nvn_buffer_used.size() ||
-                !info.nvn_buffer_used.test(*slot)) return false;
+            if (!slot || !Shader::IsOrderedNvnStorageBinding(info, *slot))
+                return false;
             const auto& desc = info.storage_buffers_descriptors[*slot];
-            if (desc.count != 1 || !desc.is_written ||
-                (info.nvn_buffer_base & 15U) ||
-                info.nvn_buffer_base > 0x10000U - 16U ||
-                *slot > (0x10000U - 16U - info.nvn_buffer_base) / 16U ||
-                desc.cbuf_offset != info.nvn_buffer_base + *slot * 16U)
+            if (desc.count != 1 || !desc.is_written)
                 return false;
             Opcode new_op{};
             if (integer32) {

@@ -391,6 +391,44 @@ struct Info {
     return seen.any() && seen == info.nvn_buffer_used;
 }
 
+// The native atomic path admits only the canonical compact NVN prefix.
+// Its IR and live resource plan use flattened positions, but the mask
+// describes hardware slot numbers. Keep the ordering proof for sparse masks.
+[[nodiscard]] inline bool IsOrderedNvnStorageBinding(const Info& info, u32 binding) {
+    if (binding >= info.storage_buffers_descriptors.size() ||
+        (info.nvn_buffer_base & 15U) || info.nvn_buffer_base > 0x10000U - 16U) {
+        return false;
+    }
+    u32 position{};
+    for (u32 slot = 0; slot < info.nvn_buffer_used.size(); ++slot) {
+        if (!info.nvn_buffer_used.test(slot)) {
+            continue;
+        }
+        if (position >= info.storage_buffers_descriptors.size() ||
+            slot > (0x10000U - 16U - info.nvn_buffer_base) / 16U) {
+            return false;
+        }
+        const auto& desc = info.storage_buffers_descriptors[position];
+        if (desc.count != 1 || desc.cbuf_index != 0 ||
+            desc.cbuf_offset != info.nvn_buffer_base + slot * 16U) {
+            return false;
+        }
+        if (position == binding) {
+            // Reject a duplicate record, even if it is outside the prefix.
+            for (u32 i = position + 1; i < info.storage_buffers_descriptors.size(); ++i) {
+                const auto& other = info.storage_buffers_descriptors[i];
+                if (other.cbuf_index == desc.cbuf_index &&
+                    other.cbuf_offset == desc.cbuf_offset) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        ++position;
+    }
+    return false;
+}
+
 template <typename Descriptors>
 u32 NumDescriptors(const Descriptors& descriptors) {
     u32 num{};
