@@ -3090,6 +3090,13 @@ void TextureCache<P>::TickAsyncDecode() {
             continue;
         }
 #endif
+        // DeleteImage may retire a slot while a worker still owns its
+        // decoded bytes. Check cancellation before dereferencing the slot.
+        if (async_decode->cancelled) {
+            lock.unlock();
+            i = async_decodes.erase(i);
+            continue;
+        }
         Image& image = slot_images[async_decode->image_id];
 #ifdef PS5_NATIVE
         // A texture may have been remapped or resized while decode was queued.
@@ -4372,6 +4379,30 @@ void TextureCache<P>::UntrackImage(ImageBase& image, ImageId image_id) {
 }
 
 template <class P>
+void TextureCache<P>::CancelImageAsyncWork(ImageId image_id) {
+    // All queue mutations happen under the texture cache owner. A CPU
+    // worker holds its context pointer until completion, so mark it now
+    // and let TickAsyncDecode retire it after the mutex handoff.
+    for (auto& decode : async_decodes) {
+        if (decode->image_id == image_id) decode->cancelled = true;
+    }
+    const bool removed_front = !unswizzle_queue.empty() &&
+                               unswizzle_queue.front().image_id == image_id;
+    for (auto it = unswizzle_queue.begin(); it != unswizzle_queue.end();) {
+        if (it->image_id != image_id) {
+            ++it;
+            continue;
+        }
+        if (it->initialized) {
+            // Previously recorded chunks may still read this staging.
+            runtime.FreeDeferredStagingBuffer(it->staging_buffer);
+        }
+        it = unswizzle_queue.erase(it);
+    }
+    if (removed_front) current_unswizzle_frame = 0u;
+}
+
+template <class P>
 void TextureCache<P>::DeleteImage(ImageId image_id, bool immediate_delete) {
     ImageBase& image = slot_images[image_id];
     if (image.HasScaled()) {
@@ -4410,6 +4441,10 @@ void TextureCache<P>::DeleteImage(ImageId image_id, bool immediate_delete) {
     }
     ASSERT_MSG(False(image.flags & ImageFlagBits::Tracked), "Image was not untracked");
     ASSERT_MSG(False(image.flags & ImageFlagBits::Registered), "Image was not unregistered");
+
+    // Do not trust IsDecoding as the sole lifetime authority: every queued
+    // task must lose its slot identity before the allocator can reuse it.
+    CancelImageAsyncWork(image_id);
 
     // Mark render targets as dirty
     auto& dirty = maxwell3d->dirty.flags;

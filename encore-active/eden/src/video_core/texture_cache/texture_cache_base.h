@@ -75,7 +75,9 @@ struct AsyncDecodeContext {
     Common::ScratchBuffer<u8> decoded_data;
     boost::container::small_vector<BufferImageCopy, 16> copies;
     std::mutex mutex;
-    std::atomic_bool complete;
+    std::atomic_bool complete{};
+    // TextureCache mutex owns cancellation. Worker owns decoded bytes until complete.
+    bool cancelled{};
 };
 
 using TextureCacheGPUMap = ::Common::unordered_map<u64, std::vector<ImageId>, Common::IdentityHash<u64>>;
@@ -484,6 +486,7 @@ private:
 
     /// Delete image from the cache
     void DeleteImage(ImageId image, bool immediate_delete = false);
+    void CancelImageAsyncWork(ImageId image_id);
 
     /// Remove image views references from the cache
     void RemoveImageViewReferences(std::span<const ImageViewId> removed_views);
