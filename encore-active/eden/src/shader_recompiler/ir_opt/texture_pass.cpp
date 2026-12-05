@@ -1019,24 +1019,76 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
     }
 }
 
-void JoinTextureInfo(Info& base, Info& source) {
+JoinedTextureDescriptors JoinTextureInfo(Info& base, Info& source) {
     Descriptors descriptors{
         base.texture_buffer_descriptors,
         base.image_buffer_descriptors,
         base.texture_descriptors,
         base.image_descriptors,
     };
-    for (auto& desc : source.texture_buffer_descriptors) {
-        descriptors.Add(desc);
+    JoinedTextureDescriptors joined;
+    for (const auto& desc : source.texture_buffer_descriptors) {
+        joined.texture_buffers.push_back(descriptors.Add(desc));
     }
-    for (auto& desc : source.image_buffer_descriptors) {
-        descriptors.Add(desc);
+    for (const auto& desc : source.image_buffer_descriptors) {
+        joined.image_buffers.push_back(descriptors.Add(desc));
     }
-    for (auto& desc : source.texture_descriptors) {
-        descriptors.Add(desc);
+    for (const auto& desc : source.texture_descriptors) {
+        joined.textures.push_back(descriptors.Add(desc));
     }
-    for (auto& desc : source.image_descriptors) {
-        descriptors.Add(desc);
+    for (const auto& desc : source.image_descriptors) {
+        joined.images.push_back(descriptors.Add(desc));
+    }
+    return joined;
+}
+
+void RemapTextureDescriptors(IR::Program& program, const JoinedTextureDescriptors& descriptors) {
+    const auto remap = [](const std::vector<u32>& indices, u32 index) {
+        if (index >= indices.size()) {
+            throw NotImplementedException("Unresolved dual vertex image binding");
+        }
+        return indices[index];
+    };
+    const auto is_sampled = [](IR::Opcode opcode) {
+        switch (opcode) {
+        case IR::Opcode::ImageSampleImplicitLod:
+        case IR::Opcode::ImageSampleExplicitLod:
+        case IR::Opcode::ImageSampleDrefImplicitLod:
+        case IR::Opcode::ImageSampleDrefExplicitLod:
+        case IR::Opcode::ImageGather:
+        case IR::Opcode::ImageGatherDref:
+        case IR::Opcode::ImageFetch:
+        case IR::Opcode::ImageQueryDimensions:
+        case IR::Opcode::ImageQueryLod:
+        case IR::Opcode::ImageGradient:
+            return true;
+        default:
+            return false;
+        }
+    };
+    for (IR::Block* const block : program.post_order_blocks) {
+        for (IR::Inst& inst : block->Instructions()) {
+            const auto opcode = inst.GetOpcode();
+            if (opcode == IR::Opcode::IsTextureScaled || opcode == IR::Opcode::IsImageScaled) {
+                const auto& indices = opcode == IR::Opcode::IsTextureScaled
+                                          ? descriptors.textures : descriptors.images;
+                if (!inst.Arg(0).IsImmediate()) {
+                    throw NotImplementedException("Unresolved dual vertex rescaling binding");
+                }
+                inst.SetArg(0, IR::Value{remap(indices, inst.Arg(0).U32())});
+                continue;
+            }
+            const bool image = IsStorageImageOpcode(opcode);
+            if (!image && !is_sampled(opcode)) {
+                continue;
+            }
+            auto flags = inst.Flags<IR::TextureInstInfo>();
+            const bool buffer = flags.type == TextureType::Buffer;
+            const auto& indices = image ? (buffer ? descriptors.image_buffers : descriptors.images)
+                                        : (buffer ? descriptors.texture_buffers : descriptors.textures);
+            flags.descriptor_index.Assign(remap(indices, flags.descriptor_index));
+            inst.SetFlags(flags);
+        }
     }
 }
 

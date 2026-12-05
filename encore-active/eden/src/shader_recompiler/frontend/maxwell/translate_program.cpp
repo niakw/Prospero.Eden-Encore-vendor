@@ -507,8 +507,12 @@ IR::Program MergeDualVertexPrograms(IR::Program& vertex_a, IR::Program& vertex_b
     result.info.loads.mask |= vertex_b.info.loads.mask;
     result.info.stores.mask |= vertex_b.info.stores.mask;
 
-    Optimization::JoinTextureInfo(result.info, vertex_b.info);
-    Optimization::JoinStorageInfo(result.info, vertex_b.info);
+    // Vertex A retains its original indices. Vertex B's local descriptor
+    // indices must follow deduplication/appending in the combined stage.
+    const auto storage_bindings = Optimization::JoinStorageInfo(result.info, vertex_b.info);
+    const auto texture_bindings = Optimization::JoinTextureInfo(result.info, vertex_b.info);
+    Optimization::RemapStorageBindings(vertex_b, storage_bindings);
+    Optimization::RemapTextureDescriptors(vertex_b, texture_bindings);
     Optimization::DeadCodeEliminationPass(result);
     if (Settings::values.renderer_debug) {
         Optimization::VerificationPass(result);

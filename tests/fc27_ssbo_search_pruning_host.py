@@ -17,7 +17,7 @@ def blob(path: Path) -> str:
 
 assert blob(PINNED)=="4ce1ff6c19c4937855d4460a515aec6a8a1e07e0"
 assert blob(BFS)=="fa5e7572ef99bba3db17154c63f60dddba7a87c6"
-assert blob(ACTIVE)=="602d45b4d2ad872b138d62ce05f379b5e1103602"
+assert blob(ACTIVE)=="9c9cf988fa7c1e30a33c1b9d6aa664fd6a89968d"
 bfs=BFS.read_text()
 active=ACTIVE.read_text()
 for needle in (

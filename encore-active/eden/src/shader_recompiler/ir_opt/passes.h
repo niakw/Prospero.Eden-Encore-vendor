@@ -3,6 +3,9 @@
 
 #pragma once
 
+#include <span>
+#include <vector>
+
 #include "shader_recompiler/environment.h"
 #include "shader_recompiler/frontend/ir/program.h"
 
@@ -35,7 +38,15 @@ void VerificationPass(const IR::Program& program);
 // Dual Vertex
 void VertexATransformPass(IR::Program& program);
 void VertexBTransformPass(IR::Program& program);
-void JoinTextureInfo(Info& base, Info& source);
-void JoinStorageInfo(Info& base, Info& source);
+struct JoinedTextureDescriptors {
+    std::vector<u32> texture_buffers;
+    std::vector<u32> image_buffers;
+    std::vector<u32> textures;
+    std::vector<u32> images;
+};
+[[nodiscard]] JoinedTextureDescriptors JoinTextureInfo(Info& base, Info& source);
+void RemapTextureDescriptors(IR::Program& program, const JoinedTextureDescriptors& descriptors);
+[[nodiscard]] std::vector<u32> JoinStorageInfo(Info& base, Info& source);
+void RemapStorageBindings(IR::Program& program, std::span<const u32> bindings);
 
 } // namespace Shader::Optimization
