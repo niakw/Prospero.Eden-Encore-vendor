@@ -209,6 +209,11 @@ void Layer::RefreshResources(const Device& device, const Tegra::FramebufferConfi
     raw_width = framebuffer.width;
     raw_height = framebuffer.height;
     pixel_format = framebuffer.pixel_format;
+    if (!std::holds_alternative<std::monostate>(anti_alias)) {
+        // Match the native R328 retirement contract before destroying AA resources.
+        scheduler.Finish();
+        device.GetLogical().WaitIdle();
+    }
     anti_alias.emplace<std::monostate>();
 
     ReleaseRawImages();
@@ -220,6 +225,10 @@ void Layer::SetAntiAliasPass(const Device& device) {
     if (!std::holds_alternative<std::monostate>(anti_alias) && anti_alias_setting == filters.get_anti_aliasing())
         return;
 
+    if (!std::holds_alternative<std::monostate>(anti_alias)) {
+        scheduler.Finish();
+        device.GetLogical().WaitIdle();
+    }
     anti_alias_setting = filters.get_anti_aliasing();
 
     const VkExtent2D render_area{
@@ -244,6 +253,8 @@ void Layer::ReleaseRawImages() {
     for (const u64 tick : resource_ticks) {
         scheduler.Wait(tick);
     }
+    // Match native R331: retire users, then release views before their images.
+    raw_image_views.clear();
     raw_images.clear();
     buffer.reset();
 }
