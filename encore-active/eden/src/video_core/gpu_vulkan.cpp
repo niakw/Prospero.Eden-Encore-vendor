@@ -367,6 +367,8 @@ struct GPU::Impl {
         }
         raster_area.preemtive = true;
         const u64 fence = RequestSyncOperation([this, raster_area]() {
+            // Apply collected guest writes on the GPU owner before publishing readback.
+            InvalidateGPUCache();
             renderer->ReadRasterizer()->FlushRegion(raster_area.start_address, raster_area.end_address - raster_area.start_address);
         });
         gpu_thread.TickGPU(is_async);
