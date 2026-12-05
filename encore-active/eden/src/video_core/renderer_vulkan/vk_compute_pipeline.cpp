@@ -14,6 +14,7 @@
 #include "video_core/renderer_vulkan/pipeline_statistics.h"
 #include "video_core/renderer_vulkan/vk_buffer_cache.h"
 #include "video_core/renderer_vulkan/vk_compute_pipeline.h"
+#include "video_core/renderer_vulkan/vk_compute_storage_layout.h"
 #include "video_core/renderer_vulkan/vk_descriptor_pool.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
@@ -151,17 +152,33 @@ ComputePipeline::ComputePipeline(const Device& device_, Scheduler& scheduler, vk
 bool ComputePipeline::Configure(Tegra::Engines::KeplerCompute& kepler_compute,
                                 Tegra::MemoryManager& gpu_memory, Scheduler& scheduler,
                                 BufferCache& buffer_cache, TextureCache& texture_cache) {
+    // Same reflection walker as native Ampere: validate the flattened SSBO
+    // layout *before* changing any guest descriptor state. Maxwell's one-
+    // element descriptors preserve the exact existing binding and order.
+    // BufferCache tracks enabled compute SSBO slots with one u32 mask.
+    // Never admit a 33rd reflected slot that the guest cache cannot bind.
+    const u32 max_storage_slots = num_descriptor_entries > 32
+        ? 32U : static_cast<u32>(num_descriptor_entries);
+    const auto valid_storage_layout = ComputeStorageLayout::ForEach(
+        info.storage_buffers_descriptors,
+        max_storage_slots,
+        [](u32, u32, u32, bool) { return true; });
+    if (!valid_storage_layout) return false;
     guest_descriptor_queue.Acquire(scheduler, num_descriptor_entries, uses_descriptor_buffer);
 
     buffer_cache.SetComputeUniformBufferState(info.constant_buffer_mask, &uniform_buffer_sizes);
     buffer_cache.UnbindComputeStorageBuffers();
-    size_t ssbo_index{};
-    for (const auto& desc : info.storage_buffers_descriptors) {
-        ASSERT(desc.count == 1);
-        buffer_cache.BindComputeStorageBuffer(ssbo_index, desc.cbuf_index, desc.cbuf_offset,
-                                              desc.is_written);
-        ++ssbo_index;
-    }
+    // Reflected descriptor arrays are a sequence of 16-byte CBUF records.
+    // This shared walker handles 1-element NS1 descriptors unchanged and
+    // also admits valid arrays; no Kepler/Ampere decoding is performed here.
+    const bool bound_storage = ComputeStorageLayout::ForEach(
+        info.storage_buffers_descriptors,
+        max_storage_slots,
+        [&](u32 index, u32 bank, u32 offset, bool writable) {
+            buffer_cache.BindComputeStorageBuffer(index, bank, offset, writable);
+            return true;
+        });
+    if (!bound_storage) return false;
 
     texture_cache.SynchronizeDescriptors(true);
 
