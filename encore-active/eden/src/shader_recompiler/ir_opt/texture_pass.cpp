@@ -407,14 +407,6 @@ static inline TexturePixelFormat ReadTexturePixelFormatCached(Environment& env,
     }
     return env.ReadTexturePixelFormat(GetTextureHandleCached(env, cbuf));
 }
-static inline bool IsTexturePixelFormatIntegerCached(Environment& env,
-                                                        const ConstBufferAddr& cbuf) {
-    if (IsAttributeHandle(cbuf)) {
-        return false;
-    }
-    return env.IsTexturePixelFormatInteger(GetTextureHandleCached(env, cbuf));
-}
-
 
 std::optional<ConstBufferAddr> Track(const IR::Value& value, Environment& env, const HostTranslateInfo& host_info, const IR::Block* block);
 static inline std::optional<ConstBufferAddr> TrackCached(const IR::Value& v, Environment& env, const HostTranslateInfo& host_info, const IR::Block* block) {

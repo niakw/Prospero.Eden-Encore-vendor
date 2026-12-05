@@ -7,9 +7,9 @@
 #pragma once
 
 #include <span>
+#include <vector>
 #ifdef PS5_NATIVE
 #include <memory>
-#include <vector>
 #endif
 
 #include "video_core/texture_cache/texture_cache_base.h"
@@ -592,9 +592,10 @@ public:
     }
 
 private:
-    struct StorageViews {
-        std::array<vk::ImageView, Shader::NUM_TEXTURE_TYPES> signeds;
-        std::array<vk::ImageView, Shader::NUM_TEXTURE_TYPES> unsigneds;
+    struct StorageViewEntry {
+        VkFormat format;
+        Shader::TextureType type;
+        vk::ImageView handle;
     };
 
     [[nodiscard]] vk::ImageView MakeView(VkFormat vk_format, VkImageAspectFlags aspect_mask,
@@ -607,8 +608,9 @@ private:
     const SlotVector<Image>* slot_images = nullptr;
 
     std::array<vk::ImageView, Shader::NUM_TEXTURE_TYPES> image_views;
-    std::optional<StorageViews> storage_views;
-    vk::ImageView typeless_storage_view;
+    // Allocate only the format/dimension pairs actually used by storage
+    // descriptors, not a full matrix for every texture view on PS5.
+    std::vector<StorageViewEntry> storage_views;
     vk::ImageView depth_view;
     vk::ImageView stencil_view;
     vk::ImageView color_view;

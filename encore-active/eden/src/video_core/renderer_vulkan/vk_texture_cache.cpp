@@ -2677,25 +2677,23 @@ VkImageView ImageView::ColorView() {
 
 VkImageView ImageView::StorageView(Shader::TextureType texture_type,
                                    Shader::ImageFormat image_format) {
-    if (image_handle) {
-        if (image_format == Shader::ImageFormat::Typeless) {
-            if (!typeless_storage_view) {
-                auto info = MaxwellToVK::SurfaceFormat(*device, FormatType::Optimal, true, format);
-                typeless_storage_view = MakeView(info.format, VK_IMAGE_ASPECT_COLOR_BIT, texture_type);
-            }
-            return *typeless_storage_view;
-        }
-        const bool is_signed = image_format == Shader::ImageFormat::R8_SINT
-            || image_format == Shader::ImageFormat::R16_SINT;
-        if (!storage_views)
-            storage_views.emplace();
-        auto& views{is_signed ? storage_views->signeds : storage_views->unsigneds};
-        auto& view{views[size_t(texture_type)]};
-        if (!view)
-            view = MakeView(Format(image_format), VK_IMAGE_ASPECT_COLOR_BIT, texture_type);
-        return *view;
+    if (!image_handle) {
+        return VK_NULL_HANDLE;
     }
-    return VK_NULL_HANDLE;
+    const VkFormat vk_format = image_format == Shader::ImageFormat::Typeless
+        ? MaxwellToVK::SurfaceFormat(*device, FormatType::Optimal, true, format).format
+        : Format(image_format);
+    // Signedness alone aliases R8/R16/R32 and wider storage formats.
+    // Typeless descriptors also need the requested image dimension.
+    for (const auto& entry : storage_views) {
+        if (entry.format == vk_format && entry.type == texture_type) {
+            return *entry.handle;
+        }
+    }
+    auto view = MakeView(vk_format, VK_IMAGE_ASPECT_COLOR_BIT, texture_type);
+    const VkImageView handle = *view;
+    storage_views.push_back({vk_format, texture_type, std::move(view)});
+    return handle;
 }
 
 bool ImageView::IsRescaled() const noexcept {
