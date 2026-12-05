@@ -362,6 +362,18 @@ struct Info {
     ImageDescriptors image_descriptors;
 };
 
+// The NVN mask describes guest CBUF0 records, not the positions of those
+// records in the deduplicated SSBO reflection vector.
+[[nodiscard]] inline bool IsNvnStorageBufferUsed(const Info& info,
+                                                const StorageBufferDescriptor& desc) {
+    if (desc.count != 1 || desc.cbuf_index != 0 || desc.cbuf_offset < info.nvn_buffer_base)
+        return false;
+    const u32 offset = desc.cbuf_offset - info.nvn_buffer_base;
+    const u32 slot = offset / 16U;
+    return (offset & 15U) == 0 && slot < info.nvn_buffer_used.size() &&
+           info.nvn_buffer_used.test(slot);
+}
+
 template <typename Descriptors>
 u32 NumDescriptors(const Descriptors& descriptors) {
     u32 num{};

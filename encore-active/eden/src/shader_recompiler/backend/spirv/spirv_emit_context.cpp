@@ -1054,22 +1054,23 @@ void EmitContext::DefineGlobalMemoryFunctions(const IR::Program& program) {
         AddLabel();
         const size_t num_buffers{info.storage_buffers_descriptors.size()};
         for (size_t index = 0; index < num_buffers; ++index) {
-            // The IR accepts up to 32 storage descriptors but the historical
-            // NVN global-memory routing mask owns only 16 entries. Indexing
-            // that bitset beyond its extent is undefined behavior. Reject
-            // unrepresentable native QMD routing instead of silently ignoring
-            // a guest SSBO, while leaving the pinned Maxwell path unchanged.
-            if (index >= info.nvn_buffer_used.size()) {
-                if (Shader::Ampere::NativeSpirvCbufBoundsActive()) {
+            const auto& ssbo{info.storage_buffers_descriptors[index]};
+            if (Shader::Ampere::NativeSpirvCbufBoundsActive() &&
+                program.stage == Stage::Compute) {
+                // QMD3 still requires its separately validated dense global
+                // route contract. Do not relax it in the emitter alone.
+                if (index >= info.nvn_buffer_used.size()) {
                     throw NotImplementedException(
                         "Native global memory SSBO selector exceeds routing mask");
                 }
+                if (!info.nvn_buffer_used.test(index)) {
+                    continue;
+                }
+            } else if (!IsNvnStorageBufferUsed(info, ssbo)) {
+                // Graphics and Maxwell reflection can contain sparse NVN
+                // slots and unrelated direct SSBOs ahead of them.
                 continue;
             }
-            if (!info.nvn_buffer_used[index]) {
-                continue;
-            }
-            const auto& ssbo{info.storage_buffers_descriptors[index]};
             // A global descriptor reads an aligned two-word address followed
             // by a size word eight bytes later. Never emit an access chain
             // outside the 64 KiB guest CBUF or floor an unaligned offset.
