@@ -5,6 +5,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+#include <atomic>
+#include <cstdio>
+#include <cstring>
+#endif
 #include <variant>
 #include "video_core/present.h"
 #include "video_core/renderer_vulkan/present/anti_alias_pass.h"
@@ -91,6 +96,16 @@ void Layer::ConfigureDraw(const Device& device, PresentPushConstants* out_push_c
     const u32 scaled_width = texture_info ? texture_info->scaled_width : texture_width;
     const u32 scaled_height = texture_info ? texture_info->scaled_height : texture_height;
     const bool use_accelerated = texture_info.has_value();
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+    static std::atomic<unsigned> source_receipts{0};
+    if (source_receipts.fetch_add(1, std::memory_order_relaxed) < 8) {
+        std::fprintf(stderr,
+                     "EDEN_HOST_FRAME stage=renderer_layer_source native=%u accelerated=%u width=%u height=%u stride=%u view_width=%u view_height=%u\n",
+                     unsigned(framebuffer.native_tiling), unsigned(use_accelerated),
+                     framebuffer.width, framebuffer.height, framebuffer.stride,
+                     texture_width, texture_height);
+    }
+#endif
 
     RefreshResources(device, framebuffer);
     SetAntiAliasPass(device);
@@ -298,6 +313,9 @@ void Layer::UpdateRawImage(RasterizerVulkan& rasterizer,
     const u64 tiled_size{Tegra::Texture::CalculateSize(
         true, bytes_per_pixel, framebuffer.stride, framebuffer.height, 1, block_height_log2, 0)};
     const auto linear_span = mapped_span.subspan(image_offset, linear_size);
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+    bool raw_source_present = false;
+#endif
     // Validate the entire device address extent before a fragmented read.
     constexpr u64 address_limit = u64{1} << Tegra::MaxwellDeviceTraits::device_virtual_bits;
     if (framebuffer.address < address_limit &&
@@ -321,16 +339,49 @@ void Layer::UpdateRawImage(RasterizerVulkan& rasterizer,
         }
         Tegra::Texture::UnswizzleTexture(
             linear_span, std::span(source, tiled_size),
-            bytes_per_pixel, framebuffer.width, framebuffer.height, 1, block_height_log2, 0, 1,
+            bytes_per_pixel, framebuffer.native_tiling ? framebuffer.stride : framebuffer.width,
+            framebuffer.height, 1, block_height_log2, 0, 1,
             framebuffer.native_tiling);
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+        raw_source_present = true;
+#endif
     } else {
         std::fill(linear_span.begin(), linear_span.end(), u8{0});
     }
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+    // Only the first eight raw uploads, excluding padding. No guest
+    // pixel content is logged and this code is not compiled on PS5.
+    static std::atomic<unsigned> raw_receipts{0};
+    if (raw_receipts.fetch_add(1, std::memory_order_relaxed) < 8) {
+        const size_t row_pitch = size_t{framebuffer.native_tiling ? framebuffer.stride :
+                                       framebuffer.width} * bytes_per_pixel;
+        const size_t visible_bytes = size_t{framebuffer.width} * bytes_per_pixel;
+        bool varied = false;
+        const bool valid = bytes_per_pixel != 0 && visible_bytes >= bytes_per_pixel &&
+                           row_pitch >= visible_bytes && framebuffer.height != 0 &&
+                           row_pitch <= linear_span.size() / framebuffer.height;
+        if (valid) {
+            for (u32 y = 0; y < framebuffer.height && !varied; ++y) {
+                for (size_t x = 0; x < visible_bytes; x += bytes_per_pixel) {
+                    if (std::memcmp(linear_span.data(),
+                                    linear_span.data() + y * row_pitch + x,
+                                    bytes_per_pixel) != 0) {
+                        varied = true;
+                        break;
+                    }
+                }
+            }
+        }
+        std::fprintf(stderr,
+                     "EDEN_HOST_FRAME stage=renderer_raw_pixels mapped=%u valid=%u varied=%u\n",
+                     unsigned(raw_source_present), unsigned(valid), unsigned(varied));
+    }
+#endif
     buffer.Flush();  // Make both the upload and missing-memory clear visible.
 
     const VkBufferImageCopy copy{
         .bufferOffset = image_offset,
-        .bufferRowLength = 0,
+        .bufferRowLength = framebuffer.native_tiling ? framebuffer.stride : 0,
         .bufferImageHeight = 0,
         .imageSubresource =
             {

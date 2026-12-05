@@ -2,6 +2,7 @@
 // Host-only public-API comparison. Link this same fixture once with the
 // pinned Eden decoders.cpp, once with the maintained R3 decoders.cpp.
 // Source compilation uses no PS5 SDK, fake unused GPU/assert headers.
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <iostream>
@@ -91,6 +92,37 @@ int main() {
         ++partial_cases;
     }
 #ifdef EDEN_TEST_NATIVE_TILING
+    // Native scanout's pitch is the GSV layout's GOB row count, not the
+    // rounded visible width. Reproduce the old wrong second block row and
+    // verify the corrected pitched upload, including the visible crop.
+    for (u32 width : {32U, 48U, 64U}) {
+        constexpr u32 bpp=4, height=257, bh=4;
+        const u32 pitch=width+32;
+        const size_t linear_bytes=size_t{pitch}*height*bpp;
+        const size_t tiled_bytes=Tegra::Texture::CalculateSize(true,bpp,pitch,height,1,bh,0);
+        std::vector<u8> original(linear_bytes),tiled(tiled_bytes,0),decoded(linear_bytes,0);
+        std::vector<u8> old(size_t{width}*height*bpp,0);
+        for (u32 y=0;y<height;++y) for (u32 x=0;x<pitch;++x) {
+            const size_t i=(size_t{y}*pitch+x)*bpp;
+            original[i]=static_cast<u8>(x);
+            original[i+1]=static_cast<u8>(y);
+            original[i+2]=static_cast<u8>(y>>8);
+            original[i+3]=255;
+        }
+        Tegra::Texture::SwizzleTexture(tiled,original,bpp,pitch,height,1,bh,0,1,true);
+        Tegra::Texture::UnswizzleTexture(old,tiled,bpp,width,height,1,bh,0,1,true);
+        Check(!std::equal(old.begin()+size_t{128}*width*bpp,
+                          old.begin()+size_t{129}*width*bpp,
+                          original.begin()+size_t{128}*pitch*bpp),
+              "visible-width native scanout must reproduce the wrong GOB row");
+        Tegra::Texture::UnswizzleTexture(decoded,tiled,bpp,pitch,height,1,bh,0,1,true);
+        Check(decoded==original,"native scanout explicit pitch");
+        for (u32 y=0;y<height;++y)
+            Check(std::equal(decoded.begin()+size_t{y}*pitch*bpp,
+                             decoded.begin()+(size_t{y}*pitch+width)*bpp,
+                             original.begin()+size_t{y}*pitch*bpp),
+                  "Vulkan row-length crop preserves native visible pixels");
+    }
     // The same decoder entrypoints are used by MaxwellDMA. Cover a
     // multi-slice 16-byte GOB upload/readback on the NS2 channel, not just
     // the single-layer I2M fixture below.
