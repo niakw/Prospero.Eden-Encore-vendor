@@ -25,7 +25,7 @@ def blob(path: Path) -> str:
     return hashlib.sha1(b"blob "+str(len(raw)).encode()+b"\0"+raw).hexdigest()
 
 pass_blob=blob(PASS)
-if pass_blob=="9c9cf988fa7c1e30a33c1b9d6aa664fd6a89968d":
+if pass_blob=="91f8b99278624d6dfb10bbc45531cf9301ef112c":
     selected=PASS.read_text()
     reverse = (
         ("    case IR::Opcode::GlobalAtomicExchange32:\n    case IR::Opcode::GlobalAtomicCompareExchange32:\n    case IR::Opcode::GlobalAtomicIAdd64:\n", "    case IR::Opcode::GlobalAtomicExchange32:\n    case IR::Opcode::GlobalAtomicIAdd64:\n"),

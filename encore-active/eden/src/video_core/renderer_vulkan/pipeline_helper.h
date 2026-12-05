@@ -14,6 +14,7 @@
 #include "common/common_types.h"
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
 #include "shader_recompiler/shader_info.h"
+#include "shader_recompiler/exception.h"
 #include "video_core/renderer_vulkan/vk_texture_cache.h"
 #include "video_core/renderer_vulkan/vk_update_descriptor.h"
 #include "video_core/surface.h"
@@ -267,6 +268,22 @@ public:
     }
 
     void Add(const Shader::Info& info, VkShaderStageFlags stage) {
+        // The same layout builder owns normal graphics, compute and native
+        // QMD pipelines. Validate the actual device limits before allocation.
+        const u32 stage_limit = device->GetMaxPerStageDescriptorStorageBuffers();
+        const u32 set_limit = device->GetMaxDescriptorSetStorageBuffers();
+        u32 stage_storage{};
+        for (const auto& descriptor : info.storage_buffers_descriptors) {
+            if (!descriptor.count || stage_storage > stage_limit ||
+                descriptor.count > stage_limit - stage_storage) {
+                throw Shader::NotImplementedException("Storage descriptors exceed Vulkan stage limit");
+            }
+            stage_storage += descriptor.count;
+        }
+        if (storage_descriptors > set_limit || stage_storage > set_limit - storage_descriptors) {
+            throw Shader::NotImplementedException("Storage descriptors exceed Vulkan set limit");
+        }
+        storage_descriptors += stage_storage;
         is_compute |= (stage & VK_SHADER_STAGE_COMPUTE_BIT) != 0;
 
         Add(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, stage, info.constant_buffer_descriptors);
@@ -317,6 +334,7 @@ private:
     boost::container::small_vector<VkDescriptorUpdateTemplateEntry, 32> entries;
     u32 binding{};
     u32 num_descriptors{};
+    u32 storage_descriptors{};
     size_t offset{};
 };
 

@@ -90,7 +90,7 @@ void CollectInterpolationInfo(Environment& env, IR::Program& program) {
     }
 }
 
-void AddNVNStorageBuffers(IR::Program& program) {
+void AddNVNStorageBuffers(IR::Program& program, const HostTranslateInfo& host_info) {
     if (!program.info.uses_global_memory) {
         return;
     }
@@ -118,6 +118,15 @@ void AddNVNStorageBuffers(IR::Program& program) {
         throw InvalidArgument("Invalid stage {}", program.stage);
     }()};
     auto& descs{program.info.storage_buffers_descriptors};
+    const auto limit = (std::min)(Info::MAX_SSBOS,
+                                  static_cast<size_t>(host_info.max_descriptor_set_storage_buffers));
+    size_t slots{};
+    for (const auto& desc : descs) {
+        if (!desc.count || slots > limit || desc.count > limit - slots) {
+            throw NotImplementedException("NVN storage layout exceeds device capacity");
+        }
+        slots += desc.count;
+    }
     for (u32 index = 0; index < num_buffers; ++index) {
         if (!program.info.nvn_buffer_used[index]) {
             continue;
@@ -132,6 +141,10 @@ void AddNVNStorageBuffers(IR::Program& program) {
             it->is_written |= program.info.stores_global_memory;
             continue;
         }
+        if (slots >= limit) {
+            throw NotImplementedException("NVN storage fallback exceeds device capacity");
+        }
+        ++slots;
         descs.push_back({
             .cbuf_index = driver_cbuf,
             .cbuf_offset = offset,
@@ -484,7 +497,7 @@ IR::Program TranslateProgram(ObjectPool<IR::Inst>& inst_pool, ObjectPool<IR::Blo
     Optimization::VendorWorkaroundPass(program);
 
     CollectInterpolationInfo(env, program);
-    AddNVNStorageBuffers(program);
+    AddNVNStorageBuffers(program, normalized_host_info);
     return program;
 }
 
