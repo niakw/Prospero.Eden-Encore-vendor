@@ -33,6 +33,7 @@
 #include "video_core/renderer_vulkan/vk_graphics_pipeline.h"
 #include "video_core/renderer_vulkan/vk_render_pass_cache.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
+#include "video_core/renderer_vulkan/vk_state_tracker.h"
 #include "video_core/renderer_vulkan/vk_texture_cache.h"
 #include "video_core/renderer_vulkan/vk_update_descriptor.h"
 #include "video_core/shader_notify.h"
@@ -830,6 +831,13 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
     bind_texture_phase.Stop();
     if (regs.transform_feedback_enabled != 0) {
         scheduler.RequestOutsideRenderPassOperationContext();
+    }
+
+    // Without EDS, only vkCmdSetVertexInputEXT publishes the stride.
+    // BufferCache consumes VertexBuffers before UpdateVertexInput runs.
+    if (key.state.dynamic_vertex_input && !key.state.extended_dynamic_state &&
+        maxwell3d->dirty.flags[VideoCommon::Dirty::VertexBuffers]) {
+        maxwell3d->dirty.flags[Dirty::VertexInput] = true;
     }
 
     { ::Eden::Performance::CachePhaseTimer cost{::Eden::Performance::CachePhase::GraphicsBufferUpdate};
