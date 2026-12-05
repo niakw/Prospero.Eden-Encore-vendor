@@ -29,6 +29,7 @@
 #include "common/slot_vector.h"
 #ifdef PS5_NATIVE
 #include "image_pages.h"
+#include "performance.h"
 #endif
 #include "video_core/control/channel_state.h"
 #include "video_core/dirty_flags.h"
@@ -2943,6 +2944,11 @@ template <class P>
 void TextureCache<P>::QueueAsyncDecode(Image& image, ImageId image_id) {
     UNIMPLEMENTED_IF(False(image.flags & ImageFlagBits::Converted));
 #ifdef PS5_NATIVE
+    // Restore the maintained F07 diagnostic contract: no per-decode INFO
+    // formatting in the normal release path.
+    if (::Eden::Performance::detailed_gpu_profile.load(std::memory_order_relaxed)) {
+        LOG_INFO(HW_GPU, "Queuing async texture decode");
+    }
     // Roll back a task whose allocation or queue admission fails.
     const bool was_decoding = True(image.flags & ImageFlagBits::IsDecoding);
     AsyncDecodeContext* incomplete_decode{};
