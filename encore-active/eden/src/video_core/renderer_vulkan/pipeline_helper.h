@@ -298,6 +298,24 @@ public:
             throw Shader::NotImplementedException("Storage descriptors exceed Vulkan set limit");
         }
         storage_descriptors += stage_storage;
+        // Combined textures consume one sampler and one sampled image; uniform
+        // texel buffers consume only a sampled image. Validate the final
+        // reflected layout, including static descriptors and all stages.
+        const u32 stage_samplers = Shader::NumDescriptors(info.texture_descriptors);
+        const u32 stage_sampled = stage_samplers +
+                                 Shader::NumDescriptors(info.texture_buffer_descriptors);
+        const u32 sampler_limit = device->GetMaxDescriptorSetSamplers();
+        const u32 sampled_limit = device->GetMaxDescriptorSetSampledImages();
+        if (stage_samplers > device->GetMaxPerStageDescriptorSamplers() ||
+            stage_sampled > device->GetMaxPerStageDescriptorSampledImages() ||
+            sampler_descriptors > sampler_limit ||
+            stage_samplers > sampler_limit - sampler_descriptors ||
+            sampled_descriptors > sampled_limit ||
+            stage_sampled > sampled_limit - sampled_descriptors) {
+            throw Shader::NotImplementedException("Sampled descriptors exceed Vulkan sampler/image limits");
+        }
+        sampler_descriptors += stage_samplers;
+        sampled_descriptors += stage_sampled;
         is_compute |= (stage & VK_SHADER_STAGE_COMPUTE_BIT) != 0;
 
         Add(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, stage, info.constant_buffer_descriptors);
@@ -349,6 +367,8 @@ private:
     u32 binding{};
     u32 num_descriptors{};
     u32 storage_descriptors{};
+    u32 sampler_descriptors{};
+    u32 sampled_descriptors{};
     size_t offset{};
 };
 

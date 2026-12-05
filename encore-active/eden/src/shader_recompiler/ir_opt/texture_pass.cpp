@@ -155,21 +155,27 @@ template <typename T>
 u32 DynamicSampledTextureCap(const Info& info, const HostTranslateInfo& host_info, u32 dynamic_arrays) {
     auto const sampled_limit = (std::max)(1U, std::min(host_info.max_per_stage_descriptor_sampled_images,
                                                        host_info.max_descriptor_set_sampled_images));
+    // A combined image sampler consumes both a sampler and a sampled-image
+    // slot. The two limits are independent on Vulkan devices.
+    auto const sampler_limit = (std::max)(1U, (std::min)(host_info.max_per_stage_descriptor_samplers,
+                                                         host_info.max_descriptor_set_samplers));
     auto const resource_limit = (std::max)(1U, host_info.max_per_stage_resources);
     if (dynamic_arrays > 0) {
-        auto const sampled_static_count = StaticDescriptorCount(info.texture_buffer_descriptors) + StaticDescriptorCount(info.texture_descriptors);
+        auto const sampler_static_count = StaticDescriptorCount(info.texture_descriptors);
+        auto const sampled_static_count = StaticDescriptorCount(info.texture_buffer_descriptors) + sampler_static_count;
         auto const resource_static_count =
             NumDescriptors(info.constant_buffer_descriptors)
             + NumDescriptors(info.storage_buffers_descriptors)
             + sampled_static_count + NumDescriptors(info.image_buffer_descriptors)
             + NumDescriptors(info.image_descriptors);
-        auto const sampled_budget = SaturatingSub(sampled_limit, sampled_static_count);
+        auto const sampled_budget = (std::min)(SaturatingSub(sampled_limit, sampled_static_count),
+                                               SaturatingSub(sampler_limit, sampler_static_count));
         auto const resource_budget = SaturatingSub(resource_limit, resource_static_count);
         auto const sampled_cap = sampled_budget / dynamic_arrays;
         auto const resource_cap = resource_budget / dynamic_arrays;
         return (std::max)(1U, (std::min)(sampled_cap, resource_cap));
     }
-    return (std::min)({DESCRIPTOR_MAX_COUNT, sampled_limit, resource_limit});
+    return (std::min)({DESCRIPTOR_MAX_COUNT, sampled_limit, sampler_limit, resource_limit});
 }
 
 IR::Opcode IndexedInstruction(const IR::Inst& inst) {
@@ -854,19 +860,19 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
         program.info.image_descriptors,
     };
     const u32 sampled_dynamic_cap = DynamicSampledTextureCap(program.info, host_info, DynamicSampledTextureArrayCount(to_replace));
-    bool has_last_is_integer{false};
-    u32 last_cbuf_index{};
-    u32 last_cbuf_offset{};
+    // Format classification belongs to the complete resolved TIC handle,
+    // not merely its first CBUF word (separate sampler/shift can differ).
+    std::optional<u32> last_format_handle;
     bool last_is_integer{false};
     const auto is_texture_pixel_format_integer{[&](const ConstBufferAddr& cbuf_addr) {
-        if (has_last_is_integer && last_cbuf_index == cbuf_addr.index &&
-            last_cbuf_offset == cbuf_addr.offset) {
-            return last_is_integer;
+        if (IsAttributeHandle(cbuf_addr)) {
+            return false;
         }
-        last_is_integer = IsTexturePixelFormatIntegerCached(env, cbuf_addr);
-        last_cbuf_index = cbuf_addr.index;
-        last_cbuf_offset = cbuf_addr.offset;
-        has_last_is_integer = true;
+        const u32 handle = GetTextureHandleCached(env, cbuf_addr);
+        if (!last_format_handle || *last_format_handle != handle) {
+            last_is_integer = env.IsTexturePixelFormatInteger(handle);
+            last_format_handle = handle;
+        }
         return last_is_integer;
     }};
     for (TextureInst& texture_inst : to_replace) {
