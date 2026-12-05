@@ -1905,14 +1905,12 @@ void BufferCache<P>::UpdateVertexBuffer(u32 index) {
         }
     }
 #endif
-    const auto& limit = maxwell3d->regs.vertex_stream_limits[index];
     const GPUVAddr gpu_addr_begin = array.Address();
-    const GPUVAddr gpu_addr_end = limit.Address() + 1;
+    // Decode the actual class-specific byte range before reducing it to
+    // the host cache's u32 binding size. NS2 does not program a Maxwell limit.
+    const u64 address_size = array.enable ? maxwell3d->GetVertexStreamByteSize(index) : 0;
+    const GPUVAddr gpu_addr_end = gpu_addr_begin + address_size;
     const std::optional<DAddr> device_addr = gpu_memory->GpuToCpuAddress(gpu_addr_begin);
-    // GPU addresses are 64-bit. Truncating the range before validation
-    // could turn a valid >=4 GiB vertex span into zero or a tiny buffer.
-    const u64 address_size =
-        gpu_addr_end > gpu_addr_begin ? gpu_addr_end - gpu_addr_begin : 0;
     u32 size = static_cast<u32>((std::min)(address_size, static_cast<u64>(~u32{0})));
     if (array.enable == 0 || size == 0 || !device_addr) {
         channel_state->vertex_buffers[index] = NULL_BINDING;

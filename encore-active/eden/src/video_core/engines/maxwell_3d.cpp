@@ -12,6 +12,7 @@
 #include "common/settings.h"
 #include "core/core.h"
 #include "core/core_timing.h"
+#include "core/hle/service/nvdrv/devices/native_gpu_channel_registry.h"
 #include "video_core/dirty_flags.h"
 #include "video_core/engines/maxwell_3d.h"
 #include "video_core/engines/maxwell_3d.h"
@@ -240,6 +241,20 @@ void Maxwell3D::RefreshParametersImpl() {
     }
 }
 
+u64 Maxwell3D::GetVertexStreamByteSize(size_t index) const {
+    const GPUVAddr begin = regs.vertex_streams[index].Address();
+    if (Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance()
+            .CaptureGraphicsTicket(this)) {
+        const size_t method = NativeVertexSizeMethodBase + index * 2;
+        const u64 size = DecodeNativeVertexSize(regs.reg_array[method],
+                                                regs.reg_array[method + 1]);
+        return size <= (std::numeric_limits<GPUVAddr>::max)() - begin ? size : 0;
+    }
+    const GPUVAddr last = regs.vertex_stream_limits[index].Address();
+    return last >= begin && last != (std::numeric_limits<GPUVAddr>::max)()
+               ? last - begin + 1 : 0;
+}
+
 u32 Maxwell3D::GetMaxCurrentVertices() {
     u32 num_vertices = 0;
     for (size_t index = 0; index < Regs::NumVertexArrays; ++index) {
@@ -252,10 +267,8 @@ u32 Maxwell3D::GetMaxCurrentVertices() {
             num_vertices = (std::max)(num_vertices, 1U);
             continue;
         }
-        const auto& limit = regs.vertex_stream_limits[index];
-        const GPUVAddr gpu_addr_begin = array.Address();
-        const GPUVAddr gpu_addr_end = limit.Address() + 1;
-        const u32 address_size = static_cast<u32>(gpu_addr_end - gpu_addr_begin);
+        const u32 address_size = static_cast<u32>((std::min)(
+            GetVertexStreamByteSize(index), static_cast<u64>(~u32{0})));
         num_vertices = (std::max)(
             num_vertices, address_size / (std::max)(attribute.SizeInBytes(), array.stride.Value()));
         break;
@@ -304,6 +317,14 @@ void Maxwell3D::ProcessDirtyRegisters(u32 method, u32 argument) {
     regs.reg_array[method] = argument;
     for (auto const& table : dirty.tables)
         dirty.flags[table[method]] = true;
+    // Native writes, including MME commits and shadow replay, must rearm
+    // the same buffer owner when either word of the byte count changes.
+    if (IsNativeVertexSizeMethod(method) &&
+        Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance()
+            .CaptureGraphicsTicket(this)) {
+        dirty.flags[VideoCommon::Dirty::VertexBuffers] = true;
+        dirty.flags[VideoCommon::Dirty::VertexBuffer0 + NativeVertexSizeStream(method)] = true;
+    }
 }
 
 void Maxwell3D::ProcessMethodCall(u32 method, u32 argument, u32 nonshadow_argument, bool is_last_call) {

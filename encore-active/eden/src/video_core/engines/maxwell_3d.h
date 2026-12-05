@@ -3193,6 +3193,22 @@ public:
         return current_macro_dirty;
     }
 
+    // C797 supplies a byte count at 0x0600 + stream*8, unlike Maxwell's
+    // inclusive end address at 0x1F00 + stream*8.
+    static constexpr u32 NativeVertexSizeMethodBase = 0x0600 / sizeof(u32);
+    static constexpr bool IsNativeVertexSizeMethod(u32 method) {
+        return method >= NativeVertexSizeMethodBase &&
+               method - NativeVertexSizeMethodBase < 2 * Regs::NumVertexArrays;
+    }
+    static constexpr u32 NativeVertexSizeStream(u32 method) {
+        return (method - NativeVertexSizeMethodBase) / 2;
+    }
+    static constexpr u64 DecodeNativeVertexSize(u32 upper, u32 lower) {
+        return (u64{upper & 0xffU} << 32) | lower;
+    }
+
+    u64 GetVertexStreamByteSize(size_t index) const;
+
     u32 GetMaxCurrentVertices();
 
     size_t EstimateIndexBufferSize();

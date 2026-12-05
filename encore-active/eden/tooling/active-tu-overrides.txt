@@ -271,6 +271,7 @@ shader_recompiler/ir_opt/vendor_workaround_pass.cpp
 video_core/cdma_pusher.cpp
 video_core/control/channel_state.cpp
 video_core/control/scheduler.cpp
+video_core/dirty_flags.cpp
 video_core/dma_pusher.cpp
 video_core/engines/draw_manager.cpp
 video_core/engines/engine_upload.cpp
