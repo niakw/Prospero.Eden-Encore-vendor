@@ -511,30 +511,40 @@ Status BufferQueueProducer::AttachBuffer(s32* out_slot,
     std::unique_lock lock{core->mutex};
     core->WaitWhileAllocatingLocked();
 
-    Status return_flags = Status::NoError;
-    s32 found{};
-
-    const auto status = WaitForFreeSlotThenRelock(false, &found, &return_flags, lock);
-    if (status != Status::NoError) {
-        return status;
+    if (core->is_abandoned) {
+        return Status::NoInit;
     }
 
-    // This should not happen
+    // An external attached image has its own identity and release fence.
+    // Free means the consumer finished with the slot, not that VI2 has
+    // collected its image. Never replace an undetached GraphicBuffer.
+    // VI2 reserves sixteen producer slots for at most fifteen guest
+    // images, so there is room even if ReleaseBuffer raced the last poll.
+    const s32 max_buffer_count = core->GetMaxBufferCountLocked(false);
+    s32 found = BufferQueueCore::INVALID_BUFFER_SLOT;
+    for (s32 slot = 0; slot < max_buffer_count; ++slot) {
+        if (slots[slot].buffer_state == BufferState::Free &&
+            !slots[slot].graphic_buffer && !slots[slot].needs_cleanup_on_release) {
+            found = slot;
+            break;
+        }
+    }
     if (found == BufferQueueCore::INVALID_BUFFER_SLOT) {
-        LOG_ERROR(Service_Nvnflinger, "No available buffer slots");
-        return Status::Busy;
+        // The VI2 poll cannot acquire its service lock while AttachBuffer
+        // is waiting. Fail without stealing a slot or blocking that poll.
+        return Status::WouldBlock;
     }
 
     *out_slot = found;
 
-    LOG_DEBUG(Service_Nvnflinger, "Returning slot {} flags={}", *out_slot, return_flags);
+    LOG_DEBUG(Service_Nvnflinger, "Attached external image to empty slot {}", *out_slot);
 
     slots[*out_slot].graphic_buffer = buffer;
     slots[*out_slot].buffer_state = BufferState::Dequeued;
     slots[*out_slot].fence = Fence::NoFence();
     slots[*out_slot].request_buffer_called = true;
 
-    return return_flags;
+    return Status::NoError;
 }
 
 Status BufferQueueProducer::QueueBuffer(s32 slot, const QueueBufferInput& input, QueueBufferOutput* output) {
