@@ -599,26 +599,30 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
             emit(0x5c10000000000000ULL | predicate | target | (u64{250} << 8) | (u64{252} << 20));
         };
         switch (opcode) {
-        case 0x304: case 0x904: case 0xb04: case 0xd04: { // F2F.F16.F32 all native sources.
+        case 0x304: case 0x904: case 0xb04: case 0xd04: { // F2F scalar conversion.
             const bool immediate = opcode == 0x904;
             const bool constant = opcode == 0xb04;
             const bool uniform = opcode == 0xd04;
-            if (insn.words[2] != (0x00200800U | (uniform ? 0x08000000U : 0U)) ||
+            // NAK SM70 OpF2F encodes dst format at 75..77 and src at 84..86.
+            // Admit the observed canonical GPR F32.F16 (low half, RN, no FTZ);
+            // retain the established F16.F32 modes for all other sources.
+            const bool widen = opcode == 0x304 && insn.words[2] == 0x00101000U;
+            if ((!widen && insn.words[2] != (0x00200800U | (uniform ? 0x08000000U : 0U))) ||
                 insn.Bits(24, 8) ||
                 (opcode == 0x304 && (insn.words[1] & ~0xc00000ffU)) ||
                 (uniform && insn.words[1] > 63U) ||
                 (constant && (!valid_cbuf())))
                 return fail(index, "native scalar float conversion source mode");
             // Keep full IEEE-754 immediate bits, including bit31, as data.
-            // The F16 F2F conversion is the same Maxwell instruction as the
-            // original GPR path; banked CBUF is its direct constant variant.
+            // Maxwell F2F uses dst at 8..10 and src at 10..12. Selector
+            // bit 41 stays zero for the low half; no bit-pattern MOV substitute.
             if (immediate) mov_imm(251, insn.words[1]);
             const u32 source = immediate ? 251U :
                 uniform ? uniform_register(insn.Bits(32, 8)) : insn.Bits(32, 8);
             if (source == ~0U)
                 return fail(index, "native scalar float uniform register");
             emit(base(constant ? 0x4ca8000000000000ULL : 0x5ca8000000000000ULL) |
-                 (u64{1} << 8) | (u64{2} << 10) |
+                 (u64{widen ? 2U : 1U} << 8) | (u64{widen ? 1U : 2U} << 10) |
                  (constant ? cbuf() : (u64{source} << 20)) |
                  (u64{immediate ? 0U : insn.Bits(62, 1)} << 49) |
                  (u64{immediate ? 0U : insn.Bits(63, 1)} << 45));
