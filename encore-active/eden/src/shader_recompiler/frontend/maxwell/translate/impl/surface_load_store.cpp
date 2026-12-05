@@ -274,10 +274,13 @@ void TranslatorVisitor::SUST(u64 insn) {
         color = MakeColor(ir, sust.data_reg, SizeInRegs(sust.size));
     } else {
         const unsigned mask{SwizzleMask(sust.swizzle)};
-        if (mask != 0xf) {
-            throw NotImplementedException("Non-full mask");
+        // Native Ampere SUST.P uses PTX scalar, pair and quartet stores.
+        // Do not read omitted guest registers. Keep the existing Maxwell
+        // admission contract for ordinary NS1 shaders.
+        if (mask != 0xf && (!env.HasNativeInstructions() || (mask != 0x1 && mask != 0x3))) {
+            throw NotImplementedException("Unsupported formatted surface store mask {:#x}", mask);
         }
-        color = MakeColor(ir, sust.data_reg, 4);
+        color = MakeColor(ir, sust.data_reg, std::popcount(mask));
     }
     ir.ImageWrite(handle, coords, color, info);
 }

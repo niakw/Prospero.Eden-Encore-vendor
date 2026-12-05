@@ -1874,9 +1874,9 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
                 (insn.words[2] & ~0xfffU) !=
                     (store ? 0x00100000U : 0x001e0000U) ||
                 (insn.words[3] & 0xc00001ffU) ||
-                dimension < 3 || dimension > 5 || channels == 0 ||
+                dimension == 2 || dimension > 5 || channels == 0 ||
                 handle >= reserved || data + count > reserved ||
-                coordinate + (dimension >= 4 ? 3U : 2U) > reserved ||
+                coordinate + (dimension >= 4 ? 3U : dimension == 3 ? 2U : 1U) > reserved ||
                 (store && (dest != 0 ||
                            (channels != 1 && channels != 3 && channels != 15))) ||
                 (!store && (data % (count == 3 ? 4U : count))))
@@ -1887,16 +1887,18 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
                  (u64{handle} << 39));
             break;
         }
-        case 0xb97: { // SULD.P.2D/2D_ARRAY.IGN, direct descriptor and R, RG, or RGBA channels.
+        case 0xb97: { // SULD.P: scalar/vector channels, 1D, buffer, 2D, array, 3D.
             const u32 binding = insn.Bits(54, 5), offset = insn.Bits(40, 14);
             const u32 coordinate = insn.Bits(24, 8);
             const u32 mask = insn.Bits(72, 4);
-            const u32 dimension = insn.Bits(61, 3); // Maxwell's codes: 3 = 2D, 4 = 2D_ARRAY
-            if ((insn.words[2] & ~0xf00U) != 0x001e0000 || (mask != 1 && mask != 3 && mask != 15) ||
-                (dimension != 3 && dimension != 4) || binding >= 18 || offset > 0x1fff ||
-                insn.Bits(59, 2) || dest == 255 || coordinate > (dimension == 4 ? 252U : 253U) ||
-                (mask == 3 && ((dest & 1) || dest > 254)) ||
-                (mask == 15 && ((dest & 3) || dest > 252)))
+            const u32 dimension = insn.Bits(61, 3);
+            const u32 channels = static_cast<u32>(std::popcount(mask));
+            const u32 coords = dimension >= 4 ? 3U : dimension == 3 ? 2U : 1U;
+            const u32 reserved = std::min<u32>(reserved_register, 246U);
+            if ((insn.words[2] & ~0xf00U) != 0x001e0000 || !channels ||
+                dimension == 2 || dimension > 5 || binding >= 18 || offset > 0x1fff ||
+                insn.Bits(59, 2) || dest == 255 || coordinate + coords > reserved ||
+                dest + channels > reserved || dest % (channels == 3 ? 4U : channels))
                 return fail(index, "native formatted surface load mode");
             if (result.required_texture_buffer != ~0U && result.required_texture_buffer != binding)
                 return fail(index, "native surface descriptor buffer conflict");
@@ -1923,15 +1925,20 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
             break;
         }
 
-        case 0xb9b: { // SUST.P.2D/array/3D.IGN, all four channels or R alone.
+        case 0xb9b: { // SUST.P: scalar, pair or quartet; direct 1D/buffer/2D/3D.
             const u32 binding = insn.Bits(54, 5), offset = insn.Bits(40, 14);
             const u32 data = insn.Bits(32, 8), coordinate = insn.Bits(24, 8);
             const u32 dimension = insn.Bits(61, 3);
             const bool strong = (insn.words[2] & ~0xf00U) == 0x0010a000;
             const u32 store_mask = (insn.words[2] >> 8) & 15;
-            if ((!strong && (insn.words[2] & ~0xf00U) != 0x00100000) || (store_mask != 15 && store_mask != 1) ||
-                (dimension != 3 && dimension != 4 && dimension != 5) ||
-                binding >= 18 || offset > 0x1fff || insn.Bits(59, 2) || data > 252 || coordinate > (dimension == 3 ? 253U : 252U))
+            const u32 channels = static_cast<u32>(std::popcount(store_mask));
+            const u32 coords = dimension >= 4 ? 3U : dimension == 3 ? 2U : 1U;
+            const u32 reserved = std::min<u32>(reserved_register, 246U);
+            if ((!strong && (insn.words[2] & ~0xf00U) != 0x00100000) ||
+                (store_mask != 15 && store_mask != 3 && store_mask != 1) ||
+                dimension == 2 || dimension > 5 ||
+                binding >= 18 || offset > 0x1fff || insn.Bits(59, 2) ||
+                data + channels > reserved || coordinate + coords > reserved)
                 return fail(index, "native formatted surface store mode");
             const bool bindless = result.required_texture_buffer != ~0U && result.required_texture_buffer != binding;
             if (bindless) {
