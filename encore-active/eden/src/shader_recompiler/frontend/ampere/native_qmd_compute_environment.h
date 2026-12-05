@@ -57,6 +57,8 @@ struct NativeQmdImageHandle {
     bool has_secondary{};
     bool is_written{};
 };
+inline constexpr std::size_t kNativeQmdStorageSlots = Shader::Info::MAX_SSBOS;
+
 struct NativeQmdResourcePlan {
     std::vector<NativeQmdUniformBinding> uniform_buffers;
     std::vector<NativeQmdStorageBinding> storage_buffers;
@@ -131,7 +133,7 @@ struct NativeQmdResourcePlan {
         // A detached/forged plan must obey the same real eight-bank,
         // 64-KiB CBUF ABI as BuildResourcePlan and the Vulkan owner.
         // Reject duplicate slots before any GMMU probe or descriptor bind.
-        if (uniform_buffers.size() > 8 || storage_buffers.size() > 32 ||
+        if (uniform_buffers.size() > 8 || storage_buffers.size() > kNativeQmdStorageSlots ||
             image_handles.size() > 256)
             return false;
         u32 seen_cbuf_banks{};
@@ -476,7 +478,7 @@ struct NativeQmdPhysicalBufferSnapshot final {
         u64 guest_cpu{};
         u32 bytes{};
     };
-    std::array<Mapping, 40> bound{};
+    std::array<Mapping, 8 + kNativeQmdStorageSlots> bound{};
     std::size_t count{};
     bool captured{};
 
@@ -1297,9 +1299,9 @@ public:
         try {
             for (const auto& desc : shader_info.storage_buffers_descriptors) {
                 // Flatten 16-byte native QMD3 SSBO arrays in reflection order.
-                // Reject a truncated CBUF or a descriptor count above 32.
-                if (!desc.count || result.storage_buffers.size() > 32 ||
-                    desc.count > 32 - result.storage_buffers.size() ||
+                // Reject truncated CBUFs and flattened layouts beyond reflection capacity.
+                if (!desc.count || result.storage_buffers.size() > kNativeQmdStorageSlots ||
+                    desc.count > kNativeQmdStorageSlots - result.storage_buffers.size() ||
                     desc.cbuf_index >= launch.constant_buffers.size() ||
                     (desc.cbuf_offset & 3U) ||
                     desc.cbuf_offset > 0x10000U - 16U * desc.count)

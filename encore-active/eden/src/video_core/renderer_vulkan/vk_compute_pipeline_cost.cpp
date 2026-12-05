@@ -705,8 +705,14 @@ bool ComputePipeline::ConfigureNative(
             ++storage_count;
             return resources.storage_buffers[index].is_written == writable;
         });
-    if (!native_layout_valid || storage_count != resources.storage_buffers.size())
+    if (!native_layout_valid || storage_count != resources.storage_buffers.size() ||
+        storage_count > device.GetMaxPerStageDescriptorStorageBuffers() ||
+        storage_count > device.GetMaxDescriptorSetStorageBuffers())
         return false;
+    for (const auto& buffer : resources.storage_buffers) {
+        if (buffer.bytes > device.GetMaxStorageBufferRange())
+            return false;
+    }
 
     // CBUF/SSBO and TIC images share ONE 49-bit GMMU admission policy.
     // Only physically contiguous full spans are admitted; sparse mappings

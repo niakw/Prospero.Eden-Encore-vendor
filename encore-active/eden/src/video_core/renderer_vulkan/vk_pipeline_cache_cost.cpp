@@ -1155,6 +1155,14 @@ std::shared_ptr<ComputePipeline> PipelineCache::CreateNativeComputePipeline(
         device.HasBrokenCompute()) {
         return nullptr;
     }
+    // Native QMD3 uses the shared reflected storage layout but bypasses
+    // the legacy BufferCache slot limiter. Check the actual driver before
+    // allocating a Vulkan descriptor layout or reusing a compiled pipeline.
+    const auto storage_count = Shader::NumDescriptors(shader.info->storage_buffers_descriptors);
+    if (storage_count > Shader::Info::MAX_SSBOS ||
+        storage_count > device.GetMaxPerStageDescriptorStorageBuffers() ||
+        storage_count > device.GetMaxDescriptorSetStorageBuffers())
+        return nullptr;
     auto& registry = Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance();
     const auto ticket = registry.CaptureComputeTicket(kepler_compute);
     if (!ticket) return nullptr;
