@@ -302,6 +302,7 @@ video_core/renderer_vulkan/present/util.cpp
 video_core/renderer_vulkan/renderer_vulkan.cpp
 video_core/renderer_vulkan/vk_blit_screen.cpp
 video_core/renderer_vulkan/vk_buffer_cache.cpp
+video_core/renderer_vulkan/vk_compute_pipeline.cpp
 video_core/renderer_vulkan/vk_graphics_pipeline.cpp
 video_core/renderer_vulkan/vk_master_semaphore.cpp
 video_core/renderer_vulkan/vk_pipeline_cache.cpp
