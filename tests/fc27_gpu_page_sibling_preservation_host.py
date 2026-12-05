@@ -125,11 +125,9 @@ for kind in range(4):
                         skip = word == 0 and (not clear or kind not in (0,1) or not (untracked & effective))
                         if skip:
                             assert (old_state,old_untracked,old_cached,notifications)==(state,untracked,cached,0)
-# Lichii 15dd980: Bananza binds storage slots 16/17. The selected shared
-# BufferCache must expose all 32 bits without changing mask width or selecting
-# the divergent research-only class layout.
-assert "constexpr u32 NUM_STORAGE_BUFFERS = 32;" in BASE
-assert 'static_assert(NUM_STORAGE_BUFFERS <= 32, "storage-buffer bitmasks must fit u32");' in BASE
+# The selected shared BufferCache tracks all reflected SSBO slots in one ABI.
+assert "constexpr u32 NUM_STORAGE_BUFFERS = static_cast<u32>(Shader::Info::MAX_SSBOS);" in BASE
+assert 'static_assert(NUM_STORAGE_BUFFERS <= 64, "storage-buffer bitmasks must fit u64");' in BASE
 # DMA acceleration may only use one physical buffer span when the full
 # guest GPU address range is demonstrably contiguous.
 copy_method=CACHE.split("bool BufferCache<P>::DMACopy(",1)[1].split(
@@ -150,10 +148,10 @@ assert clear_method.index("!gpu_memory->IsContinuousRange(dst_address, size)") <
     "ClearDownload(*cpu_dst_address, size)")
 assert clear_method.index("SynchronizeBuffer(dest_buffer") < clear_method.index(
     "runtime.ClearBuffer(dest_buffer")
-assert "u32 enabled_compute_storage_buffers = 0;" in BASE
-assert "u32 written_compute_storage_buffers = 0;" in BASE
+assert "u64 enabled_compute_storage_buffers = 0;" in BASE
+assert "u64 written_compute_storage_buffers = 0;" in BASE
 assert "ssbo_index >= NUM_STORAGE_BUFFERS" in CACHE
-assert "1U << ssbo_index" in CACHE
+assert "u64{1} << ssbo_index" in CACHE
 query_start=CACHE.index("bool BufferCache<P>::IsRegionGpuModified(DAddr addr, size_t size)")
 query=CACHE[query_start:CACHE.index("\n}\n", query_start)]
 assert "gpu_modified_ranges.ForEachInRange(addr, size," in query

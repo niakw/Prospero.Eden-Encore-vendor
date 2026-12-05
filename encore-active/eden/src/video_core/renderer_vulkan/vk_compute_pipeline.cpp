@@ -155,10 +155,9 @@ bool ComputePipeline::Configure(Tegra::Engines::KeplerCompute& kepler_compute,
     // Same reflection walker as native Ampere: validate the flattened SSBO
     // layout *before* changing any guest descriptor state. Maxwell's one-
     // element descriptors preserve the exact existing binding and order.
-    // BufferCache tracks enabled compute SSBO slots with one u32 mask.
-    // Never admit a 33rd reflected slot that the guest cache cannot bind.
-    const u32 max_storage_slots = num_descriptor_entries > 32
-        ? 32U : static_cast<u32>(num_descriptor_entries);
+    // Match the common BufferCache capacity, not a second hard-coded limit.
+    const u32 max_storage_slots = num_descriptor_entries > VideoCommon::NUM_STORAGE_BUFFERS
+        ? VideoCommon::NUM_STORAGE_BUFFERS : static_cast<u32>(num_descriptor_entries);
     const auto valid_storage_layout = ComputeStorageLayout::ForEach(
         info.storage_buffers_descriptors,
         max_storage_slots,
