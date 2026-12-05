@@ -808,7 +808,16 @@ bool BufferCache<P>::BindGraphicsStorageBuffer(size_t stage, size_t ssbo_index, 
     }
 
     const auto& cbufs = maxwell3d->state.shader_stages[stage];
-    const GPUVAddr ssbo_addr = cbufs.const_buffers[cbuf_index].address + cbuf_offset;
+    const auto& cbuf = cbufs.const_buffers[cbuf_index];
+    // Match compute: a disabled CBUF retains its register address, but
+    // must not source an SSBO. Preserve the reflected descriptor position
+    // and discard guest write tracking for the absent storage buffer.
+    if (!cbuf.enabled) {
+        channel_state->storage_buffers[stage][ssbo_index] = NULL_BINDING;
+        channel_state->written_storage_buffers[stage] &= ~(u64{1} << ssbo_index);
+        return false;
+    }
+    const GPUVAddr ssbo_addr = cbuf.address + cbuf_offset;
     channel_state->storage_buffers[stage][ssbo_index] =
         StorageBufferBinding(ssbo_addr, cbuf_index, is_written);
     return (channel_state->storage_buffers[stage][ssbo_index].buffer_id != NULL_BUFFER_ID);
