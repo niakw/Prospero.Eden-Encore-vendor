@@ -997,10 +997,11 @@ void GraphicsPipeline::MakePipeline(VkRenderPass render_pass, VkPipelineCreateFl
         };
         dynamic_states.insert(dynamic_states.end(), extended.begin(), extended.end());
 
-        // VK_DYNAMIC_STATE_VERTEX_INPUT_BINDING_STRIDE_EXT
-        if (!key.state.dynamic_vertex_input) {
-            dynamic_states.push_back(VK_DYNAMIC_STATE_VERTEX_INPUT_BINDING_STRIDE_EXT);
-        }
+        // BufferCache binds vertex buffers with non-null pStrides whenever
+        // EDS is enabled. Declare stride dynamic even with full dynamic vertex
+        // input: Vulkan allows both states and the last stride setter wins.
+        // Otherwise vkCmdDraw can violate VUID-vkCmdDraw-None-08608.
+        dynamic_states.push_back(VK_DYNAMIC_STATE_VERTEX_INPUT_BINDING_STRIDE_EXT);
     }
 
     // VK_DYNAMIC_STATE_VERTEX_INPUT_EXT
