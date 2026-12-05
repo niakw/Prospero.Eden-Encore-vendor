@@ -8,6 +8,7 @@
 
 #include <cstddef>
 #include <optional>
+#include <span>
 
 #include <boost/container/small_vector.hpp>
 
@@ -146,6 +147,17 @@ inline void WriteDescriptorBuffer(const Device& device, const DescriptorBufferLa
            Shader::NumDescriptors(info.image_descriptors);
 }
 
+// ALL_GRAPHICS is the five conventional graphics stages, not task/mesh.
+[[nodiscard]] inline VkShaderStageFlags GraphicsPushConstantStages(
+    std::span<const Shader::Info> infos) noexcept {
+    VkShaderStageFlags stages = VK_SHADER_STAGE_ALL_GRAPHICS;
+    for (const auto& info : infos) {
+        if (info.is_task) stages |= VK_SHADER_STAGE_TASK_BIT_EXT;
+        if (info.is_mesh) stages |= VK_SHADER_STAGE_MESH_BIT_EXT;
+    }
+    return stages;
+}
+
 class DescriptorLayoutBuilder {
 public:
     DescriptorLayoutBuilder(const Device& device_) : device{&device_} {}
@@ -245,13 +257,15 @@ public:
         });
     }
 
-    vk::PipelineLayout CreatePipelineLayout(VkDescriptorSetLayout descriptor_set_layout) const {
+    vk::PipelineLayout CreatePipelineLayout(
+        VkDescriptorSetLayout descriptor_set_layout,
+        VkShaderStageFlags graphics_stages = VK_SHADER_STAGE_ALL_GRAPHICS) const {
         using Shader::Backend::SPIRV::RenderAreaLayout;
         using Shader::Backend::SPIRV::RescalingLayout;
         const u32 size_offset = is_compute ? sizeof(RescalingLayout::down_factor) : 0u;
         const VkPushConstantRange range{
             .stageFlags = static_cast<VkShaderStageFlags>(
-                is_compute ? VK_SHADER_STAGE_COMPUTE_BIT : VK_SHADER_STAGE_ALL_GRAPHICS),
+                is_compute ? VK_SHADER_STAGE_COMPUTE_BIT : graphics_stages),
             .offset = 0,
             .size = static_cast<u32>(sizeof(RescalingLayout)) - size_offset +
                     static_cast<u32>(sizeof(RenderAreaLayout)),

@@ -438,7 +438,8 @@ GraphicsPipeline::GraphicsPipeline(
     }
 
     const VkDescriptorSetLayout set_layout{*descriptor_set_layout};
-    pipeline_layout = builder.CreatePipelineLayout(set_layout);
+    pipeline_layout = builder.CreatePipelineLayout(set_layout,
+                                                   GraphicsPushConstantStages(stage_infos));
     if (!uses_descriptor_buffer) {
         descriptor_update_template =
             builder.CreateTemplate(set_layout, *pipeline_layout, uses_push_descriptor);
@@ -1139,18 +1140,21 @@ bool GraphicsPipeline::ConfigureDraw(const RescalingPushConstant& rescaling,
         // earlier skipped BindPipeline.
         worker_draw_bind_valid = true;
 #endif
-        cmdbuf.PushConstants(*pipeline_layout, VK_SHADER_STAGE_ALL_GRAPHICS,
+        const VkShaderStageFlags push_stages = GraphicsPushConstantStages(stage_infos);
+        cmdbuf.PushConstants(*pipeline_layout, push_stages,
                              RESCALING_LAYOUT_WORDS_OFFSET, sizeof(rescaling_data),
                              rescaling_data.data());
-        if (update_rescaling) {
+        // Pipeline transitions can change the push-constant stage range
+        // even while the scale value is unchanged (classic/task/mesh).
+        if (update_rescaling || bind_pipeline) {
             const f32 config_down_factor{Settings::values.resolution_info.down_factor};
             const f32 scale_down_factor{is_rescaling ? config_down_factor : 1.0f};
-            cmdbuf.PushConstants(*pipeline_layout, VK_SHADER_STAGE_ALL_GRAPHICS,
+            cmdbuf.PushConstants(*pipeline_layout, push_stages,
                                  RESCALING_LAYOUT_DOWN_FACTOR_OFFSET, sizeof(scale_down_factor),
                                  &scale_down_factor);
         }
         if (uses_render_area) {
-            cmdbuf.PushConstants(*pipeline_layout, VK_SHADER_STAGE_ALL_GRAPHICS,
+            cmdbuf.PushConstants(*pipeline_layout, push_stages,
                                  RENDERAREA_LAYOUT_OFFSET, sizeof(render_area_data),
                                  &render_area_data);
         }
