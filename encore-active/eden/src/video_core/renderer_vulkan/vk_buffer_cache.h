@@ -34,6 +34,9 @@ struct HostVertexBinding;
 
 class BufferCacheRuntime;
 
+// Physical backing for devices without nullDescriptor; not a guest buffer size.
+inline constexpr u32 FALLBACK_BUFFER_SIZE = 16;
+
 class Buffer : public VideoCommon::BufferBase {
 public:
     explicit Buffer(BufferCacheRuntime&, VideoCommon::NullBufferParams null_params);
@@ -44,6 +47,10 @@ public:
 
     [[nodiscard]] VkBuffer Handle() const noexcept {
         return *buffer;
+    }
+
+    [[nodiscard]] bool IsFallback() const noexcept {
+        return is_null;
     }
 
     [[nodiscard]] VkDeviceAddress DeviceAddress() const noexcept {
@@ -267,6 +274,13 @@ public:
         // In descriptor-buffer mode there is no VkBufferView: creating one
         // before checking a missing address can attempt SurfaceFormat(255).
         // Match Eden upstream 3e6a5566 while keeping legacy views intact.
+        if (buffer.IsFallback()) {
+            offset = 0;
+            size = FALLBACK_BUFFER_SIZE;
+            if (format == VideoCore::Surface::PixelFormat::Invalid) {
+                format = VideoCore::Surface::PixelFormat::R8_UNORM;
+            }
+        }
         if (guest_descriptor_queue.UsesDescriptorBuffer()) {
             const VkDeviceAddress address = buffer.DeviceAddress();
             const VkFormat vk_format = address == 0 ? VK_FORMAT_UNDEFINED : TexelBufferFormat(format);
@@ -289,6 +303,8 @@ private:
         const VkBuffer handle = buffer.Handle();
         if (handle == VK_NULL_HANDLE) {
             guest_descriptor_queue.AddBuffer(handle, 0, 0, VK_WHOLE_SIZE);
+        } else if (buffer.IsFallback()) {
+            guest_descriptor_queue.AddBuffer(handle, buffer.DeviceAddress(), 0, FALLBACK_BUFFER_SIZE);
         } else {
             guest_descriptor_queue.AddBuffer(handle, buffer.DeviceAddress(), offset, size);
         }
