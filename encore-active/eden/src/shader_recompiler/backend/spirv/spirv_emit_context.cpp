@@ -1047,6 +1047,22 @@ void EmitContext::DefineGlobalMemoryFunctions(const IR::Program& program) {
     if (!info.uses_global_memory || !profile.support_int64) {
         return;
     }
+    if (Shader::Ampere::NativeSpirvCbufBoundsActive() && program.stage == Stage::Compute) {
+        if (info.storage_buffers_descriptors.size() > info.nvn_buffer_used.size()) {
+            throw NotImplementedException("Native global memory SSBO selector exceeds routing mask");
+        }
+        for (const auto& desc : info.storage_buffers_descriptors) {
+            if (desc.cbuf_index >= cbufs.size()) {
+                throw NotImplementedException("Global memory SSBO CBUF index out of range");
+            }
+            if ((desc.cbuf_offset & 7U) || desc.cbuf_offset > 65536U - 16U) {
+                throw NotImplementedException("Native global memory SSBO CBUF offset outside buffer");
+            }
+        }
+        if (!HasCompleteNvnStorageRoutes(info)) {
+            throw NotImplementedException("Native global memory SSBO routes incomplete or ambiguous");
+        }
+    }
     using DefPtr = Id StorageDefinitions::*;
     const Id zero{u32_zero_value};
     const auto define_body{[&](DefPtr ssbo_member, Id addr, Id element_pointer, u32 shift,
@@ -1055,20 +1071,9 @@ void EmitContext::DefineGlobalMemoryFunctions(const IR::Program& program) {
         const size_t num_buffers{info.storage_buffers_descriptors.size()};
         for (size_t index = 0; index < num_buffers; ++index) {
             const auto& ssbo{info.storage_buffers_descriptors[index]};
-            if (Shader::Ampere::NativeSpirvCbufBoundsActive() &&
-                program.stage == Stage::Compute) {
-                // QMD3 still requires its separately validated dense global
-                // route contract. Do not relax it in the emitter alone.
-                if (index >= info.nvn_buffer_used.size()) {
-                    throw NotImplementedException(
-                        "Native global memory SSBO selector exceeds routing mask");
-                }
-                if (!info.nvn_buffer_used.test(index)) {
-                    continue;
-                }
-            } else if (!IsNvnStorageBufferUsed(info, ssbo)) {
-                // Graphics and Maxwell reflection can contain sparse NVN
-                // slots and unrelated direct SSBOs ahead of them.
+            if (!IsNvnStorageBufferUsed(info, ssbo)) {
+                // Reflection can contain sparse NVN slots and unrelated
+                // direct SSBOs ahead of them, including native Compute.
                 continue;
             }
             // A global descriptor reads an aligned two-word address followed

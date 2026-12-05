@@ -374,6 +374,23 @@ struct Info {
            info.nvn_buffer_used.test(slot);
 }
 
+// Require every live NVN record to have exactly one reflected route.
+// Unrelated direct SSBOs do not participate in this global selection.
+[[nodiscard]] inline bool HasCompleteNvnStorageRoutes(const Info& info) {
+    std::bitset<16> seen{};
+    for (const auto& desc : info.storage_buffers_descriptors) {
+        if (!IsNvnStorageBufferUsed(info, desc)) {
+            continue;
+        }
+        const u32 slot = (desc.cbuf_offset - info.nvn_buffer_base) / 16U;
+        if (seen.test(slot)) {
+            return false;
+        }
+        seen.set(slot);
+    }
+    return seen.any() && seen == info.nvn_buffer_used;
+}
+
 template <typename Descriptors>
 u32 NumDescriptors(const Descriptors& descriptors) {
     u32 num{};

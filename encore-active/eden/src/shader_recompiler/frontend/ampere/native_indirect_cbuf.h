@@ -135,7 +135,7 @@ inline constexpr u32 kNativeQmdIndirectCbufBanks = 8;
 //
 // Infer only the documented NVN Compute driver CBUF layout (bank 0, byte
 // offsets 0x310 + 16 * slot) and only when the real shader reflection proves
-// a contiguous set of live slots. Do not invent an absent QMD CBUF, guess
+// a set of live slots. Do not invent an absent QMD CBUF, guess
 // SSBO sizes, or mix this layout with unrelated reflected buffers.
 // This must run on the native Compute IR before SPIR-V emission; NS1 never
 // calls it.
@@ -168,29 +168,30 @@ inline constexpr u32 kNativeQmdIndirectCbufBanks = 8;
     }
     if (!bank_zero_declared || declared_mask != info.constant_buffer_mask)
         return false;
-    u32 slot_count{};
+    // Keep the real slot identities, even when the live mask has holes.
+    // The global emitter and resource planner select routes by CBUF offset.
+    constexpr u32 base = 0x310U;
+    if (info.nvn_buffer_base != 0 && info.nvn_buffer_base != base)
+        return false;
+    const auto slot_count = info.nvn_buffer_used.count();
+    if (!slot_count || slot_count > Shader::Info::MAX_SSBOS)
+        return false;
+    u32 required_size{};
     for (u32 i = 0; i < info.nvn_buffer_used.size(); ++i) {
         if (!info.nvn_buffer_used.test(i))
             continue;
-        // NVN global accessors index the FLATTENED array by slot, not
-        // the original hardware ID. A gap would bind the wrong buffer.
-        if (i != slot_count)
-            return false;
-        ++slot_count;
-    }
-    if (!slot_count || slot_count > Shader::Info::MAX_SSBOS ||
-        0x310U + slot_count * 16U > 0x10000U)
-        return false;
-    for (u32 i = 0; i < slot_count; ++i) {
+        const u32 offset = base + i * 16U;
         info.storage_buffers_descriptors.push_back({
             .cbuf_index = 0,
-            .cbuf_offset = 0x310U + i * 16U,
+            .cbuf_offset = offset,
             .count = 1,
             .is_written = true,
         });
+        required_size = offset + 16U;
     }
+    info.nvn_buffer_base = base;
     info.constant_buffer_used_sizes[0] = std::max(
-        info.constant_buffer_used_sizes[0], 0x310U + slot_count * 16U);
+        info.constant_buffer_used_sizes[0], required_size);
     info.uses_global_memory = true;
     info.used_constant_buffer_types |= Shader::IR::Type::U32 |
                                        Shader::IR::Type::U32x2;

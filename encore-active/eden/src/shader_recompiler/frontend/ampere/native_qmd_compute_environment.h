@@ -286,14 +286,10 @@ struct NativeQmdResourcePlan {
         info.storage_buffers_descriptors.size() != plan.storage_buffers.size() ||
         plan.requires_memory_layout)
         return false;
-    // The IR's NVN-used bits index the flattened SSBO array, not its
-    // last populated slot. A used bit beyond the reflected descriptor
-    // vector would otherwise be silently ignored, and a shader global
-    // access could target a descriptor never bound by BufferCache.
-    for (std::size_t i = info.storage_buffers_descriptors.size();
-         i < info.nvn_buffer_used.size(); ++i)
-        if (info.nvn_buffer_used.test(i))
-            return false;
+    // Authenticate the full guest slot mask, not the ordinal position
+    // of the compact reflection vector. Reject missing or duplicate routes.
+    if (!Shader::HasCompleteNvnStorageRoutes(info))
+        return false;
     u32 reflected_banks{};
     for (const auto& cbuf : plan.uniform_buffers) {
         if (!cbuf.gpu_address || !cbuf.bytes || cbuf.bytes > 0x10000U ||
@@ -309,19 +305,21 @@ struct NativeQmdResourcePlan {
     for (std::size_t i = 0; i < info.storage_buffers_descriptors.size(); ++i) {
         const auto& descriptor = info.storage_buffers_descriptors[i];
         if (descriptor.count != 1) return false;
-        if (!info.nvn_buffer_used.test(i)) continue;
+        if (!Shader::IsNvnStorageBufferUsed(info, descriptor)) continue;
         // The SPIR-V backend indexes the address as U32x2 at offset / 8,
         // but reads the length as U32 at offset / 4 + 2. A +4 offset
         // makes those reads come from DIFFERENT guest records even when
         // the native QMD reader accepted the 16-byte descriptor.
-        if (descriptor.cbuf_offset & 7U) return false;
+        if ((descriptor.cbuf_offset & 7U) ||
+            descriptor.cbuf_offset > 0x10000U - 16U) return false;
         // The SPIR-V global load/store helper directly loads its address
         // and size from cbufs[descriptor.cbuf_index]. A QMD bank that was
         // not reflected into a real uniform binding would generate an
         // invalid SPIR-V pointer even with a mapped storage target.
         bool has_uniform_bank = false;
         for (const auto& cbuf : plan.uniform_buffers)
-            if (cbuf.qmd_index == descriptor.cbuf_index)
+            if (cbuf.qmd_index == descriptor.cbuf_index &&
+                descriptor.cbuf_offset + 16U <= cbuf.bytes)
                 has_uniform_bank = true;
         if (!has_uniform_bank) return false;
         has_used_slot = true;

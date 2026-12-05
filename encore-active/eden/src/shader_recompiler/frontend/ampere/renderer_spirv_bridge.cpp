@@ -122,8 +122,8 @@ NativeSpirvResult CompileReviewedNativeComputeSpirv(
         // The common translator's NVN helper skips write-only global
         // shaders. Reconstruct ONLY provable Compute CBUF0 descriptors
         // before the shared SPIR-V global load/store helper is emitted.
-        // Fail closed on sparse slot maps, absent CBUF0, or pre-existing
-        // descriptors of uncertain order; the NS1 translator is untouched.
+        // Preserve sparse NVN slot identities; absent CBUF0 and ambiguous
+        // descriptors remain rejected. The NS1 translator is untouched.
         if (!NormalizeNativeQmdGlobalStoreOnlyInfo(ir.info, qmd_enabled_cbuf_mask))
             return {NativeSpirvStatus::CompilationFailed, {}};
         Shader::Maxwell::ConvertLegacyToGeneric(ir, runtime_info);
@@ -163,19 +163,21 @@ NativeSpirvResult CompileReviewedNativeComputeSpirv(
                 ir.info.storage_buffers_descriptors.size() >
                     ir.info.nvn_buffer_used.size())
                 return {NativeSpirvStatus::CompilationFailed, {}};
-            bool any_used = false;
-            for (std::size_t i = 0;
-                 i < ir.info.storage_buffers_descriptors.size(); ++i) {
-                const auto& storage = ir.info.storage_buffers_descriptors[i];
+            if (!Shader::HasCompleteNvnStorageRoutes(ir.info))
+                return {NativeSpirvStatus::CompilationFailed, {}};
+            for (const auto& storage : ir.info.storage_buffers_descriptors) {
                 if (storage.count != 1)
                     return {NativeSpirvStatus::CompilationFailed, {}};
-                if (!ir.info.nvn_buffer_used.test(i)) continue;
+                if (!Shader::IsNvnStorageBufferUsed(ir.info, storage)) continue;
                 // Global address is emitted as a U32x2 at offset / 8;
                 // the QMD descriptor reader instead uses the literal byte
                 // offset. Reject +4 aliases before producing SPIR-V.
                 if (storage.cbuf_offset & 7U)
                     return {NativeSpirvStatus::CompilationFailed, {}};
-                any_used = true;
+                if (storage.cbuf_offset > 0x10000U - 16U ||
+                    ir.info.constant_buffer_used_sizes[storage.cbuf_index] <
+                        storage.cbuf_offset + 16U)
+                    return {NativeSpirvStatus::CompilationFailed, {}};
                 bool bank_declared = false;
                 for (const auto& cbuf : ir.info.constant_buffer_descriptors) {
                     if (storage.cbuf_index >= cbuf.index &&
@@ -185,8 +187,6 @@ NativeSpirvResult CompileReviewedNativeComputeSpirv(
                 if (!bank_declared)
                     return {NativeSpirvStatus::CompilationFailed, {}};
             }
-            if (!any_used)
-                return {NativeSpirvStatus::CompilationFailed, {}};
             ir.info.used_constant_buffer_types |=
                 Shader::IR::Type::U32 | Shader::IR::Type::U32x2;
         }
