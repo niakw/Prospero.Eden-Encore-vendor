@@ -36,6 +36,7 @@
 #include "video_core/memory_manager.h"
 #include "video_core/rasterizer_interface.h"
 #include "video_core/native_qmd.h"
+#include "video_core/native_combined_draw.h"
 #ifdef PS5_NATIVE
 #include "video_core/native_shader_capture.h"
 #endif
@@ -956,6 +957,41 @@ void Puller::CallNative3D(DmaPusher& pusher, u32 method,
         // commands that never executed, then signal a counterfeit fence.
         pusher.FailNativeSubmission(why);
     };
+    // All authenticated C797 register writes, including the MME commit
+    // stream, share the same final draw trigger. These six registers are
+    // padding in the legacy Maxwell register layout; only the B/count
+    // method executes a draw. Ordinary NS1 never reaches this owner.
+    const auto write_native_register = [&](u32 addr, u32 value, bool final) {
+        engine.CallMethod(pusher.system, addr, value, final);
+        using Combined = Tegra::NativeCombinedDraw;
+        if (!Combined::IsTrigger(addr)) return;
+        const auto& regs = engine.regs;
+        const auto& words = regs.reg_array;
+        const auto draw = Combined::Decode(
+            addr, words[Combined::ControlA], words[Combined::ControlB],
+            words[addr - 1], words[addr],
+            regs.global_base_vertex_index, regs.global_base_instance_index);
+        if (!draw.valid) {
+            fail("unsupported native combined draw control");
+            return;
+        }
+        auto& manager = engine.draw_manager;
+        manager.DrawDeferred(engine);
+        auto& state = manager.draw_state;
+        state.draw_mode = Tegra::Engines::Maxwell3D::DrawManager::DrawMode::General;
+        state.instance_count = 0;
+        state.draw_indexed = false;
+        if (!draw.count || !draw.instances) return;
+        const auto topology =
+            static_cast<Tegra::Engines::Maxwell3D::Regs::PrimitiveTopology>(draw.topology);
+        if (draw.indexed) {
+            manager.DrawIndex(engine, topology, draw.first, draw.count,
+                              draw.base_vertex, draw.base_instance, draw.instances);
+        } else {
+            manager.DrawArray(engine, topology, draw.first, draw.count,
+                              draw.base_instance, draw.instances);
+        }
+    };
     if (!native_macro_method) {
         if (method==MAXWELL3D_REG_INDEX(load_mme.instruction_ptr)) {
             if (values.size()!=1 || !native_3d->SetCodePointer(values[0]))
@@ -1019,7 +1055,7 @@ void Puller::CallNative3D(DmaPusher& pusher, u32 method,
             return addr >= 0x40 && addr < Tegra::Engines::Maxwell3D::Regs::NUM_REGS;
         };
         const auto commit = [&](u32 addr, u32 value) {
-            engine.CallMethod(pusher.system, addr, value, true);
+            write_native_register(addr, value, true);
         };
         const auto mme_dma_effect =
             [&](u32 address, u32 count, std::vector<u32>& fifo,
@@ -1098,7 +1134,7 @@ void Puller::CallNative3D(DmaPusher& pusher, u32 method,
         return;
     }
     for (size_t i=0;i<values.size();++i)
-        engine.CallMethod(pusher.system,method,values[i],last && i+1==values.size());
+        write_native_register(method,values[i],last && i+1==values.size());
 }
 
 // TU104 Compute MME upload / execution; separate from 3D and all NS1
