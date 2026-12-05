@@ -90,6 +90,37 @@ void CollectInterpolationInfo(Environment& env, IR::Program& program) {
     }
 }
 
+// The generated global-memory accessor reads address and size from CBUF0,
+// including records that were not directly read by a surviving guest LDC.
+// Reflect those reads after the storage list is finalized, including after
+// VertexA/B fusion. Otherwise the buffer cache can upload only a prefix.
+void ReflectNvnGlobalCbuf(Info& info) {
+    if (!info.uses_global_memory) {
+        return;
+    }
+    u32 required_size{};
+    for (auto& desc : info.storage_buffers_descriptors) {
+        if (!IsNvnStorageBufferUsed(info, desc)) {
+            continue;
+        }
+        required_size = (std::max)(required_size, desc.cbuf_offset + 16U);
+        // A global store can select any of the reflected NVN routes.
+        desc.is_written |= info.stores_global_memory;
+    }
+    if (!required_size) {
+        return;
+    }
+    auto& cbufs = info.constant_buffer_descriptors;
+    const auto it = std::ranges::lower_bound(cbufs, 0U, {}, &ConstantBufferDescriptor::index);
+    if (it == cbufs.end() || it->index != 0) {
+        cbufs.insert(it, ConstantBufferDescriptor{.index = 0, .count = 1});
+    }
+    info.constant_buffer_mask |= 1U;
+    info.constant_buffer_used_sizes[0] =
+        (std::max)(info.constant_buffer_used_sizes[0], required_size);
+    info.used_constant_buffer_types |= IR::Type::U32 | IR::Type::U32x2;
+}
+
 void AddNVNStorageBuffers(IR::Program& program, const HostTranslateInfo& host_info) {
     if (!program.info.uses_global_memory) {
         return;
@@ -498,6 +529,7 @@ IR::Program TranslateProgram(ObjectPool<IR::Inst>& inst_pool, ObjectPool<IR::Blo
 
     CollectInterpolationInfo(env, program);
     AddNVNStorageBuffers(program, normalized_host_info);
+    ReflectNvnGlobalCbuf(program.info);
     return program;
 }
 
@@ -535,6 +567,7 @@ IR::Program MergeDualVertexPrograms(IR::Program& vertex_a, IR::Program& vertex_b
         Optimization::VerificationPass(result);
     }
     Optimization::CollectShaderInfoPass(env_vertex_b, result);
+    ReflectNvnGlobalCbuf(result.info);
     return result;
 }
 
