@@ -1424,7 +1424,7 @@ private:
         }
         IPC::ResponseBuilder rb{ctx,2};rb.Push(result.raw);
     }
-    void Release() {
+    void Release(bool nonblocking = false) {
         for (auto& c : m_clients) {
             if (!c.producer) continue;
 #if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
@@ -1438,7 +1438,7 @@ private:
             for (u32 tries=0;tries<c.queued.size();++tries) {
                 std::shared_ptr<android::GraphicBuffer> buffer;
                 android::Fence release_fence{};
-                if (c.producer->DetachNextBuffer(&buffer,&release_fence)!=
+                if (c.producer->DetachNextBuffer(&buffer,&release_fence,nonblocking)!=
                     android::Status::NoError) break;
                 for (u32 slot=0;slot<c.queued.size();++slot) {
                     if (c.retained[slot] && c.retained[slot]==buffer) {
@@ -1608,7 +1608,7 @@ private:
                                                     const std::unique_lock guard{
                                                         self->lock_service, std::try_to_lock};
                                                     if (guard.owns_lock())
-                                                        self->Release();
+                                                        self->Release(true);
                                                 }
                                                 return std::nullopt;
                                             });

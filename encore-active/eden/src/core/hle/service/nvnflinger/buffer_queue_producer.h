@@ -62,7 +62,9 @@ public:
     Status DequeueBuffer(s32* out_slot, android::Fence* out_fence, bool async, u32 width,
                          u32 height, PixelFormat format, u32 usage);
     Status DetachBuffer(s32 slot);
-    Status DetachNextBuffer(std::shared_ptr<GraphicBuffer>* out_buffer, Fence* out_fence);
+    // Periodic VI2 retirement must not wait behind a producer allocation.
+    Status DetachNextBuffer(std::shared_ptr<GraphicBuffer>* out_buffer, Fence* out_fence,
+                            bool nonblocking = false);
     Status AttachBuffer(s32* outSlot, const std::shared_ptr<GraphicBuffer>& buffer);
     Status QueueBuffer(s32 slot, const QueueBufferInput& input, QueueBufferOutput* output);
     void CancelBuffer(s32 slot, const Fence& fence);

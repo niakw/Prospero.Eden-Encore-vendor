@@ -451,7 +451,7 @@ Status BufferQueueProducer::DetachBuffer(s32 slot) {
 }
 
 Status BufferQueueProducer::DetachNextBuffer(std::shared_ptr<GraphicBuffer>* out_buffer,
-                                             Fence* out_fence) {
+                                             Fence* out_fence, bool nonblocking) {
     if (out_buffer == nullptr) {
         LOG_ERROR(Service_Nvnflinger, "out_buffer must not be nullptr");
         return Status::BadValue;
@@ -460,8 +460,18 @@ Status BufferQueueProducer::DetachNextBuffer(std::shared_ptr<GraphicBuffer>* out
         return Status::BadValue;
     }
 
-    std::unique_lock lock{core->mutex};
-    core->WaitWhileAllocatingLocked();
+    std::unique_lock lock{core->mutex, std::defer_lock};
+    if (nonblocking) {
+        // CoreTiming must remain able to deliver the guest's wakeups even
+        // while a BufferQueue owner is allocating or holds the queue mutex.
+        // Leave every slot and release fence untouched; the poll retries.
+        if (!lock.try_lock() || core->is_allocating) {
+            return Status::WouldBlock;
+        }
+    } else {
+        lock.lock();
+        core->WaitWhileAllocatingLocked();
+    }
 
     if (core->is_abandoned) {
         LOG_ERROR(Service_Nvnflinger, "BufferQueue has been abandoned");
