@@ -54,6 +54,8 @@ struct FramebufferTextureInfo {
 
 class BlitScreen {
 public:
+    enum class FrameTarget { Swapchain, Capture };
+
     explicit BlitScreen(Tegra::MaxwellDeviceMemoryManager& device_memory, const Device& device,
                         MemoryAllocator& memory_allocator, PresentManager& present_manager,
                         Scheduler& scheduler, const PresentFilters& filters);
@@ -62,7 +64,8 @@ public:
     void DrawToFrame(const Device& device, RasterizerVulkan& rasterizer, Frame* frame,
                      std::span<const Tegra::FramebufferConfig> framebuffers,
                      const Layout::FramebufferLayout& layout, size_t current_swapchain_image_count,
-                     VkFormat current_swapchain_view_format);
+                     VkFormat current_swapchain_view_format,
+                     FrameTarget target = FrameTarget::Swapchain);
 
     void PrepareFrame(const Device& device, Frame* frame, const Layout::FramebufferLayout& layout);
 

@@ -100,7 +100,7 @@ void BlitScreen::DrawToFrame(const Device& device, RasterizerVulkan& rasterizer,
                              std::span<const Tegra::FramebufferConfig> framebuffers,
                              const Layout::FramebufferLayout& layout,
                              size_t current_swapchain_image_count,
-                             VkFormat current_swapchain_view_format) {
+                             VkFormat current_swapchain_view_format, FrameTarget target) {
     bool resource_update_required = false;
     bool presentation_recreate_required = false;
 
@@ -116,7 +116,8 @@ void BlitScreen::DrawToFrame(const Device& device, RasterizerVulkan& rasterizer,
     if (swapchain_view_format != current_swapchain_view_format ||
         layout.width != frame->width || layout.height != frame->height) {
         resource_update_required = true;
-        presentation_recreate_required = true;
+        // Capture owns its image/view/framebuffer; never replace it with WSI storage.
+        presentation_recreate_required = target == FrameTarget::Swapchain;
         swapchain_view_format = current_swapchain_view_format;
     }
 
@@ -159,7 +160,11 @@ vk::Framebuffer BlitScreen::CreateFramebuffer(const Device& device, const Layout
     swapchain_view_format = current_view_format;
 
     if (!window_adapt || scaling_filter != filters.get_scaling_filter() || format_updated) {
-        WaitIdle(device);
+        // First creation has no old pass, descriptors or layers to retire.
+        // Preserve the full drain for replacement of an existing owner.
+        if (window_adapt) {
+            WaitIdle(device);
+        }
         SetWindowAdaptPass(device);
         image_index = 0;
     }

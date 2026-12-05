@@ -116,7 +116,7 @@ private:
 #endif
     std::optional<TurboMode> turbo_mode;
 
-    Frame applet_frame;
+    Frame applet_frame{};
 };
 
 } // namespace Vulkan
