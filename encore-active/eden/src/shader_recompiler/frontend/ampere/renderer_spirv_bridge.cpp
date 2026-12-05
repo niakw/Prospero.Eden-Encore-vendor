@@ -10,6 +10,7 @@
 #include "shader_recompiler/frontend/ampere/native_graphics_stage_policy.h"
 #include "shader_recompiler/frontend/maxwell/translate_program.h"
 #include "shader_recompiler/host_translate_info.h"
+#include "shader_recompiler/ir_opt/passes.h"
 #include "shader_recompiler/profile.h"
 #include "shader_recompiler/runtime_info.h"
 
@@ -42,6 +43,7 @@ NativeSpirvResult CompileReviewedNativeGraphicsSpirv(
         Shader::Maxwell::ConvertLegacyToGeneric(ir, runtime_info);
         Shader::Backend::Bindings bindings{initial_bindings};
         NativeSpirvCbufBoundsScope native_bounds;
+        Shader::Optimization::LimitSampledTextureArrays(ir, host_info);
         auto words = Shader::Backend::SPIRV::EmitSPIRV(profile, runtime_info, ir,
                                                         bindings);
         if (words.size() <= 5 || words.size() > 262144 ||
@@ -88,6 +90,7 @@ NativeSpirvResult CompileReviewedNativeMergedVertexSpirv(
         Shader::Maxwell::ConvertLegacyToGeneric(merged,runtime_info);
         Shader::Backend::Bindings bindings{initial_bindings};
         NativeSpirvCbufBoundsScope native_bounds;
+        Shader::Optimization::LimitSampledTextureArrays(merged, host_info);
         auto words=Shader::Backend::SPIRV::EmitSPIRV(
             profile,runtime_info,merged,bindings);
         if (words.size()<=5 || words.size()>262144 ||
@@ -192,6 +195,7 @@ NativeSpirvResult CompileReviewedNativeComputeSpirv(
         }
         Shader::Backend::Bindings bindings{initial_bindings};
         NativeSpirvCbufBoundsScope native_bounds;
+        Shader::Optimization::LimitSampledTextureArrays(ir, host_info);
         auto words = Shader::Backend::SPIRV::EmitSPIRV(profile, runtime_info, ir, bindings);
         if (words.size() <= 5 || words.size() > 262144 ||
             words[0] != 0x07230203U || words[3] == 0)

@@ -21,6 +21,7 @@
 #include "core/core.h"
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
 #include "shader_recompiler/environment.h"
+#include "shader_recompiler/ir_opt/passes.h"
 #include "shader_recompiler/frontend/maxwell/control_flow.h"
 #include "shader_recompiler/frontend/maxwell/translate_program.h"
 #include "shader_recompiler/program_header.h"
@@ -1009,6 +1010,19 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
             layer_source_program = &programs[index];
         }
     }
+    // Only programs that will actually emit a host stage consume this set.
+    std::array<Shader::IR::Program*, Maxwell::MaxShaderProgram> emitted_programs{};
+    size_t emitted_count{};
+    for (size_t index = uses_vertex_a && uses_vertex_b ? 1 : 0;
+         index < Maxwell::MaxShaderProgram; ++index) {
+        const bool emulated = layer_source_program != nullptr &&
+                              index == static_cast<u32>(Maxwell::ShaderType::Geometry);
+        if (key.unique_hashes[index] != 0 || emulated) {
+            emitted_programs[emitted_count++] = &programs[index];
+        }
+    }
+    Shader::Optimization::LimitPipelineSampledTextureArrays(
+        std::span<Shader::IR::Program* const>{emitted_programs.data(), emitted_count}, host_info);
     std::array<const Shader::Info*, Maxwell::MaxShaderStage> infos{};
     std::array<vk::ShaderModule, Maxwell::MaxShaderStage> modules;
 
@@ -1157,6 +1171,7 @@ std::unique_ptr<ComputePipeline> PipelineCache::CreateComputePipeline(
                     max_shared_memory / 1024);
         program.shared_memory_size = max_shared_memory;
     }
+    Shader::Optimization::LimitSampledTextureArrays(program, host_info);
     const std::vector<u32> code{EmitSPIRV(profile, program)};
     device.SaveShader(code);
     vk::ShaderModule spv_module{BuildShader(device, code)};

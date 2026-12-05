@@ -1041,6 +1041,121 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
     }
 }
 
+namespace {
+// Count the final reflected layout, after NVN storage reflection and dual
+// vertex merging. Uniform texel buffers cannot be shortened by this pass.
+struct SampledBudget {
+    u64 samplers{};
+    u64 sampled{};
+    u64 resources{};
+};
+
+SampledBudget MeasureSampledBudget(const IR::Program& program, u32 cap) {
+    const auto& info = program.info;
+    SampledBudget result{};
+    for (const auto& desc : info.texture_descriptors) {
+        result.samplers += (std::min)(desc.count, cap);
+    }
+    result.sampled = result.samplers + NumDescriptors(info.texture_buffer_descriptors);
+    result.resources = result.sampled + NumDescriptors(info.constant_buffer_descriptors) +
+                       NumDescriptors(info.storage_buffers_descriptors) +
+                       NumDescriptors(info.image_buffer_descriptors) +
+                       NumDescriptors(info.image_descriptors);
+    return result;
+}
+
+bool IsSampledTextureAccess(IR::Opcode opcode) {
+    switch (opcode) {
+    case IR::Opcode::ImageSampleImplicitLod:
+    case IR::Opcode::ImageSampleExplicitLod:
+    case IR::Opcode::ImageSampleDrefImplicitLod:
+    case IR::Opcode::ImageSampleDrefExplicitLod:
+    case IR::Opcode::ImageGather:
+    case IR::Opcode::ImageGatherDref:
+    case IR::Opcode::ImageFetch:
+    case IR::Opcode::ImageQueryDimensions:
+    case IR::Opcode::ImageQueryLod:
+    case IR::Opcode::ImageGradient:
+        return true;
+    default:
+        return false;
+    }
+}
+
+void ApplySampledArrayCap(IR::Program& program, u32 cap) {
+    auto& descs = program.info.texture_descriptors;
+    boost::container::small_vector<bool, 16> shrunk(descs.size());
+    bool changed{};
+    for (size_t i = 0; i < descs.size(); ++i) {
+        if (descs[i].count > cap) {
+            descs[i].count = cap;
+            shrunk[i] = true;
+            changed = true;
+        }
+    }
+    if (!changed) return;
+    // Keep descriptor identities stable: the rescaling pass and reflection
+    // use these indices. Only change the length and its actual IR consumers.
+    for (IR::Block* block : program.post_order_blocks) {
+        for (IR::Inst& inst : block->Instructions()) {
+            if (!IsSampledTextureAccess(inst.GetOpcode())) continue;
+            const auto flags = inst.Flags<IR::TextureInstInfo>();
+            if (flags.type == TextureType::Buffer) continue;
+            const u32 index = flags.descriptor_index.Value();
+            if (index >= descs.size())
+                throw NotImplementedException("Invalid sampled descriptor index");
+            if (!shrunk[index]) continue;
+            if (descs[index].count == 1) {
+                inst.SetArg(0, IR::Value{});
+            } else {
+                if (inst.Arg(0).IsEmpty())
+                    throw NotImplementedException("Missing sampled array element");
+                IR::IREmitter ir{*block, IR::Block::InstructionList::s_iterator_to(inst)};
+                inst.SetArg(0, ir.UMin(IR::U32{inst.Arg(0)}, ir.Imm32(descs[index].count - 1)));
+            }
+        }
+    }
+}
+} // Anonymous namespace
+
+void LimitPipelineSampledTextureArrays(std::span<IR::Program* const> programs,
+                                      const HostTranslateInfo& host_info) {
+    HostTranslateInfo limits{host_info};
+    limits.ApplyDescriptorLimitPolicy();
+    // Pick the largest uniform cap that fits. Smaller arrays retain their
+    // full length; fixed resources and texel/storage arrays are untouched.
+    const auto fits = [&](u32 cap) {
+        u64 samplers{}, sampled{};
+        for (const auto* program : programs) {
+            const auto budget = MeasureSampledBudget(*program, cap);
+            if (budget.samplers > limits.max_per_stage_descriptor_samplers ||
+                budget.sampled > limits.max_per_stage_descriptor_sampled_images ||
+                budget.resources > limits.max_per_stage_resources)
+                return false;
+            samplers += budget.samplers;
+            sampled += budget.sampled;
+        }
+        return samplers <= limits.max_descriptor_set_samplers &&
+               sampled <= limits.max_descriptor_set_sampled_images;
+    };
+    constexpr u32 unlimited = (std::numeric_limits<u32>::max)();
+    if (fits(unlimited)) return;
+    if (!fits(1))
+        throw NotImplementedException("Fixed descriptors exceed Vulkan sampler/image/resource limits");
+    u32 low = 1, high = unlimited;
+    while (low < high) {
+        const u32 mid = low + (high - low) / 2 + 1;
+        if (fits(mid)) low = mid;
+        else high = mid - 1;
+    }
+    for (auto* program : programs) ApplySampledArrayCap(*program, low);
+}
+
+void LimitSampledTextureArrays(IR::Program& program, const HostTranslateInfo& host_info) {
+    IR::Program* ptr = &program;
+    LimitPipelineSampledTextureArrays(std::span<IR::Program* const>{&ptr, 1}, host_info);
+}
+
 JoinedTextureDescriptors JoinTextureInfo(Info& base, Info& source) {
     Descriptors descriptors{
         base.texture_buffer_descriptors,

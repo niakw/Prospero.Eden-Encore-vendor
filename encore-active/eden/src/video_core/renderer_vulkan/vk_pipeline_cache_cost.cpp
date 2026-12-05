@@ -2327,6 +2327,19 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
     if (uses_vertex_b) {
         EdenRecordAttributeless({key.unique_hashes[0], key.unique_hashes[1]}, programs[1].info);
     }
+    // Only programs that will actually emit a host stage consume this set.
+    std::array<Shader::IR::Program*, Maxwell::MaxShaderProgram> emitted_programs{};
+    size_t emitted_count{};
+    for (size_t index = uses_vertex_a && uses_vertex_b ? 1 : 0;
+         index < Maxwell::MaxShaderProgram; ++index) {
+        const bool emulated = layer_source_program != nullptr &&
+                              index == static_cast<u32>(Maxwell::ShaderType::Geometry);
+        if (key.unique_hashes[index] != 0 || emulated) {
+            emitted_programs[emitted_count++] = &programs[index];
+        }
+    }
+    Shader::Optimization::LimitPipelineSampledTextureArrays(
+        std::span<Shader::IR::Program* const>{emitted_programs.data(), emitted_count}, host_info);
     std::array<const Shader::Info*, Maxwell::MaxShaderStage> infos{};
     std::array<vk::ShaderModule, Maxwell::MaxShaderStage> modules;
 
@@ -2814,6 +2827,7 @@ std::unique_ptr<ComputePipeline> PipelineCache::CreateComputePipeline(
                     max_shared_memory / 1024);
         program.shared_memory_size = max_shared_memory;
     }
+    Shader::Optimization::LimitSampledTextureArrays(program, host_info);
     const std::vector<u32> code{([&] { auto cost = Eden::Performance::VulkanTimer(22); ::Eden::Performance::CachePhaseTimer stage_cost{::Eden::Performance::CachePhase::ShaderSpirv, ::Eden::Performance::detailed_gpu_profile.load(std::memory_order_relaxed)}; return EmitSPIRV(profile, program); }())};
     device.SaveShader(code);
     vk::ShaderModule spv_module{([&] { auto cost = Eden::Performance::VulkanTimer(23); ::Eden::Performance::CachePhaseTimer stage_cost{::Eden::Performance::CachePhase::ShaderModule, ::Eden::Performance::detailed_gpu_profile.load(std::memory_order_relaxed)}; return BuildShader(device, code); }())};
