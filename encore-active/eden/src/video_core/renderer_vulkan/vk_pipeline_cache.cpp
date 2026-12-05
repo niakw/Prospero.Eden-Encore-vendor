@@ -44,6 +44,18 @@
 #include "video_core/vulkan_common/vulkan_device.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
 #include "video_core/gpu_logging/gpu_logging.h"
+#if defined(EDEN_HOST_VULKAN)
+#include <array>
+#include <atomic>
+#include <limits>
+#include <exception>
+#include "core/hle/service/nvdrv/devices/native_gpu_channel_registry.h"
+#include "video_core/native_shader_capture.h"
+#include "shader_recompiler/frontend/ampere/maxwell_environment.h"
+#include "shader_recompiler/frontend/ampere/native_indirect_cbuf.h"
+#include "shader_recompiler/frontend/ampere/native_graphics_stage_policy.h"
+#include "shader_recompiler/stage.h"
+#endif
 
 #ifdef __ANDROID__
 #include "../../android/app/src/main/jni/android_settings.h"
@@ -551,8 +563,64 @@ PipelineCache::~PipelineCache() {
 }
 
 GraphicsPipeline* PipelineCache::CurrentGraphicsPipeline() {
-
+#if defined(EDEN_HOST_VULKAN)
+    // The portable qualification renderer must never feed raw 128-bit
+    // Ampere instructions to the legacy 64-bit Maxwell stage reader.
+    // Use the same authenticated channel and bounded capture owners as PS5.
+    auto& registry = Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance();
+    const auto ticket = registry.CaptureGraphicsTicket(maxwell3d);
+    bool stages_valid{};
+    if (ticket) {
+        const auto cache = registry.AcquireGraphicsTranslationCache(maxwell3d, *ticket);
+        u32 mask{};
+        for (size_t i = 0; i < graphics_key.unique_hashes.size(); ++i)
+            if (maxwell3d->regs.IsShaderConfigEnabled(i) &&
+                (i != 5 || maxwell3d->regs.rasterize_enable))
+                mask |= u32{1} << i;
+        // The portable builder supports the classic linked graphics stages.
+        // Task/Mesh remains the distinct, already-maintained native PS5 owner.
+        if (!cache || (maxwell3d->regs.reg_array[0x114c / 4] & 1U) ||
+            !Shader::Ampere::NativeGraphicsStageMaskSupported(mask)) {
+            current_pipeline = nullptr;
+            return nullptr;
+        }
+        stages_valid = true;
+        const auto base = maxwell3d->regs.program_region.Address();
+        for (size_t i = 0; i < graphics_key.unique_hashes.size(); ++i) {
+            if (!(mask & (u32{1} << i))) {
+                graphics_key.unique_hashes[i] = 0;
+                continue;
+            }
+            const auto offset = maxwell3d->regs.pipelines[i].offset;
+            if (base > std::numeric_limits<GPUVAddr>::max() - offset) {
+                stages_valid = false;
+                break;
+            }
+            const auto stage = i == 0 ? Shader::Stage::VertexA : Shader::StageFromIndex(i - 1);
+            const VideoCommon::Ns2GraphicsCbufContext context{
+                gpu_memory, maxwell3d, Shader::Ampere::NativeGraphicsCbufBank(stage)};
+            const auto captured = VideoCommon::CaptureNs2GraphicsShaderFromGpu(
+                *gpu_memory, base + offset, static_cast<u32>(stage), cache.get(), &context);
+            if (!captured.Ready() || !captured.image.diagnostic_cache_key ||
+                !registry.IsGraphicsCurrent(maxwell3d, *ticket)) {
+                static std::atomic<unsigned> rejected{0};
+                if (rejected.fetch_add(1, std::memory_order_relaxed) < 8)
+                    LOG_WARNING(Render_Vulkan,
+                                "NS2 portable native shader capture refused: stage={} status={} offset={:#x}",
+                                static_cast<u32>(stage), static_cast<unsigned>(captured.status),
+                                captured.first_error_offset);
+                stages_valid = false;
+                break;
+            }
+            graphics_key.unique_hashes[i] = captured.image.diagnostic_cache_key;
+        }
+    } else {
+        stages_valid = RefreshStages(graphics_key.unique_hashes);
+    }
+    if (!stages_valid || (ticket && !registry.IsGraphicsCurrent(maxwell3d, *ticket))) {
+#else
     if (!RefreshStages(graphics_key.unique_hashes)) {
+#endif
         current_pipeline = nullptr;
         return nullptr;
     }
@@ -562,9 +630,103 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipeline() {
         GraphicsPipeline* const next{current_pipeline->Next(graphics_key)};
         if (next) {
             current_pipeline = next;
+#if defined(EDEN_HOST_VULKAN)
+            if (ticket && !registry.IsGraphicsCurrent(maxwell3d, *ticket)) {
+                current_pipeline = nullptr;
+                return nullptr;
+            }
+#endif
             return BuiltPipeline(current_pipeline);
         }
     }
+#if defined(EDEN_HOST_VULKAN)
+    if (ticket) {
+        // Keep the original authenticated ticket across key lookup and
+        // pipeline creation. A retired native bind must NEVER fall through
+        // to the Maxwell shader reader with an Ampere key.
+        const auto [pair, is_new]{graphics_cache.try_emplace(graphics_key)};
+        auto& pipeline{pair->second};
+        if (is_new) {
+            pipeline = [&]() -> std::unique_ptr<GraphicsPipeline> {
+                try {
+                    const auto cache = registry.AcquireGraphicsTranslationCache(maxwell3d, *ticket);
+                    u32 mask{};
+                    for (size_t i = 0; i < graphics_key.unique_hashes.size(); ++i)
+                        if (graphics_key.unique_hashes[i]) mask |= u32{1} << i;
+                    if (!cache || (maxwell3d->regs.reg_array[0x114c / 4] & 1U) ||
+                        !Shader::Ampere::NativeGraphicsStageMaskSupported(mask))
+                        return nullptr;
+                    const auto base = maxwell3d->regs.program_region.Address();
+                    std::array<GPUVAddr, Maxwell::MaxShaderProgram> offsets{};
+                    std::array<Shader::Environment*, Maxwell::MaxShaderProgram> ptrs{};
+                    std::vector<std::unique_ptr<Shader::Environment>> envs;
+                    envs.reserve(Maxwell::MaxShaderProgram);
+                    for (size_t i = 0; i < graphics_key.unique_hashes.size(); ++i) {
+                        if (!graphics_key.unique_hashes[i]) continue;
+                        const auto offset = maxwell3d->regs.pipelines[i].offset;
+                        if (base > std::numeric_limits<GPUVAddr>::max() - offset) return nullptr;
+                        offsets[i] = offset;
+                        const auto stage = i == 0 ? Shader::Stage::VertexA : Shader::StageFromIndex(i - 1);
+                        const VideoCommon::Ns2GraphicsCbufContext context{
+                            gpu_memory, maxwell3d, Shader::Ampere::NativeGraphicsCbufBank(stage)};
+                        auto original = std::make_unique<GraphicsEnvironment>(
+                            *maxwell3d, *gpu_memory, static_cast<Maxwell::ShaderType>(i), base, offset);
+                        auto adapted = VideoCommon::CreateNs2GraphicsShaderEnvironment(
+                            *gpu_memory, std::move(original), base + offset,
+                            static_cast<u32>(stage), cache.get(), &context);
+                        if (!adapted || !registry.IsGraphicsCurrent(maxwell3d, *ticket) ||
+                            static_cast<const Shader::Ampere::NativeMaxwellEnvironment&>(*adapted)
+                                .Image().diagnostic_cache_key != graphics_key.unique_hashes[i])
+                            return nullptr;
+                        ptrs[envs.size()] = adapted.get();
+                        envs.emplace_back(std::move(adapted));
+                    }
+                    main_pools.ReleaseContents();
+                    Shader::Ampere::NativeSpirvCbufBoundsScope native_bounds;
+                    auto pipeline = CreateGraphicsPipeline(main_pools, graphics_key,
+                        std::span<Shader::Environment* const>{ptrs.data(), envs.size()},
+                        nullptr, true, false);
+                    if (!pipeline || !registry.IsGraphicsCurrent(maxwell3d, *ticket) ||
+                        maxwell3d->regs.program_region.Address() != base ||
+                        (maxwell3d->regs.reg_array[0x114c / 4] & 1U))
+                        return nullptr;
+                    u32 live_mask{};
+                    for (size_t i = 0; i < graphics_key.unique_hashes.size(); ++i) {
+                        if (maxwell3d->regs.IsShaderConfigEnabled(i) &&
+                            (i != 5 || maxwell3d->regs.rasterize_enable))
+                            live_mask |= u32{1} << i;
+                        if (!graphics_key.unique_hashes[i]) continue;
+                        if (maxwell3d->regs.pipelines[i].offset != offsets[i]) return nullptr;
+                        const auto stage = i == 0 ? Shader::Stage::VertexA : Shader::StageFromIndex(i - 1);
+                        const VideoCommon::Ns2GraphicsCbufContext context{
+                            gpu_memory, maxwell3d, Shader::Ampere::NativeGraphicsCbufBank(stage)};
+                        const auto captured = VideoCommon::CaptureNs2GraphicsShaderFromGpu(
+                            *gpu_memory, base + offsets[i], static_cast<u32>(stage),
+                            cache.get(), &context);
+                        if (!captured.Ready() ||
+                            captured.image.diagnostic_cache_key != graphics_key.unique_hashes[i] ||
+                            !registry.IsGraphicsCurrent(maxwell3d, *ticket))
+                            return nullptr;
+                    }
+                    if (live_mask != mask) return nullptr;
+                    // Do not serialize translated Ampere programs into the NS1 cache.
+                    return pipeline;
+                } catch (const std::exception& exception) {
+                    LOG_WARNING(Render_Vulkan, "NS2 portable graphics shader rejected: {}", exception.what());
+                    return nullptr;
+                }
+
+            }();
+        }
+        if (!pipeline || !registry.IsGraphicsCurrent(maxwell3d, *ticket)) {
+            current_pipeline = nullptr;
+            return nullptr;
+        }
+        if (current_pipeline) current_pipeline->AddTransition(pipeline.get());
+        current_pipeline = pipeline.get();
+        return BuiltPipeline(current_pipeline);
+    }
+#endif
     return CurrentGraphicsPipelineSlowPath();
 }
 

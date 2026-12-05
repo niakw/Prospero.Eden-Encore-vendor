@@ -9,12 +9,12 @@
 #include "shader_recompiler/stage.h"
 #include "video_core/memory_manager.h"
 #include "video_core/engines/maxwell_3d.h"
-#ifdef PS5_NATIVE
+#if defined(PS5_NATIVE) || defined(EDEN_HOST_VULKAN)
 #include "shader_recompiler/frontend/ampere/translation_cache.h"
 #include "core/hle/service/nvdrv/devices/native_gpu_channel_registry.h"
 #endif
 
-#ifdef PS5_NATIVE
+#if defined(PS5_NATIVE) || defined(EDEN_HOST_VULKAN)
 namespace Service::Nvidia::Devices {
 std::shared_ptr<Shader::Ampere::NativeTranslationCache>
 NativeGpuChannelRegistry::AcquireGraphicsTranslationCache(
