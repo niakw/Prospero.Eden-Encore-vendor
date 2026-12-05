@@ -96,6 +96,12 @@ public:
     }
 #endif
 
+    // The acquired payload may contain fewer entries than shader reflection
+    // (for example after a rejected storage binding). Never consume stale slots.
+    [[nodiscard]] size_t UpdateCount() const noexcept {
+        return static_cast<size_t>(payload_cursor - upload_start);
+    }
+
     const DescriptorUpdateEntry* UpdateData() const noexcept {
         return upload_start;
     }

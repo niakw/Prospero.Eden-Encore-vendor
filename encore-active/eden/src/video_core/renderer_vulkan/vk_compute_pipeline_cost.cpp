@@ -473,6 +473,12 @@ bool ComputePipeline::Configure(Tegra::Engines::KeplerCompute& kepler_compute,
     PushImageDescriptors(texture_cache, guest_descriptor_queue, info, rescaling, samplers_it,
                          views_it);
 
+    if (guest_descriptor_queue.UpdateCount() != num_descriptor_entries) {
+        LOG_CRITICAL(Render_Vulkan, "Compute descriptor count mismatch: expected {}, got {}",
+                     num_descriptor_entries, guest_descriptor_queue.UpdateCount());
+        return false;
+    }
+
     // Match the builder's release publication before using its pipeline handle.
     // A ready fast path skips the queued wait, so relaxed is insufficient here.
     if (!is_built.load(std::memory_order_acquire)) {
@@ -839,6 +845,11 @@ bool ComputePipeline::ConfigureNative(
     // capture after descriptor staging. It commits write tracking only
     // after that final check, immediately before recording vkCmdDispatch.
 
+    if (guest_descriptor_queue.UpdateCount() != num_descriptor_entries) {
+        LOG_CRITICAL(Render_Vulkan, "Native compute descriptor count mismatch: expected {}, got {}",
+                     num_descriptor_entries, guest_descriptor_queue.UpdateCount());
+        return false;
+    }
     const DescriptorUpdateEntry* const data = guest_descriptor_queue.UpdateData();
     const bool bind_descriptor_buffer =
         uses_descriptor_buffer &&
