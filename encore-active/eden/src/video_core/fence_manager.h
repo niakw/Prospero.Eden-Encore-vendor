@@ -200,12 +200,24 @@ public:
             // InnerFence::Queue records the scheduler tick and flushes it.
             QueueFence(new_fence);
             fences.emplace(std::move(new_fence), std::move(uncommitted_operations), true);
-            // Do not advance the admitted guest counter for a rejected fence.
-            // The queue lock still prevents host retirement before this increment.
-            syncpoint_manager.IncrementGuest(value);
+            // A native fence must be admitted before guest progress, but
+            // IncrementGuest also dispatches synchronous guest actions (e.g.
+            // composition). Do not hold the retirement queue across them.
+            // Release only AFTER the guest counter is published, so the
+            // retirement worker cannot observe a host-before-guest edge.
             if constexpr (can_async_check) {
-                queue_lock.unlock();
-                cv.notify_all();
+                syncpoint_manager.IncrementGuest(value, [&] {
+                    queue_lock.unlock();
+                    cv.notify_all();
+                });
+                // Invalid IDs do not publish; preserve the prior fail-closed
+                // behavior and leave the queue mutex in a consistent state.
+                if (queue_lock.owns_lock()) {
+                    queue_lock.unlock();
+                    cv.notify_all();
+                }
+            } else {
+                syncpoint_manager.IncrementGuest(value);
             }
             rasterizer.InvalidateGPUCache();
         } catch (...) {

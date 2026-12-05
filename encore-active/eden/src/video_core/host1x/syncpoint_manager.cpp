@@ -113,6 +113,14 @@ void SyncpointManager::IncrementGuest(u32 id) {
     Increment(syncpoints_guest[id], wait_guest_cv, guest_action_storage[id],
               std::nullopt, &wrapping_guest_actions[id]);
 }
+void SyncpointManager::IncrementGuest(u32 id, const std::function<void()>& on_published) {
+    if (id >= NUM_MAX_SYNCPOINTS) {
+        LOG_ERROR(HW_GPU, "Ignoring increment of invalid syncpoint {:#x}", id);
+        return;
+    }
+    Increment(syncpoints_guest[id], wait_guest_cv, guest_action_storage[id],
+              std::nullopt, &wrapping_guest_actions[id], on_published);
+}
 void SyncpointManager::SetGuestMirror(GuestMirror mirror) {
     std::scoped_lock lk(guard);
     guest_mirror = std::move(mirror);
@@ -183,7 +191,8 @@ void SyncpointManager::WaitHost(u32 id, u32 expected, std::stop_token stop) {
 void SyncpointManager::Increment(std::atomic<u32>& syncpoint, std::condition_variable& wait_cv,
                                  std::list<RegisteredAction>& action_storage,
                                  std::optional<u32> mirrored_id,
-                                 std::list<RegisteredAction>* wrapping_storage) {
+                                 std::list<RegisteredAction>* wrapping_storage,
+                                 const std::function<void()>& on_published) {
     std::unique_lock lk(guard);
 
     const u32 next_value = syncpoint.load(std::memory_order_relaxed) + 1;
@@ -224,6 +233,9 @@ void SyncpointManager::Increment(std::atomic<u32>& syncpoint, std::condition_var
         native_guest_counts[*mirrored_id].store(native_value, std::memory_order_release);
     }
     wait_cv.notify_all();
+    // No action callback may execute while the submitting owner still holds
+    // its external retirement lease. The counter is already visible here.
+    if (on_published) on_published();
 
     if (!due) {
         return;

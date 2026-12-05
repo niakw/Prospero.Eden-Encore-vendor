@@ -87,6 +87,38 @@ int main(){
     release.set_value(); inc.join(); w.join();
   }
   {
+    // The strict fence producer owns a retirement queue mutex until guest
+    // publication. A due action may wait for that very retirement; releasing
+    // only after IncrementGuest returned would deadlock this dependency.
+    SyncpointManager m;
+    std::mutex retirement_mutex;
+    std::condition_variable retirement_cv;
+    bool published=false;
+    std::promise<void> retired;
+    auto done=retired.get_future();
+    std::thread consumer([&]{
+      std::unique_lock lock(retirement_mutex);
+      retirement_cv.wait(lock,[&]{return published;});
+      assert(m.GetGuestSyncpointValue(6)==1);
+      lock.unlock();
+      m.IncrementHost(6);
+      retired.set_value();
+    });
+    m.RegisterGuestAction(6,1,[&]{
+      assert(done.wait_for(2s)==std::future_status::ready);
+      assert(m.GetHostSyncpointValue(6)==1);
+    });
+    std::unique_lock lock(retirement_mutex);
+    m.IncrementGuest(6,[&]{
+      assert(m.GetGuestSyncpointValue(6)==1);
+      published=true;
+      lock.unlock();
+      retirement_cv.notify_all();
+    });
+    assert(!lock.owns_lock());
+    consumer.join();
+  }
+  {
     SyncpointManager m;
     std::atomic<int> calls{};
     auto h=m.RegisterGuestAction(7,2,[&]{++calls;});

@@ -123,6 +123,10 @@ public:
     void DeregisterGuestAction(u32 syncpoint_id, const ActionHandle& handle);
     void DeregisterHostAction(u32 syncpoint_id, const ActionHandle& handle);
     void IncrementGuest(u32 syncpoint_id);
+    // Publish the guest counter before relinquishing an external submission
+    // lease. The hook must only release that lease and notify its waiters;
+    // it runs under the syncpoint guard, before any guest action callback.
+    void IncrementGuest(u32 syncpoint_id, const std::function<void()>& on_published);
     using GuestMirror = std::function<void(u32 syncpoint_id, u64 value)>;
     void SetGuestMirror(GuestMirror mirror);
     template <typename Func>
@@ -149,7 +153,8 @@ private:
     void Increment(std::atomic<u32>& syncpoint, std::condition_variable& wait_cv,
                    std::list<RegisteredAction>& action_storage,
                    std::optional<u32> mirrored_id = std::nullopt,
-                   std::list<RegisteredAction>* wrapping_storage = nullptr);
+                   std::list<RegisteredAction>* wrapping_storage = nullptr,
+                   const std::function<void()>& on_published = {});
     ActionHandle RegisterAction(std::atomic<u32>& syncpoint,
                                 std::list<RegisteredAction>& action_storage, u32 expected_value,
                                 std::function<void()>&& action);

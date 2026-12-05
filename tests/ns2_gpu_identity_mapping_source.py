@@ -991,6 +991,10 @@ for token in ("CreateFence(false)",
 assert "Settings::IsGPUFenceBehavior" not in strict
 assert strict.index("CreateFence(false)") < strict.index("QueueFence(new_fence)") < strict.index(
     "fences.emplace(std::move(new_fence), std::move(uncommitted_operations), true)") < strict.index("syncpoint_manager.IncrementGuest(value);")
+assert "syncpoint_manager.IncrementGuest(value, [&]" in strict
+assert strict.index("fences.emplace(") < strict.index("syncpoint_manager.IncrementGuest(value, [&]")
+handoff = strict.split("syncpoint_manager.IncrementGuest(value, [&] {",1)[1].split("});",1)[0]
+assert "queue_lock.unlock();" in handoff and "cv.notify_all();" in handoff
 assert "::Eden::RecordGpuFailure(std::current_exception());" in strict
 assert "pending_operations" not in fence_manager
 assert "virtual bool SignalNativeSyncPoint(u32)" in raster_abi
