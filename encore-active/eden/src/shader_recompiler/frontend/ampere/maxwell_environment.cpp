@@ -32,6 +32,7 @@ NativeMaxwellEnvironment::NativeMaxwellEnvironment(
     // mask and first real 64-bit instruction address (after 0x50 SPH).
     sph = source.SPH();
     stage = source.ShaderStage();
+    has_native_instructions = true;
     gp_passthrough_mask = source.GpPassthroughMask();
     // Mesh register words and primitive-output headers belong to the
     // authenticated native NVC597/PipelineCache owner. The common NS1

@@ -1777,7 +1777,8 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
                     }
                     const auto bind = [&](const Shader::Ampere::NativeQmdTypedTextureRecord& item,
                                           Shader::TextureType type, bool storage,
-                                          Shader::ImageFormat format, bool depth, bool written) {
+                                          Shader::ImageFormat format, bool depth, bool written,
+                                          bool byte_addressed = false) {
                         if (item.kind != (storage
                                 ? Shader::Ampere::NativeQmdImageKind::StorageImage
                                 : Shader::Ampere::NativeQmdImageKind::SampledTexture) ||
@@ -1790,7 +1791,7 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
                         auto& view = texture_cache.GetImageView(id);
                         if (view.ImageHandle() == VK_NULL_HANDLE) return false;
                         const VkImageView handle = storage
-                            ? view.StorageView(type, format) : view.Handle(type);
+                            ? view.StorageView(type, format, byte_addressed) : view.Handle(type);
                         if (handle == VK_NULL_HANDLE) return false;
                         // The TIC payload was mapped when its VkImageView
                         // was acquired. Record the backing physical address
@@ -1844,7 +1845,7 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
                                 if (position >= typed_descriptors->size() ||
                                     !bind((*typed_descriptors)[position++],
                                           reflection.type, true, reflection.format,
-                                          false, reflection.is_written)) {
+                                          false, reflection.is_written, reflection.is_byte_addressed)) {
                                     same_cache_channel = false;
                                     break;
                                 }

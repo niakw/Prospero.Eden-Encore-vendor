@@ -543,7 +543,8 @@ public:
     [[nodiscard]] VkImageView ColorView();
 
     [[nodiscard]] VkImageView StorageView(Shader::TextureType texture_type,
-                                          Shader::ImageFormat image_format);
+                                          Shader::ImageFormat image_format,
+                                          bool is_byte_addressed = false);
 
     [[nodiscard]] bool IsRescaled() const noexcept;
 

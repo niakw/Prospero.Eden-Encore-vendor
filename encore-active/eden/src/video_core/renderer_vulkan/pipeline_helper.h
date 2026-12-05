@@ -447,7 +447,11 @@ inline void PushImageDescriptors(TextureCache& texture_cache,
             if (desc.is_written) {
                 texture_cache.MarkModification(image_view.image_id);
             }
-            const VkImageView vk_image_view{image_view.StorageView(desc.type, desc.format)};
+            const VkImageView vk_image_view{
+                image_view.StorageView(desc.type, desc.format, desc.is_byte_addressed)};
+            if (desc.is_byte_addressed && !vk_image_view) {
+                throw Shader::RuntimeError("Incompatible byte-addressed B32 storage image");
+            }
             guest_descriptor_queue.AddImage(vk_image_view);
             const bool element_rescaled{texture_cache.IsRescaling(image_view)};
             is_rescaled |= element_rescaled;

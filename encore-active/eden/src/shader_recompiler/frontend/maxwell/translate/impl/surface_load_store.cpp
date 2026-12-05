@@ -6,6 +6,7 @@
 
 #include "common/bit_field.h"
 #include "common/common_types.h"
+#include "shader_recompiler/environment.h"
 #include "shader_recompiler/frontend/ir/modifiers.h"
 #include "shader_recompiler/frontend/maxwell/translate/impl/impl.h"
 
@@ -252,7 +253,10 @@ void TranslatorVisitor::SUST(u64 insn) {
         throw NotImplementedException("Cache {}", sust.cache.Value());
     }
     const bool is_typed{sust.d != 0};
-    if (is_typed && sust.ba != 0) {
+    const bool byte_address{is_typed && sust.ba != 0};
+    if (byte_address && (!env.HasNativeInstructions() || env.ShaderStage() != Stage::Compute ||
+                         sust.is_bound == 0 || sust.size != Size::B32 || sust.type != Type::_2D ||
+                         sust.cache != StoreCache::WB)) {
         throw NotImplementedException("BA");
     }
     const ImageFormat format{is_typed ? Format(sust.size) : ImageFormat::Typeless};
@@ -266,6 +270,7 @@ void TranslatorVisitor::SUST(u64 insn) {
 
     IR::Value color;
     if (is_typed) {
+        info.image_byte_address.Assign(byte_address ? 1 : 0);
         color = MakeColor(ir, sust.data_reg, SizeInRegs(sust.size));
     } else {
         const unsigned mask{SwizzleMask(sust.swizzle)};

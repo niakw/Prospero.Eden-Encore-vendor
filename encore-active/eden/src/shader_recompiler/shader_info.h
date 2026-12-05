@@ -234,6 +234,7 @@ struct ImageDescriptor {
     bool is_written;
     bool is_read;
     bool is_integer;
+    bool is_byte_addressed{};
     u32 cbuf_index;
     u32 cbuf_offset;
     u32 count;

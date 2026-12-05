@@ -14,6 +14,7 @@
 #include <boost/container/small_vector.hpp>
 
 #include "common/settings.h"
+#include "shader_recompiler/byte_addressed_image.h"
 #include "shader_recompiler/environment.h"
 #include "shader_recompiler/frontend/ir/basic_block.h"
 #include "shader_recompiler/frontend/ir/breadth_first_search.h"
@@ -741,6 +742,7 @@ public:
         image_descriptors[index].is_written |= desc.is_written;
         image_descriptors[index].is_read |= desc.is_read;
         image_descriptors[index].is_integer |= desc.is_integer;
+        image_descriptors[index].is_byte_addressed |= desc.is_byte_addressed;
         return index;
     }
 
@@ -931,7 +933,28 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
             }
             const bool is_written{inst->GetOpcode() != IR::Opcode::ImageRead};
             const bool is_read{inst->GetOpcode() != IR::Opcode::ImageWrite};
-            const bool is_integer{is_texture_pixel_format_integer(cbuf)};
+            const bool byte_address{flags.image_byte_address != 0};
+            if (byte_address) {
+                if (!env.HasNativeInstructions() || env.ShaderStage() != Stage::Compute ||
+                    inst->GetOpcode() != IR::Opcode::ImageWrite ||
+                    flags.image_format != ImageFormat::R32_UINT ||
+                    flags.type != TextureType::Color2D || count != 1 || IsAttributeHandle(cbuf)) {
+                    throw NotImplementedException("Byte-addressed image store descriptor mode");
+                }
+                const auto pixel_format{ReadTexturePixelFormatCached(env, cbuf)};
+                const auto texture_type{ReadTextureTypeCached(env, cbuf)};
+                if (!IsByteAddressed32BitColorFormat(pixel_format) ||
+                    (texture_type != TextureType::Color2D && texture_type != TextureType::Color2DRect)) {
+                    throw NotImplementedException("Byte-addressed B32 image store format or type");
+                }
+                IR::IREmitter ir{*texture_inst.block,
+                                 IR::Block::InstructionList::s_iterator_to(*inst)};
+                const auto coords{inst->Arg(1)};
+                const IR::U32 x{ir.CompositeExtract(coords, 0)};
+                const IR::U32 y{ir.CompositeExtract(coords, 1)};
+                inst->SetArg(1, ir.CompositeConstruct(ir.ShiftRightArithmetic(x, ir.Imm32(2)), y));
+            }
+            const bool is_integer{byte_address || is_texture_pixel_format_integer(cbuf)};
             if (flags.type == TextureType::Buffer) {
                 index = descriptors.Add(ImageBufferDescriptor{
                     .format = flags.image_format,
@@ -950,6 +973,7 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
                     .is_written = is_written,
                     .is_read = is_read,
                     .is_integer = is_integer,
+                    .is_byte_addressed = byte_address,
                     .cbuf_index = cbuf.index,
                     .cbuf_offset = cbuf.offset,
                     .count = count,

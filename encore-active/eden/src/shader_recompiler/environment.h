@@ -115,6 +115,10 @@ public:
         return start_address;
     }
 
+    [[nodiscard]] bool HasNativeInstructions() const noexcept {
+        return has_native_instructions;
+    }
+
     [[nodiscard]] bool IsProprietaryDriver() const noexcept {
         return is_proprietary_driver;
     }
@@ -138,6 +142,7 @@ protected:
     Stage stage{};
     u32 start_address{};
     bool is_proprietary_driver{};
+    bool has_native_instructions{};
 public:
     ::Common::unordered_map<CbufWordKey, u32, CbufWordKeyHash> cbuf_word_cache;
     ::Common::unordered_map<HandleKey,  u32, HandleKeyHash> handle_cache;

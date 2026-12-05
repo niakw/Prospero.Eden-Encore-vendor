@@ -39,6 +39,8 @@ union TextureInstInfo {
     BitField<0, 16, u32> descriptor_index;
     BitField<16, 3, TextureType> type;
     BitField<19, 1, u32> is_depth;
+    // Storage image opcodes do not use the sampled-image depth bit.
+    BitField<19, 1, u32> image_byte_address;
     BitField<20, 1, u32> has_bias;
     BitField<21, 1, u32> has_lod_clamp;
     BitField<22, 1, u32> relaxed_precision;

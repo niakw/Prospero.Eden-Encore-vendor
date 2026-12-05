@@ -18,6 +18,7 @@
 #include "common/bit_util.h"
 #include "common/settings.h"
 
+#include "shader_recompiler/byte_addressed_image.h"
 #include "video_core/renderer_vulkan/vk_texture_cache.h"
 #include "video_core/gpu_logging/gpu_logging.h"
 
@@ -2676,9 +2677,33 @@ VkImageView ImageView::ColorView() {
 }
 
 VkImageView ImageView::StorageView(Shader::TextureType texture_type,
-                                   Shader::ImageFormat image_format) {
+                                   Shader::ImageFormat image_format, bool is_byte_addressed) {
     if (!image_handle) {
         return VK_NULL_HANDLE;
+    }
+    if (is_byte_addressed) {
+        // B32 stores reinterpret a physical 32-bit texel. Do not bind a
+        // packed R16, rescaled, multisampled, or incompatible alias.
+        if (texture_type != Shader::TextureType::Color2D ||
+            image_format != Shader::ImageFormat::R32_UINT ||
+            !Shader::IsByteAddressed32BitColorFormat(static_cast<Shader::TexturePixelFormat>(format)) ||
+            (type != VideoCommon::ImageViewType::e2D && type != VideoCommon::ImageViewType::Rect) ||
+            samples != VK_SAMPLE_COUNT_1_BIT || range.extent.layers != 1 ||
+            range.extent.levels != 1 || size.depth != 1 || !size.width || !size.height ||
+            !slot_images || IsRescaled() ||
+            !((*slot_images)[image_id].UsageFlags() & VK_IMAGE_USAGE_STORAGE_BIT) ||
+            !device->IsFormatSupported(VK_FORMAT_R32_UINT, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT,
+                                       FormatType::Optimal)) {
+            return VK_NULL_HANDLE;
+        }
+        const auto backing_format = (*slot_images)[image_id].info.format;
+        const auto host_format =
+            MaxwellToVK::SurfaceFormat(*device, FormatType::Optimal, true, backing_format).format;
+        if (host_format != VK_FORMAT_R32_UINT &&
+            (!device->IsKhrImageFormatListSupported() ||
+             !VideoCore::Surface::IsViewCompatible(backing_format, PixelFormat::R32_UINT, false, true))) {
+            return VK_NULL_HANDLE;
+        }
     }
     const VkFormat vk_format = image_format == Shader::ImageFormat::Typeless
         ? MaxwellToVK::SurfaceFormat(*device, FormatType::Optimal, true, format).format
