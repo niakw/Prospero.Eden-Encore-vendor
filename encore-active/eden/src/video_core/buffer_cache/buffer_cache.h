@@ -818,9 +818,13 @@ bool BufferCache<P>::BindGraphicsStorageBuffer(size_t stage, size_t ssbo_index, 
         return false;
     }
     const GPUVAddr ssbo_addr = cbuf.address + cbuf_offset;
-    channel_state->storage_buffers[stage][ssbo_index] =
-        StorageBufferBinding(ssbo_addr, cbuf_index, is_written);
-    return (channel_state->storage_buffers[stage][ssbo_index].buffer_id != NULL_BUFFER_ID);
+    auto& binding = channel_state->storage_buffers[stage][ssbo_index];
+    binding = StorageBufferBinding(ssbo_addr, cbuf_index, is_written);
+    if (binding.size == 0) {
+        // Keep the descriptor position, but an absent resource cannot be written.
+        channel_state->written_storage_buffers[stage] &= ~(u64{1} << ssbo_index);
+    }
+    return binding.buffer_id != NULL_BUFFER_ID;
 }
 
 template <class P>
@@ -906,8 +910,12 @@ void BufferCache<P>::BindComputeStorageBuffer(size_t ssbo_index, u32 cbuf_index,
 
     const auto& cbufs = launch_desc.const_buffer_config;
     const GPUVAddr ssbo_addr = cbufs[cbuf_index].Address() + cbuf_offset;
-    channel_state->compute_storage_buffers[ssbo_index] =
-        StorageBufferBinding(ssbo_addr, cbuf_index, is_written);
+    auto& binding = channel_state->compute_storage_buffers[ssbo_index];
+    binding = StorageBufferBinding(ssbo_addr, cbuf_index, is_written);
+    if (binding.size == 0) {
+        // Do not publish a write tick or dirty range for a null storage binding.
+        channel_state->written_compute_storage_buffers &= ~(u64{1} << ssbo_index);
+    }
 }
 
 template <class P>
