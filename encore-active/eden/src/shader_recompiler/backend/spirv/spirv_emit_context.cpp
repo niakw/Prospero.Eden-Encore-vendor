@@ -342,18 +342,22 @@ void DefineSsbos(EmitContext& ctx, StorageTypeDefinition& type_def,
 
     u32 index{};
     for (const StorageBufferDescriptor& desc : info.storage_buffers_descriptors) {
-        const Id id{ctx.AddGlobalVariable(struct_pointer, spv::StorageClass::StorageBuffer)};
-        ctx.Decorate(id, spv::Decoration::Binding, binding);
-        ctx.Decorate(id, spv::Decoration::DescriptorSet, 0U);
-        ctx.Name(id, fmt::format("ssbo{}", index));
-        if (ctx.profile.supported_spirv >= 0x00010400) {
-            ctx.interfaces.push_back(id);
+        if (desc.count == 0 || desc.count > ctx.ssbos.size() - index) {
+            throw NotImplementedException("Flattened SSBO layout exceeds reflection capacity");
         }
-        for (size_t i = 0; i < desc.count; ++i) {
-            ctx.ssbos[index + i].*member_type = id;
+        // Each statically indexed element has its own buffer and descriptor
+        // binding. Keep the same flattened order as the Vulkan layout and
+        // the BufferCache/QMD resource walker; never alias an array to slot 0.
+        for (u32 element = 0; element < desc.count; ++element) {
+            const Id id{ctx.AddGlobalVariable(struct_pointer, spv::StorageClass::StorageBuffer)};
+            ctx.Decorate(id, spv::Decoration::Binding, binding++);
+            ctx.Decorate(id, spv::Decoration::DescriptorSet, 0U);
+            ctx.Name(id, fmt::format("ssbo{}", index));
+            if (ctx.profile.supported_spirv >= 0x00010400) {
+                ctx.interfaces.push_back(id);
+            }
+            ctx.ssbos[index++].*member_type = id;
         }
-        index += desc.count;
-        binding += desc.count;
     }
 }
 
@@ -1524,6 +1528,17 @@ void EmitContext::DefineConstantBufferIndirectFunctions(const Info& info) {
 void EmitContext::DefineStorageBuffers(const Info& info, u32& binding) {
     if (info.storage_buffers_descriptors.empty()) {
         return;
+    }
+    // Global-memory fallback indexes the historical NVN descriptor vector,
+    // not flattened array elements. Do not silently route mixed layouts to
+    // the wrong SSBO; the direct storage path supports flattened arrays.
+    u32 storage_count{};
+    for (const auto& descriptor : info.storage_buffers_descriptors) {
+        if (!descriptor.count || descriptor.count > Info::MAX_SSBOS - storage_count ||
+            (info.uses_global_memory && descriptor.count != 1)) {
+            throw NotImplementedException("Unsupported global or flattened SSBO layout");
+        }
+        storage_count += descriptor.count;
     }
     AddExtension("SPV_KHR_storage_buffer_storage_class");
 

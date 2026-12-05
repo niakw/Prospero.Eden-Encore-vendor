@@ -282,24 +282,32 @@ private:
     void Add(VkDescriptorType type, VkShaderStageFlags stage, const Descriptors& descriptors) {
         const size_t num{descriptors.size()};
         for (size_t i = 0; i < num; ++i) {
-            bindings.push_back({
-                .binding = binding,
-                .descriptorType = type,
-                .descriptorCount = descriptors[i].count,
-                .stageFlags = stage,
-                .pImmutableSamplers = nullptr,
-            });
-            entries.push_back({
-                .dstBinding = binding,
-                .dstArrayElement = 0,
-                .descriptorCount = descriptors[i].count,
-                .descriptorType = type,
-                .offset = offset,
-                .stride = sizeof(DescriptorUpdateEntry),
-            });
-            ++binding;
-            num_descriptors += descriptors[i].count;
-            offset += sizeof(DescriptorUpdateEntry) * descriptors[i].count;
+            // SPIR-V storage accesses use a distinct scalar variable for
+            // each statically selected SSBO. Only storage buffers use this
+            // flattened binding ABI; other descriptor arrays are unchanged.
+            const bool flatten = type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            const u32 binding_count = flatten ? descriptors[i].count : 1U;
+            const u32 descriptor_count = flatten ? 1U : descriptors[i].count;
+            for (u32 element = 0; element < binding_count; ++element) {
+                bindings.push_back({
+                    .binding = binding,
+                    .descriptorType = type,
+                    .descriptorCount = descriptor_count,
+                    .stageFlags = stage,
+                    .pImmutableSamplers = nullptr,
+                });
+                entries.push_back({
+                    .dstBinding = binding,
+                    .dstArrayElement = 0,
+                    .descriptorCount = descriptor_count,
+                    .descriptorType = type,
+                    .offset = offset,
+                    .stride = sizeof(DescriptorUpdateEntry),
+                });
+                ++binding;
+                num_descriptors += descriptor_count;
+                offset += sizeof(DescriptorUpdateEntry) * descriptor_count;
+            }
         }
     }
 

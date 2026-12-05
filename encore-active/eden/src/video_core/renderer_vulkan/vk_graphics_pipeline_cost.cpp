@@ -31,6 +31,7 @@
 #include "video_core/renderer_vulkan/pipeline_statistics.h"
 #include "video_core/renderer_vulkan/vk_buffer_cache.h"
 #include "video_core/renderer_vulkan/vk_graphics_pipeline.h"
+#include "video_core/renderer_vulkan/vk_compute_storage_layout.h"
 #include "video_core/renderer_vulkan/vk_render_pass_cache.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_state_tracker.h"
@@ -672,13 +673,16 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
         const Shader::Info& info{stage_infos[stage]};
         buffer_cache.UnbindGraphicsStorageBuffers(stage);
         if constexpr (Spec::has_storage_buffers) {
-            size_t ssbo_index{};
-            for (const auto& desc : info.storage_buffers_descriptors) {
-                ASSERT(desc.count == 1);
-                buffer_cache.BindGraphicsStorageBuffer(stage, ssbo_index, desc.cbuf_index,
-                                                       desc.cbuf_offset, desc.is_written);
-                ++ssbo_index;
-            }
+            const auto valid_storage_layout = ComputeStorageLayout::ForEach(
+                info.storage_buffers_descriptors, VideoCommon::NUM_STORAGE_BUFFERS,
+                [&](u32 index, u32 bank, u32 offset, bool writable) {
+                    if (bank >= maxwell3d->state.shader_stages[stage].const_buffers.size())
+                        return false;
+                    // A null resource still owns its logical descriptor slot.
+                    buffer_cache.BindGraphicsStorageBuffer(stage, index, bank, offset, writable);
+                    return true;
+                });
+            if (!valid_storage_layout) return false;
         }
         const auto& cbufs{maxwell3d->state.shader_stages[stage].const_buffers};
         const auto read_handle{[&](const auto& desc, u32 index) {
@@ -741,19 +745,19 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
         return true;
     }};
     if constexpr (Spec::enabled_stages[0]) {
-        config_stage(0);
+        if (!config_stage(0)) return false;
     }
     if constexpr (Spec::enabled_stages[1]) {
-        config_stage(1);
+        if (!config_stage(1)) return false;
     }
     if constexpr (Spec::enabled_stages[2]) {
-        config_stage(2);
+        if (!config_stage(2)) return false;
     }
     if constexpr (Spec::enabled_stages[3]) {
-        config_stage(3);
+        if (!config_stage(3)) return false;
     }
     if constexpr (Spec::enabled_stages[4]) {
-        config_stage(4);
+        if (!config_stage(4)) return false;
     }
     ASSERT(views.size() == num_image_elements);
     ASSERT(samplers.size() == num_textures);
