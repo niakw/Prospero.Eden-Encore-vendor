@@ -984,7 +984,6 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipelineForMsaa(
             return nullptr;
         }
         stages_valid = true;
-        const auto base = maxwell3d->regs.program_region.Address();
         for (std::size_t i = 0; i < graphics_key.unique_hashes.size(); ++i) {
             if (!maxwell3d->regs.IsShaderConfigEnabled(i) ||
                 (i == 5 && !maxwell3d->regs.rasterize_enable)) {
@@ -1005,11 +1004,9 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipelineForMsaa(
                 stages_valid = false;
                 break;
             }
-            const auto offset = maxwell3d->regs.pipelines[i].offset;
-            if (base > std::numeric_limits<GPUVAddr>::max() - offset) {
-                stages_valid = false;
-                break;
-            }
+            const auto& program = maxwell3d->regs.pipelines[i];
+            const auto address = Shader::Ampere::NativeGraphicsProgramAddress(
+                program.reserved[0], program.reserved[1]);
             const auto stage = mesh_control && i == 1
                 ? (has_task ? Shader::Stage::Task : Shader::Stage::Mesh)
                 : mesh_control && i == 2 ? Shader::Stage::Mesh
@@ -1022,7 +1019,7 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipelineForMsaa(
             const VideoCommon::Ns2GraphicsCbufContext cbuf_context{
                 gpu_memory, maxwell3d, physical_bank};
             const auto captured = VideoCommon::CaptureNs2GraphicsShaderFromGpu(
-                *gpu_memory, base + offset, static_cast<u32>(stage),
+                *gpu_memory, address, static_cast<u32>(stage),
                 native_translation_cache.get(), &cbuf_context);
             if (!captured.Ready() || !captured.image.diagnostic_cache_key ||
                 !Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance()
@@ -2513,10 +2510,9 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline() {
         if (!Shader::Ampere::NativeMeshGraphicsStageMaskSupported(
                 keyed_stages, mesh_control))
             return nullptr;
-        const auto base = maxwell3d->regs.program_region.Address();
-        // Preserve the stage-program register set used by the SPIR-V
-        // translation, not merely a graphics channel epoch.
-        std::array<GPUVAddr, Maxwell::MaxShaderProgram> captured_offsets{};
+        // Preserve each absolute C797 program address across compilation.
+        // The legacy Maxwell program-region register is not its owner.
+        std::array<GPUVAddr, Maxwell::MaxShaderProgram> captured_addresses{};
         std::array<Shader::Environment*, Maxwell::MaxShaderProgram> ptrs{};
         std::vector<std::unique_ptr<Shader::Environment>> native_envs;
         native_envs.reserve(Maxwell::MaxShaderProgram);
@@ -2533,17 +2529,19 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline() {
                 (stage == Shader::Stage::Task || stage == Shader::Stage::Mesh)
                     ? Shader::Ampere::NativeMeshSlotCbufBank(stage, has_task)
                     : Shader::Ampere::NativeGraphicsCbufBank(stage);
-            const auto offset = maxwell3d->regs.pipelines[i].offset;
-            if (base > std::numeric_limits<GPUVAddr>::max() - offset)
+            const auto& program = maxwell3d->regs.pipelines[i];
+            const auto address = Shader::Ampere::NativeGraphicsProgramAddress(
+                program.reserved[0], program.reserved[1]);
+            if (!gpu_memory->IsFullyMappedRange(address, 0x80))
                 return nullptr;
-            captured_offsets[i] = offset;
+            captured_addresses[i] = address;
             auto original = std::make_unique<GraphicsEnvironment>(
                 *maxwell3d, *gpu_memory,
-                static_cast<Maxwell::ShaderType>(i), base, offset);
+                static_cast<Maxwell::ShaderType>(i), address, 0);
             const VideoCommon::Ns2GraphicsCbufContext cbuf_context{
                 gpu_memory, maxwell3d, physical_bank};
             auto adapted = VideoCommon::CreateNs2GraphicsShaderEnvironment(
-                *gpu_memory, std::move(original), base + offset,
+                *gpu_memory, std::move(original), address,
                 static_cast<u32>(stage), native_translation_cache.get(),
                 &cbuf_context);
             if (!adapted || !Service::Nvidia::Devices::NativeGpuChannelRegistry::
@@ -2571,8 +2569,7 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline() {
             main_pools, graphics_key,
             std::span<Shader::Environment* const>{ptrs.data(), active}, nullptr, true, false);
         auto& registry = Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance();
-        if (!pipeline || !registry.IsGraphicsCurrent(maxwell3d, *ticket) ||
-            maxwell3d->regs.program_region.Address() != base)
+        if (!pipeline || !registry.IsGraphicsCurrent(maxwell3d, *ticket))
             return nullptr;
         // The compiler may have spent substantial time on CFG/IR/SPIR-V.
         // Guest code, stage enables, or per-stage base offsets can change
@@ -2591,7 +2588,9 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline() {
             return nullptr;
         for (std::size_t i = 0; i < graphics_key.unique_hashes.size(); ++i) {
             if (!graphics_key.unique_hashes[i]) continue;
-            if (maxwell3d->regs.pipelines[i].offset != captured_offsets[i])
+            const auto& program = maxwell3d->regs.pipelines[i];
+            if (Shader::Ampere::NativeGraphicsProgramAddress(
+                    program.reserved[0], program.reserved[1]) != captured_addresses[i])
                 return nullptr;
             const auto stage = mesh_control && i == 1
                 ? (has_task ? Shader::Stage::Task : Shader::Stage::Mesh)
@@ -2607,7 +2606,7 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline() {
             // Capture reauthenticates all native 128-bit instructions and
             // indirect BRX CBUF targets on every cache hit. No title hacks.
             const auto verified = VideoCommon::CaptureNs2GraphicsShaderFromGpu(
-                *gpu_memory, base + captured_offsets[i],
+                *gpu_memory, captured_addresses[i],
                 static_cast<u32>(stage), native_translation_cache.get(),
                 &cbuf_context);
             if (!verified.Ready() ||

@@ -99,12 +99,22 @@ static_assert(NativeMeshRegisterPipelineKey(77, {1, 0, 0}) !=
 static_assert(NativeMeshRegisterPipelineKey(77, {1, 2, 0}) !=
               NativeMeshRegisterPipelineKey(77, {1, 2, 3}));
 
+// Volta and later C397/C597/C797 program-address registers are absolute
+// 40-bit GMMU addresses, not Maxwell SET_PROGRAM_REGION + 32-bit offset.
+// Every native executable graphics stage uses the same high/low pair.
+[[nodiscard]] constexpr u64 NativeGraphicsProgramAddress(
+    u32 address_high, u32 address_low) noexcept {
+    return (u64{address_high & 0xffU} << 32) | u64{address_low};
+}
+static_assert(NativeGraphicsProgramAddress(0x12, 0x34567880) == u64{0x1234567880});
+static_assert(NativeGraphicsProgramAddress(0xff, 0xffffffff) == u64{0xffffffffff});
+
 // In NVN mesh pipelines a bound Geometry slot contains a primitive-output
 // ProgramHeader, not a runnable stage. NVIDIA NVC597 places its 40-bit
 // address in the two reserved program-address fields (high 8, low 32).
 [[nodiscard]] constexpr u64 NativeMeshPrimitiveHeaderAddress(
     u32 address_high, u32 address_low) noexcept {
-    return (u64{address_high & 0xffU} << 32) | u64{address_low};
+    return NativeGraphicsProgramAddress(address_high, address_low);
 }
 
 // Whether that header is enabled and ALL of its bytes alter the Vulkan
