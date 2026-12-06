@@ -12,6 +12,7 @@ It is source/host proof, not a PS5 visual pass.
 from pathlib import Path
 from native_msaa_handle_receipt import restore_fc27_texture_snapshot, verified_depth_compare_sha, restore_packed_r16, restore_dynamic_pair, restore_mesh_draw_limits
 import hashlib
+import json
 import os
 import subprocess
 import tempfile
@@ -23,9 +24,36 @@ GFX_HEADER=ROOT/"encore-active/eden/src/video_core/renderer_vulkan/vk_graphics_p
 CMP=ROOT/"encore-active/eden/src/video_core/renderer_vulkan/vk_compute_pipeline_cost.cpp"
 CACHE=ROOT/"encore-active/eden/src/video_core/renderer_vulkan/vk_pipeline_cache_cost.cpp"
 
-def blob(path: Path)->str:
-    raw=restore_packed_r16(path.name, path.read_text()).encode()
+def git_blob(text: str)->str:
+    raw=text.encode()
     return hashlib.sha1(b"blob "+str(len(raw)).encode()+bytes([0])+raw).hexdigest()
+
+successors=json.loads((ROOT/"tests/fc27_dynamic_pipeline_successors.json").read_text())
+assert successors["schema"]==1
+
+def audited_source(path: Path)->str:
+    # First replay the shared descriptor ABI receipts; then recover the
+    # precise historical FC27 pipeline-owner snapshot. Do not waive hashes.
+    source=restore_packed_r16(path.name, path.read_text())
+    record=successors["owners"][path.name]
+    if git_blob(source)!=record["current"]:
+        return source
+    lines=source.split("\n")
+    for h in reversed(record["hunks"]):
+        i=h["current_line"]
+        end=i+len(h["after"])
+        assert lines[i:end]==h["after"], ("FC27 successor hunk drift",path.name,i)
+        lines[i:end]=h["before"]
+    restored="\n".join(lines)
+    assert git_blob(restored)==record["previous"], ("FC27 exact predecessor drift",path.name)
+    # Verify both directions; no unreviewed byte may disappear from the audit.
+    for h in reversed(record["hunks"]):
+        i=h["previous_line"]
+        end=i+len(h["before"])
+        assert lines[i:end]==h["before"], ("FC27 inverse hunk drift",path.name,i)
+        lines[i:end]=h["after"]
+    assert "\n".join(lines)==source, ("FC27 inverse owner drift",path.name)
+    return restored
 
 def method(text,marker):
     start=text.index(marker)
@@ -162,9 +190,10 @@ with tempfile.TemporaryDirectory(prefix="encore-ordered-handle-") as tmp:
 # adds only Lichii #1914's found-bit descriptor bound. Its dedicated host test
 # validates that helper; retain the FC27 fixed-sampler contract below.
 assert verified_depth_compare_sha(TEX)=="30c9a612a88fa6cd832a40ad0f717b4944db45a1"
-gfx_blob=blob(GFX)
+gfx_source=audited_source(GFX)
+gfx_blob=git_blob(gfx_source)
 if gfx_blob=="df36d210d04411b87e1fdad7fbd0689b1e4d3488":
-    selected=restore_dynamic_pair(GFX.name, GFX.read_text())
+    selected=gfx_source
     reverse = (
         ("    // Maxwell leaves render-target components not written by the fragment shader untouched.\n    // Vulkan otherwise permits undefined values there, which is visible on AMD/RADV.\n    for (size_t rt = 0; rt < Maxwell::NumRenderTargets; ++rt) {\n        color_output_mask |= u32{stage_infos[NUM_STAGES - 1].frag_color_components[rt]}\n                             << (rt * 4);\n    }\n", ""),
         ("        write_mask &= ColorOutputMask(index);\n", ""),
@@ -178,11 +207,11 @@ if gfx_blob=="df36d210d04411b87e1fdad7fbd0689b1e4d3488":
     gfx_blob="f3c82781675b6979a8be96a333184e048ef57f81"
 assert gfx_blob in {"efa8fd4d73c111655fced67fe7dd1e6b7c0178ba","526aa16b22ba3918c29ce85c884d606dcfd185a1","2834a18fe7638749ec83cc8f5feb1fcde6c71a9a",
                     "bae8f3c36fc4e595e9b630ca55cc50496468e173","f3c82781675b6979a8be96a333184e048ef57f81"} 
-cmp_blob=blob(CMP)
+cmp_blob=git_blob(audited_source(CMP))
 assert cmp_blob in {"7d9fa72ce2afff5a7b1b75a05fc894b1d99ce6a2","7122e9ad2d0d5e8af812223c85d0d9cdb6ae5600","bb9552866e26e502839eed646be9af6ea0a0db0a"} 
-cache_blob=blob(CACHE)
+cache_source=audited_source(CACHE)
+cache_blob=git_blob(cache_source)
 # Verify the complete deduplicated prewarm successor before replaying the frozen shader proof.
-cache_source = restore_packed_r16(CACHE.name, CACHE.read_text())
 # The only change to the selected Vulkan prewarm owner is authenticated by
 # its whole source blob and inverted ONLY on an in-memory historical copy.
 if cache_blob == "61450e8b8c5e76a59660649ed13941eb50e089cb":
@@ -277,7 +306,7 @@ if cache_blob in {"52470b6160f6049801d963960adf6952c79a45cf",
                   "d222fb5565cdf8db30c6d3d464f107ff26a042c8",
                   "79660c5cc4ff046f24e7ffa50ab066a86857698c"}:
     from ps5_recent_prewarm_receipt import reverse_adaptive_prewarm
-    source_cache_pre_admission = reverse_adaptive_prewarm(CACHE.read_text())
+    source_cache_pre_admission = reverse_adaptive_prewarm(cache_source)
     cache_blob = "a0e2a45b9b0f080b739d97abb92e9485a0063f73"
 else:
     source_cache_pre_admission = CACHE.read_text()
@@ -325,6 +354,10 @@ assert "DynamicDescriptorIndexLimit(dynamic_offset, size_shift)" in tex
 gfx=restore_dynamic_pair(GFX.name, GFX.read_text())
 cmp=restore_dynamic_pair(CMP.name, CMP.read_text())
 cache=CACHE.read_text()
+# Live owners must still claim a first-use build exactly once, independently
+# of the immutable historical texture-table proof.
+for owner,signature in ((GFX,"void GraphicsPipeline::RunBuild()"),(CMP,"void ComputePipeline::RunBuild()")):
+    assert "build_claimed.exchange(true, std::memory_order_acq_rel)" in method(owner.read_text(),signature)
 if gfx_blob=="526aa16b22ba3918c29ce85c884d606dcfd185a1":
     assert "void GraphicsPipeline::RunBuild()" in gfx
     assert "build_claimed.exchange(true, std::memory_order_acq_rel)" in gfx
@@ -381,10 +414,10 @@ assert "HandleOp::Index" not in tex
 # dropped and two frequently alternating HUD edges remain reachable.
 
 if gfx_blob in {"bae8f3c36fc4e595e9b630ca55cc50496468e173","f3c82781675b6979a8be96a333184e048ef57f81"}:
-    selected_header=restore_mesh_draw_limits(GFX_HEADER.name, GFX_HEADER.read_text())
-    header_blob=blob(GFX_HEADER)
+    selected_header=audited_source(GFX_HEADER)
+    header_blob=git_blob(selected_header)
     if header_blob=="c1ed0200afd3666056dfe0ef60705015a923dac7":
-        selected=restore_mesh_draw_limits(GFX_HEADER.name, GFX_HEADER.read_text())
+        selected=selected_header
         reverse = (
             ("    [[nodiscard]] VkColorComponentFlags ColorOutputMask(size_t render_target) const noexcept {\n        return (color_output_mask >> (render_target * 4)) & 0xF;\n    }\n\n    [[nodiscard]] u32 ColorOutputMask() const noexcept {\n        return color_output_mask;\n    }\n\n", ""),
             ("    u32 color_output_mask{};\n", ""),
@@ -397,10 +430,12 @@ if gfx_blob in {"bae8f3c36fc4e595e9b630ca55cc50496468e173","f3c82781675b6979a8be
         assert previous=="cc53133dd516e2d1d245326866ab3ce0c852b36b", ("Unexpected source predecessor",previous)
         header_blob="cc53133dd516e2d1d245326866ab3ce0c852b36b"
     assert header_blob=="cc53133dd516e2d1d245326866ab3ce0c852b36b"
-    transition_next=method(selected_header,
+    # Exercise the actual current transition owners, not the reversed snapshot.
+    live_header=GFX_HEADER.read_text()
+    transition_next=method(live_header,
         "GraphicsPipeline* Next(const GraphicsPipelineCacheKey& current_key) noexcept")
-    transition_add=method(gfx,"void GraphicsPipeline::AddTransition(")
-    transition_members=selected_header.split(
+    transition_add=method(GFX.read_text(),"void GraphicsPipeline::AddTransition(")
+    transition_members=live_header.split(
         "    std::vector<GraphicsPipelineCacheKey> transition_keys;",1)[1].split(
         "    std::array<vk::ShaderModule, NUM_STAGES> spv_modules;",1)[0]
     transition_cpp=r"""
