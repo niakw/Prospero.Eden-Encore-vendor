@@ -262,6 +262,45 @@ public:
         const size_t resolve_buffer_index = ObtainBuffer<true>(num_slots_used);
         resolve_buffers.push_back(resolve_buffer_index);
         const VkBuffer resolve_buffer = *buffers[resolve_buffer_index];
+        // Consecutive guest counter windows can share a host query pool.
+        // Merge only contiguous source slots AND contiguous packed output.
+        // Keep WAIT_BIT for every query, including on RADV, and retain each
+        // reset's independent scan range and carry semantics.
+        struct QueryCopyRange {
+            VkQueryPool query_pool;
+            size_t start;
+            size_t count;
+            size_t offset;
+        };
+        std::optional<QueryCopyRange> pending_copy;
+        const auto flush_copy = [&] {
+            if (!pending_copy) {
+                return;
+            }
+            const auto [query_pool, start, count, copy_offset] = *pending_copy;
+            scheduler.RequestOutsideRenderPassOperationContext();
+            scheduler.Record([start, count, copy_offset, query_pool,
+                              resolve_buffer](vk::CommandBuffer cmdbuf) {
+                const VkBufferMemoryBarrier barrier{
+                    .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+                    .pNext = nullptr,
+                    .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+                    .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+                    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .buffer = resolve_buffer,
+                    .offset = copy_offset,
+                    .size = count * SamplesQueryBank::QUERY_SIZE,
+                };
+                cmdbuf.CopyQueryPoolResults(
+                    query_pool, static_cast<u32>(start), static_cast<u32>(count),
+                    resolve_buffer, copy_offset, SamplesQueryBank::QUERY_SIZE,
+                    VK_QUERY_RESULT_WAIT_BIT | VK_QUERY_RESULT_64_BIT);
+                cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                       VK_PIPELINE_STAGE_TRANSFER_BIT, 0, barrier);
+            });
+            pending_copy.reset();
+        };
         scan_ranges.clear();
 
         // Each reset ends a guest counter window. Pack the longest reported
@@ -275,27 +314,15 @@ public:
                 size_t copy_offset = packed_offset * SamplesQueryBank::QUERY_SIZE;
                 ApplyBankOp(&coverage, [&](SamplesQueryBank* bank, size_t start, size_t count) {
                     const VkQueryPool query_pool = bank->GetInnerPool();
-                    scheduler.RequestOutsideRenderPassOperationContext();
-                    scheduler.Record([start, count, copy_offset, query_pool,
-                                      resolve_buffer](vk::CommandBuffer cmdbuf) {
-                        const VkBufferMemoryBarrier barrier{
-                            .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
-                            .pNext = nullptr,
-                            .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
-                            .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
-                            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                            .buffer = resolve_buffer,
-                            .offset = copy_offset,
-                            .size = count * SamplesQueryBank::QUERY_SIZE,
-                        };
-                        cmdbuf.CopyQueryPoolResults(
-                            query_pool, static_cast<u32>(start), static_cast<u32>(count),
-                            resolve_buffer, copy_offset, SamplesQueryBank::QUERY_SIZE,
-                            VK_QUERY_RESULT_WAIT_BIT | VK_QUERY_RESULT_64_BIT);
-                        cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT,
-                                               VK_PIPELINE_STAGE_TRANSFER_BIT, 0, barrier);
-                    });
+                    if (pending_copy && pending_copy->query_pool == query_pool &&
+                        pending_copy->start + pending_copy->count == start &&
+                        pending_copy->offset + pending_copy->count * SamplesQueryBank::QUERY_SIZE ==
+                            copy_offset) {
+                        pending_copy->count += count;
+                    } else {
+                        flush_copy();
+                        pending_copy = QueryCopyRange{query_pool, start, count, copy_offset};
+                    }
                     copy_offset += count * SamplesQueryBank::QUERY_SIZE;
                 });
 
@@ -322,6 +349,7 @@ public:
                     });
                 }
             });
+        flush_copy();
         for (const auto& range : scan_ranges) {
             queries_prefix_scan_pass->Run(*accumulation_buffer, *buffers[resolve_buffers[1]],
                                           resolve_buffer, range.start, range.count,
