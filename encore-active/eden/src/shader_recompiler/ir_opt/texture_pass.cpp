@@ -596,26 +596,58 @@ bool SameDynamicTextureIndex(const IR::U32& lhs, const IR::U32& rhs) {
            a->Arg(0).Resolve() == b->Arg(0).Resolve();
 }
 
+bool SameHandleDynamicOffset(const IR::U32& a, const IR::U32& b) {
+    if (a.IsEmpty() || b.IsEmpty()) return a.IsEmpty() && b.IsEmpty();
+    return a.Resolve() == b.Resolve() || SameDynamicTextureIndex(a, b);
+}
+
+bool SameHandlePrimarySource(const ConstBufferAddr& a, const ConstBufferAddr& b) {
+    return a.index == b.index && a.offset == b.offset && a.shift_left == b.shift_left &&
+           SameHandleDynamicOffset(a.dynamic_offset, b.dynamic_offset);
+}
+
+bool SameHandleExpression(const ConstBufferAddr& a, const ConstBufferAddr& b) {
+    return SameHandlePrimarySource(a, b) && a.count == b.count &&
+           a.primary_mask == b.primary_mask && a.literal_bits == b.literal_bits &&
+           a.has_secondary == b.has_secondary &&
+           (!a.has_secondary ||
+            (a.secondary_index == b.secondary_index && a.secondary_offset == b.secondary_offset &&
+             a.secondary_shift_left == b.secondary_shift_left && a.secondary_mask == b.secondary_mask &&
+             a.secondary_is_dynamic == b.secondary_is_dynamic));
+}
+
+// Remove the variable contribution of positions already forced to one.
+// XOR can then be reduced exactly when it does not invert a variable bit.
+void RemoveForcedHandleBits(ConstBufferAddr& addr) {
+    AppendTextureHandleMask(addr.primary_mask, addr.shift_left, ~addr.literal_bits);
+    if (addr.has_secondary) {
+        AppendTextureHandleMask(addr.secondary_mask, addr.secondary_shift_left, ~addr.literal_bits);
+    }
+}
+
+u32 VariableHandleBits(const ConstBufferAddr& addr) {
+    const u32 primary = TransformTextureHandleWord(~0U, addr.primary_mask, addr.shift_left);
+    const u32 secondary = addr.has_secondary
+        ? TransformTextureHandleWord(~0U, addr.secondary_mask, addr.secondary_shift_left) : 0U;
+    return primary | secondary;
+}
+
 // Repeated reads of the same word with the same shift can share one
 // reflected term: (word & a) | (word & b) == word & (a | b).
 // Keep the original table/stride and merge only identical source words.
 std::optional<ConstBufferAddr> MergeRepeatedHandleWords(ConstBufferAddr lhs, ConstBufferAddr rhs) {
     if (!lhs.has_secondary && rhs.has_secondary) std::swap(lhs, rhs);
-    const auto same_offset = [](const IR::U32& a, const IR::U32& b) {
-        if (a.IsEmpty() || b.IsEmpty()) return a.IsEmpty() && b.IsEmpty();
-        return a.Resolve() == b.Resolve() || SameDynamicTextureIndex(a, b);
-    };
     const auto merge = [&](u32 index, u32 offset, u32 shift, u32 mask,
                            const IR::U32& dynamic_offset, u32 count) {
         if (lhs.index == index && lhs.offset == offset && lhs.shift_left == shift &&
-            same_offset(lhs.dynamic_offset, dynamic_offset)) {
+            SameHandleDynamicOffset(lhs.dynamic_offset, dynamic_offset)) {
             lhs.primary_mask |= mask;
             if (!dynamic_offset.IsEmpty()) lhs.count = (std::min)(lhs.count, count);
             return true;
         }
         if (lhs.has_secondary && lhs.secondary_index == index &&
             lhs.secondary_offset == offset && lhs.secondary_shift_left == shift &&
-            same_offset(lhs.secondary_is_dynamic ? lhs.dynamic_offset : IR::U32{}, dynamic_offset)) {
+            SameHandleDynamicOffset(lhs.secondary_is_dynamic ? lhs.dynamic_offset : IR::U32{}, dynamic_offset)) {
             lhs.secondary_mask |= mask;
             if (!dynamic_offset.IsEmpty()) lhs.count = (std::min)(lhs.count, count);
             return true;
@@ -636,11 +668,53 @@ std::optional<ConstBufferAddr> TryGetConstBuffer(const IR::Inst* inst, Environme
     switch (inst->GetOpcode()) {
     default:
         return std::nullopt;
+    case IR::Opcode::SelectU32: {
+        // The resolver already folds literal conditions and identical SSA
+        // arms. A different SSA read can still describe the exact same
+        // handle. Otherwise a generic BFS must not pick just one arm.
+        auto lhs = TrackCached(inst->Arg(1), env, host_info, block);
+        auto rhs = TrackCached(inst->Arg(2), env, host_info, block);
+        if (!lhs || !rhs || !SameHandleExpression(*lhs, *rhs))
+            throw NotImplementedException("Distinct bindless handle select arms");
+        return lhs;
+    }
+    case IR::Opcode::BitwiseXor32:
     case IR::Opcode::BitwiseOr32: {
         std::optional lhs{TrackCached(inst->Arg(0), env, host_info, block)};
         std::optional rhs{TrackCached(inst->Arg(1), env, host_info, block)};
         if (!lhs || !rhs) {
-            return std::nullopt;
+            throw NotImplementedException("Unresolved bindless handle binary operand");
+        }
+        if (inst->GetOpcode() == IR::Opcode::BitwiseXor32) {
+            if (lhs->index == IMMEDIATE_HANDLE_CBUF_INDEX) std::swap(lhs, rhs);
+            if (rhs->index == IMMEDIATE_HANDLE_CBUF_INDEX) {
+                if (lhs->index == IMMEDIATE_HANDLE_CBUF_INDEX)
+                    return LiteralHandle(lhs->offset ^ rhs->offset);
+                RemoveForcedHandleBits(*lhs);
+                if (VariableHandleBits(*lhs) & rhs->offset)
+                    throw NotImplementedException("Bindless handle XOR inverts variable bits");
+                lhs->literal_bits ^= rhs->offset;
+                return lhs;
+            }
+            RemoveForcedHandleBits(*lhs);
+            RemoveForcedHandleBits(*rhs);
+            const u32 lhs_bits = VariableHandleBits(*lhs);
+            const u32 rhs_bits = VariableHandleBits(*rhs);
+            if ((lhs_bits & rhs->literal_bits) || (rhs_bits & lhs->literal_bits))
+                throw NotImplementedException("Bindless handle XOR inverts variable bits");
+            const u32 literal = lhs->literal_bits ^ rhs->literal_bits;
+            if (!lhs->has_secondary && !rhs->has_secondary &&
+                SameHandlePrimarySource(*lhs, *rhs) && lhs->count == rhs->count) {
+                lhs->primary_mask ^= rhs->primary_mask;
+                lhs->literal_bits = literal;
+                return lhs;
+            }
+            if (lhs_bits & rhs_bits)
+                throw NotImplementedException("Overlapping variable bindless handle XOR terms");
+            // Disjoint variable bits can be combined by OR; constants
+            // still need XOR, not OR, including equal forced-one bits.
+            lhs->literal_bits = literal;
+            rhs->literal_bits = 0;
         }
         // A literal OR is not a second CBUF or a sampler read. Preserve
         // the constant bits even when the other operand is a full pair.
