@@ -664,6 +664,95 @@ std::optional<ConstBufferAddr> MergeRepeatedHandleWords(ConstBufferAddr lhs, Con
     return lhs;
 }
 
+// Keep the same descriptor algebra for OR, XOR's disjoint terms and
+// constant-position bit-field insertion. Callers must resolve both inputs.
+std::optional<ConstBufferAddr> CombineHandleOr(std::optional<ConstBufferAddr> lhs,
+                                               std::optional<ConstBufferAddr> rhs) {
+    if (!lhs || !rhs)
+        throw NotImplementedException("Unresolved bindless handle binary operand");
+    // A literal OR is not a second CBUF or a sampler read. Preserve
+    // the constant bits even when the other operand is a full pair.
+    if (lhs->index == IMMEDIATE_HANDLE_CBUF_INDEX) {
+        if (rhs->index == IMMEDIATE_HANDLE_CBUF_INDEX)
+            return LiteralHandle(lhs->offset | rhs->offset);
+        rhs->literal_bits |= lhs->offset;
+        return rhs;
+    }
+    if (rhs->index == IMMEDIATE_HANDLE_CBUF_INDEX) {
+        lhs->literal_bits |= rhs->offset;
+        return lhs;
+    }
+    if (auto merged = MergeRepeatedHandleWords(*lhs, *rhs)) return merged;
+    if (lhs->has_secondary || rhs->has_secondary) {
+        // The legacy descriptor has exactly two source words. A BFS
+        // fallback would silently keep only part of this expression.
+        throw NotImplementedException("More than two distinct bindless handle terms");
+    }
+    // Count may already be clamped to one. The IR offset, not count,
+    // determines whether a source is dynamic.
+    const bool lhs_dynamic = !lhs->dynamic_offset.IsEmpty();
+    const bool rhs_dynamic = !rhs->dynamic_offset.IsEmpty();
+    const bool both_dynamic = lhs_dynamic && rhs_dynamic;
+    if (both_dynamic && !SameDynamicTextureIndex(lhs->dynamic_offset, rhs->dynamic_offset)) {
+        // BFS must not discard one of two independently indexed words.
+        throw NotImplementedException("Independent dynamic texture handle tables");
+    }
+    // Commutative OR of two shared-index tables must have a stable
+    // descriptor identity even if the guest swaps its operands.
+    if ((!lhs_dynamic && rhs_dynamic) ||
+        (both_dynamic && std::tie(lhs->index, lhs->offset, lhs->shift_left, lhs->primary_mask) >
+                             std::tie(rhs->index, rhs->offset, rhs->shift_left, rhs->primary_mask)) ||
+        (!both_dynamic && !lhs_dynamic && !rhs_dynamic &&
+         (lhs->shift_left > 0 || lhs->index > rhs->index || lhs->offset > rhs->offset))) {
+        std::swap(lhs, rhs);
+    }
+    return ConstBufferAddr{
+        .index = lhs->index,
+        .offset = lhs->offset,
+        .shift_left = lhs->shift_left,
+        .secondary_index = rhs->index,
+        .secondary_offset = rhs->offset,
+        .secondary_shift_left = rhs->shift_left,
+        .dynamic_offset = lhs->dynamic_offset,
+        .count = both_dynamic ? (std::min)(lhs->count, rhs->count) : lhs->count,
+        .has_secondary = true,
+        .secondary_is_dynamic = both_dynamic,
+        .primary_mask = lhs->primary_mask,
+        .secondary_mask = rhs->primary_mask,
+        .literal_bits = lhs->literal_bits | rhs->literal_bits,
+    };
+}
+
+ConstBufferAddr MaskExactHandle(ConstBufferAddr addr, u32 mask) {
+    if (addr.index == IMMEDIATE_HANDLE_CBUF_INDEX)
+        return LiteralHandle(addr.offset & mask);
+    addr.literal_bits &= mask;
+    AppendTextureHandleMask(addr.primary_mask, addr.shift_left, mask);
+    if (addr.has_secondary)
+        AppendTextureHandleMask(addr.secondary_mask, addr.secondary_shift_left, mask);
+    if (VariableHandleBits(addr) == 0)
+        return LiteralHandle(addr.literal_bits);
+    return addr;
+}
+
+ConstBufferAddr ShiftExactHandle(ConstBufferAddr addr, u32 amount, bool right) {
+    if (amount >= 32) return LiteralHandle(0);
+    const auto shift = [&](u32 word) { return right ? word >> amount : word << amount; };
+    if (addr.index == IMMEDIATE_HANDLE_CBUF_INDEX)
+        return LiteralHandle(shift(addr.offset));
+    addr.literal_bits = shift(addr.literal_bits);
+    AppendTextureHandleShift(addr.primary_mask, addr.shift_left, amount, right);
+    if (addr.has_secondary)
+        AppendTextureHandleShift(addr.secondary_mask, addr.secondary_shift_left, amount, right);
+    if (VariableHandleBits(addr) == 0)
+        return LiteralHandle(addr.literal_bits);
+    return addr;
+}
+
+constexpr u32 HandleFieldMask(u32 width) {
+    return width >= 32 ? ~0U : (1U << width) - 1U;
+}
+
 std::optional<ConstBufferAddr> TryGetConstBuffer(const IR::Inst* inst, Environment& env, const HostTranslateInfo& host_info, const IR::Block* block) {
     switch (inst->GetOpcode()) {
     default:
@@ -716,57 +805,56 @@ std::optional<ConstBufferAddr> TryGetConstBuffer(const IR::Inst* inst, Environme
             lhs->literal_bits = literal;
             rhs->literal_bits = 0;
         }
-        // A literal OR is not a second CBUF or a sampler read. Preserve
-        // the constant bits even when the other operand is a full pair.
-        if (lhs->index == IMMEDIATE_HANDLE_CBUF_INDEX) {
-            if (rhs->index == IMMEDIATE_HANDLE_CBUF_INDEX)
-                return LiteralHandle(lhs->offset | rhs->offset);
-            rhs->literal_bits |= lhs->offset;
-            return rhs;
+        return CombineHandleOr(lhs, rhs);
+    }
+    case IR::Opcode::BitFieldUExtract:
+    case IR::Opcode::BitFieldSExtract: {
+        const auto offset = ResolveTextureHandleValue(inst->Arg(1), block);
+        const auto count = ResolveTextureHandleValue(inst->Arg(2), block);
+        if (!offset.IsImmediate() || !count.IsImmediate())
+            throw NotImplementedException("Variable bindless handle extraction field");
+        const bool sign = inst->GetOpcode() == IR::Opcode::BitFieldSExtract;
+        if (count.U32() == 0 || (!sign && offset.U32() >= 32))
+            return LiteralHandle(0);
+        // Match constant propagation and the bounded guest BFE lowering.
+        const u32 first = (std::min)(offset.U32(), 31U);
+        const u32 width = (std::min)(count.U32(), 32U - first);
+        auto base = TrackCached(inst->Arg(0), env, host_info, block);
+        if (!base) throw NotImplementedException("Unresolved bindless handle extraction");
+        auto field = MaskExactHandle(ShiftExactHandle(*base, first, true), HandleFieldMask(width));
+        if (!sign || width == 32) return field;
+        const u32 sign_bit = 1U << (width - 1);
+        const u32 extension = ~HandleFieldMask(width);
+        if (field.index == IMMEDIATE_HANDLE_CBUF_INDEX)
+            return LiteralHandle(field.offset | ((field.offset & sign_bit) ? extension : 0U));
+        // A replicated variable sign would need a more general descriptor
+        // program. Constant signs can be represented exactly by this ABI.
+        if (field.literal_bits & sign_bit) {
+            field.literal_bits |= extension;
+        } else if (VariableHandleBits(field) & sign_bit) {
+            throw NotImplementedException("Variable bindless handle sign extension");
         }
-        if (rhs->index == IMMEDIATE_HANDLE_CBUF_INDEX) {
-            lhs->literal_bits |= rhs->offset;
-            return lhs;
-        }
-        if (auto merged = MergeRepeatedHandleWords(*lhs, *rhs)) return merged;
-        if (lhs->has_secondary || rhs->has_secondary) {
-            // The legacy descriptor has exactly two source words. A BFS
-            // fallback would silently keep only part of this expression.
-            throw NotImplementedException("More than two distinct bindless handle terms");
-        }
-        // Count may already be clamped to one. The IR offset, not count,
-        // determines whether a source is dynamic.
-        const bool lhs_dynamic = !lhs->dynamic_offset.IsEmpty();
-        const bool rhs_dynamic = !rhs->dynamic_offset.IsEmpty();
-        const bool both_dynamic = lhs_dynamic && rhs_dynamic;
-        if (both_dynamic && !SameDynamicTextureIndex(lhs->dynamic_offset, rhs->dynamic_offset)) {
-            // BFS must not discard one of two independently indexed words.
-            throw NotImplementedException("Independent dynamic texture handle tables");
-        }
-        // Commutative OR of two shared-index tables must have a stable
-        // descriptor identity even if the guest swaps its operands.
-        if ((!lhs_dynamic && rhs_dynamic) ||
-            (both_dynamic && std::tie(lhs->index, lhs->offset, lhs->shift_left, lhs->primary_mask) >
-                                 std::tie(rhs->index, rhs->offset, rhs->shift_left, rhs->primary_mask)) ||
-            (!both_dynamic && !lhs_dynamic && !rhs_dynamic &&
-             (lhs->shift_left > 0 || lhs->index > rhs->index || lhs->offset > rhs->offset))) {
-            std::swap(lhs, rhs);
-        }
-        return ConstBufferAddr{
-            .index = lhs->index,
-            .offset = lhs->offset,
-            .shift_left = lhs->shift_left,
-            .secondary_index = rhs->index,
-            .secondary_offset = rhs->offset,
-            .secondary_shift_left = rhs->shift_left,
-            .dynamic_offset = lhs->dynamic_offset,
-            .count = both_dynamic ? (std::min)(lhs->count, rhs->count) : lhs->count,
-            .has_secondary = true,
-            .secondary_is_dynamic = both_dynamic,
-            .primary_mask = lhs->primary_mask,
-            .secondary_mask = rhs->primary_mask,
-            .literal_bits = lhs->literal_bits | rhs->literal_bits,
+        return field;
+    }
+    case IR::Opcode::BitFieldInsert: {
+        const auto offset = ResolveTextureHandleValue(inst->Arg(2), block);
+        const auto count = ResolveTextureHandleValue(inst->Arg(3), block);
+        if (!offset.IsImmediate() || !count.IsImmediate())
+            throw NotImplementedException("Variable bindless handle insertion field");
+        const u32 first = offset.U32();
+        const u32 bits = count.U32();
+        const auto track_operand = [&](size_t arg) {
+            auto result = TrackCached(inst->Arg(arg), env, host_info, block);
+            if (!result) throw NotImplementedException("Unresolved bindless handle insertion");
+            return *result;
         };
+        if (bits == 0 || first >= 32) return track_operand(0);
+        const u32 width = (std::min)(bits, 32U - first);
+        if (width == 32) return track_operand(1);
+        const u32 mask = HandleFieldMask(width) << first;
+        const auto base = MaskExactHandle(track_operand(0), ~mask);
+        const auto insert = MaskExactHandle(ShiftExactHandle(track_operand(1), first, false), mask);
+        return CombineHandleOr(base, insert);
     }
     case IR::Opcode::ShiftLeftLogical32:
     case IR::Opcode::ShiftRightLogical32: {
