@@ -159,15 +159,39 @@ constexpr u32 DESCRIPTOR_SIZE = 8;
 constexpr u32 DESCRIPTOR_SIZE_SHIFT = u32(std::countr_zero(DESCRIPTOR_SIZE));
 constexpr u32 DESCRIPTOR_MAX_COUNT = 1024;
 
+struct ScaledTextureIndex {
+    IR::Value index;
+    u32 shift;
+};
+
+// Both SHL and multiplication by a power of two have the same guest
+// modulo-32-bit byte-address semantics. Keep the actual byte expression
+// for shader indexing, but use one proved stride and SSA index identity
+// for reflection, bounds and paired-table admission.
+std::optional<ScaledTextureIndex> DecodeScaledTextureIndex(const IR::U32& offset) {
+    const auto* inst = offset.TryInstRecursive();
+    if (!inst || (inst->GetOpcode() != IR::Opcode::ShiftLeftLogical32 &&
+                  inst->GetOpcode() != IR::Opcode::IMul32)) return std::nullopt;
+    IR::Value index = inst->Arg(0).Resolve();
+    if (inst->GetOpcode() == IR::Opcode::ShiftLeftLogical32) {
+        const auto shift = inst->Arg(1).Resolve();
+        if (!shift.IsImmediate() || shift.U32() < DESCRIPTOR_SIZE_SHIFT || shift.U32() >= 31)
+            return std::nullopt;
+        return ScaledTextureIndex{index, shift.U32()};
+    }
+    if (inst->GetOpcode() != IR::Opcode::IMul32) return std::nullopt;
+    auto factor = inst->Arg(1).Resolve();
+    if (index.IsImmediate()) std::swap(index, factor);
+    if (!factor.IsImmediate() || !std::has_single_bit(factor.U32()))
+        return std::nullopt;
+    const u32 shift = static_cast<u32>(std::countr_zero(factor.U32()));
+    if (shift < DESCRIPTOR_SIZE_SHIFT || shift >= 31) return std::nullopt;
+    return ScaledTextureIndex{index, shift};
+}
+
 u32 DynamicDescriptorSizeShift(const IR::U32& dynamic_offset) {
-    const IR::Inst* const inst = dynamic_offset.InstRecursive();
-    if (!inst || inst->GetOpcode() != IR::Opcode::ShiftLeftLogical32)
-        return DESCRIPTOR_SIZE_SHIFT;
-    const IR::Value shift = inst->Arg(1);
-    if (!shift.IsImmediate())
-        return DESCRIPTOR_SIZE_SHIFT;
-    const u32 size_shift = shift.U32();
-    return size_shift >= DESCRIPTOR_SIZE_SHIFT && size_shift < 31 ? size_shift : DESCRIPTOR_SIZE_SHIFT;
+    const auto scaled = DecodeScaledTextureIndex(dynamic_offset);
+    return scaled ? scaled->shift : DESCRIPTOR_SIZE_SHIFT;
 }
 
 u32 DynamicDescriptorCount(u32 base_offset, u32 size_shift, u32 max_descriptors) {
@@ -188,11 +212,8 @@ u32 DynamicDescriptorCount(u32 base_offset, u32 size_shift, u32 max_descriptors)
 // count, so it takes the last element as it does in a longer array.
 // Upstream Lichii 5e33a765 / #1914.
 u32 DynamicDescriptorIndexLimit(const IR::U32& dynamic_offset, u32 size_shift) {
-    const IR::Inst* const offset = dynamic_offset.InstRecursive();
-    if (!offset || offset->GetOpcode() != IR::Opcode::ShiftLeftLogical32 ||
-        !offset->Arg(1).IsImmediate() || offset->Arg(1).U32() != size_shift) {
-        return ~0U;
-    }
+    const auto offset = DecodeScaledTextureIndex(dynamic_offset);
+    if (!offset || offset->shift != size_shift) return ~0U;
     const auto is_bit_index = [](const IR::Value& value) {
         const IR::Inst* inst = value.IsImmediate() ? nullptr : value.InstRecursive();
         if (inst && inst->GetOpcode() == IR::Opcode::BitwiseXor32 && inst->Arg(1).IsImmediate() &&
@@ -202,7 +223,7 @@ u32 DynamicDescriptorIndexLimit(const IR::U32& dynamic_offset, u32 size_shift) {
         return inst && (inst->GetOpcode() == IR::Opcode::FindUMsb32 ||
                         inst->GetOpcode() == IR::Opcode::FindSMsb32);
     };
-    const IR::Value index = offset->Arg(0);
+    const IR::Value index = offset->index;
     const IR::Inst* const select = index.IsImmediate() ? nullptr : index.InstRecursive();
     if (select && select->GetOpcode() == IR::Opcode::SelectU32) {
         return is_bit_index(select->Arg(1)) && is_bit_index(select->Arg(2)) ? 32U : ~0U;
@@ -582,18 +603,9 @@ std::optional<u32> TryGetConstant(IR::Value& value, Environment& env) {
 // both use the same SSA element and an explicit, identical byte stride.
 // Do not infer this relation from equal descriptor counts.
 bool SameDynamicTextureIndex(const IR::U32& lhs, const IR::U32& rhs) {
-    const auto* a = lhs.TryInstRecursive();
-    const auto* b = rhs.TryInstRecursive();
-    if (!a || !b || a->GetOpcode() != IR::Opcode::ShiftLeftLogical32 ||
-        b->GetOpcode() != IR::Opcode::ShiftLeftLogical32) {
-        return false;
-    }
-    const auto shift = a->Arg(1).Resolve();
-    const auto other_shift = b->Arg(1).Resolve();
-    return shift.IsImmediate() && other_shift.IsImmediate() &&
-           shift.U32() >= DESCRIPTOR_SIZE_SHIFT && shift.U32() < 31 &&
-           shift.U32() == other_shift.U32() &&
-           a->Arg(0).Resolve() == b->Arg(0).Resolve();
+    const auto a = DecodeScaledTextureIndex(lhs);
+    const auto b = DecodeScaledTextureIndex(rhs);
+    return a && b && a->shift == b->shift && a->index == b->index;
 }
 
 bool SameHandleDynamicOffset(const IR::U32& a, const IR::U32& b) {
@@ -1121,7 +1133,8 @@ std::optional<ConstBufferAddr> TryGetConstBuffer(const IR::Inst* inst, Environme
         } else {
             return std::nullopt;
         }
-    } else if (offset_inst->GetOpcode() != IR::Opcode::ShiftLeftLogical32) {
+    } else if (offset_inst->GetOpcode() != IR::Opcode::ShiftLeftLogical32 &&
+               !DecodeScaledTextureIndex(dynamic_offset)) {
         return std::nullopt;
     }
     auto const size_shift = DynamicDescriptorSizeShift(dynamic_offset);

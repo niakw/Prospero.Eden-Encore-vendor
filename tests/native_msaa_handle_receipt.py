@@ -4486,6 +4486,28 @@ _RIGHT_SHIFT_RECEIPTS = {
 }
 
 def restore_right_shift(name, source):
+    if name.split('/')[-1] == 'texture_pass.cpp' and blob(source.encode()) == 'd3788fe0422893c8ff83e29a9a47d30452128688':
+        after = "    } else if (offset_inst->GetOpcode() != IR::Opcode::ShiftLeftLogical32 &&\n               !DecodeScaledTextureIndex(dynamic_offset)) {\n        return std::nullopt;\n    }\n    auto const size_shift = DynamicDescriptorSizeShift(dynamic_offset);"
+        before = "    } else if (offset_inst->GetOpcode() != IR::Opcode::ShiftLeftLogical32) {\n        return std::nullopt;\n    }\n    auto const size_shift = DynamicDescriptorSizeShift(dynamic_offset);"
+        assert source.count(after) == 1, ('scaled index reverse drift', name)
+        source = source.replace(after, before, 1)
+        after = "    const auto a = DecodeScaledTextureIndex(lhs);\n    const auto b = DecodeScaledTextureIndex(rhs);\n    return a && b && a->shift == b->shift && a->index == b->index;"
+        before = "    const auto* a = lhs.TryInstRecursive();\n    const auto* b = rhs.TryInstRecursive();\n    if (!a || !b || a->GetOpcode() != IR::Opcode::ShiftLeftLogical32 ||\n        b->GetOpcode() != IR::Opcode::ShiftLeftLogical32) {\n        return false;\n    }\n    const auto shift = a->Arg(1).Resolve();\n    const auto other_shift = b->Arg(1).Resolve();\n    return shift.IsImmediate() && other_shift.IsImmediate() &&\n           shift.U32() >= DESCRIPTOR_SIZE_SHIFT && shift.U32() < 31 &&\n           shift.U32() == other_shift.U32() &&\n           a->Arg(0).Resolve() == b->Arg(0).Resolve();"
+        assert source.count(after) == 1, ('scaled index reverse drift', name)
+        source = source.replace(after, before, 1)
+        after = "    const IR::Value index = offset->index;\n    const IR::Inst* const select = index.IsImmediate() ? nullptr : index.InstRecursive();"
+        before = "    const IR::Value index = offset->Arg(0);\n    const IR::Inst* const select = index.IsImmediate() ? nullptr : index.InstRecursive();"
+        assert source.count(after) == 1, ('scaled index reverse drift', name)
+        source = source.replace(after, before, 1)
+        after = "    const auto offset = DecodeScaledTextureIndex(dynamic_offset);\n    if (!offset || offset->shift != size_shift) return ~0U;"
+        before = "    const IR::Inst* const offset = dynamic_offset.InstRecursive();\n    if (!offset || offset->GetOpcode() != IR::Opcode::ShiftLeftLogical32 ||\n        !offset->Arg(1).IsImmediate() || offset->Arg(1).U32() != size_shift) {\n        return ~0U;\n    }"
+        assert source.count(after) == 1, ('scaled index reverse drift', name)
+        source = source.replace(after, before, 1)
+        after = "struct ScaledTextureIndex {\n    IR::Value index;\n    u32 shift;\n};\n\n// Both SHL and multiplication by a power of two have the same guest\n// modulo-32-bit byte-address semantics. Keep the actual byte expression\n// for shader indexing, but use one proved stride and SSA index identity\n// for reflection, bounds and paired-table admission.\nstd::optional<ScaledTextureIndex> DecodeScaledTextureIndex(const IR::U32& offset) {\n    const auto* inst = offset.TryInstRecursive();\n    if (!inst || (inst->GetOpcode() != IR::Opcode::ShiftLeftLogical32 &&\n                  inst->GetOpcode() != IR::Opcode::IMul32)) return std::nullopt;\n    IR::Value index = inst->Arg(0).Resolve();\n    if (inst->GetOpcode() == IR::Opcode::ShiftLeftLogical32) {\n        const auto shift = inst->Arg(1).Resolve();\n        if (!shift.IsImmediate() || shift.U32() < DESCRIPTOR_SIZE_SHIFT || shift.U32() >= 31)\n            return std::nullopt;\n        return ScaledTextureIndex{index, shift.U32()};\n    }\n    if (inst->GetOpcode() != IR::Opcode::IMul32) return std::nullopt;\n    auto factor = inst->Arg(1).Resolve();\n    if (index.IsImmediate()) std::swap(index, factor);\n    if (!factor.IsImmediate() || !std::has_single_bit(factor.U32()))\n        return std::nullopt;\n    const u32 shift = static_cast<u32>(std::countr_zero(factor.U32()));\n    if (shift < DESCRIPTOR_SIZE_SHIFT || shift >= 31) return std::nullopt;\n    return ScaledTextureIndex{index, shift};\n}\n\nu32 DynamicDescriptorSizeShift(const IR::U32& dynamic_offset) {\n    const auto scaled = DecodeScaledTextureIndex(dynamic_offset);\n    return scaled ? scaled->shift : DESCRIPTOR_SIZE_SHIFT;\n}"
+        before = "u32 DynamicDescriptorSizeShift(const IR::U32& dynamic_offset) {\n    const IR::Inst* const inst = dynamic_offset.InstRecursive();\n    if (!inst || inst->GetOpcode() != IR::Opcode::ShiftLeftLogical32)\n        return DESCRIPTOR_SIZE_SHIFT;\n    const IR::Value shift = inst->Arg(1);\n    if (!shift.IsImmediate())\n        return DESCRIPTOR_SIZE_SHIFT;\n    const u32 size_shift = shift.U32();\n    return size_shift >= DESCRIPTOR_SIZE_SHIFT && size_shift < 31 ? size_shift : DESCRIPTOR_SIZE_SHIFT;\n}"
+        assert source.count(after) == 1, ('scaled index reverse drift', name)
+        source = source.replace(after, before, 1)
+        assert blob(source.encode()) == '63babcc5ba19da8fea95200217b8ab06346b4fc9', ('scaled index predecessor drift', name)
     if name.split('/')[-1] == 'texture_pass.cpp' and blob(source.encode()) == '63babcc5ba19da8fea95200217b8ab06346b4fc9':
         after = "        std::optional lhs{TrackCached(op1, env, host_info, block)};\n        if (!lhs) throw NotImplementedException(\"Unresolved bindless handle mask operand\");\n        if (lhs) {"
         before = "        std::optional lhs{TrackCached(op1, env, host_info, block)};\n        if (lhs) {"
