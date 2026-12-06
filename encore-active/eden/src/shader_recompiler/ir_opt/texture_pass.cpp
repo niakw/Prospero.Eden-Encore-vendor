@@ -632,6 +632,37 @@ u32 VariableHandleBits(const ConstBufferAddr& addr) {
     return primary | secondary;
 }
 
+// If a masked/shifted pair no longer contributes one of its words, it
+// must not require that word's CBUF or a separate sampler binding.
+// Keep the original index/stride only when the surviving term uses it.
+ConstBufferAddr PruneDeadHandlePair(ConstBufferAddr addr) {
+    if (!addr.has_secondary) return addr;
+    const u32 primary = TransformTextureHandleWord(~0U, addr.primary_mask, addr.shift_left)
+                      & ~addr.literal_bits;
+    const u32 secondary = TransformTextureHandleWord(~0U, addr.secondary_mask,
+                                                     addr.secondary_shift_left)
+                        & ~addr.literal_bits;
+    if (primary && secondary) return addr;
+    if (!primary && !secondary) return LiteralHandle(addr.literal_bits);
+    if (!primary) {
+        addr.index = addr.secondary_index;
+        addr.offset = addr.secondary_offset;
+        addr.shift_left = addr.secondary_shift_left;
+        addr.primary_mask = addr.secondary_mask;
+        if (!addr.secondary_is_dynamic) {
+            addr.dynamic_offset = {};
+            addr.count = 1;
+        }
+    }
+    addr.has_secondary = false;
+    addr.secondary_is_dynamic = false;
+    addr.secondary_index = 0;
+    addr.secondary_offset = 0;
+    addr.secondary_shift_left = 0;
+    addr.secondary_mask = ~0U;
+    return addr;
+}
+
 // Repeated reads of the same word with the same shift can share one
 // reflected term: (word & a) | (word & b) == word & (a | b).
 // Keep the original table/stride and merge only identical source words.
@@ -670,6 +701,8 @@ std::optional<ConstBufferAddr> CombineHandleOr(std::optional<ConstBufferAddr> lh
                                                std::optional<ConstBufferAddr> rhs) {
     if (!lhs || !rhs)
         throw NotImplementedException("Unresolved bindless handle binary operand");
+    lhs = PruneDeadHandlePair(*lhs);
+    rhs = PruneDeadHandlePair(*rhs);
     // A literal OR is not a second CBUF or a sampler read. Preserve
     // the constant bits even when the other operand is a full pair.
     if (lhs->index == IMMEDIATE_HANDLE_CBUF_INDEX) {
@@ -732,7 +765,7 @@ ConstBufferAddr MaskExactHandle(ConstBufferAddr addr, u32 mask) {
         AppendTextureHandleMask(addr.secondary_mask, addr.secondary_shift_left, mask);
     if (VariableHandleBits(addr) == 0)
         return LiteralHandle(addr.literal_bits);
-    return addr;
+    return PruneDeadHandlePair(addr);
 }
 
 ConstBufferAddr ShiftExactHandle(ConstBufferAddr addr, u32 amount, bool right) {
@@ -746,7 +779,7 @@ ConstBufferAddr ShiftExactHandle(ConstBufferAddr addr, u32 amount, bool right) {
         AppendTextureHandleShift(addr.secondary_mask, addr.secondary_shift_left, amount, right);
     if (VariableHandleBits(addr) == 0)
         return LiteralHandle(addr.literal_bits);
-    return addr;
+    return PruneDeadHandlePair(addr);
 }
 
 constexpr u32 HandleFieldMask(u32 width) {
@@ -805,6 +838,46 @@ std::optional<ConstBufferAddr> TryGetConstBuffer(const IR::Inst* inst, Environme
             lhs->literal_bits = literal;
             rhs->literal_bits = 0;
         }
+        return CombineHandleOr(lhs, rhs);
+    }
+    case IR::Opcode::IAdd32:
+    case IR::Opcode::ISub32:
+    case IR::Opcode::IMul32: {
+        auto lhs = TrackCached(inst->Arg(0), env, host_info, block);
+        auto rhs = TrackCached(inst->Arg(1), env, host_info, block);
+        if (!lhs || !rhs)
+            throw NotImplementedException("Unresolved bindless handle arithmetic operand");
+        const auto opcode = inst->GetOpcode();
+        const auto literal = [](const ConstBufferAddr& addr) {
+            return addr.index == IMMEDIATE_HANDLE_CBUF_INDEX;
+        };
+        if (literal(*lhs) && literal(*rhs)) {
+            const u32 a = lhs->offset, b = rhs->offset;
+            return LiteralHandle(opcode == IR::Opcode::IAdd32 ? a + b :
+                                 opcode == IR::Opcode::ISub32 ? a - b : a * b);
+        }
+        if (opcode == IR::Opcode::ISub32) {
+            if (literal(*rhs) && rhs->offset == 0) return lhs;
+            if (SameHandleExpression(*lhs, *rhs)) return LiteralHandle(0);
+            throw NotImplementedException("Bindless handle subtraction needs a general program");
+        }
+        if (opcode == IR::Opcode::IMul32) {
+            if (literal(*lhs)) std::swap(lhs, rhs);
+            if (literal(*rhs)) {
+                if (rhs->offset == 0) return LiteralHandle(0);
+                if (std::has_single_bit(rhs->offset))
+                    return ShiftExactHandle(*lhs, static_cast<u32>(std::countr_zero(rhs->offset)),
+                                            false);
+            }
+            throw NotImplementedException("Bindless handle multiplication needs a general program");
+        }
+        // Addition is exactly OR only if the possible one-bits cannot
+        // overlap. This is a proof over all source words, not today's CBUF.
+        const auto possible = [&](const ConstBufferAddr& addr) {
+            return literal(addr) ? addr.offset : VariableHandleBits(addr) | addr.literal_bits;
+        };
+        if (possible(*lhs) & possible(*rhs))
+            throw NotImplementedException("Bindless handle addition can carry");
         return CombineHandleOr(lhs, rhs);
     }
     case IR::Opcode::BitFieldUExtract:
@@ -1037,7 +1110,7 @@ TextureInst MakeInst(Environment& env, IR::Block* block, IR::Inst& inst, const H
                                           ? IsAttributeSourcedHandle(handle)
                                           : std::nullopt;
         if (track_addr) {
-            addr = *track_addr;
+            addr = PruneDeadHandlePair(*track_addr);
             if (addr.secondary_is_dynamic && IsStorageImageOpcode(IndexedInstruction(inst))) {
                 throw NotImplementedException("Paired dynamic storage image handle");
             }
