@@ -3008,23 +3008,19 @@ void TextureCache<P>::QueueAsyncDecode(Image& image, ImageId image_id) {
     auto func = [out_size, copies, info = image.info,
                  input = std::move(local_unswizzle_data_buffer),
                  async_decode = decode_ptr]() mutable {
-#ifdef PS5_NATIVE
         try {
-#endif
             async_decode->decoded_data.resize_destructive(out_size);
             std::span copies_span{copies.data(), copies.size()};
             ConvertImage(input, info, async_decode->decoded_data, copies_span);
             std::unique_lock lock{async_decode->mutex};
             async_decode->copies = std::move(copies);
             async_decode->complete = true;
-#ifdef PS5_NATIVE
         } catch (...) {
             // Keep worker alive; the consumer retries the guest revision.
             std::unique_lock lock{async_decode->mutex};
             async_decode->decoded_data.resize_destructive(0);
             async_decode->complete = true;
         }
-#endif
     };
     texture_decode_worker.QueueWork(std::move(func));
     decode_admitted = true;
@@ -3073,6 +3069,11 @@ void TextureCache<P>::TickAsyncDecode() {
     // a rejected visibility barrier must invalidate the whole upload batch.
     std::array<ImageId, kMaxCompletedDecodesPerTick> submitted_images{};
     size_t submitted_count = 0;
+#else
+    // Reserve before consuming any contexts, so tracking the already queued
+    // uploads cannot fail after their worker contexts have been retired.
+    std::vector<ImageId> submitted_images;
+    submitted_images.reserve(async_decodes.size());
 #endif
     auto i = async_decodes.begin();
     while (i != async_decodes.end()) {
@@ -3116,7 +3117,6 @@ void TextureCache<P>::TickAsyncDecode() {
             continue;
         }
         Image& image = slot_images[async_decode->image_id];
-#ifdef PS5_NATIVE
         // A texture may have been remapped or resized while decode was queued.
         // Do not copy the old revision beyond its current staging allocation.
         const size_t expected_size = MapSizeBytes(image);
@@ -3156,19 +3156,13 @@ void TextureCache<P>::TickAsyncDecode() {
             i = async_decodes.erase(i);
             continue;
         }
-#else
-        auto staging = runtime.UploadStagingBuffer(MapSizeBytes(image));
-#endif
         std::memcpy(staging.mapped_span.data(), async_decode->decoded_data.data(),
                     async_decode->decoded_data.size());
-#ifdef PS5_NATIVE
         // A failed GPU submission must not strand a completed worker decode.
         // Staging here is non-deferred; the pool owns its lifetime. Keep the
         // source image dirty so a later refresh can upload a fresh revision.
         try {
-#endif
-        image.UploadMemory(staging, FixSmallVectorADL(async_decode->copies));
-#ifdef PS5_NATIVE
+            image.UploadMemory(staging, FixSmallVectorADL(async_decode->copies));
         } catch (...) {
             image.flags &= ~ImageFlagBits::IsDecoding;
             image.flags |= ImageFlagBits::CpuModified;
@@ -3179,28 +3173,30 @@ void TextureCache<P>::TickAsyncDecode() {
             i = async_decodes.erase(i);
             continue;
         }
-#endif
         image.flags &= ~ImageFlagBits::IsDecoding;
         has_uploads = true;
 #ifdef PS5_NATIVE
         submitted_images[submitted_count++] = async_decode->image_id;
         ++completed_decodes;
+#else
+        submitted_images.push_back(async_decode->image_id);
 #endif
         // The context owns async_decode->mutex. Unlock before destroying it.
         lock.unlock();
         i = async_decodes.erase(i);
     }
     if (has_uploads) {
-#ifdef PS5_NATIVE
         try {
-#endif
             runtime.InsertUploadMemoryBarrier();
-#ifdef PS5_NATIVE
         } catch (...) {
             // Re-upload current guest revisions after a rejected visibility
             // barrier. All decoder contexts were unlocked/erased above.
+#ifdef PS5_NATIVE
             for (size_t j = 0; j < submitted_count; ++j) {
                 const ImageId id = submitted_images[j];
+#else
+            for (const ImageId id : submitted_images) {
+#endif
                 Image& image = slot_images[id];
                 image.flags |= ImageFlagBits::CpuModified;
                 if (True(image.flags & ImageFlagBits::Tracked)) {
@@ -3208,7 +3204,6 @@ void TextureCache<P>::TickAsyncDecode() {
                 }
             }
         }
-#endif
     }
 }
 
@@ -3232,12 +3227,14 @@ void TextureCache<P>::TickAsyncUnswizzle() {
 
     PendingUnswizzle& task = unswizzle_queue.front();
     Image& image = slot_images[task.image_id];
-#ifdef PS5_NATIVE
     // This task may span several frames. A new CPU write or guest remap
     // invalidates its staged bytes even when texture dimensions do not change.
     // Abandon the old content before dispatching another GPU upload batch.
-    if (True(image.flags & (ImageFlagBits::CpuModified | ImageFlagBits::Remapped)) ||
-        swizzle_chunk_size == 0 || swizzle_slices_per_batch == 0) {
+    if (True(image.flags & (ImageFlagBits::CpuModified | ImageFlagBits::Remapped))
+#ifdef PS5_NATIVE
+        || swizzle_chunk_size == 0 || swizzle_slices_per_batch == 0
+#endif
+    ) {
         if (task.initialized) {
             // Previously submitted batches may still be on the GPU worker.
             // Return their source buffer using the EXISTING deferred free.
@@ -3254,7 +3251,6 @@ void TextureCache<P>::TickAsyncUnswizzle() {
         // as soon as RefreshContents observes the retained CPU modification.
         return;
     }
-#endif
 
 #ifdef PS5_NATIVE
     if(current_unswizzle_frame > 0) {
