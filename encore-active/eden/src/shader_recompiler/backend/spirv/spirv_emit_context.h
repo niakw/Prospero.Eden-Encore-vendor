@@ -374,6 +374,7 @@ public:
     Id mesh_primitive_count{};
     Id mesh_primitive_indices{};
     Id mesh_cull_primitive{};
+    Id mesh_point_size{};
     std::vector<MeshLineTarget> mesh_vertex_targets;
     std::vector<MeshLineTarget> mesh_primitive_targets;
     std::array<Id, 4> mesh_tasks_marker{};

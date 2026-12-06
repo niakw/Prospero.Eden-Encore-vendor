@@ -2014,7 +2014,11 @@ void EmitContext::DefineMesh(const IR::Program& program) {
     const u64 vertex_words{vertex_groups * vertex_lines * 32U};
     const u64 primitive_words{primitive_groups * primitive_lines * 32U};
     const u64 attribute_words{vertex_words + primitive_words};
-    const u64 map_bytes{4U + 3U * u64{mesh_info.max_primitives}};
+    const u32 primitive_vertices{mesh_info.PrimitiveVertices()};
+    if (primitive_vertices == 0) {
+        throw NotImplementedException("Unsupported native Mesh topology {}", mesh_info.topology);
+    }
+    const u64 map_bytes{4U + primitive_vertices * u64{mesh_info.max_primitives}};
     if (vertex_words > UINT32_MAX || attribute_words > UINT32_MAX ||
         map_bytes > UINT32_MAX) {
         throw NotImplementedException("Native Mesh output region exceeds u32 indexing");
@@ -2035,15 +2039,23 @@ void EmitContext::DefineMesh(const IR::Program& program) {
 
     const Id vertex_count{Const(mesh_info.max_vertices)};
     const Id primitive_count{Const(mesh_info.max_primitives)};
-    mesh_primitive_indices =
-        DefineVariable(*this, TypeArray(U32[3], primitive_count),
-                       spv::BuiltIn::PrimitiveTriangleIndicesEXT, spv::StorageClass::Output);
+    mesh_primitive_indices = DefineVariable(
+        *this, TypeArray(U32[primitive_vertices], primitive_count),
+        primitive_vertices == 1   ? spv::BuiltIn::PrimitivePointIndicesEXT
+        : primitive_vertices == 2 ? spv::BuiltIn::PrimitiveLineIndicesEXT
+                                  : spv::BuiltIn::PrimitiveTriangleIndicesEXT,
+        spv::StorageClass::Output);
     mesh_cull_primitive =
         DefineVariable(*this, TypeArray(U1, primitive_count), spv::BuiltIn::CullPrimitiveEXT,
                        spv::StorageClass::Output);
     Decorate(mesh_cull_primitive, spv::Decoration::PerPrimitiveEXT);
     std::array<Id, IR::NUM_GENERICS> generics[2]{};
-    Id point_size{}, primitive_layer{}, primitive_viewport{}, primitive_id_output{};
+    Id& point_size{mesh_point_size};
+    Id primitive_layer{}, primitive_viewport{}, primitive_id_output{};
+    if (primitive_vertices == 1) {
+        point_size = DefineVariable(*this, TypeArray(F32[1], vertex_count),
+                                    spv::BuiltIn::PointSize, spv::StorageClass::Output);
+    }
     const auto per_primitive_builtin = [&](Id& variable, spv::BuiltIn builtin) {
         if (!Sirit::ValidId(variable)) {
             variable = DefineVariable(*this, TypeArray(U32[1], primitive_count), builtin,

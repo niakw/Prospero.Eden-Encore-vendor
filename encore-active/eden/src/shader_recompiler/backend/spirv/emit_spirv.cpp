@@ -383,14 +383,13 @@ void DefineEntryPoint(const IR::Program& program, EmitContext& ctx, Id main) {
                                                         : spv::ExecutionModel::MeshEXT;
         ctx.AddExecutionMode(main, spv::ExecutionMode::LocalSize, size[0], size[1], size[2]);
         if (program.stage == Stage::Mesh) {
-            // The native stage-buffer emitter currently writes triangle indices
-            // (u32x3). Reject other guest topologies rather than advertise
-            // incompatible SPIR-V mesh outputs.
-            if (program.mesh.topology != 4U) {
+            if (program.mesh.PrimitiveVertices() == 0) {
                 throw NotImplementedException("Unsupported native Mesh topology {}",
                                               program.mesh.topology);
             }
-            ctx.AddExecutionMode(main, spv::ExecutionMode::OutputTrianglesEXT);
+            ctx.AddExecutionMode(main, program.mesh.topology == 0 ? spv::ExecutionMode::OutputPoints
+                                       : program.mesh.topology == 1 ? spv::ExecutionMode::OutputLinesEXT
+                                                                    : spv::ExecutionMode::OutputTrianglesEXT);
             ctx.AddExecutionMode(main, spv::ExecutionMode::OutputVertices,
                                  program.mesh.max_vertices);
             ctx.AddExecutionMode(main, spv::ExecutionMode::OutputPrimitivesEXT,
