@@ -31,25 +31,12 @@ void SHL(TranslatorVisitor& v, u64 insn, const IR::U32& unsafe_shift) {
         const IR::U32 shift{v.ir.BitwiseAnd(unsafe_shift, v.ir.Imm32(31))};
         result = v.ir.ShiftLeftLogical(base, shift);
     } else {
-        // When .W is not set, the shift value is clamped between 0 and 32.
-        // To emulate this we have to have in mind the special shift of 32, that evaluates as 0.
-        // We can safely evaluate an out of bounds shift according to the SPIR-V specification:
-        //
-        // https://www.khronos.org/registry/spir-v/specs/unified1/SPIRV.html#OpShiftLeftLogical
-        // "Shift is treated as unsigned. The resulting value is undefined if Shift is greater than
-        //  or equal to the bit width of the components of Base."
-        //
-        // And on the GLASM specification it is also safe to evaluate out of bounds:
-        //
-        // https://www.khronos.org/registry/OpenGL/extensions/NV/NV_gpu_program4.txt
-        // "The results of a shift operation ("<<") are undefined if the value of the second operand
-        //  is negative, or greater than or equal to the number of bits in the first operand."
-        //
-        // Emphasis on undefined results in contrast to undefined behavior.
-        //
+        // Non-wrapped shifts at or above the operand width return zero.
+        // Bound the IR operand itself, including the unselected path.
         const IR::U1 is_safe{v.ir.ILessThan(unsafe_shift, v.ir.Imm32(32), false)};
-        const IR::U32 unsafe_result{v.ir.ShiftLeftLogical(base, unsafe_shift)};
-        result = IR::U32{v.ir.Select(is_safe, unsafe_result, v.ir.Imm32(0))};
+        const IR::U32 shift{v.ir.UMin(unsafe_shift, v.ir.Imm32(31))};
+        const IR::U32 shifted{v.ir.ShiftLeftLogical(base, shift)};
+        result = IR::U32{v.ir.Select(is_safe, shifted, v.ir.Imm32(0))};
     }
     v.X(shl.dest_reg, result);
 }

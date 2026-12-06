@@ -31,7 +31,9 @@ void SHR(TranslatorVisitor& v, u64 insn, const IR::U32& shift) {
         base = v.ir.BitReverse(base);
     }
     IR::U32 result;
-    const IR::U32 safe_shift = shr.is_wrapped == 0 ? shift : v.ir.BitwiseAnd(shift, v.ir.Imm32(31));
+    // Never submit an out-of-range shift to a backend, even in a discarded select arm.
+    const IR::U32 safe_shift = shr.is_wrapped == 0 ? v.ir.UMin(shift, v.ir.Imm32(31))
+                                                  : v.ir.BitwiseAnd(shift, v.ir.Imm32(31));
     if (shr.is_signed == 1) {
         result = IR::U32{v.ir.ShiftRightArithmetic(base, safe_shift)};
     } else {
@@ -42,9 +44,12 @@ void SHR(TranslatorVisitor& v, u64 insn, const IR::U32& shift) {
         const IR::U32 zero{v.ir.Imm32(0)};
         const IR::U32 safe_bits{v.ir.Imm32(32)};
 
-        const IR::U1 is_negative{v.ir.ILessThan(result, zero, true)};
         const IR::U1 is_safe{v.ir.ILessThan(shift, safe_bits, false)};
-        const IR::U32 clamped_value{v.ir.Select(is_negative, v.ir.Imm32(-1), zero)};
+        // As in the upstream translators, saturate from the input sign,
+        // never from the result of a potentially undefined shift.
+        const IR::U32 clamped_value{shr.is_signed != 0
+                                       ? IR::U32{v.ir.ShiftRightArithmetic(base, v.ir.Imm32(31))}
+                                       : zero};
         result = IR::U32{v.ir.Select(is_safe, result, clamped_value)};
     }
     v.X(shr.dest_reg, result);
