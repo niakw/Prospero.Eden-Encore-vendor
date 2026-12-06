@@ -190,6 +190,7 @@ struct TextureBufferDescriptor {
     u32 secondary_shift_left;
     u32 count;
     u32 size_shift;
+    bool secondary_is_dynamic{};
 
     auto operator<=>(const TextureBufferDescriptor&) const = default;
 };
@@ -223,10 +224,21 @@ struct TextureDescriptor {
     u32 secondary_shift_left;
     u32 count;
     u32 size_shift;
+    bool secondary_is_dynamic{};
 
     auto operator<=>(const TextureDescriptor&) const = default;
 };
 using TextureDescriptors = boost::container::small_vector<TextureDescriptor, 12>;
+
+// A separate sampler word is fixed unless the compiler proved that both
+// CBUF tables share the same index and stride. Use the same rule for all
+// renderers and for the 64-bit, bounds-checked native QMD capture.
+template <typename Descriptor, typename Offset>
+[[nodiscard]] constexpr Offset SecondaryTextureHandleOffset(const Descriptor& desc,
+                                                            Offset index_offset) noexcept {
+    return static_cast<Offset>(desc.secondary_cbuf_offset) +
+           (desc.secondary_is_dynamic ? index_offset : Offset{});
+}
 
 struct ImageDescriptor {
     TextureType type;

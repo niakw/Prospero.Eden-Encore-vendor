@@ -66,6 +66,8 @@ struct ConstBufferAddr {
     IR::U32 dynamic_offset;
     u32 count;
     bool has_secondary;
+    // Both tables use one proved, identical shader-side element index.
+    bool secondary_is_dynamic{};
 };
 
 class Environment {

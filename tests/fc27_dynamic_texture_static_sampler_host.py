@@ -10,7 +10,7 @@ This test proves the selected Encore owners implement only that behavior.
 It is source/host proof, not a PS5 visual pass.
 """
 from pathlib import Path
-from native_msaa_handle_receipt import verified_depth_compare_sha, restore_packed_r16
+from native_msaa_handle_receipt import verified_depth_compare_sha, restore_packed_r16, restore_dynamic_pair, restore_mesh_draw_limits
 import hashlib
 import os
 import subprocess
@@ -33,7 +33,7 @@ def blob(path: Path)->str:
 assert verified_depth_compare_sha(TEX)=="30c9a612a88fa6cd832a40ad0f717b4944db45a1"
 gfx_blob=blob(GFX)
 if gfx_blob=="df36d210d04411b87e1fdad7fbd0689b1e4d3488":
-    selected=GFX.read_text()
+    selected=restore_dynamic_pair(GFX.name, GFX.read_text())
     reverse = (
         ("    // Maxwell leaves render-target components not written by the fragment shader untouched.\n    // Vulkan otherwise permits undefined values there, which is visible on AMD/RADV.\n    for (size_t rt = 0; rt < Maxwell::NumRenderTargets; ++rt) {\n        color_output_mask |= u32{stage_infos[NUM_STAGES - 1].frag_color_components[rt]}\n                             << (rt * 4);\n    }\n", ""),
         ("        write_mask &= ColorOutputMask(index);\n", ""),
@@ -188,11 +188,11 @@ if cache_blob in {"cfac496d574010b8121611c8616d38bf7cdcbc41","ad07512d129667a617
     assert "recent_cache_builds.pop_front();" in selected
     assert "prefer_recent_cache ? stop_loading : startup_reader.get_token()" in selected
     assert "workers.WaitForRequests();" in selected
-tex=TEX.read_text()
+tex=restore_dynamic_pair(TEX.name, TEX.read_text())
 assert "Upstream Lichii 5e33a765 / #1914" in tex
 assert "DynamicDescriptorIndexLimit(dynamic_offset, size_shift)" in tex
-gfx=GFX.read_text()
-cmp=CMP.read_text()
+gfx=restore_dynamic_pair(GFX.name, GFX.read_text())
+cmp=restore_dynamic_pair(CMP.name, CMP.read_text())
 cache=CACHE.read_text()
 if gfx_blob=="526aa16b22ba3918c29ce85c884d606dcfd185a1":
     assert "void GraphicsPipeline::RunBuild()" in gfx
@@ -203,7 +203,16 @@ if cmp_blob=="7122e9ad2d0d5e8af812223c85d0d9cdb6ae5600":
 if cache_blob in {"e3910d11f33376097a90858118ba276f7e02cb70","cfac496d574010b8121611c8616d38bf7cdcbc41","ad07512d129667a617b49b448d898c5756c99025"}:
     assert cache.index("workers.WaitForRequests();") < cache.index("serialization_thread.WaitForRequests();")
 
-# Dynamic + static composition. Two dynamic arrays remain deliberately rejected.
+# Validate the live owner separately before replaying the historical receipt.
+live_texture = TEX.read_text()
+assert "SameDynamicTextureIndex(lhs->dynamic_offset, rhs->dynamic_offset)" in live_texture
+assert "Independent dynamic texture handle tables" in live_texture
+assert live_texture.count(".secondary_is_dynamic = cbuf.secondary_is_dynamic,") == 2
+assert live_texture.count("desc.secondary_is_dynamic == existing.secondary_is_dynamic") == 2
+for owner in (GFX, CMP):
+    assert owner.read_text().count("Shader::SecondaryTextureHandleOffset(desc, index_offset)") == 1
+
+# Historical dynamic + static composition. Independent arrays remain rejected.
 for needle in (
     "if (lhs->count > 1 && rhs->count > 1)",
     "if (rhs->count > 1 ||",
@@ -251,10 +260,10 @@ def method(text,marker):
     raise AssertionError(marker)
 
 if gfx_blob in {"bae8f3c36fc4e595e9b630ca55cc50496468e173","f3c82781675b6979a8be96a333184e048ef57f81"}:
-    selected_header=GFX_HEADER.read_text()
+    selected_header=restore_mesh_draw_limits(GFX_HEADER.name, GFX_HEADER.read_text())
     header_blob=blob(GFX_HEADER)
     if header_blob=="c1ed0200afd3666056dfe0ef60705015a923dac7":
-        selected=GFX_HEADER.read_text()
+        selected=restore_mesh_draw_limits(GFX_HEADER.name, GFX_HEADER.read_text())
         reverse = (
             ("    [[nodiscard]] VkColorComponentFlags ColorOutputMask(size_t render_target) const noexcept {\n        return (color_output_mask >> (render_target * 4)) & 0xF;\n    }\n\n    [[nodiscard]] u32 ColorOutputMask() const noexcept {\n        return color_output_mask;\n    }\n\n", ""),
             ("    u32 color_output_mask{};\n", ""),

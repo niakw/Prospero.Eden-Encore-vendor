@@ -1266,7 +1266,603 @@ def restore_mesh_draw_limits(name, source):
     assert blob(source.encode()) == record['before_blob'], ('mesh draw predecessor drift', name)
     return source
 
+# Exact shared-index handle successor. Preserve every historical FC27 SHA.
+_DYNAMIC_PAIR_RECEIPTS = {
+  "environment.h": {
+    "before_blob": "ac27fc0dbecf6cf4645a1e044d22e0404af0bc3c",
+    "after_blob": "8cfb4ed24cc65ac9ca3649e8ef9f6344eeb1d3b2",
+    "hunks": [
+      {
+        "line": 65,
+        "before": [
+          "    IR::U32 dynamic_offset;",
+          "    u32 count;",
+          "    bool has_secondary;",
+          "};",
+          "",
+          "class Environment {"
+        ],
+        "after": [
+          "    IR::U32 dynamic_offset;",
+          "    u32 count;",
+          "    bool has_secondary;",
+          "    // Both tables use one proved, identical shader-side element index.",
+          "    bool secondary_is_dynamic{};",
+          "};",
+          "",
+          "class Environment {"
+        ]
+      }
+    ]
+  },
+  "native_qmd_compute_environment.h": {
+    "before_blob": "cf4c8df6ad2fb66f0831f79c5eb2ddb19d93e970",
+    "after_blob": "34ea71a09c21fa48ebd5ac9883475f36bdcf578e",
+    "hunks": [
+      {
+        "line": 1405,
+        "before": [
+          "                bool separate = false;",
+          "                if constexpr (has_pair) {",
+          "                    separate = desc.has_secondary;",
+          "                    if (desc.shift_left >= 32 ||",
+          "                        (separate && (desc.secondary_shift_left >= 32 ||",
+          "                                      (desc.secondary_cbuf_offset & 3U))))",
+          "                        return false;"
+        ],
+        "after": [
+          "                bool separate = false;",
+          "                if constexpr (has_pair) {",
+          "                    separate = desc.has_secondary;",
+          "                    if ((desc.secondary_is_dynamic && !separate) || desc.shift_left >= 32 ||",
+          "                        (separate && (desc.secondary_shift_left >= 32 ||",
+          "                                      (desc.secondary_cbuf_offset & 3U))))",
+          "                        return false;"
+        ]
+      },
+      {
+        "line": 1423,
+        "before": [
+          "                        record.primary_shift = desc.shift_left;",
+          "                        record.has_secondary = separate;",
+          "                        if (separate) {",
+          "                            // The reviewed texture pass combines a",
+          "                            // dynamically indexed PRIMARY TIC table with",
+          "                            // one STATIC secondary sampler (count == 1).",
+          "                            // The second CBUF word is not an array element:",
+          "                            // advancing it with the primary stride can",
+          "                            // silently bind a different sampler for every",
+          "                            // texture and eventually read past the QMD CBUF.",
+          "                            // No secondary-dynamic-array ABI is admitted.",
+          "                            const u64 second = desc.secondary_cbuf_offset;",
+          "                            if (second > 0x10000U - sizeof(u32))",
+          "                                return false;",
+          "                            record.secondary_word = ReadCbufValue("
+        ],
+        "after": [
+          "                        record.primary_shift = desc.shift_left;",
+          "                        record.has_secondary = separate;",
+          "                        if (separate) {",
+          "                            // Keep the FC27 fixed sampler fixed. Only an",
+          "                            // authenticated shared-index pair advances both.",
+          "                            // Use the full 64-bit stride before CBUF bounds.",
+          "                            const u64 second = Shader::SecondaryTextureHandleOffset(desc, stride);",
+          "                            if (second > 0x10000U - sizeof(u32))",
+          "                                return false;",
+          "                            record.secondary_word = ReadCbufValue("
+        ]
+      }
+    ]
+  },
+  "texture_pass.cpp": {
+    "before_blob": "e34a4a56379b596f65e173f977e6030952c6d8b2",
+    "after_blob": "0891650d2748ca6d221ca8716b9c4140e1dc98c8",
+    "hunks": [
+      {
+        "line": 298,
+        "before": [
+          "    // array. Counting each instruction used to divide the descriptor budget by",
+          "    // the number of samples, then clamp valid dynamic indices to a wrong slot.",
+          "    // Mirror that descriptor identity, excluding the flags Add combines with OR.",
+          "    using ArrayKey = std::array<u32, 11>;",
+          "    boost::container::small_vector<ArrayKey, 16> arrays;",
+          "    for (const TextureInst& inst : to_replace) {",
+          "        const auto opcode = IndexedInstruction(*inst.inst);"
+        ],
+        "after": [
+          "    // array. Counting each instruction used to divide the descriptor budget by",
+          "    // the number of samples, then clamp valid dynamic indices to a wrong slot.",
+          "    // Mirror that descriptor identity, excluding the flags Add combines with OR.",
+          "    using ArrayKey = std::array<u32, 12>;",
+          "    boost::container::small_vector<ArrayKey, 16> arrays;",
+          "    for (const TextureInst& inst : to_replace) {",
+          "        const auto opcode = IndexedInstruction(*inst.inst);"
+        ]
+      },
+      {
+        "line": 316,
+        "before": [
+          "            cbuf.has_secondary ? 1U : 0U, cbuf.index, cbuf.offset, cbuf.shift_left,",
+          "            cbuf.secondary_index, cbuf.secondary_offset, cbuf.secondary_shift_left,",
+          "            cbuf.count, DynamicDescriptorSizeShift(cbuf.dynamic_offset),",
+          "        };",
+          "        if (std::ranges::find(arrays, key) == arrays.end()) {",
+          "            arrays.push_back(key);"
+        ],
+        "after": [
+          "            cbuf.has_secondary ? 1U : 0U, cbuf.index, cbuf.offset, cbuf.shift_left,",
+          "            cbuf.secondary_index, cbuf.secondary_offset, cbuf.secondary_shift_left,",
+          "            cbuf.count, DynamicDescriptorSizeShift(cbuf.dynamic_offset),",
+          "            cbuf.secondary_is_dynamic ? 1U : 0U,",
+          "        };",
+          "        if (std::ranges::find(arrays, key) == arrays.end()) {",
+          "            arrays.push_back(key);"
+        ]
+      },
+      {
+        "line": 470,
+        "before": [
+          "    return ReadCbufCached(env, index_number, offset_number);",
+          "}",
+          "",
+          "std::optional<ConstBufferAddr> TryGetConstBuffer(const IR::Inst* inst, Environment& env, const HostTranslateInfo& host_info, const IR::Block* block) {",
+          "    switch (inst->GetOpcode()) {",
+          "    default:"
+        ],
+        "after": [
+          "    return ReadCbufCached(env, index_number, offset_number);",
+          "}",
+          "",
+          "// A single descriptor-array index can represent two CBUF tables only when",
+          "// both use the same SSA element and an explicit, identical byte stride.",
+          "// Do not infer this relation from equal descriptor counts.",
+          "bool SameDynamicTextureIndex(const IR::U32& lhs, const IR::U32& rhs) {",
+          "    const auto* a = lhs.TryInstRecursive();",
+          "    const auto* b = rhs.TryInstRecursive();",
+          "    if (!a || !b || a->GetOpcode() != IR::Opcode::ShiftLeftLogical32 ||",
+          "        b->GetOpcode() != IR::Opcode::ShiftLeftLogical32) {",
+          "        return false;",
+          "    }",
+          "    const auto shift = a->Arg(1).Resolve();",
+          "    const auto other_shift = b->Arg(1).Resolve();",
+          "    return shift.IsImmediate() && other_shift.IsImmediate() &&",
+          "           shift.U32() >= DESCRIPTOR_SIZE_SHIFT && shift.U32() < 31 &&",
+          "           shift.U32() == other_shift.U32() &&",
+          "           a->Arg(0).Resolve() == b->Arg(0).Resolve();",
+          "}",
+          "",
+          "std::optional<ConstBufferAddr> TryGetConstBuffer(const IR::Inst* inst, Environment& env, const HostTranslateInfo& host_info, const IR::Block* block) {",
+          "    switch (inst->GetOpcode()) {",
+          "    default:"
+        ]
+      },
+      {
+        "line": 501,
+        "before": [
+          "        if (lhs->has_secondary || rhs->has_secondary) {",
+          "            return std::nullopt;",
+          "        }",
+          "        // A dynamic texture table may be ORed with one fixed sampler word.",
+          "        // Keep the table as the primary operand so its shader-side index and",
+          "        // descriptor count survive. Two dynamic tables still cannot be",
+          "        // represented by the current descriptor ABI.",
+          "        if (lhs->count > 1 && rhs->count > 1) {",
+          "            return std::nullopt;",
+          "        }",
+          "        if (rhs->count > 1 ||",
+          "            (lhs->count == 1 &&",
+          "             (lhs->shift_left > 0 || lhs->index > rhs->index || lhs->offset > rhs->offset))) {",
+          "            std::swap(lhs, rhs);",
+          "        }"
+        ],
+        "after": [
+          "        if (lhs->has_secondary || rhs->has_secondary) {",
+          "            return std::nullopt;",
+          "        }",
+          "        // Count may already be clamped to one. The IR offset, not count,",
+          "        // determines whether a source is dynamic.",
+          "        const bool lhs_dynamic = !lhs->dynamic_offset.IsEmpty();",
+          "        const bool rhs_dynamic = !rhs->dynamic_offset.IsEmpty();",
+          "        const bool both_dynamic = lhs_dynamic && rhs_dynamic;",
+          "        if (both_dynamic && !SameDynamicTextureIndex(lhs->dynamic_offset, rhs->dynamic_offset)) {",
+          "            // BFS must not discard one of two independently indexed words.",
+          "            throw NotImplementedException(\"Independent dynamic texture handle tables\");",
+          "        }",
+          "        // Commutative OR of two shared-index tables must have a stable",
+          "        // descriptor identity even if the guest swaps its operands.",
+          "        if ((!lhs_dynamic && rhs_dynamic) ||",
+          "            (both_dynamic && std::tie(lhs->index, lhs->offset, lhs->shift_left) >",
+          "                                 std::tie(rhs->index, rhs->offset, rhs->shift_left)) ||",
+          "            (!both_dynamic && !lhs_dynamic && !rhs_dynamic &&",
+          "             (lhs->shift_left > 0 || lhs->index > rhs->index || lhs->offset > rhs->offset))) {",
+          "            std::swap(lhs, rhs);",
+          "        }"
+        ]
+      },
+      {
+        "line": 527,
+        "before": [
+          "            .secondary_offset = rhs->offset,",
+          "            .secondary_shift_left = rhs->shift_left,",
+          "            .dynamic_offset = lhs->dynamic_offset,",
+          "            .count = lhs->count,",
+          "            .has_secondary = true,",
+          "        };",
+          "    }",
+          "    case IR::Opcode::ShiftLeftLogical32: {"
+        ],
+        "after": [
+          "            .secondary_offset = rhs->offset,",
+          "            .secondary_shift_left = rhs->shift_left,",
+          "            .dynamic_offset = lhs->dynamic_offset,",
+          "            .count = both_dynamic ? (std::min)(lhs->count, rhs->count) : lhs->count,",
+          "            .has_secondary = true,",
+          "            .secondary_is_dynamic = both_dynamic,",
+          "        };",
+          "    }",
+          "    case IR::Opcode::ShiftLeftLogical32: {"
+        ]
+      },
+      {
+        "line": 667,
+        "before": [
+          "                                          : std::nullopt;",
+          "        if (track_addr) {",
+          "            addr = *track_addr;",
+          "        } else if (attribute_source) {",
+          "            addr = ConstBufferAddr{",
+          "                .index = ATTRIBUTE_HANDLE_CBUF_INDEX,"
+        ],
+        "after": [
+          "                                          : std::nullopt;",
+          "        if (track_addr) {",
+          "            addr = *track_addr;",
+          "            if (addr.secondary_is_dynamic && IsStorageImageOpcode(IndexedInstruction(inst))) {",
+          "                throw NotImplementedException(\"Paired dynamic storage image handle\");",
+          "            }",
+          "        } else if (attribute_source) {",
+          "            addr = ConstBufferAddr{",
+          "                .index = ATTRIBUTE_HANDLE_CBUF_INDEX,"
+        ]
+      },
+      {
+        "line": 746,
+        "before": [
+          "                   desc.secondary_cbuf_index == existing.secondary_cbuf_index &&",
+          "                   desc.secondary_cbuf_offset == existing.secondary_cbuf_offset &&",
+          "                   desc.secondary_shift_left == existing.secondary_shift_left &&",
+          "                   desc.count == existing.count && desc.size_shift == existing.size_shift &&",
+          "                   desc.has_secondary == existing.has_secondary;",
+          "        });"
+        ],
+        "after": [
+          "                   desc.secondary_cbuf_index == existing.secondary_cbuf_index &&",
+          "                   desc.secondary_cbuf_offset == existing.secondary_cbuf_offset &&",
+          "                   desc.secondary_shift_left == existing.secondary_shift_left &&",
+          "                   desc.secondary_is_dynamic == existing.secondary_is_dynamic &&",
+          "                   desc.count == existing.count && desc.size_shift == existing.size_shift &&",
+          "                   desc.has_secondary == existing.has_secondary;",
+          "        });"
+        ]
+      },
+      {
+        "line": 774,
+        "before": [
+          "                   desc.secondary_cbuf_index == existing.secondary_cbuf_index &&",
+          "                   desc.secondary_cbuf_offset == existing.secondary_cbuf_offset &&",
+          "                   desc.secondary_shift_left == existing.secondary_shift_left &&",
+          "                   desc.count == existing.count && desc.size_shift == existing.size_shift;",
+          "        })};",
+          "        // TODO: Read this from TIC"
+        ],
+        "after": [
+          "                   desc.secondary_cbuf_index == existing.secondary_cbuf_index &&",
+          "                   desc.secondary_cbuf_offset == existing.secondary_cbuf_offset &&",
+          "                   desc.secondary_shift_left == existing.secondary_shift_left &&",
+          "                   desc.secondary_is_dynamic == existing.secondary_is_dynamic &&",
+          "                   desc.count == existing.count && desc.size_shift == existing.size_shift;",
+          "        })};",
+          "        // TODO: Read this from TIC"
+        ]
+      },
+      {
+        "line": 1038,
+        "before": [
+          "                    .secondary_shift_left = cbuf.secondary_shift_left,",
+          "                    .count = count,",
+          "                    .size_shift = size_shift,",
+          "                });",
+          "            } else {",
+          "                count = std::min(count, sampled_dynamic_cap);"
+        ],
+        "after": [
+          "                    .secondary_shift_left = cbuf.secondary_shift_left,",
+          "                    .count = count,",
+          "                    .size_shift = size_shift,",
+          "                    .secondary_is_dynamic = cbuf.secondary_is_dynamic,",
+          "                });",
+          "            } else {",
+          "                count = std::min(count, sampled_dynamic_cap);"
+        ]
+      },
+      {
+        "line": 1059,
+        "before": [
+          "                    .secondary_shift_left = cbuf.secondary_shift_left,",
+          "                    .count = count,",
+          "                    .size_shift = size_shift,",
+          "                });",
+          "                flags.is_integer.Assign(is_integer ? 1 : 0);",
+          "            }"
+        ],
+        "after": [
+          "                    .secondary_shift_left = cbuf.secondary_shift_left,",
+          "                    .count = count,",
+          "                    .size_shift = size_shift,",
+          "                    .secondary_is_dynamic = cbuf.secondary_is_dynamic,",
+          "                });",
+          "                flags.is_integer.Assign(is_integer ? 1 : 0);",
+          "            }"
+        ]
+      }
+    ]
+  },
+  "shader_info.h": {
+    "before_blob": "6ea195c1a85c0ffdc0d36884c1fcc6af81418861",
+    "after_blob": "9a5044ed45f7f000fba8e92703382d544ae81114",
+    "hunks": [
+      {
+        "line": 189,
+        "before": [
+          "    u32 secondary_shift_left;",
+          "    u32 count;",
+          "    u32 size_shift;",
+          "",
+          "    auto operator<=>(const TextureBufferDescriptor&) const = default;",
+          "};"
+        ],
+        "after": [
+          "    u32 secondary_shift_left;",
+          "    u32 count;",
+          "    u32 size_shift;",
+          "    bool secondary_is_dynamic{};",
+          "",
+          "    auto operator<=>(const TextureBufferDescriptor&) const = default;",
+          "};"
+        ]
+      },
+      {
+        "line": 223,
+        "before": [
+          "    u32 secondary_shift_left;",
+          "    u32 count;",
+          "    u32 size_shift;",
+          "",
+          "    auto operator<=>(const TextureDescriptor&) const = default;",
+          "};",
+          "using TextureDescriptors = boost::container::small_vector<TextureDescriptor, 12>;",
+          "",
+          "struct ImageDescriptor {",
+          "    TextureType type;",
+          "    ImageFormat format;"
+        ],
+        "after": [
+          "    u32 secondary_shift_left;",
+          "    u32 count;",
+          "    u32 size_shift;",
+          "    bool secondary_is_dynamic{};",
+          "",
+          "    auto operator<=>(const TextureDescriptor&) const = default;",
+          "};",
+          "using TextureDescriptors = boost::container::small_vector<TextureDescriptor, 12>;",
+          "",
+          "// A separate sampler word is fixed unless the compiler proved that both",
+          "// CBUF tables share the same index and stride. Use the same rule for all",
+          "// renderers and for the 64-bit, bounds-checked native QMD capture.",
+          "template <typename Descriptor, typename Offset>",
+          "[[nodiscard]] constexpr Offset SecondaryTextureHandleOffset(const Descriptor& desc,",
+          "                                                            Offset index_offset) noexcept {",
+          "    return static_cast<Offset>(desc.secondary_cbuf_offset) +",
+          "           (desc.secondary_is_dynamic ? index_offset : Offset{});",
+          "}",
+          "",
+          "struct ImageDescriptor {",
+          "    TextureType type;",
+          "    ImageFormat format;"
+        ]
+      }
+    ]
+  },
+  "gl_compute_pipeline.cpp": {
+    "before_blob": "f0a7baf9aa8537b1fca6432a14665bcdfbf94bf0",
+    "after_blob": "02ca434e648dfde93459d10e8ee17b49a1c80159",
+    "hunks": [
+      {
+        "line": 112,
+        "before": [
+          "                      std::is_same_v<decltype(desc), const Shader::TextureBufferDescriptor&>) {",
+          "            if (desc.has_secondary) {",
+          "                ASSERT(((qmd.const_buffer_enable_mask >> desc.secondary_cbuf_index) & 1) != 0);",
+          "                const u32 secondary_offset{desc.secondary_cbuf_offset + index_offset};",
+          "                const GPUVAddr separate_addr{cbufs[desc.secondary_cbuf_index].Address() +",
+          "                                             secondary_offset};",
+          "                const u32 lhs_raw{gpu_memory->Read<u32>(addr) << desc.shift_left};"
+        ],
+        "after": [
+          "                      std::is_same_v<decltype(desc), const Shader::TextureBufferDescriptor&>) {",
+          "            if (desc.has_secondary) {",
+          "                ASSERT(((qmd.const_buffer_enable_mask >> desc.secondary_cbuf_index) & 1) != 0);",
+          "                const u32 secondary_offset{Shader::SecondaryTextureHandleOffset(desc, index_offset)};",
+          "                const GPUVAddr separate_addr{cbufs[desc.secondary_cbuf_index].Address() +",
+          "                                             secondary_offset};",
+          "                const u32 lhs_raw{gpu_memory->Read<u32>(addr) << desc.shift_left};"
+        ]
+      }
+    ]
+  },
+  "gl_graphics_pipeline.cpp": {
+    "before_blob": "83545463acce9a8cad386aba4cf34fc7f7a0aef2",
+    "after_blob": "0283be352c8313c213ce904ad0dc9cdb92637414",
+    "hunks": [
+      {
+        "line": 313,
+        "before": [
+          "                          std::is_same_v<decltype(desc), const TextureBufferDescriptor&>) {",
+          "                if (desc.has_secondary) {",
+          "                    ASSERT(cbufs[desc.secondary_cbuf_index].enabled);",
+          "                    const u32 second_offset{desc.secondary_cbuf_offset + index_offset};",
+          "                    const GPUVAddr separate_addr{cbufs[desc.secondary_cbuf_index].address +",
+          "                                                 second_offset};",
+          "                    const u32 lhs_raw{gpu_memory->Read<u32>(addr) << desc.shift_left};"
+        ],
+        "after": [
+          "                          std::is_same_v<decltype(desc), const TextureBufferDescriptor&>) {",
+          "                if (desc.has_secondary) {",
+          "                    ASSERT(cbufs[desc.secondary_cbuf_index].enabled);",
+          "                    const u32 second_offset{Shader::SecondaryTextureHandleOffset(desc, index_offset)};",
+          "                    const GPUVAddr separate_addr{cbufs[desc.secondary_cbuf_index].address +",
+          "                                                 second_offset};",
+          "                    const u32 lhs_raw{gpu_memory->Read<u32>(addr) << desc.shift_left};"
+        ]
+      }
+    ]
+  },
+  "vk_compute_pipeline.cpp": {
+    "before_blob": "2b974ae571b2759df949ff3a264a9d59bbbb46cc",
+    "after_blob": "0f78ef2e9890c6a612228f63c152fed8483ca4a2",
+    "hunks": [
+      {
+        "line": 195,
+        "before": [
+          "                      std::is_same_v<decltype(desc), const Shader::TextureBufferDescriptor&>) {",
+          "            if (desc.has_secondary) {",
+          "                ASSERT(((qmd.const_buffer_enable_mask >> desc.secondary_cbuf_index) & 1) != 0);",
+          "                // The secondary sampler word is fixed; only the primary table is indexed.",
+          "                const u32 secondary_offset{desc.secondary_cbuf_offset};",
+          "                const GPUVAddr separate_addr{cbufs[desc.secondary_cbuf_index].Address() +",
+          "                                             secondary_offset};",
+          "                const u32 lhs_raw{gpu_memory.Read<u32>(addr) << desc.shift_left};"
+        ],
+        "after": [
+          "                      std::is_same_v<decltype(desc), const Shader::TextureBufferDescriptor&>) {",
+          "            if (desc.has_secondary) {",
+          "                ASSERT(((qmd.const_buffer_enable_mask >> desc.secondary_cbuf_index) & 1) != 0);",
+          "                // Advance the secondary only for a proved shared-index table.",
+          "                const u32 secondary_offset{Shader::SecondaryTextureHandleOffset(desc, index_offset)};",
+          "                const GPUVAddr separate_addr{cbufs[desc.secondary_cbuf_index].Address() +",
+          "                                             secondary_offset};",
+          "                const u32 lhs_raw{gpu_memory.Read<u32>(addr) << desc.shift_left};"
+        ]
+      }
+    ]
+  },
+  "vk_compute_pipeline_cost.cpp": {
+    "before_blob": "3085237bf06ebae2c4694339f8fbba8d85e26612",
+    "after_blob": "f9ccb8ccd0d68d4adc5ed06f6e795b01aa1149e9",
+    "hunks": [
+      {
+        "line": 389,
+        "before": [
+          "                      std::is_same_v<decltype(desc), const Shader::TextureBufferDescriptor&>) {",
+          "            if (desc.has_secondary) {",
+          "                ASSERT(((qmd.const_buffer_enable_mask >> desc.secondary_cbuf_index) & 1) != 0);",
+          "                const u32 secondary_offset{desc.secondary_cbuf_offset};",
+          "                const GPUVAddr separate_addr{cbufs[desc.secondary_cbuf_index].Address() +",
+          "                                             secondary_offset};",
+          "                const u32 lhs_raw{gpu_memory.Read<u32>(addr) << desc.shift_left};"
+        ],
+        "after": [
+          "                      std::is_same_v<decltype(desc), const Shader::TextureBufferDescriptor&>) {",
+          "            if (desc.has_secondary) {",
+          "                ASSERT(((qmd.const_buffer_enable_mask >> desc.secondary_cbuf_index) & 1) != 0);",
+          "                const u32 secondary_offset{Shader::SecondaryTextureHandleOffset(desc, index_offset)};",
+          "                const GPUVAddr separate_addr{cbufs[desc.secondary_cbuf_index].Address() +",
+          "                                             secondary_offset};",
+          "                const u32 lhs_raw{gpu_memory.Read<u32>(addr) << desc.shift_left};"
+        ]
+      }
+    ]
+  },
+  "vk_graphics_pipeline.cpp": {
+    "before_blob": "7ba955b0bc15691ad0a60c5f245ac8e3ed29761a",
+    "after_blob": "f8d25d411e2f3e245e5598ac9e8dabe230f5d682",
+    "hunks": [
+      {
+        "line": 400,
+        "before": [
+          "                          std::is_same_v<decltype(desc), const Shader::TextureBufferDescriptor&>) {",
+          "                if (desc.has_secondary) {",
+          "                    ASSERT(cbufs[desc.secondary_cbuf_index].enabled);",
+          "                    // The secondary sampler word is fixed; only the primary table is indexed.",
+          "                    const u32 second_offset{desc.secondary_cbuf_offset};",
+          "                    const GPUVAddr separate_addr{cbufs[desc.secondary_cbuf_index].address +",
+          "                                                 second_offset};",
+          "                    const u32 lhs_raw{gpu_memory->Read<u32>(addr) << desc.shift_left};"
+        ],
+        "after": [
+          "                          std::is_same_v<decltype(desc), const Shader::TextureBufferDescriptor&>) {",
+          "                if (desc.has_secondary) {",
+          "                    ASSERT(cbufs[desc.secondary_cbuf_index].enabled);",
+          "                    // Advance the secondary only for a proved shared-index table.",
+          "                    const u32 second_offset{Shader::SecondaryTextureHandleOffset(desc, index_offset)};",
+          "                    const GPUVAddr separate_addr{cbufs[desc.secondary_cbuf_index].address +",
+          "                                                 second_offset};",
+          "                    const u32 lhs_raw{gpu_memory->Read<u32>(addr) << desc.shift_left};"
+        ]
+      }
+    ]
+  },
+  "vk_graphics_pipeline_cost.cpp": {
+    "before_blob": "f1e0e201abed42b58914c35621b42aadeb1dd053",
+    "after_blob": "9a4c7d7d472c12ca0805415a565435ada1e97cbc",
+    "hunks": [
+      {
+        "line": 697,
+        "before": [
+          "                          std::is_same_v<decltype(desc), const Shader::TextureBufferDescriptor&>) {",
+          "                if (desc.has_secondary) {",
+          "                    ASSERT(cbufs[desc.secondary_cbuf_index].enabled);",
+          "                    const u32 second_offset{desc.secondary_cbuf_offset};",
+          "                    const GPUVAddr separate_addr{cbufs[desc.secondary_cbuf_index].address +",
+          "                                                 second_offset};",
+          "                    const u32 lhs_raw{gpu_memory->Read<u32>(addr) << desc.shift_left};"
+        ],
+        "after": [
+          "                          std::is_same_v<decltype(desc), const Shader::TextureBufferDescriptor&>) {",
+          "                if (desc.has_secondary) {",
+          "                    ASSERT(cbufs[desc.secondary_cbuf_index].enabled);",
+          "                    const u32 second_offset{Shader::SecondaryTextureHandleOffset(desc, index_offset)};",
+          "                    const GPUVAddr separate_addr{cbufs[desc.secondary_cbuf_index].address +",
+          "                                                 second_offset};",
+          "                    const u32 lhs_raw{gpu_memory->Read<u32>(addr) << desc.shift_left};"
+        ]
+      }
+    ]
+  }
+}
+
+def restore_dynamic_pair(name, source):
+    name = name.split('/')[-1]
+    record = _DYNAMIC_PAIR_RECEIPTS.get(name)
+    if record is None:
+        return source
+    digest = blob(source.encode())
+    packed = _PACKED_R16_RECEIPTS.get(name)
+    if digest == record['before_blob'] or (packed and digest == packed['before_blob']):
+        return source
+    assert digest == record['after_blob'], ('dynamic pair owner drift', name, digest)
+    lines = source.split('\n')
+    for hunk in reversed(record['hunks']):
+        start = hunk['line']
+        stop = start + len(hunk['after'])
+        assert lines[start:stop] == hunk['after'], ('dynamic pair reverse drift', name)
+        lines[start:stop] = hunk['before']
+    source = '\n'.join(lines)
+    assert blob(source.encode()) == record['before_blob'], ('dynamic pair predecessor drift', name)
+    return source
+
 def restore_packed_r16(name, source):
+    source = restore_dynamic_pair(name, source)
     source = restore_mesh_draw_limits(name, source)
     record = _PACKED_R16_RECEIPTS.get(name)
     if record is None:

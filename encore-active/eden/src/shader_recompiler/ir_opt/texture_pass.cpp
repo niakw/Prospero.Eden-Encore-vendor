@@ -299,7 +299,7 @@ u32 DynamicSampledTextureArrayCount(Environment& env, const TextureInstVector& t
     // array. Counting each instruction used to divide the descriptor budget by
     // the number of samples, then clamp valid dynamic indices to a wrong slot.
     // Mirror that descriptor identity, excluding the flags Add combines with OR.
-    using ArrayKey = std::array<u32, 11>;
+    using ArrayKey = std::array<u32, 12>;
     boost::container::small_vector<ArrayKey, 16> arrays;
     for (const TextureInst& inst : to_replace) {
         const auto opcode = IndexedInstruction(*inst.inst);
@@ -317,6 +317,7 @@ u32 DynamicSampledTextureArrayCount(Environment& env, const TextureInstVector& t
             cbuf.has_secondary ? 1U : 0U, cbuf.index, cbuf.offset, cbuf.shift_left,
             cbuf.secondary_index, cbuf.secondary_offset, cbuf.secondary_shift_left,
             cbuf.count, DynamicDescriptorSizeShift(cbuf.dynamic_offset),
+            cbuf.secondary_is_dynamic ? 1U : 0U,
         };
         if (std::ranges::find(arrays, key) == arrays.end()) {
             arrays.push_back(key);
@@ -470,6 +471,24 @@ std::optional<u32> TryGetConstant(IR::Value& value, Environment& env) {
     return ReadCbufCached(env, index_number, offset_number);
 }
 
+// A single descriptor-array index can represent two CBUF tables only when
+// both use the same SSA element and an explicit, identical byte stride.
+// Do not infer this relation from equal descriptor counts.
+bool SameDynamicTextureIndex(const IR::U32& lhs, const IR::U32& rhs) {
+    const auto* a = lhs.TryInstRecursive();
+    const auto* b = rhs.TryInstRecursive();
+    if (!a || !b || a->GetOpcode() != IR::Opcode::ShiftLeftLogical32 ||
+        b->GetOpcode() != IR::Opcode::ShiftLeftLogical32) {
+        return false;
+    }
+    const auto shift = a->Arg(1).Resolve();
+    const auto other_shift = b->Arg(1).Resolve();
+    return shift.IsImmediate() && other_shift.IsImmediate() &&
+           shift.U32() >= DESCRIPTOR_SIZE_SHIFT && shift.U32() < 31 &&
+           shift.U32() == other_shift.U32() &&
+           a->Arg(0).Resolve() == b->Arg(0).Resolve();
+}
+
 std::optional<ConstBufferAddr> TryGetConstBuffer(const IR::Inst* inst, Environment& env, const HostTranslateInfo& host_info, const IR::Block* block) {
     switch (inst->GetOpcode()) {
     default:
@@ -483,15 +502,21 @@ std::optional<ConstBufferAddr> TryGetConstBuffer(const IR::Inst* inst, Environme
         if (lhs->has_secondary || rhs->has_secondary) {
             return std::nullopt;
         }
-        // A dynamic texture table may be ORed with one fixed sampler word.
-        // Keep the table as the primary operand so its shader-side index and
-        // descriptor count survive. Two dynamic tables still cannot be
-        // represented by the current descriptor ABI.
-        if (lhs->count > 1 && rhs->count > 1) {
-            return std::nullopt;
+        // Count may already be clamped to one. The IR offset, not count,
+        // determines whether a source is dynamic.
+        const bool lhs_dynamic = !lhs->dynamic_offset.IsEmpty();
+        const bool rhs_dynamic = !rhs->dynamic_offset.IsEmpty();
+        const bool both_dynamic = lhs_dynamic && rhs_dynamic;
+        if (both_dynamic && !SameDynamicTextureIndex(lhs->dynamic_offset, rhs->dynamic_offset)) {
+            // BFS must not discard one of two independently indexed words.
+            throw NotImplementedException("Independent dynamic texture handle tables");
         }
-        if (rhs->count > 1 ||
-            (lhs->count == 1 &&
+        // Commutative OR of two shared-index tables must have a stable
+        // descriptor identity even if the guest swaps its operands.
+        if ((!lhs_dynamic && rhs_dynamic) ||
+            (both_dynamic && std::tie(lhs->index, lhs->offset, lhs->shift_left) >
+                                 std::tie(rhs->index, rhs->offset, rhs->shift_left)) ||
+            (!both_dynamic && !lhs_dynamic && !rhs_dynamic &&
              (lhs->shift_left > 0 || lhs->index > rhs->index || lhs->offset > rhs->offset))) {
             std::swap(lhs, rhs);
         }
@@ -503,8 +528,9 @@ std::optional<ConstBufferAddr> TryGetConstBuffer(const IR::Inst* inst, Environme
             .secondary_offset = rhs->offset,
             .secondary_shift_left = rhs->shift_left,
             .dynamic_offset = lhs->dynamic_offset,
-            .count = lhs->count,
+            .count = both_dynamic ? (std::min)(lhs->count, rhs->count) : lhs->count,
             .has_secondary = true,
+            .secondary_is_dynamic = both_dynamic,
         };
     }
     case IR::Opcode::ShiftLeftLogical32: {
@@ -642,6 +668,9 @@ TextureInst MakeInst(Environment& env, IR::Block* block, IR::Inst& inst, const H
                                           : std::nullopt;
         if (track_addr) {
             addr = *track_addr;
+            if (addr.secondary_is_dynamic && IsStorageImageOpcode(IndexedInstruction(inst))) {
+                throw NotImplementedException("Paired dynamic storage image handle");
+            }
         } else if (attribute_source) {
             addr = ConstBufferAddr{
                 .index = ATTRIBUTE_HANDLE_CBUF_INDEX,
@@ -718,6 +747,7 @@ public:
                    desc.secondary_cbuf_index == existing.secondary_cbuf_index &&
                    desc.secondary_cbuf_offset == existing.secondary_cbuf_offset &&
                    desc.secondary_shift_left == existing.secondary_shift_left &&
+                   desc.secondary_is_dynamic == existing.secondary_is_dynamic &&
                    desc.count == existing.count && desc.size_shift == existing.size_shift &&
                    desc.has_secondary == existing.has_secondary;
         });
@@ -745,6 +775,7 @@ public:
                    desc.secondary_cbuf_index == existing.secondary_cbuf_index &&
                    desc.secondary_cbuf_offset == existing.secondary_cbuf_offset &&
                    desc.secondary_shift_left == existing.secondary_shift_left &&
+                   desc.secondary_is_dynamic == existing.secondary_is_dynamic &&
                    desc.count == existing.count && desc.size_shift == existing.size_shift;
         })};
         // TODO: Read this from TIC
@@ -1008,6 +1039,7 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
                     .secondary_shift_left = cbuf.secondary_shift_left,
                     .count = count,
                     .size_shift = size_shift,
+                    .secondary_is_dynamic = cbuf.secondary_is_dynamic,
                 });
             } else {
                 count = std::min(count, sampled_dynamic_cap);
@@ -1028,6 +1060,7 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
                     .secondary_shift_left = cbuf.secondary_shift_left,
                     .count = count,
                     .size_shift = size_shift,
+                    .secondary_is_dynamic = cbuf.secondary_is_dynamic,
                 });
                 flags.is_integer.Assign(is_integer ? 1 : 0);
             }

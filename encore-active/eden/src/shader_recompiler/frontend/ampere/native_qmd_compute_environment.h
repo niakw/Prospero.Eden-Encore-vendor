@@ -1406,7 +1406,7 @@ public:
                 bool separate = false;
                 if constexpr (has_pair) {
                     separate = desc.has_secondary;
-                    if (desc.shift_left >= 32 ||
+                    if ((desc.secondary_is_dynamic && !separate) || desc.shift_left >= 32 ||
                         (separate && (desc.secondary_shift_left >= 32 ||
                                       (desc.secondary_cbuf_offset & 3U))))
                         return false;
@@ -1424,15 +1424,10 @@ public:
                         record.primary_shift = desc.shift_left;
                         record.has_secondary = separate;
                         if (separate) {
-                            // The reviewed texture pass combines a
-                            // dynamically indexed PRIMARY TIC table with
-                            // one STATIC secondary sampler (count == 1).
-                            // The second CBUF word is not an array element:
-                            // advancing it with the primary stride can
-                            // silently bind a different sampler for every
-                            // texture and eventually read past the QMD CBUF.
-                            // No secondary-dynamic-array ABI is admitted.
-                            const u64 second = desc.secondary_cbuf_offset;
+                            // Keep the FC27 fixed sampler fixed. Only an
+                            // authenticated shared-index pair advances both.
+                            // Use the full 64-bit stride before CBUF bounds.
+                            const u64 second = Shader::SecondaryTextureHandleOffset(desc, stride);
                             if (second > 0x10000U - sizeof(u32))
                                 return false;
                             record.secondary_word = ReadCbufValue(
