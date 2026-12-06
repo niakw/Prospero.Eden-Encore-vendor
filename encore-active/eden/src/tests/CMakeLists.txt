@@ -30,6 +30,35 @@ target_link_libraries(tests PRIVATE ${PLATFORM_LIBRARIES} Catch2::Catch2WithMain
 
 add_test(NAME tests COMMAND tests)
 
+# Real GPU query scan regression, using the existing host test target.
+# Checked shaders are test-only; the shipping pipeline has three bindings.
+if (NOT PS5_NATIVE)
+    target_sources(tests PRIVATE video_core/query_prefix_scan.cpp)
+    if (HAIKUOS)
+        set(QUERY_SCAN_GLSLANG glslang)
+    else()
+        find_program(QUERY_SCAN_GLSLANG NAMES glslangValidator REQUIRED)
+    endif()
+    set(QUERY_SCAN_SHADER_DIR "${CMAKE_CURRENT_BINARY_DIR}/query_scan_shaders")
+    set(QUERY_SCAN_HOST_SHADERS "${CMAKE_CURRENT_SOURCE_DIR}/../video_core/host_shaders")
+    foreach(QUERY_SCAN_SHADER IN ITEMS queries_prefix_scan_sum queries_prefix_scan_sum_nosubgroups)
+        string(TOUPPER ${QUERY_SCAN_SHADER}_CHECKED_SPV QUERY_SCAN_VARIABLE)
+        set(QUERY_SCAN_HEADER "${QUERY_SCAN_SHADER_DIR}/${QUERY_SCAN_SHADER}_checked_spv.h")
+        add_custom_command(
+            OUTPUT "${QUERY_SCAN_HEADER}"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${QUERY_SCAN_SHADER_DIR}"
+            COMMAND "${QUERY_SCAN_GLSLANG}" -V -DQUERY_SCAN_CHECK_BOUNDS
+                    --variable-name ${QUERY_SCAN_VARIABLE} -o "${QUERY_SCAN_HEADER}"
+                    "${QUERY_SCAN_HOST_SHADERS}/${QUERY_SCAN_SHADER}.comp" --target-env spirv1.3
+            MAIN_DEPENDENCY "${QUERY_SCAN_HOST_SHADERS}/${QUERY_SCAN_SHADER}.comp"
+            DEPENDS "${QUERY_SCAN_HOST_SHADERS}/queries_prefix_scan_common.glsl"
+            VERBATIM
+        )
+        target_sources(tests PRIVATE "${QUERY_SCAN_HEADER}")
+    endforeach()
+    target_include_directories(tests PRIVATE "${QUERY_SCAN_SHADER_DIR}")
+endif()
+
 # needed for vma
 if (NOT MSVC)
     target_compile_options(tests PRIVATE

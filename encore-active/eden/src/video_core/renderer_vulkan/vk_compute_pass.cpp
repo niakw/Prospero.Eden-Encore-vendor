@@ -448,6 +448,8 @@ void QueriesPrefixScanPass::Run(VkBuffer accumulation_buffer, VkBuffer dst_buffe
                                 VkBuffer src_buffer, size_t number_of_sums,
                                 size_t min_accumulation_limit, size_t max_accumulation_limit) {
     constexpr VkAccessFlags BASE_DST_ACCESS = VK_ACCESS_SHADER_READ_BIT |
+                                              VK_ACCESS_SHADER_WRITE_BIT |
+                                              VK_ACCESS_TRANSFER_WRITE_BIT |
                                               VK_ACCESS_TRANSFER_READ_BIT |
                                               VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT |
                                               VK_ACCESS_INDIRECT_COMMAND_READ_BIT |
@@ -500,7 +502,9 @@ void QueriesPrefixScanPass::Run(VkBuffer accumulation_buffer, VkBuffer dst_buffe
             cmdbuf.PushConstants(*layout, VK_SHADER_STAGE_COMPUTE_BIT, uniforms);
             cmdbuf.Dispatch(1, 1, 1);
             cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                                   vk::PIPELINE_STAGE_GRAPHICS_COMPUTE, 0, write_barrier);
+                                   vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER |
+                                       (conditional_access ? VK_PIPELINE_STAGE_CONDITIONAL_RENDERING_BIT_EXT : 0),
+                                   0, write_barrier);
         });
     }
 }

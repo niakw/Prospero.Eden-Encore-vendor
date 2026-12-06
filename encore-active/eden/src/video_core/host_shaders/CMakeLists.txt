@@ -10,6 +10,7 @@ set(FIDELITYFX_FILES
 
 set(GLSL_INCLUDES
     fidelityfx_fsr.frag
+    ${CMAKE_CURRENT_SOURCE_DIR}/queries_prefix_scan_common.glsl
     ${FIDELITYFX_FILES}
 )
 
@@ -137,7 +138,7 @@ foreach(SOURCE_FILE IN ITEMS ${SHADER_FILES})
     get_filename_component(FILENAME ${SOURCE_FILE} NAME)
     string(REPLACE "." "_" SHADER_NAME ${FILENAME})
     # Skip generating source headers on Vulkan exclusive files
-    if (NOT ${FILENAME} MATCHES "vulkan.*")
+    if (NOT ${FILENAME} MATCHES "vulkan.*" AND NOT FILENAME MATCHES "^queries_prefix_scan_sum")
         set(SOURCE_HEADER_FILE ${SHADER_DIR}/${SHADER_NAME}.h)
         add_custom_command(
             OUTPUT
@@ -156,6 +157,10 @@ foreach(SOURCE_FILE IN ITEMS ${SHADER_FILES})
     if (NOT ${FILENAME} MATCHES "opengl.*")
         string(TOUPPER ${SHADER_NAME}_SPV SPIRV_VARIABLE_NAME)
         set(SPIRV_HEADER_FILE ${SHADER_DIR}/${SHADER_NAME}_spv.h)
+        set(SPIRV_DEPENDENCIES)
+        if (FILENAME MATCHES "^queries_prefix_scan_sum")
+            list(APPEND SPIRV_DEPENDENCIES ${CMAKE_CURRENT_SOURCE_DIR}/queries_prefix_scan_common.glsl)
+        endif()
         add_custom_command(
             OUTPUT
                 ${SPIRV_HEADER_FILE}
@@ -163,6 +168,8 @@ foreach(SOURCE_FILE IN ITEMS ${SHADER_FILES})
                 ${GLSLANGVALIDATOR} -V ${QUIET_FLAG} -I"${FIDELITYFX_INCLUDE_DIR}" ${GLSL_FLAGS} --variable-name ${SPIRV_VARIABLE_NAME} -o ${SPIRV_HEADER_FILE} ${SOURCE_FILE} --target-env ${SPIR_V_VERSION}
             MAIN_DEPENDENCY
                 ${SOURCE_FILE}
+            DEPENDS
+                ${SPIRV_DEPENDENCIES}
         )
         set(SHADER_HEADERS ${SHADER_HEADERS} ${SPIRV_HEADER_FILE})
     endif()
