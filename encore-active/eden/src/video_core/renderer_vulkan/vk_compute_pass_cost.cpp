@@ -879,28 +879,16 @@ void BlockLinearUnswizzle3DPass::UnswizzleChunk(
             .size = barrier_size,
         };
 
-        // Image layout transition. Each previous BCn 3D batch ended in
-        // GENERAL, not TRANSFER_DST_OPTIMAL. On PS5 a later Z batch must
-        // transition from its actual layout and synchronize any intervening
-        // shader reads/writes before the next transfer.
+        // Each earlier Z batch publishes the image in GENERAL. Reused batches
+        // must preserve prior slices and order preceding graphics/transfer use.
         const VkImageMemoryBarrier pre_barrier{
             .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
             .pNext = nullptr,
-#ifdef PS5_NATIVE
             .srcAccessMask = is_first_chunk ? VkAccessFlags{} :
                             static_cast<VkAccessFlags>(VK_ACCESS_MEMORY_READ_BIT |
                                                        VK_ACCESS_MEMORY_WRITE_BIT),
-#else
-            .srcAccessMask = is_first_chunk ? VkAccessFlags{} :
-                            static_cast<VkAccessFlags>(VK_ACCESS_TRANSFER_WRITE_BIT),
-#endif
             .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
-#ifdef PS5_NATIVE
             .oldLayout = is_first_chunk ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_GENERAL,
-#else
-            .oldLayout = is_first_chunk ? VK_IMAGE_LAYOUT_UNDEFINED :
-                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-#endif
             .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
             .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
             .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
@@ -909,16 +897,9 @@ void BlockLinearUnswizzle3DPass::UnswizzleChunk(
         };
 
         // Single barrier handles both buffer and image.
-        // A new image starts UNDEFINED: its compute output is the only
-        // dependency. A reused Z batch may have been sampled by graphics,
-        // and still needs the full GENERAL read/write synchronization.
         cmdbuf.PipelineBarrier(
-#ifdef PS5_NATIVE
             is_first_chunk ? VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT :
                              VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-#else
-            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-#endif
             VK_PIPELINE_STAGE_TRANSFER_BIT,
             0,
             nullptr, buffer_barrier, pre_barrier
@@ -941,7 +922,8 @@ void BlockLinearUnswizzle3DPass::UnswizzleChunk(
             .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
             .pNext = nullptr,
             .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
-            .dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT |
+                             VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
             .oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
             .newLayout = VK_IMAGE_LAYOUT_GENERAL,
             .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
@@ -952,7 +934,7 @@ void BlockLinearUnswizzle3DPass::UnswizzleChunk(
 
         cmdbuf.PipelineBarrier(
             VK_PIPELINE_STAGE_TRANSFER_BIT,
-            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER,
             0,
             nullptr, nullptr, post_barrier
         );
