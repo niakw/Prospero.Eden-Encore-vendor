@@ -4486,6 +4486,16 @@ _RIGHT_SHIFT_RECEIPTS = {
 }
 
 def restore_right_shift(name, source):
+    # Signed/unsigned min/max can select an existing handle only when its
+    # ordering is invariant for all represented CBUF words.
+    if name.split('/')[-1] == 'texture_pass.cpp' and blob(source.encode()) == '6a64a0c587da3789928efa1a6a3f7452487bd4e7':
+        for added in (
+            "    case IR::Opcode::UMin32:\n    case IR::Opcode::UMax32:\n    case IR::Opcode::SMin32:\n    case IR::Opcode::SMax32: {\n        const auto lhs = TrackCached(inst->Arg(0), env, host_info, block);\n        const auto rhs = TrackCached(inst->Arg(1), env, host_info, block);\n        if (!lhs || !rhs)\n            throw NotImplementedException(\"Unresolved bindless handle min/max operand\");\n        if (SameHandleExpression(*lhs, *rhs)) return lhs;\n        const auto parts = [](const ConstBufferAddr& addr) {\n            if (addr.index == IMMEDIATE_HANDLE_CBUF_INDEX)\n                return std::pair{addr.offset, 0U};\n            return std::pair{addr.literal_bits, VariableHandleBits(addr)};\n        };\n        const auto [lhs_fixed, lhs_variable] = parts(*lhs);\n        const auto [rhs_fixed, rhs_variable] = parts(*rhs);\n        const auto opcode = inst->GetOpcode();\n        const auto choose = ChooseOrderedHandle(\n            lhs_fixed, lhs_variable, rhs_fixed, rhs_variable,\n            opcode == IR::Opcode::UMin32 || opcode == IR::Opcode::SMin32,\n            opcode == IR::Opcode::SMin32 || opcode == IR::Opcode::SMax32);\n        if (choose) return *choose ? lhs : rhs;\n        // An overlapping range may choose a different operand at draw time.\n        // Never let generic provenance search publish just the first word.\n        throw NotImplementedException(\"Bindless handle min/max needs a general program\");\n    }\n",
+            "// Exact reflected-handle ranges, ordered as unsigned or signed guest words.\nstd::optional<bool> ChooseOrderedHandle(u32 lhs_fixed, u32 lhs_variable, u32 rhs_fixed,\n                                       u32 rhs_variable, bool minimum, bool signed_order) {\n    const auto bounds = [signed_order](u32 fixed, u32 variable) {\n        variable &= ~fixed;\n        const u32 bias = signed_order ? 0x80000000U : 0U;\n        const u32 low = (fixed ^ bias) & ~variable;\n        return std::pair{low, low | variable};\n    };\n    const auto lhs = bounds(lhs_fixed, lhs_variable);\n    const auto rhs = bounds(rhs_fixed, rhs_variable);\n    if (minimum ? lhs.second <= rhs.first : lhs.first >= rhs.second) return true;\n    if (minimum ? rhs.second <= lhs.first : rhs.first >= lhs.second) return false;\n    return std::nullopt;\n}\n\n",
+        ):
+            assert source.count(added) == 1, ('ordered handle reverse drift', name)
+            source = source.replace(added, '', 1)
+        assert blob(source.encode()) == '97d7d325cf8d867ddfa60c6f824d7f9a93ae9846', ('ordered handle predecessor drift', name)
     # Final sampled-array cap deduplicates only exact reflected identities and
     # remaps their IR consumers. Reverse only the reviewed successor for the
     # older algebra witnesses, which retain their exact historical SHA.

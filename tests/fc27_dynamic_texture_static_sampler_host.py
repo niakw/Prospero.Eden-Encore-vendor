@@ -484,3 +484,51 @@ with tempfile.TemporaryDirectory(prefix="encore-sampled-cap-") as tmp:
         *boost_includes,str(p/"cap.cpp"),"-o",str(p/"cap")],check=True,timeout=60)
     subprocess.run([str(p/"cap")],check=True,timeout=20)
 print("SAMPLED_CAP_LAYOUT_HOST_PASS caps=128 exact_identity=1 stable_remap=1 GPU_IR_integration=unverified")
+
+
+# Test the active min/max ordering helper against every value in a small
+# exhaustive bit domain that includes the signed sign bit. Forced-one
+# bits, unknown signs, ties and overlapping ranges must remain exact.
+ordered_helper=method(live_texture,"std::optional<bool> ChooseOrderedHandle(")
+for opcode in ("UMin32","UMax32","SMin32","SMax32"):
+    assert f"case IR::Opcode::{opcode}:" in live_texture
+assert "Bindless handle min/max needs a general program" in live_texture
+ordered_cpp=r"""
+#include <cassert>
+#include <cstdint>
+#include <optional>
+#include <utility>
+#include <algorithm>
+#include <cstdio>
+using u32=std::uint32_t;
+using s32=std::int32_t;
+""" + ordered_helper + r"""
+int main() {
+    const auto word=[](u32 x) { return (x & 7U) | ((x & 8U) << 28); };
+    unsigned cases=0, selected=0;
+    for (u32 a=0;a<16;++a) for (u32 av=0;av<16;++av)
+    for (u32 b=0;b<16;++b) for (u32 bv=0;bv<16;++bv)
+    for (bool sign : {false,true}) for (bool minimum : {false,true}) {
+        const auto le=[&](u32 x,u32 y) { return sign ? static_cast<s32>(x)<=static_cast<s32>(y) : x<=y; };
+        bool left=true,right=true;
+        for (u32 x=0;x<16;++x) for (u32 y=0;y<16;++y) {
+            const u32 l=word(a)|(word(x)&word(av)), r=word(b)|(word(y)&word(bv));
+            left &= minimum?le(l,r):le(r,l);
+            right &= minimum?le(r,l):le(l,r);
+        }
+        const auto result=ChooseOrderedHandle(word(a),word(av),word(b),word(bv),minimum,sign);
+        assert(result.has_value()==(left||right));
+        if(result) {assert(*result?left:right);++selected;}
+        ++cases;
+    }
+    assert(cases==262144 && selected==153148);
+    std::printf("ORDERED_HANDLE_PASS cases=%u exact=%u\n",cases,selected);
+}
+"""
+with tempfile.TemporaryDirectory(prefix="encore-ordered-handle-") as tmp:
+    p=Path(tmp)
+    (p/"ordered.cpp").write_text(ordered_cpp)
+    subprocess.run([os.getenv("CXX","clang++"),"-std=c++20","-O2","-g",
+        "-Wall","-Wextra","-Werror","-fsanitize=address,undefined","-fno-sanitize-recover=all",
+        str(p/"ordered.cpp"),"-o",str(p/"ordered")],check=True,timeout=60)
+    subprocess.run([str(p/"ordered")],check=True,timeout=30)

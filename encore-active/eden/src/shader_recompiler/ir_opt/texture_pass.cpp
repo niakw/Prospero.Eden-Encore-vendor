@@ -644,6 +644,22 @@ u32 VariableHandleBits(const ConstBufferAddr& addr) {
     return primary | secondary;
 }
 
+// Exact reflected-handle ranges, ordered as unsigned or signed guest words.
+std::optional<bool> ChooseOrderedHandle(u32 lhs_fixed, u32 lhs_variable, u32 rhs_fixed,
+                                       u32 rhs_variable, bool minimum, bool signed_order) {
+    const auto bounds = [signed_order](u32 fixed, u32 variable) {
+        variable &= ~fixed;
+        const u32 bias = signed_order ? 0x80000000U : 0U;
+        const u32 low = (fixed ^ bias) & ~variable;
+        return std::pair{low, low | variable};
+    };
+    const auto lhs = bounds(lhs_fixed, lhs_variable);
+    const auto rhs = bounds(rhs_fixed, rhs_variable);
+    if (minimum ? lhs.second <= rhs.first : lhs.first >= rhs.second) return true;
+    if (minimum ? rhs.second <= lhs.first : rhs.first >= lhs.second) return false;
+    return std::nullopt;
+}
+
 // If a masked/shifted pair no longer contributes one of its words, it
 // must not require that word's CBUF or a separate sampler binding.
 // Keep the original index/stride only when the surviving term uses it.
@@ -948,6 +964,32 @@ std::optional<ConstBufferAddr> TryGetConstBuffer(const IR::Inst* inst, Environme
             rhs->literal_bits = 0;
         }
         return CombineHandleOr(lhs, rhs);
+    }
+    case IR::Opcode::UMin32:
+    case IR::Opcode::UMax32:
+    case IR::Opcode::SMin32:
+    case IR::Opcode::SMax32: {
+        const auto lhs = TrackCached(inst->Arg(0), env, host_info, block);
+        const auto rhs = TrackCached(inst->Arg(1), env, host_info, block);
+        if (!lhs || !rhs)
+            throw NotImplementedException("Unresolved bindless handle min/max operand");
+        if (SameHandleExpression(*lhs, *rhs)) return lhs;
+        const auto parts = [](const ConstBufferAddr& addr) {
+            if (addr.index == IMMEDIATE_HANDLE_CBUF_INDEX)
+                return std::pair{addr.offset, 0U};
+            return std::pair{addr.literal_bits, VariableHandleBits(addr)};
+        };
+        const auto [lhs_fixed, lhs_variable] = parts(*lhs);
+        const auto [rhs_fixed, rhs_variable] = parts(*rhs);
+        const auto opcode = inst->GetOpcode();
+        const auto choose = ChooseOrderedHandle(
+            lhs_fixed, lhs_variable, rhs_fixed, rhs_variable,
+            opcode == IR::Opcode::UMin32 || opcode == IR::Opcode::SMin32,
+            opcode == IR::Opcode::SMin32 || opcode == IR::Opcode::SMax32);
+        if (choose) return *choose ? lhs : rhs;
+        // An overlapping range may choose a different operand at draw time.
+        // Never let generic provenance search publish just the first word.
+        throw NotImplementedException("Bindless handle min/max needs a general program");
     }
     case IR::Opcode::BitwiseNot32:
     case IR::Opcode::INeg32: {
