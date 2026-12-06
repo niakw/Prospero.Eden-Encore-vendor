@@ -242,28 +242,67 @@ struct TextureDescriptor {
 };
 using TextureDescriptors = boost::container::small_vector<TextureDescriptor, 12>;
 
-// Exact guest 32-bit handle algebra. Masks operate on the input word;
-// shifts operate on the masked word. Never issue an undefined host shift.
-[[nodiscard]] constexpr u32 TransformTextureHandleWord(u32 word, u32 mask,
-                                                        u32 shift) noexcept {
-    return shift < 32 ? (word & mask) << shift : 0U;
+// Exact guest 32-bit handle algebra. The existing shift fields encode
+// left shifts as 0..31, and right shifts as the high bit plus 1..31.
+// Zero has a single encoding. Existing descriptor layouts are unchanged.
+constexpr u32 TEXTURE_HANDLE_RIGHT_SHIFT = 0x80000000U;
+
+[[nodiscard]] constexpr bool ValidTextureHandleShift(u32 shift) noexcept {
+    return shift < 32 ||
+           (shift > TEXTURE_HANDLE_RIGHT_SHIFT && shift <= TEXTURE_HANDLE_RIGHT_SHIFT + 31);
 }
 
-// Compose another logical left shift without losing earlier masks or
-// retaining high bits which the guest shift discards. Keeping the masked
-// input representable also preserves QMD's checked raw-word decoder.
-constexpr void AppendTextureHandleShift(u32& mask, u32& shift, u32 extra) noexcept {
-    if (shift >= 32 || extra >= 32 || extra >= 32 - shift) {
+[[nodiscard]] constexpr int TextureHandleShiftDelta(u32 shift) noexcept {
+    return shift < 32 ? static_cast<int>(shift)
+                      : -static_cast<int>(shift & 31U);
+}
+
+// Keep the wide result for QMD's existing overflow rejection. Other
+// renderers consume the same transform truncated to the guest word size.
+[[nodiscard]] constexpr u64 TransformTextureHandleWordWide(u32 word, u32 mask,
+                                                            u32 shift) noexcept {
+    if (!ValidTextureHandleShift(shift)) return 0;
+    const int delta = TextureHandleShiftDelta(shift);
+    return delta < 0 ? u64{(word & mask) >> -delta} : u64{word & mask} << delta;
+}
+
+[[nodiscard]] constexpr u32 TransformTextureHandleWord(u32 word, u32 mask,
+                                                        u32 shift) noexcept {
+    return static_cast<u32>(TransformTextureHandleWordWide(word, mask, shift));
+}
+
+// A logical shift can discard bits even if another shift later restores
+// the original displacement. Preserve that loss in the input mask.
+constexpr void AppendTextureHandleShift(u32& mask, u32& shift, u32 extra,
+                                         bool right = false) noexcept {
+    if (!ValidTextureHandleShift(shift) || extra >= 32) {
         mask = 0;
         shift = 0;
         return;
     }
-    shift += extra;
-    mask &= ~0U >> shift;
+    const int delta = TextureHandleShiftDelta(shift) +
+                      (right ? -static_cast<int>(extra) : static_cast<int>(extra));
+    if (delta <= -32 || delta >= 32) {
+        mask = 0;
+        shift = 0;
+        return;
+    }
+    if (delta < 0) {
+        shift = TEXTURE_HANDLE_RIGHT_SHIFT | static_cast<u32>(-delta);
+        mask &= ~0U << -delta;
+    } else {
+        shift = static_cast<u32>(delta);
+        mask &= ~0U >> delta;
+    }
 }
 
 constexpr void AppendTextureHandleMask(u32& mask, u32 shift, u32 output_mask) noexcept {
-    mask &= shift < 32 ? output_mask >> shift : 0U;
+    if (!ValidTextureHandleShift(shift)) {
+        mask = 0;
+        return;
+    }
+    const int delta = TextureHandleShiftDelta(shift);
+    mask &= delta < 0 ? output_mask << -delta : output_mask >> delta;
 }
 
 // A separate sampler word is fixed unless the compiler proved that both

@@ -4439,8 +4439,65 @@ _TRACK_DEPTH_RECEIPTS = {
   }
 }
 
+# Reversible successor: exact right-shift handle algebra.
+_RIGHT_SHIFT_RECEIPTS = {
+  "shader_info.h": {
+    "before": "9f7c41e7e1638e56a57c5f27685230b0229b817c",
+    "after": "3d242372be0172657c8aba19c087b7114d9fd24a",
+    "edits": [
+      [
+        "// Exact guest 32-bit handle algebra. Masks operate on the input word;\n// shifts operate on the masked word. Never issue an undefined host shift.\n[[nodiscard]] constexpr u32 TransformTextureHandleWord(u32 word, u32 mask,\n                                                        u32 shift) noexcept {\n    return shift < 32 ? (word & mask) << shift : 0U;\n}\n\n// Compose another logical left shift without losing earlier masks or\n// retaining high bits which the guest shift discards. Keeping the masked\n// input representable also preserves QMD's checked raw-word decoder.\nconstexpr void AppendTextureHandleShift(u32& mask, u32& shift, u32 extra) noexcept {\n    if (shift >= 32 || extra >= 32 || extra >= 32 - shift) {\n        mask = 0;\n        shift = 0;\n        return;\n    }\n    shift += extra;\n    mask &= ~0U >> shift;\n}\n\nconstexpr void AppendTextureHandleMask(u32& mask, u32 shift, u32 output_mask) noexcept {\n    mask &= shift < 32 ? output_mask >> shift : 0U;\n}",
+        "// Exact guest 32-bit handle algebra. The existing shift fields encode\n// left shifts as 0..31, and right shifts as the high bit plus 1..31.\n// Zero has a single encoding. Existing descriptor layouts are unchanged.\nconstexpr u32 TEXTURE_HANDLE_RIGHT_SHIFT = 0x80000000U;\n\n[[nodiscard]] constexpr bool ValidTextureHandleShift(u32 shift) noexcept {\n    return shift < 32 ||\n           (shift > TEXTURE_HANDLE_RIGHT_SHIFT && shift <= TEXTURE_HANDLE_RIGHT_SHIFT + 31);\n}\n\n[[nodiscard]] constexpr int TextureHandleShiftDelta(u32 shift) noexcept {\n    return shift < 32 ? static_cast<int>(shift)\n                      : -static_cast<int>(shift & 31U);\n}\n\n// Keep the wide result for QMD's existing overflow rejection. Other\n// renderers consume the same transform truncated to the guest word size.\n[[nodiscard]] constexpr u64 TransformTextureHandleWordWide(u32 word, u32 mask,\n                                                            u32 shift) noexcept {\n    if (!ValidTextureHandleShift(shift)) return 0;\n    const int delta = TextureHandleShiftDelta(shift);\n    return delta < 0 ? u64{(word & mask) >> -delta} : u64{word & mask} << delta;\n}\n\n[[nodiscard]] constexpr u32 TransformTextureHandleWord(u32 word, u32 mask,\n                                                        u32 shift) noexcept {\n    return static_cast<u32>(TransformTextureHandleWordWide(word, mask, shift));\n}\n\n// A logical shift can discard bits even if another shift later restores\n// the original displacement. Preserve that loss in the input mask.\nconstexpr void AppendTextureHandleShift(u32& mask, u32& shift, u32 extra,\n                                         bool right = false) noexcept {\n    if (!ValidTextureHandleShift(shift) || extra >= 32) {\n        mask = 0;\n        shift = 0;\n        return;\n    }\n    const int delta = TextureHandleShiftDelta(shift) +\n                      (right ? -static_cast<int>(extra) : static_cast<int>(extra));\n    if (delta <= -32 || delta >= 32) {\n        mask = 0;\n        shift = 0;\n        return;\n    }\n    if (delta < 0) {\n        shift = TEXTURE_HANDLE_RIGHT_SHIFT | static_cast<u32>(-delta);\n        mask &= ~0U << -delta;\n    } else {\n        shift = static_cast<u32>(delta);\n        mask &= ~0U >> delta;\n    }\n}\n\nconstexpr void AppendTextureHandleMask(u32& mask, u32 shift, u32 output_mask) noexcept {\n    if (!ValidTextureHandleShift(shift)) {\n        mask = 0;\n        return;\n    }\n    const int delta = TextureHandleShiftDelta(shift);\n    mask &= delta < 0 ? output_mask << -delta : output_mask >> delta;\n}"
+      ]
+    ]
+  },
+  "texture_pass.cpp": {
+    "before": "cf7a61e510839a648006d462dd278af7ff27fddb",
+    "after": "8920417e08f8df92270545107d3782d356211646",
+    "edits": [
+      [
+        "    case IR::Opcode::ShiftLeftLogical32: {\n        const IR::Value shift{ResolveTextureHandleValue(inst->Arg(1), block)};\n        if (!shift.IsImmediate()) {\n            return std::nullopt;\n        }\n        std::optional lhs{TrackCached(inst->Arg(0), env, host_info, block)};\n        if (lhs) {\n            if (lhs->index == IMMEDIATE_HANDLE_CBUF_INDEX)\n                return LiteralHandle(TransformTextureHandleWord(lhs->offset, ~0U, shift.U32()));\n            lhs->literal_bits = TransformTextureHandleWord(lhs->literal_bits, ~0U, shift.U32());\n            AppendTextureHandleShift(lhs->primary_mask, lhs->shift_left, shift.U32());\n            if (lhs->has_secondary) {\n                AppendTextureHandleShift(lhs->secondary_mask, lhs->secondary_shift_left, shift.U32());\n            }\n        }\n        return lhs;\n    }",
+        "    case IR::Opcode::ShiftLeftLogical32:\n    case IR::Opcode::ShiftRightLogical32: {\n        const bool right = inst->GetOpcode() == IR::Opcode::ShiftRightLogical32;\n        const IR::Value shift{ResolveTextureHandleValue(inst->Arg(1), block)};\n        if (!shift.IsImmediate()) {\n            throw NotImplementedException(\"Variable bindless handle shift\");\n        }\n        std::optional lhs{TrackCached(inst->Arg(0), env, host_info, block)};\n        if (!lhs) throw NotImplementedException(\"Unresolved bindless handle shift operand\");\n        const u32 extra = shift.U32();\n        const auto shift_word = [&](u32 word) {\n            if (extra >= 32) return 0U;\n            return right ? word >> extra : word << extra;\n        };\n        if (lhs->index == IMMEDIATE_HANDLE_CBUF_INDEX)\n            return LiteralHandle(shift_word(lhs->offset));\n        lhs->literal_bits = shift_word(lhs->literal_bits);\n        AppendTextureHandleShift(lhs->primary_mask, lhs->shift_left, extra, right);\n        if (lhs->has_secondary) {\n            AppendTextureHandleShift(lhs->secondary_mask, lhs->secondary_shift_left, extra, right);\n        }\n        return lhs;\n    }"
+      ]
+    ]
+  },
+  "native_qmd_compute_environment.h": {
+    "before": "fed0bfb7ef81cf5d1a0d59fc57c41e6df32d3a0d",
+    "after": "77458ef1f7773ed0f64f5c59f5b49b085c3eaee2",
+    "edits": [
+      [
+        "(separate && (desc.secondary_shift_left >= 32 ||",
+        "(separate && (!Shader::ValidTextureHandleShift(desc.secondary_shift_left) ||"
+      ],
+      [
+        "desc.size_shift >= 32 || desc.shift_left >= 32 ||",
+        "desc.size_shift >= 32 || !Shader::ValidTextureHandleShift(desc.shift_left) ||"
+      ],
+      [
+        "            if (wanted.primary_shift >= 32 ||\n                (wanted.has_secondary && wanted.secondary_shift >= 32))\n                return std::nullopt;\n            const u64 primary = u64{wanted.primary_word} << wanted.primary_shift;\n            const u64 secondary = wanted.has_secondary\n                ? u64{wanted.secondary_word} << wanted.secondary_shift : 0;",
+        "            if (!Shader::ValidTextureHandleShift(wanted.primary_shift) ||\n                (wanted.has_secondary && !Shader::ValidTextureHandleShift(wanted.secondary_shift)))\n                return std::nullopt;\n            const u64 primary = Shader::TransformTextureHandleWordWide(\n                wanted.primary_word, ~0U, wanted.primary_shift);\n            const u64 secondary = wanted.has_secondary\n                ? Shader::TransformTextureHandleWordWide(wanted.secondary_word, ~0U, wanted.secondary_shift) : 0;"
+      ],
+      [
+        "            if (handle.primary_shift >= 32 ||\n                (handle.has_secondary && handle.secondary_shift >= 32))\n                return false;\n            const u64 primary = u64{handle.primary_word} << handle.primary_shift;\n            const u64 secondary = handle.has_secondary\n                ? u64{handle.secondary_word} << handle.secondary_shift : 0;",
+        "            if (!Shader::ValidTextureHandleShift(handle.primary_shift) ||\n                (handle.has_secondary && !Shader::ValidTextureHandleShift(handle.secondary_shift)))\n                return false;\n            const u64 primary = Shader::TransformTextureHandleWordWide(\n                handle.primary_word, ~0U, handle.primary_shift);\n            const u64 secondary = handle.has_secondary\n                ? Shader::TransformTextureHandleWordWide(handle.secondary_word, ~0U, handle.secondary_shift) : 0;"
+      ]
+    ]
+  }
+}
+
+def restore_right_shift(name, source):
+    record = _RIGHT_SHIFT_RECEIPTS.get(name.split('/')[-1])
+    if record is None or blob(source.encode()) != record['after']:
+        return source
+    for before, after in record['edits']:
+        assert source.count(after) == 1, ('right shift reverse drift', name)
+        source = source.replace(after, before, 1)
+    assert blob(source.encode()) == record['before'], ('right shift predecessor drift', name)
+    return source
+
 def restore_track_depth(name, source):
     name = name.split('/')[-1]
+    source = restore_right_shift(name, source)
     if name == 'texture_pass.cpp' and blob(source.encode()) == 'cf7a61e510839a648006d462dd278af7ff27fddb':
         before = "        if (lhs->has_secondary || rhs->has_secondary) {\n            return std::nullopt;\n        }\n        // Count may already be clamped to one."
         after = "        if (auto merged = MergeRepeatedHandleWords(*lhs, *rhs)) return merged;\n        if (lhs->has_secondary || rhs->has_secondary) {\n            // The legacy descriptor has exactly two source words. A BFS\n            // fallback would silently keep only part of this expression.\n            throw NotImplementedException(\"More than two distinct bindless handle terms\");\n        }\n        // Count may already be clamped to one."

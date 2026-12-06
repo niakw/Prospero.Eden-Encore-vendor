@@ -1016,12 +1016,13 @@ struct NativeQmdTextureTables {
             return base + offset;
         };
         for (const auto& handle : plan.image_handles) {
-            if (handle.primary_shift >= 32 ||
-                (handle.has_secondary && handle.secondary_shift >= 32))
+            if (!Shader::ValidTextureHandleShift(handle.primary_shift) ||
+                (handle.has_secondary && !Shader::ValidTextureHandleShift(handle.secondary_shift)))
                 return false;
-            const u64 primary = u64{handle.primary_word} << handle.primary_shift;
+            const u64 primary = Shader::TransformTextureHandleWordWide(
+                handle.primary_word, ~0U, handle.primary_shift);
             const u64 secondary = handle.has_secondary
-                ? u64{handle.secondary_word} << handle.secondary_shift : 0;
+                ? Shader::TransformTextureHandleWordWide(handle.secondary_word, ~0U, handle.secondary_shift) : 0;
             const u64 raw64 = primary | secondary | handle.literal_bits;
             if (raw64 > 0xffffffffU) return false;
             const u32 raw = static_cast<u32>(raw64);
@@ -1124,12 +1125,13 @@ struct NativeQmdTextureTables {
             // reflected QMD handle, not merely a descriptor of the same
             // texture kind. Refuse a stale/mixed plan before decoding it
             // into the shared TextureCache ABI.
-            if (wanted.primary_shift >= 32 ||
-                (wanted.has_secondary && wanted.secondary_shift >= 32))
+            if (!Shader::ValidTextureHandleShift(wanted.primary_shift) ||
+                (wanted.has_secondary && !Shader::ValidTextureHandleShift(wanted.secondary_shift)))
                 return std::nullopt;
-            const u64 primary = u64{wanted.primary_word} << wanted.primary_shift;
+            const u64 primary = Shader::TransformTextureHandleWordWide(
+                wanted.primary_word, ~0U, wanted.primary_shift);
             const u64 secondary = wanted.has_secondary
-                ? u64{wanted.secondary_word} << wanted.secondary_shift : 0;
+                ? Shader::TransformTextureHandleWordWide(wanted.secondary_word, ~0U, wanted.secondary_shift) : 0;
             const u64 raw64 = primary | secondary | wanted.literal_bits;
             if (raw64 > 0xffffffffU) return std::nullopt;
             const u32 raw = static_cast<u32>(raw64);
@@ -1399,7 +1401,7 @@ public:
                 if (!desc.count ||
                     result.image_handles.size() > max_handles ||
                     desc.count > max_handles - result.image_handles.size() ||
-                    desc.size_shift >= 32 || desc.shift_left >= 32 ||
+                    desc.size_shift >= 32 || !Shader::ValidTextureHandleShift(desc.shift_left) ||
                     (immediate ? (desc.count != 1 || desc.shift_left != 0 || desc.primary_mask != ~0U || desc.literal_bits != 0)
                                : (desc.cbuf_offset & 3U) != 0))
                     return false;
@@ -1412,7 +1414,7 @@ public:
                     separate = desc.has_secondary;
                     if ((immediate && (separate || desc.secondary_is_dynamic)) ||
                         (desc.secondary_is_dynamic && !separate) ||
-                        (separate && (desc.secondary_shift_left >= 32 ||
+                        (separate && (!Shader::ValidTextureHandleShift(desc.secondary_shift_left) ||
                                       (desc.secondary_cbuf_offset & 3U))))
                         return false;
                 }

@@ -694,20 +694,26 @@ std::optional<ConstBufferAddr> TryGetConstBuffer(const IR::Inst* inst, Environme
             .literal_bits = lhs->literal_bits | rhs->literal_bits,
         };
     }
-    case IR::Opcode::ShiftLeftLogical32: {
+    case IR::Opcode::ShiftLeftLogical32:
+    case IR::Opcode::ShiftRightLogical32: {
+        const bool right = inst->GetOpcode() == IR::Opcode::ShiftRightLogical32;
         const IR::Value shift{ResolveTextureHandleValue(inst->Arg(1), block)};
         if (!shift.IsImmediate()) {
-            return std::nullopt;
+            throw NotImplementedException("Variable bindless handle shift");
         }
         std::optional lhs{TrackCached(inst->Arg(0), env, host_info, block)};
-        if (lhs) {
-            if (lhs->index == IMMEDIATE_HANDLE_CBUF_INDEX)
-                return LiteralHandle(TransformTextureHandleWord(lhs->offset, ~0U, shift.U32()));
-            lhs->literal_bits = TransformTextureHandleWord(lhs->literal_bits, ~0U, shift.U32());
-            AppendTextureHandleShift(lhs->primary_mask, lhs->shift_left, shift.U32());
-            if (lhs->has_secondary) {
-                AppendTextureHandleShift(lhs->secondary_mask, lhs->secondary_shift_left, shift.U32());
-            }
+        if (!lhs) throw NotImplementedException("Unresolved bindless handle shift operand");
+        const u32 extra = shift.U32();
+        const auto shift_word = [&](u32 word) {
+            if (extra >= 32) return 0U;
+            return right ? word >> extra : word << extra;
+        };
+        if (lhs->index == IMMEDIATE_HANDLE_CBUF_INDEX)
+            return LiteralHandle(shift_word(lhs->offset));
+        lhs->literal_bits = shift_word(lhs->literal_bits);
+        AppendTextureHandleShift(lhs->primary_mask, lhs->shift_left, extra, right);
+        if (lhs->has_secondary) {
+            AppendTextureHandleShift(lhs->secondary_mask, lhs->secondary_shift_left, extra, right);
         }
         return lhs;
     }
