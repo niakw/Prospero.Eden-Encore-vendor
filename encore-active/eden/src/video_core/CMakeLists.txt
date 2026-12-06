@@ -103,6 +103,7 @@ add_library(video_core STATIC
     pte_kind.h
     query_cache/bank_base.h
     query_cache/query_base.h
+    query_cache/samples_query_resolve.h
     query_cache/query_cache_base.h
     query_cache/query_cache.h
     query_cache/query_stream.h
