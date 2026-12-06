@@ -3964,10 +3964,10 @@ VkRenderPass Framebuffer::RenderPassVariant(u32 color_clear_mask, bool depth_ste
 void TextureCacheRuntime::AccelerateImageUpload(
     Image& image, const StagingBufferRef& map,
     std::span<const VideoCommon::SwizzleParameters> swizzles,
-    u32 z_start, u32 z_count) {
+    u32 z_start, u32 z_count, bool native_tiling) {
 
     if (IsPixelFormatASTC(image.info.format)) {
-        return astc_decoder_pass->Assemble(image, map, swizzles);
+        return astc_decoder_pass->Assemble(image, map, swizzles, native_tiling);
     }
 
     if (!Settings::values.gpu_unswizzle_enabled.GetValue() || !bl3d_unswizzle_pass) {
@@ -3995,12 +3995,12 @@ void TextureCacheRuntime::AccelerateImageUpload(
 void TextureCacheRuntime::AccelerateImageUploadLayers(
     Image& image, const StagingBufferRef& map,
     std::span<const VideoCommon::SwizzleParameters> swizzles,
-    std::span<const u32> layers) {
+    std::span<const u32> layers, bool native_tiling) {
     if (!astc_decoder_pass || !IsPixelFormatASTC(image.info.format) ||
         !WillUseAcceleratedAstcDecode(device, image.info)) {
         throw std::runtime_error("NS2 ASTC layer decoder is not enabled for this image");
     }
-    astc_decoder_pass->AssembleLayers(image, map, swizzles, layers);
+    astc_decoder_pass->AssembleLayers(image, map, swizzles, layers, native_tiling);
 }
 #endif
 

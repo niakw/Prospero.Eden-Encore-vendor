@@ -116,12 +116,12 @@ public:
 
     void AccelerateImageUpload(Image&, const StagingBufferRef&,
                                std::span<const VideoCommon::SwizzleParameters>,
-                               u32 z_start, u32 z_count);
+                               u32 z_start, u32 z_count, bool native_tiling = false);
 
 #ifdef EDEN_NS2_ASTC_LAYER_DECODE
     void AccelerateImageUploadLayers(Image&, const StagingBufferRef&,
                                      std::span<const VideoCommon::SwizzleParameters>,
-                                     std::span<const u32> layers);
+                                     std::span<const u32> layers, bool native_tiling);
 #endif
 
     void InsertUploadMemoryBarrier() {}

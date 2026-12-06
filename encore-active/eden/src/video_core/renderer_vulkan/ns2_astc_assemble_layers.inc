@@ -5,7 +5,7 @@
 void ASTCDecoderPass::AssembleLayers(
     Image& image, const StagingBufferRef& map,
     std::span<const VideoCommon::SwizzleParameters> swizzles,
-    std::span<const u32> layers) {
+    std::span<const u32> layers, bool native_tiling) {
     using namespace VideoCommon::Accelerated;
     // Partial decoding is only valid after a successful full initialization.
     // No speculative UNDEFINED -> GENERAL transition may discard other layers.
@@ -77,7 +77,7 @@ void ASTCDecoderPass::AssembleLayers(
             ASSERT(params.bytes_per_block_log2 == 4);
             const u32 dx = Common::DivCeil(swizzle.num_tiles.width, 8U);
             const u32 dy = Common::DivCeil(swizzle.num_tiles.height, 8U);
-            scheduler.Record([this, dx, dy, block_dims, params, descriptor_data](
+            scheduler.Record([this, dx, dy, block_dims, params, native_tiling, descriptor_data](
                                  vk::CommandBuffer cmdbuf) {
                 const AstcPushConstants uniforms{
                     .blocks_dims = block_dims,
@@ -86,6 +86,7 @@ void ASTCDecoderPass::AssembleLayers(
                     .x_shift = params.x_shift,
                     .block_height = params.block_height,
                     .block_height_mask = params.block_height_mask,
+                    .native_tiling = native_tiling ? 1U : 0U,
                 };
                 const VkDescriptorSet set = descriptor_allocator.Commit();
                 device.GetLogical().UpdateDescriptorSet(set, *descriptor_template, descriptor_data);

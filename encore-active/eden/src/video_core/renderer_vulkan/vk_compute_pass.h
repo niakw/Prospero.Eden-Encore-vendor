@@ -128,11 +128,11 @@ public:
     ~ASTCDecoderPass();
 
     void Assemble(Image& image, const StagingBufferRef& map,
-                  std::span<const VideoCommon::SwizzleParameters> swizzles);
+                  std::span<const VideoCommon::SwizzleParameters> swizzles, bool native_tiling);
 #ifdef EDEN_NS2_ASTC_LAYER_DECODE
     void AssembleLayers(Image& image, const StagingBufferRef& map,
                         std::span<const VideoCommon::SwizzleParameters> swizzles,
-                        std::span<const u32> layers);
+                        std::span<const u32> layers, bool native_tiling);
 #endif
 
 private:

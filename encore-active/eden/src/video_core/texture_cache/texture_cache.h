@@ -2738,7 +2738,13 @@ void TextureCache<P>::UploadImageContents(Image& image, StagingBuffer& staging) 
                               VideoCommon::CacheType::NoTextureCache);
 #endif
         const auto uploads = FullUploadSwizzles(image.info);
-        runtime.AccelerateImageUpload(image, staging, FixSmallVectorADL(uploads), 0, 0);
+        if constexpr (std::is_same_v<Runtime, Vulkan::TextureCacheRuntime>) {
+            // Carry the bound guest channel's layout to the ASTC GPU decoder.
+            runtime.AccelerateImageUpload(image, staging, FixSmallVectorADL(uploads), 0, 0,
+                                          gpu_memory->UsesNativeTiling());
+        } else {
+            runtime.AccelerateImageUpload(image, staging, FixSmallVectorADL(uploads), 0, 0);
+        }
         return;
     }
 

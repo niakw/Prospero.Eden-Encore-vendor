@@ -51,7 +51,8 @@ bool TextureCache<P>::Ns2UploadDirtyLayers(Image& image) {
                 if (!staging)
                     return false;
                 runtime.AccelerateImageUploadLayers(
-                    image, *staging, FixSmallVectorADL(swizzles), layers);
+                    image, *staging, FixSmallVectorADL(swizzles), layers,
+                    gpu_memory->UsesNativeTiling());
                 // Flush submits Vulkan; it does not necessarily retire commands.
                 // Do not free or reuse staging before the GPU completion fence.
                 runtime.Finish();
