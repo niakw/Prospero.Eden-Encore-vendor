@@ -4896,6 +4896,7 @@ def restore_packed_r16(name, source):
     return source
 
 def restore_native_qmd_image_write(name, source):
+    source = restore_texture_sync_20261206(name, source)
     source = restore_packed_r16(name, source)
     record = _NATIVE_QMD_IMAGE_WRITE_RECEIPTS[name]
     assert blob(source.encode()) == record['after_blob'], ('QMD image commit owner drift', name)
@@ -4918,6 +4919,7 @@ _TEXTURE_SYNC_20261206 = {
 }
 
 def restore_texture_sync_20261206(name, source):
+    source = restore_texture_layout_20261206(name, source)
     import hashlib
     def blob(text):
         raw = text.encode()
@@ -4932,3 +4934,24 @@ def restore_texture_sync_20261206(name, source):
     restored = source.replace(after, before, 1)
     assert blob(restored) == previous, "texture synchronization predecessor drift"
     return restored
+
+
+# Exact layout-state successor, applied before the earlier synchronization receipt.
+_TEXTURE_LAYOUT_20261206 = {
+    "vk_texture_cache_cost.cpp": ("97bdafbfba76b5abac819b5aafed254c160f6a71", "f31744e0791fc8f6c466d22fb3e63ffc44c7eca9", [["            cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER,\n                                   vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER, 0, barrier);\n        });\n        // A rejected record must leave the image eligible for initialization.\n        (void)image.ExchangeInitialization();\n    }\n}\n\n} // namespace Vulkan","            cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE,\n                                   vk::PIPELINE_STAGE_GRAPHICS_COMPUTE, 0, barrier);\n        });\n    }\n}\n\n} // namespace Vulkan"],["void TextureCacheRuntime::TransitionImageLayout(Image& image) {\n    if (!image.IsInitialized()) {","void TextureCacheRuntime::TransitionImageLayout(Image& image) {\n    if (!image.ExchangeInitialization()) {"]]),
+    "vk_compute_pass_cost.cpp": ("b9d16bfa18264d51ba4d759b6119cade12a80805", "a2a6c1ae70eb696857847d67e8047d2cc824f007", [["        cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_COMPUTE, vk_pipeline);\n    });\n    // The queued transition now owns GENERAL even if a later dispatch fails.\n    // The texture cache separately retains the dirty pixel revision on failure.\n    (void)image.ExchangeInitialization();\n    for (const VideoCommon::SwizzleParameters& swizzle : swizzles) {","        cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_COMPUTE, vk_pipeline);\n    });\n    for (const VideoCommon::SwizzleParameters& swizzle : swizzles) {"],["    const bool is_initialized = image.IsInitialized();","    const bool is_initialized = image.ExchangeInitialization();"]]),
+    "vk_texture_cache.h": ("a08723d1574abeda2f8573b6760794603364f8c3", "4d700ffbb50bc011d0bc326bfe9d8bde29341105", [["    /// True once the initial layout transition has been accepted by the scheduler.\n    [[nodiscard]] bool IsInitialized() const noexcept { return initialized; }\n\n    /// Returns true when the image is already initialized and mark it as initialized\n","    /// Returns true when the image is already initialized and mark it as initialized\n"]]),
+}
+
+def restore_texture_layout_20261206(name, source):
+    entry = _TEXTURE_LAYOUT_20261206.get(name.split("/")[-1])
+    if entry is None:
+        return source
+    current, previous, edits = entry
+    if blob(source.encode()) != current:
+        return source
+    for after, before in edits:
+        assert source.count(after) == 1, "texture layout publication receipt drift"
+        source = source.replace(after, before, 1)
+    assert blob(source.encode()) == previous, "texture layout publication predecessor drift"
+    return source
