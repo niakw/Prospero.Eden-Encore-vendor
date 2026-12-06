@@ -14,7 +14,6 @@
 #include "video_core/textures/decoders.h"
 
 using VideoCore::Surface::BytesPerBlock;
-using VideoCore::Surface::PixelFormatFromRenderTargetFormat;
 
 namespace Tegra::Engines {
 
@@ -67,10 +66,18 @@ void Fermi2D::Blit() {
     UNIMPLEMENTED_IF_MSG(regs.src.depth != 1, "Source depth is not one");
     UNIMPLEMENTED_IF_MSG(regs.clip_enable != 0, "Clipped blit enabled");
 
+    // Copies cannot infer a physical pixel size from an undecodable format.
+    const auto src_pixel_format =
+        VideoCore::Surface::TryPixelFormatFromRenderTargetFormat(regs.src.format);
+    const auto dst_pixel_format =
+        VideoCore::Surface::TryPixelFormatFromRenderTargetFormat(regs.dst.format);
+    if (!src_pixel_format || !dst_pixel_format) {
+        return;
+    }
     const auto& args = regs.pixels_from_memory;
     constexpr s64 null_derivative = 1ULL << 32;
     Surface src = regs.src;
-    const auto bytes_per_pixel = BytesPerBlock(PixelFormatFromRenderTargetFormat(src.format));
+    const auto bytes_per_pixel = BytesPerBlock(*src_pixel_format);
     // Reject empty backing surfaces before either GPU delegation or software
     // conversion. A pitch-linear width register may exceed the row pitch;
     // preserve that supported alignment path, but require one complete pixel.
@@ -79,8 +86,7 @@ void Fermi2D::Blit() {
                (surface.linear == MemoryLayout::Pitch ? surface.pitch >= bpp
                                                       : surface.width != 0);
     };
-    const auto dst_bytes_per_pixel =
-        BytesPerBlock(PixelFormatFromRenderTargetFormat(regs.dst.format));
+    const auto dst_bytes_per_pixel = BytesPerBlock(*dst_pixel_format);
     if (!valid_surface(src, bytes_per_pixel) ||
         !valid_surface(regs.dst, dst_bytes_per_pixel) ||
         args.dst_width == 0 || args.dst_height == 0) {
