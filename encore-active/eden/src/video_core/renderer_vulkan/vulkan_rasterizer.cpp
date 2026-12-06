@@ -3165,6 +3165,10 @@ void RasterizerVulkan::TickFrame() {
             ::Eden::Performance::CachePhase::FrameTextureHeld, frame_sample};
 #endif
 #ifdef PS5_NATIVE
+        // Deferred BCn guest reads can flush GPU-owned texture pages. The
+        // frame already owns texture_cache.mutex; retain the readback without
+        // attempting to acquire that non-recursive mutex again.
+        NativeTextureReadLockScope frame_texture_read_scope{this};
         texture_cache.TickFrame(frame_memory_usage);
 #else
         texture_cache.TickFrame();
