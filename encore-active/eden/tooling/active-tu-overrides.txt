@@ -232,6 +232,7 @@ shader_recompiler/backend/glsl/emit_glsl_not_implemented.cpp
 shader_recompiler/backend/glsl/glsl_emit_context.cpp
 shader_recompiler/backend/spirv/emit_spirv.cpp
 shader_recompiler/backend/spirv/emit_spirv_atomic.cpp
+shader_recompiler/backend/spirv/emit_spirv_barriers.cpp
 shader_recompiler/backend/spirv/emit_spirv_context_get_set.cpp
 shader_recompiler/backend/spirv/emit_spirv_floating_point.cpp
 shader_recompiler/backend/spirv/emit_spirv_image.cpp
@@ -260,6 +261,7 @@ shader_recompiler/frontend/maxwell/translate/impl/internal_stage_buffer_entry_re
 shader_recompiler/frontend/maxwell/translate/impl/load_store_local_shared.cpp
 shader_recompiler/frontend/maxwell/translate/impl/not_implemented.cpp
 shader_recompiler/frontend/maxwell/translate/impl/pixel_load.cpp
+shader_recompiler/frontend/maxwell/translate/impl/surface_load_store.cpp
 shader_recompiler/frontend/maxwell/translate_program.cpp
 shader_recompiler/ir_opt/collect_shader_info_pass.cpp
 shader_recompiler/ir_opt/constant_propagation_pass.cpp
@@ -295,6 +297,7 @@ video_core/memory_manager.cpp
 video_core/renderer_opengl/gl_buffer_cache.cpp
 video_core/renderer_opengl/gl_query_cache.cpp
 video_core/renderer_opengl/gl_rasterizer.cpp
+video_core/renderer_opengl/gl_shader_cache.cpp
 video_core/renderer_vulkan/blit_image.cpp
 video_core/renderer_vulkan/fixed_pipeline_state.cpp
 video_core/renderer_vulkan/present/layer.cpp
@@ -313,6 +316,7 @@ video_core/renderer_vulkan/vk_render_pass_cache.cpp
 video_core/renderer_vulkan/vk_scheduler.cpp
 video_core/renderer_vulkan/vk_staging_buffer_pool.cpp
 video_core/renderer_vulkan/vk_swapchain.cpp
+video_core/renderer_vulkan/vk_texture_cache.cpp
 video_core/shader_environment.cpp
 video_core/texture_cache/format_lookup_table.cpp
 video_core/texture_cache/util.cpp
