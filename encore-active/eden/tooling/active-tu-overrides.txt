@@ -223,11 +223,13 @@ hid_core/resource_manager.cpp
 hid_core/resources/npad/npad.cpp
 shader_recompiler/backend/glasm/emit_glasm.cpp
 shader_recompiler/backend/glasm/emit_glasm_context_get_set.cpp
+shader_recompiler/backend/glasm/emit_glasm_floating_point.cpp
 shader_recompiler/backend/glasm/emit_glasm_memory.cpp
 shader_recompiler/backend/glasm/emit_glasm_not_implemented.cpp
 shader_recompiler/backend/glasm/glasm_emit_context.cpp
 shader_recompiler/backend/glsl/emit_glsl_atomic.cpp
 shader_recompiler/backend/glsl/emit_glsl_context_get_set.cpp
+shader_recompiler/backend/glsl/emit_glsl_floating_point.cpp
 shader_recompiler/backend/glsl/emit_glsl_not_implemented.cpp
 shader_recompiler/backend/glsl/glsl_emit_context.cpp
 shader_recompiler/backend/spirv/emit_spirv.cpp
@@ -256,6 +258,7 @@ shader_recompiler/frontend/maxwell/translate/impl/double_multiply.cpp
 shader_recompiler/frontend/maxwell/translate/impl/floating_point_add.cpp
 shader_recompiler/frontend/maxwell/translate/impl/floating_point_fused_multiply_add.cpp
 shader_recompiler/frontend/maxwell/translate/impl/floating_point_min_max.cpp
+shader_recompiler/frontend/maxwell/translate/impl/floating_point_multi_function.cpp
 shader_recompiler/frontend/maxwell/translate/impl/floating_point_multiply.cpp
 shader_recompiler/frontend/maxwell/translate/impl/internal_stage_buffer_entry_read.cpp
 shader_recompiler/frontend/maxwell/translate/impl/load_store_local_shared.cpp
