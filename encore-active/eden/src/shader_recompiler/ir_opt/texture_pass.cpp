@@ -949,6 +949,14 @@ std::optional<ConstBufferAddr> TryGetConstBuffer(const IR::Inst* inst, Environme
         }
         return CombineHandleOr(lhs, rhs);
     }
+    case IR::Opcode::BitwiseNot32:
+    case IR::Opcode::INeg32: {
+        const auto operand = TrackCached(inst->Arg(0), env, host_info, block);
+        if (!operand || operand->index != IMMEDIATE_HANDLE_CBUF_INDEX)
+            throw NotImplementedException("Variable bindless handle unary arithmetic");
+        return LiteralHandle(inst->GetOpcode() == IR::Opcode::BitwiseNot32
+                                 ? ~operand->offset : 0U - operand->offset);
+    }
     case IR::Opcode::IAdd32:
     case IR::Opcode::ISub32:
     case IR::Opcode::IMul32: {
@@ -980,6 +988,9 @@ std::optional<ConstBufferAddr> TryGetConstBuffer(const IR::Inst* inst, Environme
             }
             throw NotImplementedException("Bindless handle multiplication needs a general program");
         }
+        // Doubling an identical reflected word is exactly a logical shift
+        // in modulo-32-bit arithmetic, even when addition would carry.
+        if (SameHandleExpression(*lhs, *rhs)) return ShiftExactHandle(*lhs, 1, false);
         // Addition is exactly OR only if the possible one-bits cannot
         // overlap. This is a proof over all source words, not today's CBUF.
         const auto possible = [&](const ConstBufferAddr& addr) {
@@ -1037,6 +1048,33 @@ std::optional<ConstBufferAddr> TryGetConstBuffer(const IR::Inst* inst, Environme
         const auto base = MaskExactHandle(track_operand(0), ~mask);
         const auto insert = MaskExactHandle(ShiftExactHandle(track_operand(1), first, false), mask);
         return CombineHandleOr(base, insert);
+    }
+    case IR::Opcode::ShiftRightArithmetic32: {
+        const auto shift = ResolveTextureHandleValue(inst->Arg(1), block);
+        if (!shift.IsImmediate())
+            throw NotImplementedException("Variable bindless handle arithmetic shift");
+        const auto operand = TrackCached(inst->Arg(0), env, host_info, block);
+        if (!operand) throw NotImplementedException("Unresolved bindless handle arithmetic shift");
+        // Match constant propagation: counts >= 31 fill with the sign bit.
+        const u32 amount = (std::min)(shift.U32(), 31U);
+        if (amount == 0) return operand;
+        constexpr u32 sign_bit = 0x80000000U;
+        const u32 extension = ~0U << (32U - amount);
+        if (operand->index == IMMEDIATE_HANDLE_CBUF_INDEX) {
+            const u32 word = operand->offset;
+            return LiteralHandle((word >> amount) | ((word & sign_bit) ? extension : 0U));
+        }
+        // Replicating an unknown sign needs a general handle program.
+        // A forced-one or provably zero sign is representable as-is.
+        const bool negative = (operand->literal_bits & sign_bit) != 0;
+        if (!negative && (VariableHandleBits(*operand) & sign_bit))
+            throw NotImplementedException("Variable bindless handle arithmetic shift sign");
+        auto result = ShiftExactHandle(*operand, amount, true);
+        if (!negative) return result;
+        if (result.index == IMMEDIATE_HANDLE_CBUF_INDEX)
+            return LiteralHandle(result.offset | extension);
+        result.literal_bits |= extension;
+        return result;
     }
     case IR::Opcode::ShiftLeftLogical32:
     case IR::Opcode::ShiftRightLogical32: {
