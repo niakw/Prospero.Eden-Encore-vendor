@@ -21,12 +21,11 @@ Id Decorate(EmitContext& ctx, IR::Inst* inst, Id op) {
     return op;
 }
 
+// Maxwell .SAT maps NaN to zero. FClamp leaves NaN results undefined even on
+// drivers without the historical clamp workaround. Use the numeric variants
+// for every profile, matching the shared Eglantine/Lichii shader semantics.
 Id Clamp(EmitContext& ctx, Id type, Id value, Id zero, Id one) {
-    if (ctx.profile.has_broken_spirv_clamp) {
-        return ctx.OpNMin(type, ctx.OpNMax(type, value, zero), one);
-    } else {
-        return ctx.OpFClamp(type, value, zero, one);
-    }
+    return ctx.OpNMin(type, ctx.OpNMax(type, value, zero), one);
 }
 
 Id FPOrdNotEqual(EmitContext& ctx, Id lhs, Id rhs) {
