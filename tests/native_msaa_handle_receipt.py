@@ -4870,6 +4870,7 @@ def restore_dynamic_pair(name, source):
     return source
 
 def restore_packed_r16(name, source):
+    source = restore_native_astc_tiling(name, source)
     if name.split('/')[-1] == 'vk_pipeline_cache_cost.cpp' and blob(source.encode()) == '24da5e7f7a11828c177fff959ea72f3dbe95dd6e':
         after = "void PipelineCache::SerializeVulkanPipelineCache(const std::filesystem::path& filename,\n                                                 const vk::PipelineCache& pipeline_cache,\n                                                 u32 cache_version) {\n    auto timer = Eden::Performance::VulkanTimer(18);\n#ifdef PS5_NATIVE\n    // A soft rejection must re-arm the existing GPU-owner quota. Only a\n    // complete, compatible and installed snapshot is a successful save.\n    struct SaveReceipt {\n        std::atomic_bool& failed;\n        bool saved{};\n        ~SaveReceipt() {\n            if (!saved) failed.store(true, std::memory_order_release);\n        }\n    } receipt{flush_worker_failed};\n    // Keep shutdown and background saves serialized, including the read.\n    static std::mutex save_mutex;\n    std::unique_lock<std::mutex> save_lock;\n    std::filesystem::path staging;\n    bool staging_started{};\n    try {\n        save_lock = std::unique_lock{save_mutex};\n        size_t cache_size = 0;\n        std::vector<char> cache_data;\n        if (!pipeline_cache || pipeline_cache.Read(&cache_size, nullptr) != VK_SUCCESS ||\n            cache_size < kNativeDriverCacheHeaderSize) {\n            throw std::runtime_error(\"Driver cache size query failed or returned a short header\");\n        }\n        if (cache_size > kNativeDriverCacheStagingLimit) {\n            throw std::runtime_error(\"Driver cache exceeds native staging budget\");\n        }\n        cache_data.resize(cache_size);\n        // Encore deliberately rejects VK_INCOMPLETE, even with usable\n        // bytes: an overtaken read must not replace the complete checkpoint.\n        if (pipeline_cache.Read(&cache_size, cache_data.data()) != VK_SUCCESS ||\n            cache_size < kNativeDriverCacheHeaderSize || cache_size > cache_data.size()) {\n            throw std::runtime_error(\"Driver cache snapshot incomplete or invalid\");\n        }\n        // Enforce the same identity contract as LoadVulkanPipelineCache,\n        // before opening the staging file or changing the last good cache.\n        std::array<unsigned char, kNativeDriverCacheHeaderSize> driver_header{};\n        std::copy_n(cache_data.begin(), driver_header.size(), driver_header.begin());\n        if (!NativeDriverCacheHeaderMatches(driver_header, device.GetPhysical().GetProperties())) {\n            throw std::runtime_error(\"Driver cache snapshot has an incompatible header\");\n        }\n        staging = filename;\n        staging += \".new\";\n        std::ofstream file;\n        file.exceptions(std::ios::failbit | std::ios::badbit);\n        staging_started = true;\n        file.open(staging, std::ios::binary | std::ios::trunc);\n        file.write(VULKAN_CACHE_MAGIC_NUMBER.data(), VULKAN_CACHE_MAGIC_NUMBER.size())\n            .write(reinterpret_cast<const char*>(&cache_version), sizeof(cache_version));\n        file.write(cache_data.data(), static_cast<std::streamsize>(cache_size));\n        file.flush();\n        file.close();\n        std::error_code rename_error;\n        std::filesystem::rename(staging, filename, rename_error);\n        if (rename_error) {\n            std::error_code cleanup_error;\n            std::filesystem::remove(staging, cleanup_error);\n            staging_started = false;\n            throw std::runtime_error(\"Driver cache rename failed\");\n        }\n        last_cache_size.store(cache_size, std::memory_order_relaxed);\n        receipt.saved = true;\n        // Preserve the launcher/services success marker. Diagnostics are\n        // not part of the save receipt and cannot invalidate a saved file.\n        try {\n            LOG_INFO(Render_Vulkan, \"Saved PS5 driver pipeline cache atomically: {}\",\n                     Common::FS::PathToUTF8String(filename));\n        } catch (...) {\n        }\n    } catch (const std::exception& error) {\n        if (staging_started) {\n            std::error_code cleanup_error;\n            std::filesystem::remove(staging, cleanup_error);\n        }\n        // Cache saving is optional, including at shutdown after allocation\n        // failure. A failed warning must not terminate the process.\n        try {\n            LOG_WARNING(Common_Filesystem, \"Retained old driver cache after failed save: {}\", error.what());\n        } catch (...) {\n        }\n    }\n#else\n    try {\n        std::ofstream file(filename, std::ios::binary);\n        file.exceptions(std::ifstream::failbit);\n        if (!file.is_open())\n            return;\n        file.write(VULKAN_CACHE_MAGIC_NUMBER.data(), VULKAN_CACHE_MAGIC_NUMBER.size())\n            .write(reinterpret_cast<const char*>(&cache_version), sizeof(cache_version));\n        size_t cache_size = 0;\n        std::vector<char> cache_data;\n        if (pipeline_cache) {\n            pipeline_cache.Read(&cache_size, nullptr);\n            cache_data.resize(cache_size);\n            pipeline_cache.Read(&cache_size, cache_data.data());\n        }\n        file.write(cache_data.data(), cache_size);\n    } catch (const std::ios_base::failure& error) {\n        LOG_ERROR(Common_Filesystem, \"{}\", error.what());\n    }\n#endif\n}\n"
         before = "void PipelineCache::SerializeVulkanPipelineCache(const std::filesystem::path& filename,\n                                                 const vk::PipelineCache& pipeline_cache,\n                                                 u32 cache_version) {\n    auto timer = Eden::Performance::VulkanTimer(18);\n#ifdef PS5_NATIVE\n    // A soft rejection (including a failed rename) must reach the same\n    // owner-thread retry handoff as an exception. Publish the exact size\n    // only after the staging file is successfully installed.\n    struct SaveReceipt {\n        std::atomic_bool& failed;\n        bool saved{};\n        ~SaveReceipt() {\n            if (!saved) failed.store(true, std::memory_order_release);\n        }\n    } receipt{flush_worker_failed};\n    // The foreground title may exit while background serializer work exists.\n    // Serialize staged files to one writer at a time. Never erase the\n    // previously verified driver cache in a write/rename failure path.\n    static std::mutex save_mutex;\n    const std::lock_guard save_lock{save_mutex};\n    auto staging = filename;\n    staging += \".new\";\n    try {\n        std::ofstream file;\n        file.exceptions(std::ios::failbit | std::ios::badbit);\n        file.open(staging, std::ios::binary | std::ios::trunc);\n        file.write(VULKAN_CACHE_MAGIC_NUMBER.data(), VULKAN_CACHE_MAGIC_NUMBER.size())\n            .write(reinterpret_cast<const char*>(&cache_version), sizeof(cache_version));\n\n        size_t cache_size = 0;\n        std::vector<char> cache_data;\n        if (!pipeline_cache || pipeline_cache.Read(&cache_size, nullptr) != VK_SUCCESS ||\n            cache_size < kNativeDriverCacheHeaderSize) {\n            throw std::runtime_error(\"Driver cache size query failed or returned a short header\");\n        }\n        {\n            if (cache_size > kNativeDriverCacheStagingLimit) {\n                LOG_WARNING(Render_Vulkan, \"Driver cache exceeds native staging budget; retaining old cache\");\n                file.close();\n                std::error_code cleanup_error;\n                std::filesystem::remove(staging, cleanup_error);\n                return;\n            }\n            cache_data.resize(cache_size);\n            // The cache can grow between the query and the data read while\n            // pipeline workers compile. Never replace a complete disk cache\n            // with an incomplete or failed snapshot.\n            if (pipeline_cache.Read(&cache_size, cache_data.data()) != VK_SUCCESS ||\n                cache_size < kNativeDriverCacheHeaderSize || cache_size > cache_data.size()) {\n                throw std::runtime_error(\"Driver cache snapshot incomplete or invalid\");\n            }\n        }\n        if (cache_size != 0)\n            file.write(cache_data.data(), static_cast<std::streamsize>(cache_size));\n        file.flush();\n        file.close();\n        std::error_code rename_error;\n        std::filesystem::rename(staging, filename, rename_error);\n        if (rename_error) {\n            LOG_WARNING(Common_Filesystem, \"Driver cache rename failed: {}\", rename_error.message());\n            std::error_code cleanup_error;\n            std::filesystem::remove(staging, cleanup_error);\n            return;\n        }\n        last_cache_size.store(cache_size, std::memory_order_relaxed);\n        receipt.saved = true;\n        LOG_INFO(Render_Vulkan, \"Saved PS5 driver pipeline cache atomically: {}\",\n                 Common::FS::PathToUTF8String(filename));\n    } catch (const std::exception& error) {\n        LOG_WARNING(Common_Filesystem, \"Retained old driver cache after failed save: {}\", error.what());\n        std::error_code cleanup_error;\n        std::filesystem::remove(staging, cleanup_error);\n    }\n#else\n    try {\n        std::ofstream file(filename, std::ios::binary);\n        file.exceptions(std::ifstream::failbit);\n        if (!file.is_open())\n            return;\n        file.write(VULKAN_CACHE_MAGIC_NUMBER.data(), VULKAN_CACHE_MAGIC_NUMBER.size())\n            .write(reinterpret_cast<const char*>(&cache_version), sizeof(cache_version));\n        size_t cache_size = 0;\n        std::vector<char> cache_data;\n        if (pipeline_cache) {\n            pipeline_cache.Read(&cache_size, nullptr);\n            cache_data.resize(cache_size);\n            pipeline_cache.Read(&cache_size, cache_data.data());\n        }\n        file.write(cache_data.data(), cache_size);\n    } catch (const std::ios_base::failure& error) {\n        LOG_ERROR(Common_Filesystem, \"{}\", error.what());\n    }\n#endif\n}\n"
@@ -4919,6 +4920,7 @@ _TEXTURE_SYNC_20261206 = {
 }
 
 def restore_texture_sync_20261206(name, source):
+    source = restore_native_astc_tiling(name, source)
     source = restore_texture_layout_20261206(name, source)
     import hashlib
     def blob(text):
@@ -4944,6 +4946,7 @@ _TEXTURE_LAYOUT_20261206 = {
 }
 
 def restore_texture_layout_20261206(name, source):
+    source = restore_native_astc_tiling(name, source)
     entry = _TEXTURE_LAYOUT_20261206.get(name.split("/")[-1])
     if entry is None:
         return source
@@ -4955,3 +4958,573 @@ def restore_texture_layout_20261206(name, source):
         source = source.replace(after, before, 1)
     assert blob(source.encode()) == previous, "texture layout publication predecessor drift"
     return source
+
+# Exact ASTC tiling ABI inverse for historical witnesses; never a runtime overlay.
+_ASTC_TILING_20261206 = {
+  "astc_decoder.comp": {
+    "before_blob": "e059c683ff47c2022cbda7619909368affac1073",
+    "after_blob": "a8bd74d445986baf5c866bd745015740e8d525b7",
+    "hunks": [
+      {
+        "old_line": 32,
+        "new_line": 32,
+        "before": [
+          "UNIFORM(4) uint x_shift;",
+          "UNIFORM(5) uint block_height;",
+          "UNIFORM(6) uint block_height_mask;",
+          "END_PUSH_CONSTANTS",
+          "",
+          "struct EncodingData {"
+        ],
+        "after": [
+          "UNIFORM(4) uint x_shift;",
+          "UNIFORM(5) uint block_height;",
+          "UNIFORM(6) uint block_height_mask;",
+          "#ifdef VULKAN",
+          "UNIFORM(7) uint native_tiling;",
+          "#endif",
+          "END_PUSH_CONSTANTS",
+          "",
+          "struct EncodingData {"
+        ]
+      },
+      {
+        "old_line": 1403,
+        "new_line": 1406,
+        "before": [
+          "void main() {",
+          "    uvec3 pos = gl_GlobalInvocationID;",
+          "    pos.x <<= BYTES_PER_BLOCK_LOG2;",
+          "    const uint swizzle = SwizzleOffset(pos.xy);",
+          "    const uint block_y = pos.y >> GOB_SIZE_Y_SHIFT;",
+          "",
+          "    uint offset = 0;"
+        ],
+        "after": [
+          "void main() {",
+          "    uvec3 pos = gl_GlobalInvocationID;",
+          "    pos.x <<= BYTES_PER_BLOCK_LOG2;",
+          "    uint swizzle = SwizzleOffset(pos.xy);",
+          "#ifdef VULKAN",
+          "    // Same native GOB permutation as the maintained CPU decoder.",
+          "    if (native_tiling != 0u) {",
+          "        const uint difference = ((swizzle >> 5u) ^ (swizzle >> 6u)) & 1u;",
+          "        swizzle ^= (difference << 5u) ^ (difference << 6u);",
+          "    }",
+          "#endif",
+          "    const uint block_y = pos.y >> GOB_SIZE_Y_SHIFT;",
+          "",
+          "    uint offset = 0;"
+        ]
+      }
+    ]
+  },
+  "ns2_astc_assemble_layers.inc": {
+    "before_blob": "ef1b437249e2a65dd0f05530b07b61b13ee279f2",
+    "after_blob": "e6b708edf6d6fdbf46ca4d30a544350e6504cbe3",
+    "hunks": [
+      {
+        "old_line": 4,
+        "new_line": 4,
+        "before": [
+          "void ASTCDecoderPass::AssembleLayers(",
+          "    Image& image, const StagingBufferRef& map,",
+          "    std::span<const VideoCommon::SwizzleParameters> swizzles,",
+          "    std::span<const u32> layers) {",
+          "    using namespace VideoCommon::Accelerated;",
+          "    // Partial decoding is only valid after a successful full initialization.",
+          "    // No speculative UNDEFINED -> GENERAL transition may discard other layers."
+        ],
+        "after": [
+          "void ASTCDecoderPass::AssembleLayers(",
+          "    Image& image, const StagingBufferRef& map,",
+          "    std::span<const VideoCommon::SwizzleParameters> swizzles,",
+          "    std::span<const u32> layers, bool native_tiling) {",
+          "    using namespace VideoCommon::Accelerated;",
+          "    // Partial decoding is only valid after a successful full initialization.",
+          "    // No speculative UNDEFINED -> GENERAL transition may discard other layers."
+        ]
+      },
+      {
+        "old_line": 76,
+        "new_line": 76,
+        "before": [
+          "            ASSERT(params.bytes_per_block_log2 == 4);",
+          "            const u32 dx = Common::DivCeil(swizzle.num_tiles.width, 8U);",
+          "            const u32 dy = Common::DivCeil(swizzle.num_tiles.height, 8U);",
+          "            scheduler.Record([this, dx, dy, block_dims, params, descriptor_data](",
+          "                                 vk::CommandBuffer cmdbuf) {",
+          "                const AstcPushConstants uniforms{",
+          "                    .blocks_dims = block_dims,"
+        ],
+        "after": [
+          "            ASSERT(params.bytes_per_block_log2 == 4);",
+          "            const u32 dx = Common::DivCeil(swizzle.num_tiles.width, 8U);",
+          "            const u32 dy = Common::DivCeil(swizzle.num_tiles.height, 8U);",
+          "            scheduler.Record([this, dx, dy, block_dims, params, native_tiling, descriptor_data](",
+          "                                 vk::CommandBuffer cmdbuf) {",
+          "                const AstcPushConstants uniforms{",
+          "                    .blocks_dims = block_dims,"
+        ]
+      },
+      {
+        "old_line": 85,
+        "new_line": 85,
+        "before": [
+          "                    .x_shift = params.x_shift,",
+          "                    .block_height = params.block_height,",
+          "                    .block_height_mask = params.block_height_mask,",
+          "                };",
+          "                const VkDescriptorSet set = descriptor_allocator.Commit();",
+          "                device.GetLogical().UpdateDescriptorSet(set, *descriptor_template, descriptor_data);"
+        ],
+        "after": [
+          "                    .x_shift = params.x_shift,",
+          "                    .block_height = params.block_height,",
+          "                    .block_height_mask = params.block_height_mask,",
+          "                    .native_tiling = native_tiling ? 1U : 0U,",
+          "                };",
+          "                const VkDescriptorSet set = descriptor_allocator.Commit();",
+          "                device.GetLogical().UpdateDescriptorSet(set, *descriptor_template, descriptor_data);"
+        ]
+      }
+    ]
+  },
+  "vk_compute_pass.cpp": {
+    "before_blob": "cb1d219466064995e7769511ad016ccea62209ca",
+    "after_blob": "fba99dd5fe21f627a56a753ce6dd1064352fb795",
+    "hunks": [
+      {
+        "old_line": 182,
+        "new_line": 182,
+        "before": [
+          "    u32 x_shift;",
+          "    u32 block_height;",
+          "    u32 block_height_mask;",
+          "};",
+          "",
+          "struct QueriesPrefixScanPushConstants {",
+          "    u32 first_slot;"
+        ],
+        "after": [
+          "    u32 x_shift;",
+          "    u32 block_height;",
+          "    u32 block_height_mask;",
+          "    u32 native_tiling;",
+          "};",
+          "static_assert(sizeof(AstcPushConstants) == 32);",
+          "",
+          "struct QueriesPrefixScanPushConstants {",
+          "    u32 first_slot;"
+        ]
+      },
+      {
+        "old_line": 524,
+        "new_line": 526,
+        "before": [
+          "ASTCDecoderPass::~ASTCDecoderPass() = default;",
+          "",
+          "void ASTCDecoderPass::Assemble(Image& image, const StagingBufferRef& map,",
+          "                               std::span<const VideoCommon::SwizzleParameters> swizzles) {",
+          "    using namespace VideoCommon::Accelerated;",
+          "    const std::array<u32, 2> block_dims{",
+          "        VideoCore::Surface::DefaultBlockWidth(image.info.format),"
+        ],
+        "after": [
+          "ASTCDecoderPass::~ASTCDecoderPass() = default;",
+          "",
+          "void ASTCDecoderPass::Assemble(Image& image, const StagingBufferRef& map,",
+          "                               std::span<const VideoCommon::SwizzleParameters> swizzles,",
+          "                               bool native_tiling) {",
+          "    using namespace VideoCommon::Accelerated;",
+          "    const std::array<u32, 2> block_dims{",
+          "        VideoCore::Surface::DefaultBlockWidth(image.info.format),"
+        ]
+      },
+      {
+        "old_line": 583,
+        "new_line": 586,
+        "before": [
+          "        ASSERT(params.destination == (std::array<s32, 3>{0, 0, 0}));",
+          "        ASSERT(params.bytes_per_block_log2 == 4);",
+          "        scheduler.Record([this, num_dispatches_x, num_dispatches_y, num_dispatches_z, block_dims,",
+          "                          params, descriptor_data](vk::CommandBuffer cmdbuf) {",
+          "            const AstcPushConstants uniforms{",
+          "                .blocks_dims = block_dims,",
+          "                .layer_stride = params.layer_stride,",
+          "                .block_size = params.block_size,",
+          "                .x_shift = params.x_shift,",
+          "                .block_height = params.block_height,",
+          "                .block_height_mask = params.block_height_mask,",
+          "            };",
+          "            const VkDescriptorSet set = descriptor_allocator.Commit();",
+          "            device.GetLogical().UpdateDescriptorSet(set, *descriptor_template, descriptor_data);"
+        ],
+        "after": [
+          "        ASSERT(params.destination == (std::array<s32, 3>{0, 0, 0}));",
+          "        ASSERT(params.bytes_per_block_log2 == 4);",
+          "        scheduler.Record([this, num_dispatches_x, num_dispatches_y, num_dispatches_z, block_dims,",
+          "                          params, native_tiling, descriptor_data](vk::CommandBuffer cmdbuf) {",
+          "            const AstcPushConstants uniforms{",
+          "                .blocks_dims = block_dims,",
+          "                .layer_stride = params.layer_stride,",
+          "                .block_size = params.block_size,",
+          "                .x_shift = params.x_shift,",
+          "                .block_height = params.block_height,",
+          "                .block_height_mask = params.block_height_mask,",
+          "                .native_tiling = native_tiling ? 1U : 0U,",
+          "            };",
+          "            const VkDescriptorSet set = descriptor_allocator.Commit();",
+          "            device.GetLogical().UpdateDescriptorSet(set, *descriptor_template, descriptor_data);"
+        ]
+      }
+    ]
+  },
+  "vk_compute_pass.h": {
+    "before_blob": "90718ec00cdb3d46d461afea5ee96c776017a5a6",
+    "after_blob": "d6d3c57a1fe92d712c28ed775fc75d3d5bf553fe",
+    "hunks": [
+      {
+        "old_line": 127,
+        "new_line": 127,
+        "before": [
+          "    ~ASTCDecoderPass();",
+          "",
+          "    void Assemble(Image& image, const StagingBufferRef& map,",
+          "                  std::span<const VideoCommon::SwizzleParameters> swizzles);",
+          "#ifdef EDEN_NS2_ASTC_LAYER_DECODE",
+          "    void AssembleLayers(Image& image, const StagingBufferRef& map,",
+          "                        std::span<const VideoCommon::SwizzleParameters> swizzles,",
+          "                        std::span<const u32> layers);",
+          "#endif",
+          "",
+          "private:"
+        ],
+        "after": [
+          "    ~ASTCDecoderPass();",
+          "",
+          "    void Assemble(Image& image, const StagingBufferRef& map,",
+          "                  std::span<const VideoCommon::SwizzleParameters> swizzles, bool native_tiling);",
+          "#ifdef EDEN_NS2_ASTC_LAYER_DECODE",
+          "    void AssembleLayers(Image& image, const StagingBufferRef& map,",
+          "                        std::span<const VideoCommon::SwizzleParameters> swizzles,",
+          "                        std::span<const u32> layers, bool native_tiling);",
+          "#endif",
+          "",
+          "private:"
+        ]
+      }
+    ]
+  },
+  "vk_compute_pass_cost.cpp": {
+    "before_blob": "b9d16bfa18264d51ba4d759b6119cade12a80805",
+    "after_blob": "fba9df15e9183151a3bacc4bd512092bd3c14850",
+    "hunks": [
+      {
+        "old_line": 188,
+        "new_line": 188,
+        "before": [
+          "    u32 x_shift;",
+          "    u32 block_height;",
+          "    u32 block_height_mask;",
+          "};",
+          "",
+          "struct QueriesPrefixScanPushConstants {",
+          "    u32 first_slot;"
+        ],
+        "after": [
+          "    u32 x_shift;",
+          "    u32 block_height;",
+          "    u32 block_height_mask;",
+          "    u32 native_tiling;",
+          "};",
+          "static_assert(sizeof(AstcPushConstants) == 32);",
+          "",
+          "struct QueriesPrefixScanPushConstants {",
+          "    u32 first_slot;"
+        ]
+      },
+      {
+        "old_line": 530,
+        "new_line": 532,
+        "before": [
+          "ASTCDecoderPass::~ASTCDecoderPass() = default;",
+          "",
+          "void ASTCDecoderPass::Assemble(Image& image, const StagingBufferRef& map,",
+          "                               std::span<const VideoCommon::SwizzleParameters> swizzles) {",
+          "    using namespace VideoCommon::Accelerated;",
+          "    const std::array<u32, 2> block_dims{",
+          "        VideoCore::Surface::DefaultBlockWidth(image.info.format),"
+        ],
+        "after": [
+          "ASTCDecoderPass::~ASTCDecoderPass() = default;",
+          "",
+          "void ASTCDecoderPass::Assemble(Image& image, const StagingBufferRef& map,",
+          "                               std::span<const VideoCommon::SwizzleParameters> swizzles,",
+          "                               bool native_tiling) {",
+          "    using namespace VideoCommon::Accelerated;",
+          "    const std::array<u32, 2> block_dims{",
+          "        VideoCore::Surface::DefaultBlockWidth(image.info.format),"
+        ]
+      },
+      {
+        "old_line": 589,
+        "new_line": 592,
+        "before": [
+          "        ASSERT(params.destination == (std::array<s32, 3>{0, 0, 0}));",
+          "        ASSERT(params.bytes_per_block_log2 == 4);",
+          "        scheduler.Record([this, num_dispatches_x, num_dispatches_y, num_dispatches_z, block_dims,",
+          "                          params, descriptor_data](vk::CommandBuffer cmdbuf) {",
+          "            const AstcPushConstants uniforms{",
+          "                .blocks_dims = block_dims,",
+          "                .layer_stride = params.layer_stride,",
+          "                .block_size = params.block_size,",
+          "                .x_shift = params.x_shift,",
+          "                .block_height = params.block_height,",
+          "                .block_height_mask = params.block_height_mask,",
+          "            };",
+          "            const VkDescriptorSet set = descriptor_allocator.Commit();",
+          "            device.GetLogical().UpdateDescriptorSet(set, *descriptor_template, descriptor_data);"
+        ],
+        "after": [
+          "        ASSERT(params.destination == (std::array<s32, 3>{0, 0, 0}));",
+          "        ASSERT(params.bytes_per_block_log2 == 4);",
+          "        scheduler.Record([this, num_dispatches_x, num_dispatches_y, num_dispatches_z, block_dims,",
+          "                          params, native_tiling, descriptor_data](vk::CommandBuffer cmdbuf) {",
+          "            const AstcPushConstants uniforms{",
+          "                .blocks_dims = block_dims,",
+          "                .layer_stride = params.layer_stride,",
+          "                .block_size = params.block_size,",
+          "                .x_shift = params.x_shift,",
+          "                .block_height = params.block_height,",
+          "                .block_height_mask = params.block_height_mask,",
+          "                .native_tiling = native_tiling ? 1U : 0U,",
+          "            };",
+          "            const VkDescriptorSet set = descriptor_allocator.Commit();",
+          "            device.GetLogical().UpdateDescriptorSet(set, *descriptor_template, descriptor_data);"
+        ]
+      }
+    ]
+  },
+  "vk_texture_cache.cpp": {
+    "before_blob": "4b8c12d42ca1d31fd6692b646b88aafea6acee5c",
+    "after_blob": "167e2fd02720818bf97ca2ab35d6ab51c898acc6",
+    "hunks": [
+      {
+        "old_line": 3163,
+        "new_line": 3163,
+        "before": [
+          "void TextureCacheRuntime::AccelerateImageUpload(",
+          "    Image& image, const StagingBufferRef& map,",
+          "    std::span<const VideoCommon::SwizzleParameters> swizzles,",
+          "    u32 z_start, u32 z_count) {",
+          "",
+          "    if (IsPixelFormatASTC(image.info.format)) {",
+          "        return astc_decoder_pass->Assemble(image, map, swizzles);",
+          "    }",
+          "",
+          "    if (!Settings::values.gpu_unswizzle_enabled.GetValue() || !bl3d_unswizzle_pass) {"
+        ],
+        "after": [
+          "void TextureCacheRuntime::AccelerateImageUpload(",
+          "    Image& image, const StagingBufferRef& map,",
+          "    std::span<const VideoCommon::SwizzleParameters> swizzles,",
+          "    u32 z_start, u32 z_count, bool native_tiling) {",
+          "",
+          "    if (IsPixelFormatASTC(image.info.format)) {",
+          "        return astc_decoder_pass->Assemble(image, map, swizzles, native_tiling);",
+          "    }",
+          "",
+          "    if (!Settings::values.gpu_unswizzle_enabled.GetValue() || !bl3d_unswizzle_pass) {"
+        ]
+      }
+    ]
+  },
+  "vk_texture_cache.h": {
+    "before_blob": "a08723d1574abeda2f8573b6760794603364f8c3",
+    "after_blob": "74ddf29f3a4c94885d78b360f6694f44be7bacbf",
+    "hunks": [
+      {
+        "old_line": 115,
+        "new_line": 115,
+        "before": [
+          "",
+          "    void AccelerateImageUpload(Image&, const StagingBufferRef&,",
+          "                               std::span<const VideoCommon::SwizzleParameters>,",
+          "                               u32 z_start, u32 z_count);",
+          "",
+          "#ifdef EDEN_NS2_ASTC_LAYER_DECODE",
+          "    void AccelerateImageUploadLayers(Image&, const StagingBufferRef&,",
+          "                                     std::span<const VideoCommon::SwizzleParameters>,",
+          "                                     std::span<const u32> layers);",
+          "#endif",
+          "",
+          "    void InsertUploadMemoryBarrier() {}"
+        ],
+        "after": [
+          "",
+          "    void AccelerateImageUpload(Image&, const StagingBufferRef&,",
+          "                               std::span<const VideoCommon::SwizzleParameters>,",
+          "                               u32 z_start, u32 z_count, bool native_tiling = false);",
+          "",
+          "#ifdef EDEN_NS2_ASTC_LAYER_DECODE",
+          "    void AccelerateImageUploadLayers(Image&, const StagingBufferRef&,",
+          "                                     std::span<const VideoCommon::SwizzleParameters>,",
+          "                                     std::span<const u32> layers, bool native_tiling);",
+          "#endif",
+          "",
+          "    void InsertUploadMemoryBarrier() {}"
+        ]
+      }
+    ]
+  },
+  "vk_texture_cache_cost.cpp": {
+    "before_blob": "97bdafbfba76b5abac819b5aafed254c160f6a71",
+    "after_blob": "72b6f58d267e6d9465c8a9fe20078d0502bfd455",
+    "hunks": [
+      {
+        "old_line": 3963,
+        "new_line": 3963,
+        "before": [
+          "void TextureCacheRuntime::AccelerateImageUpload(",
+          "    Image& image, const StagingBufferRef& map,",
+          "    std::span<const VideoCommon::SwizzleParameters> swizzles,",
+          "    u32 z_start, u32 z_count) {",
+          "",
+          "    if (IsPixelFormatASTC(image.info.format)) {",
+          "        return astc_decoder_pass->Assemble(image, map, swizzles);",
+          "    }",
+          "",
+          "    if (!Settings::values.gpu_unswizzle_enabled.GetValue() || !bl3d_unswizzle_pass) {"
+        ],
+        "after": [
+          "void TextureCacheRuntime::AccelerateImageUpload(",
+          "    Image& image, const StagingBufferRef& map,",
+          "    std::span<const VideoCommon::SwizzleParameters> swizzles,",
+          "    u32 z_start, u32 z_count, bool native_tiling) {",
+          "",
+          "    if (IsPixelFormatASTC(image.info.format)) {",
+          "        return astc_decoder_pass->Assemble(image, map, swizzles, native_tiling);",
+          "    }",
+          "",
+          "    if (!Settings::values.gpu_unswizzle_enabled.GetValue() || !bl3d_unswizzle_pass) {"
+        ]
+      },
+      {
+        "old_line": 3994,
+        "new_line": 3994,
+        "before": [
+          "void TextureCacheRuntime::AccelerateImageUploadLayers(",
+          "    Image& image, const StagingBufferRef& map,",
+          "    std::span<const VideoCommon::SwizzleParameters> swizzles,",
+          "    std::span<const u32> layers) {",
+          "    if (!astc_decoder_pass || !IsPixelFormatASTC(image.info.format) ||",
+          "        !WillUseAcceleratedAstcDecode(device, image.info)) {",
+          "        throw std::runtime_error(\"NS2 ASTC layer decoder is not enabled for this image\");",
+          "    }",
+          "    astc_decoder_pass->AssembleLayers(image, map, swizzles, layers);",
+          "}",
+          "#endif",
+          ""
+        ],
+        "after": [
+          "void TextureCacheRuntime::AccelerateImageUploadLayers(",
+          "    Image& image, const StagingBufferRef& map,",
+          "    std::span<const VideoCommon::SwizzleParameters> swizzles,",
+          "    std::span<const u32> layers, bool native_tiling) {",
+          "    if (!astc_decoder_pass || !IsPixelFormatASTC(image.info.format) ||",
+          "        !WillUseAcceleratedAstcDecode(device, image.info)) {",
+          "        throw std::runtime_error(\"NS2 ASTC layer decoder is not enabled for this image\");",
+          "    }",
+          "    astc_decoder_pass->AssembleLayers(image, map, swizzles, layers, native_tiling);",
+          "}",
+          "#endif",
+          ""
+        ]
+      }
+    ]
+  },
+  "ns2_astc_texture_cache_bridge.inc": {
+    "before_blob": "62f07399ee09c5ba10dc2f9cf5b962e0108bbd4b",
+    "after_blob": "32ceb1107ea02abf20843deaef087fac6fccd528",
+    "hunks": [
+      {
+        "old_line": 50,
+        "new_line": 50,
+        "before": [
+          "                if (!staging)",
+          "                    return false;",
+          "                runtime.AccelerateImageUploadLayers(",
+          "                    image, *staging, FixSmallVectorADL(swizzles), layers);",
+          "                // Flush submits Vulkan; it does not necessarily retire commands.",
+          "                // Do not free or reuse staging before the GPU completion fence.",
+          "                runtime.Finish();"
+        ],
+        "after": [
+          "                if (!staging)",
+          "                    return false;",
+          "                runtime.AccelerateImageUploadLayers(",
+          "                    image, *staging, FixSmallVectorADL(swizzles), layers,",
+          "                    gpu_memory->UsesNativeTiling());",
+          "                // Flush submits Vulkan; it does not necessarily retire commands.",
+          "                // Do not free or reuse staging before the GPU completion fence.",
+          "                runtime.Finish();"
+        ]
+      }
+    ]
+  },
+  "texture_cache.h": {
+    "before_blob": "d41285a9a785337eb2c783787e168fcb15bbc237",
+    "after_blob": "776c503c933dfe1c98ebde2a5680b1e2d43adc3f",
+    "hunks": [
+      {
+        "old_line": 2737,
+        "new_line": 2737,
+        "before": [
+          "                              VideoCommon::CacheType::NoTextureCache);",
+          "#endif",
+          "        const auto uploads = FullUploadSwizzles(image.info);",
+          "        runtime.AccelerateImageUpload(image, staging, FixSmallVectorADL(uploads), 0, 0);",
+          "        return;",
+          "    }",
+          ""
+        ],
+        "after": [
+          "                              VideoCommon::CacheType::NoTextureCache);",
+          "#endif",
+          "        const auto uploads = FullUploadSwizzles(image.info);",
+          "        if constexpr (std::is_same_v<Runtime, Vulkan::TextureCacheRuntime>) {",
+          "            // Carry the bound guest channel's layout to the ASTC GPU decoder.",
+          "            runtime.AccelerateImageUpload(image, staging, FixSmallVectorADL(uploads), 0, 0,",
+          "                                          gpu_memory->UsesNativeTiling());",
+          "        } else {",
+          "            runtime.AccelerateImageUpload(image, staging, FixSmallVectorADL(uploads), 0, 0);",
+          "        }",
+          "        return;",
+          "    }",
+          ""
+        ]
+      }
+    ]
+  }
+}
+
+def restore_native_astc_tiling(name, source):
+    record = _ASTC_TILING_20261206.get(name.split('/')[-1])
+    if record is None or blob(source.encode()) != record["after_blob"]:
+        return source
+    lines = source.split("\n")
+    for hunk in reversed(record["hunks"]):
+        start = hunk["new_line"]
+        end = start + len(hunk["after"])
+        assert lines[start:end] == hunk["after"], ("ASTC tiling receipt drift", name)
+        lines[start:end] = hunk["before"]
+    predecessor = "\n".join(lines)
+    assert blob(predecessor.encode()) == record["before_blob"], ("ASTC tiling predecessor drift", name)
+    for hunk in reversed(record["hunks"]):
+        start = hunk["old_line"]
+        end = start + len(hunk["before"])
+        assert lines[start:end] == hunk["before"], ("ASTC tiling forward drift", name)
+        lines[start:end] = hunk["after"]
+    assert "\n".join(lines) == source
+    return predecessor
