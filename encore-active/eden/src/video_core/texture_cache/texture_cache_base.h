@@ -150,6 +150,10 @@ class TextureCache : public VideoCommon::ChannelSetupCaches<TextureCacheChannelI
     struct PendingUnswizzle {
         ImageId image_id;
         VideoCommon::ImageInfo info;
+#ifdef PS5_NATIVE
+        size_t address_space{};
+        bool native_tiling{};
+#endif
         size_t current_offset = 0;
         size_t total_size = 0;
         AsyncBuffer staging_buffer;

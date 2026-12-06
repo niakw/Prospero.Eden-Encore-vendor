@@ -11,6 +11,8 @@
 #include <cstdint>
 #include <exception>
 #include <new>
+#include <mutex>
+#include <stdexcept>
 #include <iterator>
 #include <limits>
 #include <span>
@@ -2668,6 +2670,13 @@ void TextureCache<P>::RefreshContents(Image& image, ImageId image_id) {
     if (gpu_unswizzle_enabled &&
 #ifdef PS5_NATIVE
         swizzle_chunk_size != 0 && swizzle_slices_per_batch != 0 &&
+        False(image.flags & ImageFlagBits::Converted) &&
+        [&] {
+            if constexpr (requires { runtime.CanAccelerateBcn3D(); }) {
+                return runtime.CanAccelerateBcn3D();
+            }
+            return false;
+        }() &&
 #endif
         IsPixelFormatBCn(image.info.format) &&
         image.info.type == ImageType::e3D &&
@@ -3064,7 +3073,11 @@ void TextureCache<P>::QueueAsyncUnswizzle(Image& image, ImageId image_id) {
     // A throwing allocation must not leave a permanently pending image.
     unswizzle_queue.push_back({
         .image_id = image_id,
-        .info = image.info
+        .info = image.info,
+#ifdef PS5_NATIVE
+        .address_space = gpu_memory->GetID(),
+        .native_tiling = gpu_memory->UsesNativeTiling(),
+#endif
     });
 #ifdef PS5_NATIVE
     image.flags |= ImageFlagBits::IsDecoding;
@@ -3287,7 +3300,11 @@ void TextureCache<P>::TickAsyncUnswizzle() {
 
     if (!task.initialized) {
         task.total_size = MapSizeBytes(image);
-#ifndef PS5_NATIVE
+#ifdef PS5_NATIVE
+        // The compute input is the full block-linear guest allocation, not
+        // the linear BCn output size. Padding and depth groups are real bytes.
+        task.total_size = image.guest_size_bytes;
+#else
         task.staging_buffer = runtime.UploadStagingBuffer(task.total_size, true);
 #endif
 
@@ -3311,13 +3328,15 @@ void TextureCache<P>::TickAsyncUnswizzle() {
         // The current staging allocation must hold complete 3D slices.
         // Reject zero, overflow and misaligned guest sizes before ANY read or
         // accelerated upload; an incomplete final slice can overrun staging.
+        const size_t linear_size = image.unswizzled_size_bytes;
         const bool invalid_slices =
-            task.bytes_per_slice == 0 || task.bytes_per_slice > task.total_size ||
-            task.total_size % task.bytes_per_slice != 0 ||
+            task.bytes_per_slice == 0 || task.bytes_per_slice > linear_size ||
+            task.total_size < linear_size ||
+            linear_size % task.bytes_per_slice != 0 ||
             // This accelerated path admits one layer/level of 3D BCn;
             // extra slices are as invalid as missing ones. Otherwise
             // depth - z_start can underflow in the last upload batch.
-            task.total_size / task.bytes_per_slice != static_cast<size_t>(info.size.depth);
+            linear_size / task.bytes_per_slice != static_cast<size_t>(info.size.depth);
         if (invalid_slices) {
             // No GPU staging exists yet; reject invalid geometry without
             // reserving a potentially huge upload buffer.
@@ -3391,6 +3410,13 @@ void TextureCache<P>::TickAsyncUnswizzle() {
 
 #ifdef PS5_NATIVE
         try {
+            // Channel binding and erasure use config_mutex, independently of
+            // texture_cache.mutex. Never stage bytes from a different owner.
+            std::scoped_lock channel_lock{config_mutex};
+            if (!gpu_memory || gpu_memory->GetID() != task.address_space ||
+                gpu_memory->UsesNativeTiling() != task.native_tiling) {
+                throw std::runtime_error("BCn staging address space changed");
+            }
 #endif
         gpu_memory->ReadBlock(image.gpu_addr + task.current_offset,
                               task.staging_buffer.mapped_span.data() + task.current_offset,
@@ -3414,8 +3440,16 @@ void TextureCache<P>::TickAsyncUnswizzle() {
     }
 
     const bool is_final_batch = task.current_offset >= task.total_size;
+#ifdef PS5_NATIVE
+    // A linear slice is not a contiguous swizzled input slice. Finish all
+    // bounded guest reads before any dispatch, then batch the linear output.
+    const u32 complete_slices = is_final_batch
+        ? image.info.size.depth - static_cast<u32>(task.last_submitted_offset / task.bytes_per_slice)
+        : 0U;
+#else
     const size_t bytes_ready = task.current_offset - task.last_submitted_offset;
     const u32 complete_slices = static_cast<u32>(bytes_ready / task.bytes_per_slice);
+#endif
 
     if (complete_slices >= swizzle_slices_per_batch || (is_final_batch && complete_slices > 0)) {
         const u32 z_start = static_cast<u32>(task.last_submitted_offset / task.bytes_per_slice);
@@ -3427,7 +3461,15 @@ void TextureCache<P>::TickAsyncUnswizzle() {
             try {
 #endif
             const auto uploads = FullUploadSwizzles(task.info);
-            runtime.AccelerateImageUpload(image, task.staging_buffer, FixSmallVectorADL(uploads), z_start, z_count);
+#ifdef PS5_NATIVE
+            if constexpr (std::is_same_v<Runtime, Vulkan::TextureCacheRuntime>) {
+                runtime.AccelerateImageUpload(image, task.staging_buffer, FixSmallVectorADL(uploads),
+                                              z_start, z_count, task.native_tiling);
+            } else
+#endif
+            {
+                runtime.AccelerateImageUpload(image, task.staging_buffer, FixSmallVectorADL(uploads), z_start, z_count);
+            }
 #ifdef PS5_NATIVE
             } catch (...) {
                 // Upload setup/recording may reject a batch. Submitted GPU

@@ -2566,6 +2566,11 @@ void Image::AllocateComputeUnswizzleBuffer(u32 max_slices) {
     if (!replacement) {
         throw std::bad_alloc{};
     }
+    // Only growth can replace an already recorded VkBuffer. Complete its
+    // uses before releasing the old allocation; ordinary batches never drain.
+    if (has_compute_unswizzle_buffer) {
+        runtime->Finish();
+    }
     compute_unswizzle_buffer = std::move(replacement);
     compute_unswizzle_buffer_size = required_size;
 #else
@@ -3985,7 +3990,7 @@ void TextureCacheRuntime::AccelerateImageUpload(
     }
 
     if (bl3d_unswizzle_pass && IsPixelFormatBCn(image.info.format) && image.info.type == ImageType::e3D && image.info.resources.levels == 1 && image.info.resources.layers == 1) {
-        return bl3d_unswizzle_pass->Unswizzle(image, map, swizzles, z_start, z_count);
+        return bl3d_unswizzle_pass->Unswizzle(image, map, swizzles, z_start, z_count, native_tiling);
     }
 
     ASSERT(false);

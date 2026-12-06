@@ -153,7 +153,7 @@ public:
     void Unswizzle(Image& image,
                    const StagingBufferRef& swizzled,
                    std::span<const VideoCommon::SwizzleParameters> swizzles,
-                   u32 z_start, u32 z_count);
+                   u32 z_start, u32 z_count, bool native_tiling = false);
 
     void UnswizzleChunk(
         Image& image,
@@ -161,7 +161,7 @@ public:
         const VideoCommon::SwizzleParameters& sw,
         const BlockLinearSwizzle3DParams& params,
         u32 blocks_x, u32 blocks_y,
-        u32 z_start, u32 z_count);
+        u32 z_start, u32 z_count, bool native_tiling);
 
 private:
     Scheduler& scheduler;

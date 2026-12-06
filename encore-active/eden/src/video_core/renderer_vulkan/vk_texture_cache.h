@@ -110,6 +110,10 @@ public:
         return false;
     }
 
+    bool CanAccelerateBcn3D() const noexcept {
+        return bl3d_unswizzle_pass.has_value();
+    }
+
     bool CanUploadMSAA() const noexcept {
         return true;
     }

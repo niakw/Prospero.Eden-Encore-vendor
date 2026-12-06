@@ -42,9 +42,9 @@ layout(push_constant) uniform PushConstants {
 
     uint block_depth;           // Offset 48
     uint block_depth_mask;      // Offset 52
-    int _pad;                   // Offset 56
+    uint native_tiling;         // Offset 56
 
-    ivec3 destination;          // Offset 60
+    ivec3 destination;          // Offset 64
 } pc;
 #else
 BEGIN_PUSH_CONSTANTS
@@ -137,6 +137,12 @@ void main() {
     pos.z = block_coord.z + pc.origin.z;
 
     uint swizzle = SwizzleOffset(pos.xy);
+#ifdef VULKAN
+    if (pc.native_tiling != 0u) {
+        const uint difference = ((swizzle >> 5u) ^ (swizzle >> 6u)) & 1u;
+        swizzle ^= (difference << 5u) ^ (difference << 6u);
+    }
+#endif
     uint block_y = pos.y >> GOB_SIZE_Y_SHIFT;
     uint offset  = 0u;
     // Apply block-linear offsets

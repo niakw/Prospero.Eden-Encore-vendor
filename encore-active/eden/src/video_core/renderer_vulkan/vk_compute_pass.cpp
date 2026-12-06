@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <array>
+#include <cstddef>
 #include <memory>
 #include <numeric>
 #include <optional>
@@ -650,12 +651,14 @@ struct alignas(16) BlockLinearUnswizzle3DPushConstants {
 
     u32 block_depth;             // Offset 48
     u32 block_depth_mask;        // Offset 52
-    s32 _pad;                    // Offset 56
+    u32 native_tiling;           // Offset 56
 
-    s32 destination[3];          // Offset 60
-    s32 _pad_end;                // Offset 72
+    s32 _pad_before_destination; // Offset 60
+    s32 destination[3];          // Offset 64
 };
-static_assert(sizeof(BlockLinearUnswizzle3DPushConstants) <= 128);
+static_assert(offsetof(BlockLinearUnswizzle3DPushConstants, native_tiling) == 56);
+static_assert(offsetof(BlockLinearUnswizzle3DPushConstants, destination) == 64);
+static_assert(sizeof(BlockLinearUnswizzle3DPushConstants) == 80);
 
 BlockLinearUnswizzle3DPass::BlockLinearUnswizzle3DPass(
     const Device& device_, Scheduler& scheduler_,
@@ -719,7 +722,7 @@ void BlockLinearUnswizzle3DPass::Unswizzle(
     Image& image,
     const StagingBufferRef& swizzled,
     std::span<const VideoCommon::SwizzleParameters> swizzles,
-    u32 z_start, u32 z_count)
+    u32 z_start, u32 z_count, bool native_tiling)
 {
     using namespace VideoCommon::Accelerated;
 
@@ -741,7 +744,7 @@ void BlockLinearUnswizzle3DPass::Unswizzle(
         const u32 current_z_start = z_start + z_offset;
 
         UnswizzleChunk(image, swizzled, sw, params, blocks_x, blocks_y,
-                       current_z_start, current_chunk_slices);
+                       current_z_start, current_chunk_slices, native_tiling);
     }
 }
 
@@ -751,7 +754,7 @@ void BlockLinearUnswizzle3DPass::UnswizzleChunk(
     const VideoCommon::SwizzleParameters& sw,
     const BlockLinearSwizzle3DParams& params,
     u32 blocks_x, u32 blocks_y,
-    u32 z_start, u32 z_count)
+    u32 z_start, u32 z_count, bool native_tiling)
 {
     BlockLinearUnswizzle3DPushConstants pc{};
     pc.origin[0] = params.origin[0];
@@ -770,6 +773,7 @@ void BlockLinearUnswizzle3DPass::UnswizzleChunk(
     pc.block_height_mask    = params.block_height_mask;
     pc.block_depth          = params.block_depth;
     pc.block_depth_mask     = params.block_depth_mask;
+    pc.native_tiling        = native_tiling ? 1U : 0U;
 
     pc.blocks_dim[0] = blocks_x;
     pc.blocks_dim[1] = blocks_y;
@@ -817,6 +821,24 @@ void BlockLinearUnswizzle3DPass::UnswizzleChunk(
         cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_COMPUTE, *pipeline);
         cmdbuf.BindDescriptorSets(VK_PIPELINE_BIND_POINT_COMPUTE, *layout, 0, set, {});
         cmdbuf.PushConstants(*layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+        // Every chunk writes the start of the same output buffer. Retire the
+        // previous transfer's reads before allowing another compute write.
+        if (was_initialized) {
+            const VkBufferMemoryBarrier reuse_barrier{
+                .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+                .pNext = nullptr,
+                .srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+                .dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
+                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .buffer = out_buffer,
+                .offset = 0,
+                .size = barrier_size,
+            };
+            cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                   VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0,
+                                   nullptr, reuse_barrier, nullptr);
+        }
         cmdbuf.Dispatch(gx, gy, gz);
 
         // Single barrier for compute -> transfer (buffer ready, image transition)
