@@ -840,7 +840,8 @@ struct NativeQmdTypedTextureRecord {
 // Match the exact linear TIC keys of format_lookup_table.cpp; its generic
 // fallback is not evidence that an unknown guest format is a valid alias.
 [[nodiscard]] inline bool NativeQmdByteAddressedB32TicMatches(
-    const Shader::ImageDescriptor& desc, const Tegra::Texture::TICEntry& tic) {
+    const Shader::ImageDescriptor& desc, const Tegra::Texture::TICEntry& tic,
+    bool allow_packed_r16 = false) {
     using Tegra::Texture::ComponentType;
     using Tegra::Texture::TextureFormat;
     using Tegra::Texture::TextureType;
@@ -853,6 +854,12 @@ struct NativeQmdTypedTextureRecord {
         tic.g_type.Value() != kind || tic.b_type.Value() != kind || tic.a_type.Value() != kind)
         return false;
     switch (tic.format.Value()) {
+    case TextureFormat::R16:
+        return allow_packed_r16 && kind == ComponentType::FLOAT &&
+               tic.Width() != 0 && (tic.Width() % 2) == 0 &&
+               tic.BaseLayer() == 0 && tic.max_mip_level == 0 &&
+               tic.res_min_mip_level == 0 && tic.res_max_mip_level == 0 &&
+               !tic.IsPitchLinear();
     case TextureFormat::R32:
         return kind == ComponentType::UINT || kind == ComponentType::SINT ||
                kind == ComponentType::FLOAT;
@@ -872,9 +879,11 @@ struct NativeQmdTypedTextureRecord {
 // typed snapshots. It does not acquire cache views, samplers or GPU leases.
 [[nodiscard]] inline bool NativeQmdTypedImageLayoutMatches(
     const Shader::Info& info,
-    const std::vector<NativeQmdTypedTextureRecord>& typed) {
+    const std::vector<NativeQmdTypedTextureRecord>& typed,
+    bool allow_packed_r16 = false) {
     if (typed.size() > 256) return false;
     std::size_t pos{};
+    bool packed_seen = false;
     const auto matches = [&](const auto& descriptions, NativeQmdImageKind kind) {
         for (const auto& desc : descriptions) {
             if (!desc.count || desc.count > typed.size() - pos) return false;
@@ -899,8 +908,14 @@ struct NativeQmdTypedTextureRecord {
                 bool byte_addressed = false;
                 if constexpr (std::is_same_v<Descriptor, Shader::ImageDescriptor>) {
                     byte_addressed = desc.is_byte_addressed;
-                    if (byte_addressed && !NativeQmdByteAddressedB32TicMatches(desc, record.tic))
-                        return false;
+                    if (byte_addressed) {
+                        if (!NativeQmdByteAddressedB32TicMatches(desc, record.tic, allow_packed_r16))
+                            return false;
+                        if (record.tic.format.Value() == Tegra::Texture::TextureFormat::R16) {
+                            if (packed_seen || info.uses_global_memory) return false;
+                            packed_seen = true;
+                        }
+                    }
                 }
                 // SPIR-V's element type is distinct from its image
                 // dimension and explicit format. An integer guest TIC may

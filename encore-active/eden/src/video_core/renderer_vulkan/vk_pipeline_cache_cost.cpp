@@ -1148,8 +1148,16 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipelineForMsaa(
 // The host synthetic test is not a substitute for device capability checks.
 Shader::Ampere::NativeSpirvResult PipelineCache::CompileNativeComputeSpirv(
     Shader::Ampere::NativeMaxwellEnvironment& env) const {
+    auto native_host_info = host_info;
+    native_host_info.support_byte_addressed_r16 =
+        device.IsFormatSupported(VK_FORMAT_R16_SFLOAT,
+            VK_FORMAT_FEATURE_TRANSFER_SRC_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT,
+            FormatType::Optimal) &&
+        device.IsFormatSupported(VK_FORMAT_R32_UINT,
+            VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT |
+            VK_FORMAT_FEATURE_TRANSFER_DST_BIT, FormatType::Optimal);
     return Shader::Ampere::CompileReviewedNativeComputeSpirv(
-        env, host_info, profile, Shader::RuntimeInfo{});
+        env, native_host_info, profile, Shader::RuntimeInfo{});
 }
 
 std::shared_ptr<ComputePipeline> PipelineCache::CreateNativeComputePipeline(

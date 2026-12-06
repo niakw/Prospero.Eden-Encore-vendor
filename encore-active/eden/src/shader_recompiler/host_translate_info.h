@@ -42,6 +42,7 @@ struct HostTranslateInfo {
                                         ///< control flow
     bool single_lane_geometry_subgroups{};
     bool support_attribute_texture_handle{}; ///< Vertex-attribute bindless handle support
+    bool support_byte_addressed_r16{}; ///< Native compute packed R16 storage owner
 
     void ApplyDescriptorLimitPolicy() noexcept {
         if (min_ssbo_alignment == 0) {

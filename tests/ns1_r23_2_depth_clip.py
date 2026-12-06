@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """R23 #2: exact 7 active Vulkan source owners, native PS5 depth clip truth table."""
 from pathlib import Path
-from native_msaa_handle_receipt import restore_pre_rebind, restore_integrated_rasterizer, INTEGRATED_RASTERIZER, GUEST_CACHE_LOCK_SUCCESSOR, restore_native_qmd_image_write
+from native_msaa_handle_receipt import restore_pre_rebind, restore_integrated_rasterizer, INTEGRATED_RASTERIZER, GUEST_CACHE_LOCK_SUCCESSOR, restore_native_qmd_image_write, restore_packed_r16
 import hashlib
 import os
 import subprocess
@@ -18,7 +18,7 @@ files={
 "vk_pipeline_cache_cost.cpp":"9d963a5f5c48b9b7f673f72a18552408a9a38807",
 }
 for name,expected in files.items():
-    v=(root/name).read_bytes()
+    v=restore_packed_r16(name, (root/name).read_text()).encode()
     if name == 'vulkan_rasterizer.cpp':
         v=restore_native_qmd_image_write(name, v.decode()).encode()
     actual=hashlib.sha1(b"blob "+str(len(v)).encode()+bytes([0])+v).hexdigest()

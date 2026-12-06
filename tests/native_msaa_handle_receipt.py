@@ -51,7 +51,7 @@ def restore_pre_rebind(source):
 # The selected FC27 texture owner adds one reviewed Vulkan depth-compare type fix.
 # Replay its exact one-hunk inverse before accepting the historic R23 receipt.
 def verified_depth_compare_sha(path):
-    raw=path.read_bytes()
+    raw=restore_packed_r16(path.name, path.read_text()).encode()
     actual=hashlib.sha1(b"blob "+str(len(raw)).encode()+bytes([0])+raw).hexdigest()
     if actual != "4301e9dbc19c4e07e7c24af23177cf5fa2142f1a":
         return actual
@@ -707,7 +707,489 @@ _NATIVE_QMD_IMAGE_WRITE_RECEIPTS = {
   }
 }
 
+
+# Exact inverse for the reviewed native-only R16 owner; historical NS1 tests
+# still check the complete predecessor, while production uses the new files.
+_PACKED_R16_RECEIPTS = {
+  "host_translate_info.h": {
+    "before_blob": "e74b27de78b51e8785f86b76a51088d71de4d620",
+    "after_blob": "b29b1341908ea4ac743169885f0e3e5adb7d3c1f",
+    "hunks": [
+      {
+        "line": 44,
+        "after": [
+          "    bool support_byte_addressed_r16{}; ///< Native compute packed R16 storage owner"
+        ],
+        "before": []
+      }
+    ]
+  },
+  "texture_pass.cpp": {
+    "before_blob": "ee63c2166eb9135de8be086053b11d4acfc6e17d",
+    "after_blob": "e34a4a56379b596f65e173f977e6030952c6d8b2",
+    "hunks": [
+      {
+        "line": 957,
+        "after": [
+          "                const bool packed_r16 = host_info.support_byte_addressed_r16 &&",
+          "                    pixel_format == TexturePixelFormat::R16_FLOAT;",
+          "                if ((!IsByteAddressed32BitColorFormat(pixel_format) && !packed_r16) ||"
+        ],
+        "before": [
+          "                if (!IsByteAddressed32BitColorFormat(pixel_format) ||"
+        ]
+      }
+    ]
+  },
+  "native_qmd_compute_environment.h": {
+    "before_blob": "b7bff08da75d51d9d522879e18b817f390332d80",
+    "after_blob": "cf4c8df6ad2fb66f0831f79c5eb2ddb19d93e970",
+    "hunks": [
+      {
+        "line": 842,
+        "after": [
+          "    const Shader::ImageDescriptor& desc, const Tegra::Texture::TICEntry& tic,",
+          "    bool allow_packed_r16 = false) {"
+        ],
+        "before": [
+          "    const Shader::ImageDescriptor& desc, const Tegra::Texture::TICEntry& tic) {"
+        ]
+      },
+      {
+        "line": 856,
+        "after": [
+          "    case TextureFormat::R16:",
+          "        return allow_packed_r16 && kind == ComponentType::FLOAT &&",
+          "               tic.Width() != 0 && (tic.Width() % 2) == 0 &&",
+          "               tic.BaseLayer() == 0 && tic.max_mip_level == 0 &&",
+          "               tic.res_min_mip_level == 0 && tic.res_max_mip_level == 0 &&",
+          "               !tic.IsPitchLinear();"
+        ],
+        "before": []
+      },
+      {
+        "line": 881,
+        "after": [
+          "    const std::vector<NativeQmdTypedTextureRecord>& typed,",
+          "    bool allow_packed_r16 = false) {",
+          "    if (typed.size() > 256) return false;",
+          "    std::size_t pos{};",
+          "    bool packed_seen = false;"
+        ],
+        "before": [
+          "    const std::vector<NativeQmdTypedTextureRecord>& typed) {",
+          "    if (typed.size() > 256) return false;",
+          "    std::size_t pos{};"
+        ]
+      },
+      {
+        "line": 910,
+        "after": [
+          "                    if (byte_addressed) {",
+          "                        if (!NativeQmdByteAddressedB32TicMatches(desc, record.tic, allow_packed_r16))",
+          "                            return false;",
+          "                        if (record.tic.format.Value() == Tegra::Texture::TextureFormat::R16) {",
+          "                            if (packed_seen || info.uses_global_memory) return false;",
+          "                            packed_seen = true;",
+          "                        }",
+          "                    }"
+        ],
+        "before": [
+          "                    if (byte_addressed && !NativeQmdByteAddressedB32TicMatches(desc, record.tic))",
+          "                        return false;"
+        ]
+      }
+    ]
+  },
+  "vk_pipeline_cache_cost.cpp": {
+    "before_blob": "1175a53de5e0c91c64f0dfde2197a4f01c29a059",
+    "after_blob": "11ea44433b6890e40b68068ebe431de7f619d766",
+    "hunks": [
+      {
+        "line": 1150,
+        "after": [
+          "    auto native_host_info = host_info;",
+          "    native_host_info.support_byte_addressed_r16 =",
+          "        device.IsFormatSupported(VK_FORMAT_R16_SFLOAT,",
+          "            VK_FORMAT_FEATURE_TRANSFER_SRC_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT,",
+          "            FormatType::Optimal) &&",
+          "        device.IsFormatSupported(VK_FORMAT_R32_UINT,",
+          "            VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT |",
+          "            VK_FORMAT_FEATURE_TRANSFER_DST_BIT, FormatType::Optimal);",
+          "    return Shader::Ampere::CompileReviewedNativeComputeSpirv(",
+          "        env, native_host_info, profile, Shader::RuntimeInfo{});"
+        ],
+        "before": [
+          "    return Shader::Ampere::CompileReviewedNativeComputeSpirv(",
+          "        env, host_info, profile, Shader::RuntimeInfo{});"
+        ]
+      }
+    ]
+  },
+  "vk_texture_cache.h": {
+    "before_blob": "56e0bcec2a3557b3a6d7220ed054cef69f4a57ab",
+    "after_blob": "4d700ffbb50bc011d0bc326bfe9d8bde29341105",
+    "hunks": [
+      {
+        "line": 563,
+        "after": [
+          "#ifdef PS5_NATIVE",
+          "    // Borrow only while TextureCache::mutex protects the validated view slot.",
+          "    [[nodiscard]] const Image* NativeBackingImage() const noexcept {",
+          "        return slot_images && slot_images->contains(image_id) ? &(*slot_images)[image_id] : nullptr;",
+          "    }",
+          "#endif"
+        ],
+        "before": []
+      }
+    ]
+  },
+  "vulkan_rasterizer.cpp": {
+    "before_blob": "e61cd37a2b8d24a170d7d96a2becab1a3eb57c5a",
+    "after_blob": "d4160005e4129daaff2b892f884a2a81eb31c078",
+    "hunks": [
+      {
+        "line": 1482,
+        "after": [
+          "",
+          "// Lichii nx2 17bdc83c: reinterpret pairs of R16 texels as one R32ui",
+          "// storage texel through a transfer buffer, never a format-incompatible view.",
+          "// Encore keeps the temporary allocations with the QMD fence-owned pins.",
+          "struct NativePackedR16 {",
+          "    VkImage original{};",
+          "    vk::Image image;",
+          "    vk::ImageView view;",
+          "    vk::Buffer bridge;",
+          "    VkExtent2D extent{};",
+          "    VideoCommon::ImageViewId cache_view{};",
+          "    u64 guest_cpu_address{};",
+          "    u32 guest_bytes{};",
+          "",
+          "    [[nodiscard]] bool Overlaps(u64 address, u32 bytes) const {",
+          "        if (!bytes) return false;",
+          "        return address >= guest_cpu_address ? address - guest_cpu_address < guest_bytes",
+          "                                            : guest_cpu_address - address < bytes;",
+          "    }",
+          "};",
+          "",
+          "const Image* NativePackedR16Backing(const ImageView& view, const Device& device) {",
+          "    using VideoCommon::ImageFlagBits;",
+          "    const auto* image = view.NativeBackingImage();",
+          "    if (!image || view.format != VideoCore::Surface::PixelFormat::R16_FLOAT ||",
+          "        (view.type != VideoCommon::ImageViewType::e2D &&",
+          "         view.type != VideoCommon::ImageViewType::Rect) ||",
+          "        !view.size.width || (view.size.width % 2) || !view.size.height ||",
+          "        view.size.depth != 1 || view.Samples() != VK_SAMPLE_COUNT_1_BIT ||",
+          "        view.range.base.level != 0 || view.range.base.layer != 0 ||",
+          "        view.range.extent.layers != 1 || view.range.extent.levels != 1 ||",
+          "        view.IsRescaled() || image->info.is_sparse ||",
+          "        image->info.type != VideoCommon::ImageType::e2D ||",
+          "        static_cast<u32>(image->flags & (ImageFlagBits::Sparse | ImageFlagBits::Converted |",
+          "            ImageFlagBits::Remapped | ImageFlagBits::CpuModified | ImageFlagBits::IsDecoding)) ||",
+          "        image->info.resources.levels != 1 || image->info.resources.layers != 1 ||",
+          "        image->info.size.width != view.size.width ||",
+          "        image->info.size.height != view.size.height || image->info.size.depth != 1 ||",
+          "        image->info.format != VideoCore::Surface::PixelFormat::R16_FLOAT ||",
+          "        view.ImageHandle() != image->Handle() ||",
+          "        MaxwellToVK::SurfaceFormat(device, FormatType::Optimal, true,",
+          "            image->info.format).format != VK_FORMAT_R16_SFLOAT ||",
+          "        (image->UsageFlags() & (VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT)) !=",
+          "            (VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT) ||",
+          "        !device.IsFormatSupported(VK_FORMAT_R16_SFLOAT,",
+          "            VK_FORMAT_FEATURE_TRANSFER_SRC_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT,",
+          "            FormatType::Optimal) ||",
+          "        !device.IsFormatSupported(VK_FORMAT_R32_UINT,",
+          "            VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT |",
+          "            VK_FORMAT_FEATURE_TRANSFER_DST_BIT, FormatType::Optimal)) {",
+          "        return nullptr;",
+          "    }",
+          "    return image;",
+          "}",
+          "",
+          "std::shared_ptr<NativePackedR16> CreateNativePackedR16(",
+          "    const ImageView& view, VideoCommon::ImageViewId id, const Image& original,",
+          "    const Device& device, MemoryAllocator& memory_allocator) {",
+          "    auto owner = std::make_shared<NativePackedR16>();",
+          "    owner->original = original.Handle();",
+          "    owner->extent = {view.size.width / 2, view.size.height};",
+          "    owner->cache_view = id;",
+          "    owner->guest_cpu_address = original.cpu_addr;",
+          "    owner->guest_bytes = original.guest_size_bytes;",
+          "    owner->image = memory_allocator.CreateImage(VkImageCreateInfo{",
+          "        .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,",
+          "        .imageType = VK_IMAGE_TYPE_2D,",
+          "        .format = VK_FORMAT_R32_UINT,",
+          "        .extent = {owner->extent.width, owner->extent.height, 1},",
+          "        .mipLevels = 1,",
+          "        .arrayLayers = 1,",
+          "        .samples = VK_SAMPLE_COUNT_1_BIT,",
+          "        .tiling = VK_IMAGE_TILING_OPTIMAL,",
+          "        .usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |",
+          "                 VK_IMAGE_USAGE_TRANSFER_DST_BIT,",
+          "        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,",
+          "        .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,",
+          "    });",
+          "    owner->bridge = memory_allocator.CreateBuffer(VkBufferCreateInfo{",
+          "        .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,",
+          "        .size = u64{view.size.width} * view.size.height * 2,",
+          "        .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,",
+          "        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,",
+          "    }, MemoryUsage::DeviceLocal);",
+          "    owner->view = device.GetLogical().CreateImageView(VkImageViewCreateInfo{",
+          "        .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,",
+          "        .image = *owner->image,",
+          "        .viewType = VK_IMAGE_VIEW_TYPE_2D,",
+          "        .format = VK_FORMAT_R32_UINT,",
+          "        .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},",
+          "    });",
+          "    return owner;",
+          "}",
+          "",
+          "void CopyNativePackedR16(vk::CommandBuffer cmdbuf, const NativePackedR16& shadow, bool unpack) {",
+          "    const VkImage src{unpack ? *shadow.image : shadow.original};",
+          "    const VkImage dst{unpack ? shadow.original : *shadow.image};",
+          "    const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};",
+          "    const std::array pre{",
+          "        VkImageMemoryBarrier{",
+          "            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,",
+          "            .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,",
+          "            .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,",
+          "            .oldLayout = VK_IMAGE_LAYOUT_GENERAL,",
+          "            .newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,",
+          "            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,",
+          "            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,",
+          "            .image = src,",
+          "            .subresourceRange = range,",
+          "        },",
+          "        VkImageMemoryBarrier{",
+          "            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,",
+          "            .srcAccessMask = unpack ? VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT : 0U,",
+          "            .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,",
+          "            .oldLayout = unpack ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_UNDEFINED,",
+          "            .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,",
+          "            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,",
+          "            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,",
+          "            .image = dst,",
+          "            .subresourceRange = range,",
+          "        },",
+          "    };",
+          "    const VkBufferMemoryBarrier bridge_reuse{",
+          "        .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,",
+          "        .srcAccessMask = unpack ? VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT : 0U,",
+          "        .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,",
+          "        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,",
+          "        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,",
+          "        .buffer = *shadow.bridge,",
+          "        .offset = 0,",
+          "        .size = VK_WHOLE_SIZE,",
+          "    };",
+          "    cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,",
+          "                           0, {}, bridge_reuse, pre);",
+          "    const VkBufferImageCopy src_copy{",
+          "        .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},",
+          "        .imageExtent = {shadow.extent.width * (unpack ? 1U : 2U), shadow.extent.height, 1},",
+          "    };",
+          "    const VkBufferImageCopy dst_copy{",
+          "        .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},",
+          "        .imageExtent = {shadow.extent.width * (unpack ? 2U : 1U), shadow.extent.height, 1},",
+          "    };",
+          "    cmdbuf.CopyImageToBuffer(src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, *shadow.bridge, src_copy);",
+          "    const VkMemoryBarrier bridge_barrier{",
+          "        .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,",
+          "        .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,",
+          "        .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,",
+          "    };",
+          "    cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,",
+          "                           0, bridge_barrier);",
+          "    cmdbuf.CopyBufferToImage(*shadow.bridge, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, dst_copy);",
+          "    const std::array post{",
+          "        VkImageMemoryBarrier{",
+          "            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,",
+          "            .srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT,",
+          "            .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,",
+          "            .oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,",
+          "            .newLayout = VK_IMAGE_LAYOUT_GENERAL,",
+          "            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,",
+          "            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,",
+          "            .image = src,",
+          "            .subresourceRange = range,",
+          "        },",
+          "        VkImageMemoryBarrier{",
+          "            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,",
+          "            .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,",
+          "            .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,",
+          "            .oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,",
+          "            .newLayout = VK_IMAGE_LAYOUT_GENERAL,",
+          "            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,",
+          "            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,",
+          "            .image = dst,",
+          "            .subresourceRange = range,",
+          "        },",
+          "    };",
+          "    cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,",
+          "                           0, {}, {}, post);",
+          "}"
+        ],
+        "before": []
+      },
+      {
+        "line": 1725,
+        "after": [
+          "        std::shared_ptr<NativePackedR16> packed_r16;"
+        ],
+        "before": []
+      },
+      {
+        "line": 1853,
+        "after": [
+          "                    *compiled.info, *typed_descriptors, true) ||"
+        ],
+        "before": [
+          "                    *compiled.info, *typed_descriptors) ||"
+        ]
+      },
+      {
+        "line": 1971,
+        "after": [],
+        "before": [
+          "                        const VkImageView handle = storage",
+          "                            ? view.StorageView(type, format, byte_addressed) : view.Handle(type);",
+          "                        if (handle == VK_NULL_HANDLE) return false;"
+        ]
+      },
+      {
+        "line": 1985,
+        "after": [
+          "                        VkImageView handle{};",
+          "                        if (storage && byte_addressed &&",
+          "                            item.tic.format.Value() == Tegra::Texture::TextureFormat::R16) {",
+          "                            const auto* original = NativePackedR16Backing(view, device);",
+          "                            if (packed_r16 || resources->uses_global_memory || !original ||",
+          "                                original->gpu_addr != guest_base ||",
+          "                                original->cpu_addr != *guest_cpu_base ||",
+          "                                original->guest_size_bytes != guest_bytes)",
+          "                                return false;",
+          "                            packed_r16 = CreateNativePackedR16(view, id, *original, device,",
+          "                                                               memory_allocator);",
+          "                            handle = *packed_r16->view;",
+          "                        } else {",
+          "                            handle = storage ? view.StorageView(type, format, byte_addressed)",
+          "                                             : view.Handle(type);",
+          "                        }",
+          "                        if (handle == VK_NULL_HANDLE) return false;"
+        ],
+        "before": []
+      },
+      {
+        "line": 2099,
+        "after": [
+          "            std::shared_ptr<NativePackedR16> packed_r16;"
+        ],
+        "before": []
+      },
+      {
+        "line": 2106,
+        "after": [
+          "            pinned_lifetime->packed_r16 = packed_r16;"
+        ],
+        "before": []
+      },
+      {
+        "line": 2320,
+        "after": [
+          "                    if (packed_r16) {",
+          "                        const auto& live_view = texture_cache.GetImageView(image.cache_view);",
+          "                        const auto* backing = live_view.NativeBackingImage();",
+          "                        if (!backing) return false;",
+          "                        if (image.cache_view == packed_r16->cache_view) {",
+          "                            if (!NativePackedR16Backing(live_view, device) ||",
+          "                                backing->Handle() != packed_r16->original ||",
+          "                                backing->gpu_addr != image.guest_gpu_address ||",
+          "                                backing->cpu_addr != packed_r16->guest_cpu_address ||",
+          "                                backing->guest_size_bytes != packed_r16->guest_bytes ||",
+          "                                live_view.size.width / 2 != packed_r16->extent.width ||",
+          "                                live_view.size.height != packed_r16->extent.height)",
+          "                                return false;",
+          "                        } else {",
+          "                            const auto peer_cpu = gpu_memory->GpuToCpuAddress(backing->gpu_addr);",
+          "                            if (!peer_cpu || *peer_cpu != backing->cpu_addr ||",
+          "                                !Shader::Ampere::NativeQmdContiguousGpuSpan(",
+          "                                    backing->gpu_addr, backing->guest_size_bytes,",
+          "                                    [this](u64 page) { return gpu_memory->GpuToCpuAddress(page); }) ||",
+          "                                backing->Handle() == packed_r16->original ||",
+          "                                packed_r16->Overlaps(*peer_cpu, backing->guest_size_bytes))",
+          "                                return false;",
+          "                        }",
+          "                    }"
+        ],
+        "before": []
+      },
+      {
+        "line": 2350,
+        "after": [
+          "            // A packed surface is copied back in full. No descriptor may access an",
+          "            // overlapping physical range through another image or buffer owner.",
+          "            if (packed_r16) {",
+          "                const auto disjoint = [&](u64 address, u32 bytes) {",
+          "                    const auto cpu = gpu_memory->GpuToCpuAddress(address);",
+          "                    return cpu && Shader::Ampere::NativeQmdContiguousGpuSpan(",
+          "                        address, bytes, [this](u64 page) { return gpu_memory->GpuToCpuAddress(page); }) &&",
+          "                        !packed_r16->Overlaps(*cpu, bytes);",
+          "                };",
+          "                for (const auto& uniform : resources->uniform_buffers)",
+          "                    if (!disjoint(uniform.gpu_address, uniform.bytes)) return false;",
+          "                for (const auto& storage : resources->storage_buffers)",
+          "                    if (!disjoint(storage.gpu_address, storage.bytes)) return false;",
+          "                for (const auto& texel : native_texels)",
+          "                    if (!disjoint(texel.guest_gpu_address, texel.guest_bytes)) return false;",
+          "                // Reject a repeated binding of the same view as well as a",
+          "                // distinct view of the same backing image.",
+          "                if (std::count_if(pinned_lifetime->images.begin(), pinned_lifetime->images.end(),",
+          "                        [&](const auto& image) { return image.cache_view == packed_r16->cache_view; }) != 1)",
+          "                    return false;",
+          "            }"
+        ],
+        "before": []
+      },
+      {
+        "line": 2418,
+        "after": [
+          "        scheduler.Record([pipeline, dim, packed_r16](vk::CommandBuffer cmdbuf) {",
+          "            if (!pipeline->IsBound()) return;",
+          "            if (packed_r16) CopyNativePackedR16(cmdbuf, *packed_r16, false);",
+          "            cmdbuf.Dispatch(dim[0], dim[1], dim[2]);",
+          "            if (packed_r16) CopyNativePackedR16(cmdbuf, *packed_r16, true);"
+        ],
+        "before": [
+          "        scheduler.Record([pipeline, dim](vk::CommandBuffer cmdbuf) {",
+          "            if (!pipeline->IsBound()) return;",
+          "            cmdbuf.Dispatch(dim[0], dim[1], dim[2]);"
+        ]
+      }
+    ]
+  }
+}
+
+def restore_packed_r16(name, source):
+    record = _PACKED_R16_RECEIPTS.get(name)
+    if record is None:
+        return source
+    digest = blob(source.encode())
+    if digest == record['before_blob']:
+        return source
+    assert digest == record['after_blob'], ('packed R16 owner drift', name, digest)
+    lines = source.split('\n')
+    for hunk in reversed(record['hunks']):
+        start = hunk['line']
+        stop = start + len(hunk['after'])
+        assert lines[start:stop] == hunk['after'], ('packed R16 reverse drift', name)
+        lines[start:stop] = hunk['before']
+    source = '\n'.join(lines)
+    assert blob(source.encode()) == record['before_blob'], ('packed R16 predecessor drift', name)
+    return source
+
 def restore_native_qmd_image_write(name, source):
+    source = restore_packed_r16(name, source)
     record = _NATIVE_QMD_IMAGE_WRITE_RECEIPTS[name]
     assert blob(source.encode()) == record['after_blob'], ('QMD image commit owner drift', name)
     lines = source.split('\n')

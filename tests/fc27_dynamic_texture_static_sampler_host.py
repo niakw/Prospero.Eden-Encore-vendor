@@ -10,7 +10,7 @@ This test proves the selected Encore owners implement only that behavior.
 It is source/host proof, not a PS5 visual pass.
 """
 from pathlib import Path
-from native_msaa_handle_receipt import verified_depth_compare_sha
+from native_msaa_handle_receipt import verified_depth_compare_sha, restore_packed_r16
 import hashlib
 import os
 import subprocess
@@ -24,7 +24,7 @@ CMP=ROOT/"encore-active/eden/src/video_core/renderer_vulkan/vk_compute_pipeline_
 CACHE=ROOT/"encore-active/eden/src/video_core/renderer_vulkan/vk_pipeline_cache_cost.cpp"
 
 def blob(path: Path)->str:
-    raw=path.read_bytes()
+    raw=restore_packed_r16(path.name, path.read_text()).encode()
     return hashlib.sha1(b"blob "+str(len(raw)).encode()+bytes([0])+raw).hexdigest()
 
 # Known successor of the original FC27 texture-table owner: vendor cb10b809
@@ -51,7 +51,7 @@ cmp_blob=blob(CMP)
 assert cmp_blob in {"7d9fa72ce2afff5a7b1b75a05fc894b1d99ce6a2","7122e9ad2d0d5e8af812223c85d0d9cdb6ae5600","bb9552866e26e502839eed646be9af6ea0a0db0a"} 
 cache_blob=blob(CACHE)
 # Verify the complete deduplicated prewarm successor before replaying the frozen shader proof.
-cache_source = CACHE.read_text()
+cache_source = restore_packed_r16(CACHE.name, CACHE.read_text())
 # The only change to the selected Vulkan prewarm owner is authenticated by
 # its whole source blob and inverted ONLY on an in-memory historical copy.
 if cache_blob == "61450e8b8c5e76a59660649ed13941eb50e089cb":

@@ -955,7 +955,9 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
                 }
                 const auto pixel_format{ReadTexturePixelFormatCached(env, cbuf)};
                 const auto texture_type{ReadTextureTypeCached(env, cbuf)};
-                if (!IsByteAddressed32BitColorFormat(pixel_format) ||
+                const bool packed_r16 = host_info.support_byte_addressed_r16 &&
+                    pixel_format == TexturePixelFormat::R16_FLOAT;
+                if ((!IsByteAddressed32BitColorFormat(pixel_format) && !packed_r16) ||
                     (texture_type != TextureType::Color2D && texture_type != TextureType::Color2DRect)) {
                     throw NotImplementedException("Byte-addressed B32 image store format or type");
                 }

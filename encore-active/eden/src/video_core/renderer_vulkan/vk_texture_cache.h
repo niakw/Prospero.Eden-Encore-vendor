@@ -561,6 +561,12 @@ public:
     [[nodiscard]] VkImage ImageHandle() const noexcept {
         return image_handle;
     }
+#ifdef PS5_NATIVE
+    // Borrow only while TextureCache::mutex protects the validated view slot.
+    [[nodiscard]] const Image* NativeBackingImage() const noexcept {
+        return slot_images && slot_images->contains(image_id) ? &(*slot_images)[image_id] : nullptr;
+    }
+#endif
 
     [[nodiscard]] VkImageView RenderTarget() const noexcept {
         return render_target;

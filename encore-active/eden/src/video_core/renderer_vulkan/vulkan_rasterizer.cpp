@@ -1480,6 +1480,184 @@ private:
     Shader::Ampere::NativeQmdTextureTables tables;
     u32 texture_cbuf{};
 };
+
+// Lichii nx2 17bdc83c: reinterpret pairs of R16 texels as one R32ui
+// storage texel through a transfer buffer, never a format-incompatible view.
+// Encore keeps the temporary allocations with the QMD fence-owned pins.
+struct NativePackedR16 {
+    VkImage original{};
+    vk::Image image;
+    vk::ImageView view;
+    vk::Buffer bridge;
+    VkExtent2D extent{};
+    VideoCommon::ImageViewId cache_view{};
+    u64 guest_cpu_address{};
+    u32 guest_bytes{};
+
+    [[nodiscard]] bool Overlaps(u64 address, u32 bytes) const {
+        if (!bytes) return false;
+        return address >= guest_cpu_address ? address - guest_cpu_address < guest_bytes
+                                            : guest_cpu_address - address < bytes;
+    }
+};
+
+const Image* NativePackedR16Backing(const ImageView& view, const Device& device) {
+    using VideoCommon::ImageFlagBits;
+    const auto* image = view.NativeBackingImage();
+    if (!image || view.format != VideoCore::Surface::PixelFormat::R16_FLOAT ||
+        (view.type != VideoCommon::ImageViewType::e2D &&
+         view.type != VideoCommon::ImageViewType::Rect) ||
+        !view.size.width || (view.size.width % 2) || !view.size.height ||
+        view.size.depth != 1 || view.Samples() != VK_SAMPLE_COUNT_1_BIT ||
+        view.range.base.level != 0 || view.range.base.layer != 0 ||
+        view.range.extent.layers != 1 || view.range.extent.levels != 1 ||
+        view.IsRescaled() || image->info.is_sparse ||
+        image->info.type != VideoCommon::ImageType::e2D ||
+        static_cast<u32>(image->flags & (ImageFlagBits::Sparse | ImageFlagBits::Converted |
+            ImageFlagBits::Remapped | ImageFlagBits::CpuModified | ImageFlagBits::IsDecoding)) ||
+        image->info.resources.levels != 1 || image->info.resources.layers != 1 ||
+        image->info.size.width != view.size.width ||
+        image->info.size.height != view.size.height || image->info.size.depth != 1 ||
+        image->info.format != VideoCore::Surface::PixelFormat::R16_FLOAT ||
+        view.ImageHandle() != image->Handle() ||
+        MaxwellToVK::SurfaceFormat(device, FormatType::Optimal, true,
+            image->info.format).format != VK_FORMAT_R16_SFLOAT ||
+        (image->UsageFlags() & (VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT)) !=
+            (VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT) ||
+        !device.IsFormatSupported(VK_FORMAT_R16_SFLOAT,
+            VK_FORMAT_FEATURE_TRANSFER_SRC_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT,
+            FormatType::Optimal) ||
+        !device.IsFormatSupported(VK_FORMAT_R32_UINT,
+            VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT |
+            VK_FORMAT_FEATURE_TRANSFER_DST_BIT, FormatType::Optimal)) {
+        return nullptr;
+    }
+    return image;
+}
+
+std::shared_ptr<NativePackedR16> CreateNativePackedR16(
+    const ImageView& view, VideoCommon::ImageViewId id, const Image& original,
+    const Device& device, MemoryAllocator& memory_allocator) {
+    auto owner = std::make_shared<NativePackedR16>();
+    owner->original = original.Handle();
+    owner->extent = {view.size.width / 2, view.size.height};
+    owner->cache_view = id;
+    owner->guest_cpu_address = original.cpu_addr;
+    owner->guest_bytes = original.guest_size_bytes;
+    owner->image = memory_allocator.CreateImage(VkImageCreateInfo{
+        .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+        .imageType = VK_IMAGE_TYPE_2D,
+        .format = VK_FORMAT_R32_UINT,
+        .extent = {owner->extent.width, owner->extent.height, 1},
+        .mipLevels = 1,
+        .arrayLayers = 1,
+        .samples = VK_SAMPLE_COUNT_1_BIT,
+        .tiling = VK_IMAGE_TILING_OPTIMAL,
+        .usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                 VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+        .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+    });
+    owner->bridge = memory_allocator.CreateBuffer(VkBufferCreateInfo{
+        .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+        .size = u64{view.size.width} * view.size.height * 2,
+        .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+    }, MemoryUsage::DeviceLocal);
+    owner->view = device.GetLogical().CreateImageView(VkImageViewCreateInfo{
+        .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+        .image = *owner->image,
+        .viewType = VK_IMAGE_VIEW_TYPE_2D,
+        .format = VK_FORMAT_R32_UINT,
+        .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
+    });
+    return owner;
+}
+
+void CopyNativePackedR16(vk::CommandBuffer cmdbuf, const NativePackedR16& shadow, bool unpack) {
+    const VkImage src{unpack ? *shadow.image : shadow.original};
+    const VkImage dst{unpack ? shadow.original : *shadow.image};
+    const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    const std::array pre{
+        VkImageMemoryBarrier{
+            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+            .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+            .oldLayout = VK_IMAGE_LAYOUT_GENERAL,
+            .newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = src,
+            .subresourceRange = range,
+        },
+        VkImageMemoryBarrier{
+            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+            .srcAccessMask = unpack ? VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT : 0U,
+            .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+            .oldLayout = unpack ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_UNDEFINED,
+            .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = dst,
+            .subresourceRange = range,
+        },
+    };
+    const VkBufferMemoryBarrier bridge_reuse{
+        .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+        .srcAccessMask = unpack ? VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT : 0U,
+        .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .buffer = *shadow.bridge,
+        .offset = 0,
+        .size = VK_WHOLE_SIZE,
+    };
+    cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                           0, {}, bridge_reuse, pre);
+    const VkBufferImageCopy src_copy{
+        .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+        .imageExtent = {shadow.extent.width * (unpack ? 1U : 2U), shadow.extent.height, 1},
+    };
+    const VkBufferImageCopy dst_copy{
+        .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+        .imageExtent = {shadow.extent.width * (unpack ? 2U : 1U), shadow.extent.height, 1},
+    };
+    cmdbuf.CopyImageToBuffer(src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, *shadow.bridge, src_copy);
+    const VkMemoryBarrier bridge_barrier{
+        .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+        .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+        .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+    };
+    cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                           0, bridge_barrier);
+    cmdbuf.CopyBufferToImage(*shadow.bridge, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, dst_copy);
+    const std::array post{
+        VkImageMemoryBarrier{
+            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+            .srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+            .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
+            .oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = src,
+            .subresourceRange = range,
+        },
+        VkImageMemoryBarrier{
+            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+            .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
+            .oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = dst,
+            .subresourceRange = range,
+        },
+    };
+    cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                           0, {}, {}, post);
+}
 } // namespace
 
 bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& launch) {
@@ -1545,6 +1723,7 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
             return false;
         std::vector<NativeComputeImageBinding> native_images;
         std::vector<NativeComputeTexelBinding> native_texels;
+        std::shared_ptr<NativePackedR16> packed_r16;
         // Keep the original guest TIC/TSC bytes across descriptor staging.
         // A channel epoch alone does not protect writable descriptor tables
         // while ConfigureNative records Vulkan bind operations.
@@ -1672,7 +1851,7 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
                 *resources, *descriptors);
             if (!typed_descriptors ||
                 !Shader::Ampere::NativeQmdTypedImageLayoutMatches(
-                    *compiled.info, *typed_descriptors) ||
+                    *compiled.info, *typed_descriptors, true) ||
                 !registry.IsComputeCurrent(kepler_compute, *ticket))
                 return false;
             // The native process ticket alone is insufficient: the shared
@@ -1790,9 +1969,6 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
                         if (!pinned) return false;
                         auto& view = texture_cache.GetImageView(id);
                         if (view.ImageHandle() == VK_NULL_HANDLE) return false;
-                        const VkImageView handle = storage
-                            ? view.StorageView(type, format, byte_addressed) : view.Handle(type);
-                        if (handle == VK_NULL_HANDLE) return false;
                         // The TIC payload was mapped when its VkImageView
                         // was acquired. Record the backing physical address
                         // so a same-bytes GMMU remap during Vulkan staging
@@ -1807,6 +1983,23 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
                         const auto guest_cpu_base =
                             gpu_memory->GpuToCpuAddress(guest_base);
                         if (!guest_bytes || !guest_cpu_base) return false;
+                        VkImageView handle{};
+                        if (storage && byte_addressed &&
+                            item.tic.format.Value() == Tegra::Texture::TextureFormat::R16) {
+                            const auto* original = NativePackedR16Backing(view, device);
+                            if (packed_r16 || resources->uses_global_memory || !original ||
+                                original->gpu_addr != guest_base ||
+                                original->cpu_addr != *guest_cpu_base ||
+                                original->guest_size_bytes != guest_bytes)
+                                return false;
+                            packed_r16 = CreateNativePackedR16(view, id, *original, device,
+                                                               memory_allocator);
+                            handle = *packed_r16->view;
+                        } else {
+                            handle = storage ? view.StorageView(type, format, byte_addressed)
+                                             : view.Handle(type);
+                        }
+                        if (handle == VK_NULL_HANDLE) return false;
                         NativeComputeImageBinding native{};
                         native.view = handle;
                         native.storage = storage;
@@ -1904,12 +2097,14 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
         struct NativeComputePinnedLifetime {
             std::shared_ptr<ComputePipeline> pipeline;
             std::vector<NativeComputeImageBinding> images;
+            std::shared_ptr<NativePackedR16> packed_r16;
         };
         std::shared_ptr<NativeComputePinnedLifetime> pinned_lifetime;
         if (!native_images.empty()) {
             pinned_lifetime = std::make_shared<NativeComputePinnedLifetime>();
             pinned_lifetime->pipeline = pipeline;
             pinned_lifetime->images = std::move(native_images);
+            pinned_lifetime->packed_r16 = packed_r16;
         }
         // ConfigureNative and Scheduler::Record can throw AFTER recording
         // closures that capture ComputePipeline*. A normal return-false or
@@ -2123,11 +2318,56 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
                             image.guest_gpu_address, image.guest_bytes,
                             [this](u64 page) { return gpu_memory->GpuToCpuAddress(page); }))
                         return false;
+                    if (packed_r16) {
+                        const auto& live_view = texture_cache.GetImageView(image.cache_view);
+                        const auto* backing = live_view.NativeBackingImage();
+                        if (!backing) return false;
+                        if (image.cache_view == packed_r16->cache_view) {
+                            if (!NativePackedR16Backing(live_view, device) ||
+                                backing->Handle() != packed_r16->original ||
+                                backing->gpu_addr != image.guest_gpu_address ||
+                                backing->cpu_addr != packed_r16->guest_cpu_address ||
+                                backing->guest_size_bytes != packed_r16->guest_bytes ||
+                                live_view.size.width / 2 != packed_r16->extent.width ||
+                                live_view.size.height != packed_r16->extent.height)
+                                return false;
+                        } else {
+                            const auto peer_cpu = gpu_memory->GpuToCpuAddress(backing->gpu_addr);
+                            if (!peer_cpu || *peer_cpu != backing->cpu_addr ||
+                                !Shader::Ampere::NativeQmdContiguousGpuSpan(
+                                    backing->gpu_addr, backing->guest_size_bytes,
+                                    [this](u64 page) { return gpu_memory->GpuToCpuAddress(page); }) ||
+                                backing->Handle() == packed_r16->original ||
+                                packed_r16->Overlaps(*peer_cpu, backing->guest_size_bytes))
+                                return false;
+                        }
+                    }
                     if (image.is_written &&
                         std::find(native_written_images.begin(), native_written_images.end(), *id) ==
                             native_written_images.end())
                         native_written_images.push_back(*id);
                 }
+            }
+            // A packed surface is copied back in full. No descriptor may access an
+            // overlapping physical range through another image or buffer owner.
+            if (packed_r16) {
+                const auto disjoint = [&](u64 address, u32 bytes) {
+                    const auto cpu = gpu_memory->GpuToCpuAddress(address);
+                    return cpu && Shader::Ampere::NativeQmdContiguousGpuSpan(
+                        address, bytes, [this](u64 page) { return gpu_memory->GpuToCpuAddress(page); }) &&
+                        !packed_r16->Overlaps(*cpu, bytes);
+                };
+                for (const auto& uniform : resources->uniform_buffers)
+                    if (!disjoint(uniform.gpu_address, uniform.bytes)) return false;
+                for (const auto& storage : resources->storage_buffers)
+                    if (!disjoint(storage.gpu_address, storage.bytes)) return false;
+                for (const auto& texel : native_texels)
+                    if (!disjoint(texel.guest_gpu_address, texel.guest_bytes)) return false;
+                // Reject a repeated binding of the same view as well as a
+                // distinct view of the same backing image.
+                if (std::count_if(pinned_lifetime->images.begin(), pinned_lifetime->images.end(),
+                        [&](const auto& image) { return image.cache_view == packed_r16->cache_view; }) != 1)
+                    return false;
             }
             // Validate every writable VkBuffer BEFORE marking any guest
             // page GPU-dirty. A null handle discovered on the Nth binding
@@ -2176,9 +2416,11 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
                 vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER,
                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, COMPUTE_INPUT_BARRIER);
         });
-        scheduler.Record([pipeline, dim](vk::CommandBuffer cmdbuf) {
+        scheduler.Record([pipeline, dim, packed_r16](vk::CommandBuffer cmdbuf) {
             if (!pipeline->IsBound()) return;
+            if (packed_r16) CopyNativePackedR16(cmdbuf, *packed_r16, false);
             cmdbuf.Dispatch(dim[0], dim[1], dim[2]);
+            if (packed_r16) CopyNativePackedR16(cmdbuf, *packed_r16, true);
             cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                                    COMPUTE_CONSUMER_STAGES, 0, COMPUTE_WRITE_BARRIER);
         });

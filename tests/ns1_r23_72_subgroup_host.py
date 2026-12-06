@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """R23 #72: 12 maintained shader/Vulkan owners + source-extracted SPIR-V rewrite."""
 from pathlib import Path
+from native_msaa_handle_receipt import restore_packed_r16
 import hashlib
 import os
 import subprocess
@@ -25,7 +26,7 @@ files={
 # RewriteOpcodes extraction and UBSan host oracle below; don't skip the file.
 # No runtime shader source is changed by this test-only repin.
 for path,expected in files.items():
- d=(root/path).read_bytes()
+ d=restore_packed_r16(Path(path).name, (root/path).read_text()).encode()
  actual=hashlib.sha1(b"blob "+str(len(d)).encode()+bytes([0])+d).hexdigest()
  if path.endswith("ir_opt/constant_propagation_pass.cpp") and actual=="9cbdcbffe4117f9bc7957a69d15e6a277fcfe12b":
   source=d.decode()

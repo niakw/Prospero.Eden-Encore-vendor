@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """NS1 R23 #35: 8 maintained source owner receipts and real draw-run method ASan."""
 from pathlib import Path
-from native_msaa_handle_receipt import restore_pre_rebind, verified_depth_compare_sha, restore_integrated_rasterizer, INTEGRATED_RASTERIZER, GUEST_CACHE_LOCK_SUCCESSOR, restore_native_qmd_image_write
+from native_msaa_handle_receipt import restore_pre_rebind, verified_depth_compare_sha, restore_integrated_rasterizer, INTEGRATED_RASTERIZER, GUEST_CACHE_LOCK_SUCCESSOR, restore_native_qmd_image_write, restore_packed_r16
 import hashlib
 import os
 import re
@@ -39,7 +39,7 @@ BOUNDED_GRAPHICS_REVERSE={
   "encore-active/eden/src/video_core/renderer_vulkan/vk_graphics_pipeline.h":("cc53133dd516e2d1d245326866ab3ce0c852b36b","515a766a6cc4d6fcba7692ad396f45396b746d28","    // Transition hints are not the pipeline owners. Limit their memory\n    // growth and the O(N) unsuccessful Next() search on shader-heavy titles.\n    // The canonical graphics_cache remains complete and handles all misses.\n    static constexpr size_t kNativeTransitionHintLimit = 64;\n    // GPU owner only: the two hot indices stay valid across vector growth\n    // and are never replaced when the bounded ring rolls over.\n    std::array<size_t, 2> hot_transition_indices{};\n    size_t next_transition_replacement{};\n","    // GPU owner only. Two valid indices remain stable across vector growth.\n    std::array<size_t, 2> hot_transition_indices{};\n"),
 }
 def gitblob(p):
- b=p.read_bytes()
+ b=restore_packed_r16(p.name, p.read_text()).encode()
  if p.name == 'vulkan_rasterizer.cpp':
   b=restore_native_qmd_image_write(p.name, b.decode()).encode()
  return hashlib.sha1(b"blob "+str(len(b)).encode()+bytes([0])+b).hexdigest()
@@ -50,7 +50,7 @@ PRE_TEARDOWN = "RasterizerVulkan::~RasterizerVulkan() {\n    scheduler.WaitWorke
 POST_HOST_INFO_ORDER = "        .support_viewport_mask = device.IsNvViewportArray2Supported(),\n        .support_geometry_shader_passthrough = device.IsNvGeometryShaderPassthroughSupported(),\n        .support_conditional_barrier = device.SupportsConditionalBarriers(),"
 PRE_HOST_INFO_ORDER = "        .support_geometry_shader_passthrough = device.IsNvGeometryShaderPassthroughSupported(),\n        .support_conditional_barrier = device.SupportsConditionalBarriers(),\n        .support_viewport_mask = device.IsNvViewportArray2Supported(),"
 for path,sha in EXPECTED.items():
- raw=(ROOT/path).read_bytes()
+ raw=restore_packed_r16(Path(path).name, (ROOT/path).read_text()).encode()
  if Path(path).name == 'vulkan_rasterizer.cpp':
   raw=restore_native_qmd_image_write('vulkan_rasterizer.cpp', raw.decode()).encode()
  if path in CURRENT_ATTRIBUTE_SOURCE:

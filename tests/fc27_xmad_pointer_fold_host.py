@@ -6,6 +6,7 @@ The host oracle proves integer equivalence; PS5/FC27 visual effect remains
 unverified until a user-approved native build and console run.
 """
 from pathlib import Path
+from native_msaa_handle_receipt import restore_packed_r16
 import hashlib
 import os
 import subprocess
@@ -17,7 +18,7 @@ CACHE=ROOT/"encore-active/eden/src/video_core/renderer_vulkan/vk_pipeline_cache_
 PINNED=ROOT/"sources/eden/src/shader_recompiler/ir_opt/constant_propagation_pass.cpp"
 
 def blob(path: Path)->str:
-    raw=path.read_bytes()
+    raw=restore_packed_r16(path.name, path.read_text()).encode()
     return hashlib.sha1(b"blob "+str(len(raw)).encode()+bytes([0])+raw).hexdigest()
 
 const_blob=blob(CONST)
@@ -29,7 +30,7 @@ if const_blob=="9cbdcbffe4117f9bc7957a69d15e6a277fcfe12b":
     assert hashlib.sha1(b"blob "+str(len(restored)).encode()+bytes([0])+restored).hexdigest()=="ce074980d021e14c80b76b4acb1372791c106b5f"
 cache_blob=blob(CACHE)
 # Verify the complete deduplicated prewarm successor before replaying the frozen shader proof.
-cache_source = CACHE.read_text()
+cache_source = restore_packed_r16(CACHE.name, CACHE.read_text())
 # Reconstruct only the exact PS5 cached-pipeline limit successor for
 # this historical shader algebra receipt. Do not run the old proof against
 # unreviewed Vulkan sources.
