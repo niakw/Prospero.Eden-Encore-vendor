@@ -381,7 +381,17 @@ std::optional<StorageBufferAddr> Track(
         }
         return storage_buffer;
     }};
-    return BreadthFirstSearchPruned(value, pred, exhausted);
+    // A value returned by a global memory operation can name a different
+    // storage buffer. Do not select the descriptor used to read that value.
+    // The resolver is applied to the root and every operand, before the
+    // shared exhausted-subgraph cache, in both bias domains.
+    const auto stop_at_memory = [](IR::Value operand) {
+        if (!operand.IsImmediate() && IsGlobalMemory(*operand.InstRecursive())) {
+            return IR::Value{};
+        }
+        return operand;
+    };
+    return BreadthFirstSearchPruned(value, pred, exhausted, stop_at_memory);
 }
 
 /// Collects the storage buffer used by a global memory instruction and the instruction itself
