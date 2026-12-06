@@ -264,17 +264,23 @@ void EmitIsbeWriteMapU32(EmitContext& ctx, const IR::Value& address, Id value) {
 }
 
 void EmitMeshPrologue(EmitContext& ctx) {
-    // No branch here: the entry block is a phi predecessor. Match the shared
-    // upstream prologue, including tasks which cull every invocation and never
-    // write the mesh workgroup count. DefineMesh has checked payload_words >= 2.
+    // All invocations enter this prologue. A non-atomic store to one shared
+    // word races even if every invocation writes the same zero. Initialize
+    // atomically at Workgroup scope, then retain the execution/memory barrier
+    // before guest ISBE access. TaskPayloadWorkgroupEXT and Workgroup permit
+    // 32-bit atomic stores (VUID-StandaloneSpirv-None-04686).
+    // No new branch: the original entry block remains a phi predecessor.
+    Id pointer{};
     if (ctx.stage == Stage::Task) {
-        ctx.OpStore(ctx.OpAccessChain(ctx.mesh_payload_u32, ctx.mesh_payload, ctx.Const(1U)),
-                    ctx.u32_zero_value);
+        // DefineMesh has checked payload_words >= 2.
+        pointer = ctx.OpAccessChain(ctx.mesh_payload_u32, ctx.mesh_payload, ctx.Const(1U));
     } else if (ctx.stage == Stage::Mesh) {
-        ctx.OpStore(ctx.mesh_primitive_count, ctx.u32_zero_value);
+        pointer = ctx.mesh_primitive_count;
     } else {
         return;
     }
+    const Id scope{ctx.Const(static_cast<u32>(spv::Scope::Workgroup))};
+    ctx.OpAtomicStore(pointer, scope, ctx.u32_zero_value, ctx.u32_zero_value);
     Barrier(ctx);
 }
 
