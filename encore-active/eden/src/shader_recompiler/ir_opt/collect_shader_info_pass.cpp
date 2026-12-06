@@ -871,6 +871,28 @@ void VisitCbufs(Info& info, IR::Inst& inst) {
 }
 
 void Visit(Info& info, IR::Inst& inst) {
+    // The global-to-SSBO pass preserves the flag on rewritten loads. Unresolved
+    // loads retain it on their global opcode for the existing runtime helpers.
+    switch (inst.GetOpcode()) {
+    case IR::Opcode::LoadGlobalU8:
+    case IR::Opcode::LoadGlobalS8:
+    case IR::Opcode::LoadGlobalU16:
+    case IR::Opcode::LoadGlobalS16:
+    case IR::Opcode::LoadGlobal32:
+    case IR::Opcode::LoadGlobal64:
+    case IR::Opcode::LoadGlobal128:
+    case IR::Opcode::LoadStorageU8:
+    case IR::Opcode::LoadStorageS8:
+    case IR::Opcode::LoadStorageU16:
+    case IR::Opcode::LoadStorageS16:
+    case IR::Opcode::LoadStorage32:
+    case IR::Opcode::LoadStorage64:
+    case IR::Opcode::LoadStorage128:
+        info.requires_coherent_global_memory |= (inst.Flags<u32>() & 1U) != 0;
+        break;
+    default:
+        break;
+    }
     VisitUsages(info, inst);
     VisitFpModifiers(info, inst);
     VisitCbufs(info, inst);

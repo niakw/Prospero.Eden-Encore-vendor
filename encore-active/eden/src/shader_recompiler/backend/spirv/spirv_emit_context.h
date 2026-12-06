@@ -222,6 +222,7 @@ public:
     const Profile& profile;
     const RuntimeInfo& runtime_info;
     Stage stage{};
+    bool requires_coherent_global_memory{};
     bool requires_coherent_image_memory{};
 
     Id void_id{};

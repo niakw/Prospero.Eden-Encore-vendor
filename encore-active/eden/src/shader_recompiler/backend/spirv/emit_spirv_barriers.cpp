@@ -20,6 +20,9 @@ void EmitBarrier(EmitContext& ctx) {
     const auto memory{spv::Scope::Workgroup};
     auto memory_semantics{spv::MemorySemanticsMask::AcquireRelease |
                           spv::MemorySemanticsMask::WorkgroupMemory};
+    if (ctx.requires_coherent_global_memory) {
+        memory_semantics = memory_semantics | spv::MemorySemanticsMask::UniformMemory;
+    }
     if (ctx.requires_coherent_image_memory) {
         memory_semantics = memory_semantics | spv::MemorySemanticsMask::ImageMemory;
     }

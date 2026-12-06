@@ -469,7 +469,8 @@ void ReplaceLoad(IR::Block& block, IR::Inst& inst, const IR::U32& storage_index,
                  const IR::U32& offset) {
     const IR::Opcode new_opcode{GlobalToStorage(inst.GetOpcode())};
     const auto it{IR::Block::InstructionList::s_iterator_to(inst)};
-    const IR::Value value{&*block.PrependNewInst(it, new_opcode, {storage_index, offset})};
+    const IR::Value value{&*block.PrependNewInst(it, new_opcode, {storage_index, offset},
+                                               inst.Flags<u32>())};
     inst.ReplaceUsesWith(value);
 }
 
@@ -607,6 +608,7 @@ void GlobalMemoryToStorageBufferPass(IR::Program& program, const HostTranslateIn
 }
 
 std::vector<u32> JoinStorageInfo(Info& base, Info& source) {
+    base.requires_coherent_global_memory |= source.requires_coherent_global_memory;
     auto& descriptors = base.storage_buffers_descriptors;
     const auto checked_count = [](const auto& list) {
         u32 count{};

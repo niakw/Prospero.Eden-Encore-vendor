@@ -2326,6 +2326,8 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
         case 0x381: case 0x981: { // LDG.E.32/64/128 with scalar or uniform address words.
             u32 address = insn.Bits(24, 8);
             const u32 size = insn.Bits(73, 3);
+            const bool scoped_descriptor = opcode == 0x981 && insn.words[2] == 0x0c1ebd00;
+            const bool strong_gpu = opcode == 0x981 && insn.Bits(77, 4) == 7;
             u32 load_predicate = 0;
             // Sizes 0-3 are U8/S8/U16/S16, encoded like Maxwell LDG's.
             if (size > 6 || dest > 247 ||
@@ -2338,11 +2340,13 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
                     return fail(index, "native global vector load mode");
             } else {
                 const u32 uniform_address = uniform_register(insn.Bits(32, 6));
-                const bool descriptor_address = (insn.words[2] & ~0xe00U) == 0x0c1e1100;
+                const bool descriptor_address = scoped_descriptor ||
+                    (insn.words[2] & ~0xe00U) == 0x0c1e1100;
                 // Bits 64-67 are a reversed predicate operand (index 7 - bits 64-66,
                 // negate in bit 67): when it is false the load returns zero. The default (0) is PT.
                 load_predicate = descriptor_address ? 0U : insn.Bits(64, 4);
-                if ((!descriptor_address && (insn.words[2] & ~(0xe00U | 0x04000000U | 0x2000U | 0xfU)) != 0x081e8100) ||
+                if ((!descriptor_address && (insn.words[2] & ~(0xe00U | 0x04000000U | 0x2000U | 0xfU |
+                        (strong_gpu ? 0x4000U : 0U))) != 0x081e8100) ||
                     (load_predicate && (native_predicate != 7 || (load_predicate & 7) == 0)) ||
                     insn.Bits(38, 2) || uniform_address == ~0U || (uniform_address & 1))
                     return fail(index, "native global load uniform addressing mode");
@@ -2370,7 +2374,8 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
             // Conservatively order CTA-strong loads at device scope on every stage.
             if (strong) emit(0xef98000000000000ULL | predicate | (u64{1} << 8));
             emit(base(0xeed0000000000000ULL) | (u64{address} << 8) |
-                 (u64{insn.Bits(40, 24)} << 20) | (u64{1} << 45) | (u64{size} << 48));
+                 (u64{insn.Bits(40, 24)} << 20) | (u64{1} << 45) |
+                 (u64{scoped_descriptor || strong_gpu} << 46) | (u64{size} << 48));
             if (strong) emit(0xef98000000000000ULL | predicate | (u64{1} << 8));
             break;
         }
