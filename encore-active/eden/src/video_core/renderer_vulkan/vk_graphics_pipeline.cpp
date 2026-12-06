@@ -6,6 +6,8 @@
 
 #include <algorithm>
 #include <cstring>
+#include <exception>
+#include "common/scope_exit.h"
 #include <iostream>
 #include <span>
 
@@ -53,7 +55,8 @@ using VideoCore::Surface::PixelFormatFromRenderTargetFormat;
 
 constexpr size_t NUM_STAGES = Maxwell::MaxShaderStage;
 
-DescriptorLayoutBuilder MakeBuilder(const Device& device, std::span<const Shader::Info> infos) {
+DescriptorLayoutBuilder MakeBuilder(const Device& device, std::span<const Shader::Info> infos,
+                                    u32 color_attachments) {
     DescriptorLayoutBuilder builder{device};
     for (size_t index = 0; index < infos.size(); ++index) {
         static constexpr std::array stages{
@@ -63,7 +66,7 @@ DescriptorLayoutBuilder MakeBuilder(const Device& device, std::span<const Shader
             VK_SHADER_STAGE_GEOMETRY_BIT,
             VK_SHADER_STAGE_FRAGMENT_BIT,
         };
-        builder.Add(infos[index], stages.at(index));
+        builder.Add(infos[index], stages.at(index), color_attachments);
     }
     return builder;
 }
@@ -265,6 +268,12 @@ GraphicsPipeline::GraphicsPipeline(
     if (shader_notify) {
         shader_notify->MarkShaderBuilding();
     }
+    bool build_handed_off = false;
+    SCOPE_EXIT {
+        if (!build_handed_off && shader_notify) {
+            shader_notify->MarkShaderComplete();
+        }
+    };
     for (size_t stage = 0; stage < NUM_STAGES; ++stage) {
         const Shader::Info* const info{infos[stage]};
         if (!info) {
@@ -288,7 +297,8 @@ GraphicsPipeline::GraphicsPipeline(
                              << (rt * 4);
     }
 
-    DescriptorLayoutBuilder builder{MakeBuilder(device, stage_infos)};
+    DescriptorLayoutBuilder builder{MakeBuilder(
+        device, stage_infos, MakeRenderPassKey(key.state, device).ColorAttachmentCount())};
     uses_push_descriptor = builder.CanUsePushDescriptor();
     uses_descriptor_buffer = builder.CanUseDescriptorBuffer() && descriptor_buffer_ring.IsValid();
     descriptor_set_layout =
@@ -318,37 +328,36 @@ GraphicsPipeline::GraphicsPipeline(
     }
 
     auto func{[this, shader_notify, &render_pass_cache, pipeline_statistics] {
-        const VkRenderPass render_pass{render_pass_cache.Get(MakeRenderPassKey(key.state, device))};
-        Validate();
-        try {
-            MakePipeline(render_pass);
-        } catch (const vk::Exception& exception) {
-            LOG_CRITICAL(Render_Vulkan, "Graphics pipeline build failed: {}", exception.what());
-            std::scoped_lock lock{build_mutex};
-            is_built = true;
-            build_condvar.notify_one();
+        SCOPE_EXIT {
             if (shader_notify) {
                 shader_notify->MarkShaderComplete();
             }
-            return;
-        }
-        if (pipeline_statistics) {
-            pipeline_statistics->Collect(device, *pipeline);
-        }
-
-        std::scoped_lock lock{build_mutex};
-        is_built = true;
-        build_condvar.notify_one();
-        if (shader_notify) {
-            shader_notify->MarkShaderComplete();
+            std::scoped_lock lock{build_mutex};
+            is_built.store(true, std::memory_order_release);
+            build_condvar.notify_all();
+        };
+        try {
+            const VkRenderPass render_pass{render_pass_cache.Get(MakeRenderPassKey(key.state, device))};
+            Validate();
+            MakePipeline(render_pass);
+            if (pipeline_statistics && pipeline) {
+                pipeline_statistics->Collect(device, *pipeline);
+            }
+        } catch (const std::exception& exception) {
+            LOG_CRITICAL(Render_Vulkan, "Graphics pipeline build failed: {}", exception.what());
+        } catch (...) {
+            LOG_CRITICAL(Render_Vulkan, "Graphics pipeline build failed: unknown exception");
         }
     }};
+    // Finish all potentially throwing setup before the worker sees this object.
+    configure_func = ConfigureFunc(spv_modules, stage_infos);
     if (worker_thread) {
         worker_thread->QueueWork(std::move(func));
+        build_handed_off = true;
     } else {
+        build_handed_off = true;
         func();
     }
-    configure_func = ConfigureFunc(spv_modules, stage_infos);
 }
 
 // The portable owner has no optional optimization worker. Preserve the

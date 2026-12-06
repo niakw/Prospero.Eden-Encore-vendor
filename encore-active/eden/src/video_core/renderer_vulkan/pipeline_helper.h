@@ -282,7 +282,7 @@ public:
         });
     }
 
-    void Add(const Shader::Info& info, VkShaderStageFlags stage) {
+    void Add(const Shader::Info& info, VkShaderStageFlags stage, u32 color_attachments = 0) {
         // The same layout builder owns normal graphics, compute and native
         // QMD pipelines. Validate the actual device limits before allocation.
         const u32 stage_limit = device->GetMaxPerStageDescriptorStorageBuffers();
@@ -341,11 +341,13 @@ public:
             stage_images > image_limit - image_descriptors) {
             throw Shader::NotImplementedException("Storage image descriptors exceed Vulkan image limits");
         }
-        // This is the descriptor portion of maxPerStageResources; fragment
-        // color attachments are not included in this descriptor-only check.
-        if (u64{stage_storage} + stage_uniform + stage_sampled + stage_images >
-            device->GetMaxPerStageResources()) {
-            throw Shader::NotImplementedException("Descriptors exceed Vulkan per-stage resource limit");
+        // Fragment resources include the subpass colorAttachmentCount, including
+        // unused slots before the last attachment. Compute and other stages do not.
+        const u32 fragment_attachments =
+            (stage & VK_SHADER_STAGE_FRAGMENT_BIT) ? color_attachments : 0;
+        if (u64{stage_storage} + stage_uniform + stage_sampled + stage_images +
+                fragment_attachments > device->GetMaxPerStageResources()) {
+            throw Shader::NotImplementedException("Descriptors and attachments exceed Vulkan per-stage resource limit");
         }
         // Publish counters only after all resource classes have been admitted.
         storage_descriptors += stage_storage;

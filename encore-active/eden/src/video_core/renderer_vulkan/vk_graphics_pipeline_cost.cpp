@@ -130,7 +130,8 @@ VkShaderStageFlagBits StageFlag(const Shader::Info& info, VkShaderStageFlagBits 
     return slot_stage;
 }
 
-DescriptorLayoutBuilder MakeBuilder(const Device& device, std::span<const Shader::Info> infos) {
+DescriptorLayoutBuilder MakeBuilder(const Device& device, std::span<const Shader::Info> infos,
+                                    u32 color_attachments) {
     DescriptorLayoutBuilder builder{device};
     for (size_t index = 0; index < infos.size(); ++index) {
         static constexpr std::array stages{
@@ -140,7 +141,7 @@ DescriptorLayoutBuilder MakeBuilder(const Device& device, std::span<const Shader
             VK_SHADER_STAGE_GEOMETRY_BIT,
             VK_SHADER_STAGE_FRAGMENT_BIT,
         };
-        builder.Add(infos[index], StageFlag(infos[index], stages.at(index)));
+        builder.Add(infos[index], StageFlag(infos[index], stages.at(index)), color_attachments);
     }
     return builder;
 }
@@ -419,7 +420,8 @@ GraphicsPipeline::GraphicsPipeline(
                              << (rt * 4);
     }
 
-    DescriptorLayoutBuilder builder{MakeBuilder(device, stage_infos)};
+    DescriptorLayoutBuilder builder{MakeBuilder(
+        device, stage_infos, MakeRenderPassKey(key.state, device).ColorAttachmentCount())};
     uses_push_descriptor = builder.CanUsePushDescriptor();
     uses_descriptor_buffer = builder.CanUseDescriptorBuffer() && descriptor_buffer_ring.IsValid();
     descriptor_set_layout =
