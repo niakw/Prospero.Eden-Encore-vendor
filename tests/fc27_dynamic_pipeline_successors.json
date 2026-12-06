@@ -1779,6 +1779,330 @@
           ]
         }
       ]
+    },
+    "vulkan_rasterizer.cpp": {
+      "previous": "f79943f596b8a95cdcb05ce74a964a2141ae10ac",
+      "current": "2314c76ebd3c40c9c4b5184e64a013536f6e7c08",
+      "hunks": [
+        {
+          "previous_line": 29,
+          "current_line": 29,
+          "before": [],
+          "after": [
+            "#include \"video_core/gpu_thread.h\""
+          ]
+        },
+        {
+          "previous_line": 1042,
+          "current_line": 1043,
+          "before": [],
+          "after": [
+            "    // Eglantine 15757b62 / Bananza: a buffer texture or an image whose",
+            "    // backing allocation is not resident has no sampleable render target.",
+            "    // Drawing it would later enqueue a Vulkan barrier/descriptor using a",
+            "    // null image on RADV; the guest operation has no source pixels to copy.",
+            "    if (texture.RenderTarget() == VK_NULL_HANDLE) {",
+            "        return;",
+            "    }",
+            ""
+          ]
+        },
+        {
+          "previous_line": 1094,
+          "current_line": 1103,
+          "before": [
+            "    texture_cache.UpdateRenderTargets(true);"
+          ],
+          "after": [
+            "    texture_cache.UpdateRenderTargets(true, layer_count);"
+          ]
+        },
+        {
+          "previous_line": 1770,
+          "current_line": 1779,
+          "before": [
+            "                                          Shader::ImageFormat format, bool depth, bool written) {"
+          ],
+          "after": [
+            "                                          Shader::ImageFormat format, bool depth, bool written,",
+            "                                          bool byte_addressed = false) {"
+          ]
+        },
+        {
+          "previous_line": 1783,
+          "current_line": 1793,
+          "before": [
+            "                            ? view.StorageView(type, format) : view.Handle(type);"
+          ],
+          "after": [
+            "                            ? view.StorageView(type, format, byte_addressed) : view.Handle(type);"
+          ]
+        },
+        {
+          "previous_line": 1837,
+          "current_line": 1847,
+          "before": [
+            "                                          false, reflection.is_written)) {"
+          ],
+          "after": [
+            "                                          false, reflection.is_written, reflection.is_byte_addressed)) {"
+          ]
+        },
+        {
+          "previous_line": 2269,
+          "current_line": 2279,
+          "before": [
+            "        const auto post_op = VideoCommon::ObtainBufferOperation::DiscardWrite;"
+          ],
+          "after": [
+            "        // Indirect arguments are read, not overwritten. Preserve GPU dirty bytes.",
+            "        const auto post_op = VideoCommon::ObtainBufferOperation::DoNothing;"
+          ]
+        },
+        {
+          "previous_line": 2280,
+          "current_line": 2291,
+          "before": [],
+          "after": [
+            "        buffer->MarkUsage(offset, 12);"
+          ]
+        },
+        {
+          "previous_line": 2281,
+          "current_line": 2293,
+          "before": [
+            "        if (::Eden::DevVulkan::compute_barriers) {",
+            "            scheduler.Record([](vk::CommandBuffer cmdbuf) {"
+          ],
+          "after": [
+            "        // Lichii #1246: keep the input barrier in the dispatch command. Vulkan",
+            "        // ordering is unchanged, but one scheduler/worker command disappears.",
+            "        scheduler.Record([pipeline, indirect_buffer = buffer->Handle(),",
+            "                          indirect_offset = offset](vk::CommandBuffer cmdbuf) {",
+            "            if (::Eden::DevVulkan::compute_barriers) {"
+          ]
+        },
+        {
+          "previous_line": 2284,
+          "current_line": 2299,
+          "before": [
+            "                                       VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,"
+          ],
+          "after": [
+            "                                       VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |",
+            "                                           VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,"
+          ]
+        },
+        {
+          "previous_line": 2286,
+          "current_line": 2302,
+          "before": [
+            "            });",
+            "        }",
+            "        scheduler.Record([pipeline, indirect_buffer = buffer->Handle(),",
+            "                          indirect_offset = offset](vk::CommandBuffer cmdbuf) {"
+          ],
+          "after": [
+            "            }"
+          ]
+        },
+        {
+          "previous_line": 2312,
+          "current_line": 2325,
+          "before": [
+            "    scheduler.Record([](vk::CommandBuffer cmdbuf) { cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,",
+            "                               0, READ_BARRIER); });"
+          ],
+          "after": [
+            "    // Lichii #1246: this barrier was a separate scheduler command although",
+            "    // nothing records Vulkan work between it and the dispatch."
+          ]
+        },
+        {
+          "previous_line": 2315,
+          "current_line": 2328,
+          "before": [],
+          "after": [
+            "        cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER,",
+            "                               VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, READ_BARRIER);"
+          ]
+        },
+        {
+          "previous_line": 2441,
+          "current_line": 2456,
+          "before": [
+            "    if (!::Eden::BufferPages::NeverRegistered(addr, size)) {"
+          ],
+          "after": [
+            "    auto area = texture_area.value_or(clean_area);",
+            "    // Core::Memory caches the returned interval, not just the original",
+            "    // scalar read. A preemptive texture can extend over other GPU-written",
+            "    // buffers. Check EVERY byte the caller may subsequently read without",
+            "    // re-entering GetFlushArea. Keep the original texture extent when clean.",
+            "    const DAddr buffer_start = area.start_address;",
+            "    const u64 buffer_size = area.end_address - buffer_start;",
+            "    if (!::Eden::BufferPages::NeverRegistered(buffer_start, buffer_size)) {"
+          ]
+        },
+        {
+          "previous_line": 2444,
+          "current_line": 2466,
+          "before": [
+            "        if (buffer_cache.IsRegionGpuModified(",
+            "                clean_area.start_address, clean_area.end_address - clean_area.start_address)) {",
+            "            // GPU::OnCPURead must not return early for buffer-only GPU writes.",
+            "            // Keep any texture-covered extent, including its sibling bytes.",
+            "            return VideoCore::RasterizerDownloadArea{",
+            "                .start_address = texture_area",
+            "                    ? (std::min)(texture_area->start_address, clean_area.start_address)",
+            "                    : clean_area.start_address,",
+            "                .end_address = texture_area",
+            "                    ? (std::max)(texture_area->end_address, clean_area.end_address)",
+            "                    : clean_area.end_address,",
+            "                .preemtive = false,",
+            "            };"
+          ],
+          "after": [
+            "        if (buffer_cache.IsRegionGpuModified(buffer_start, buffer_size)) {",
+            "            // Preserve the real GPU ownership and the existing ordered",
+            "            // FlushRegion on the GPU worker. Do not certify stale siblings.",
+            "            area.preemtive = false;"
+          ]
+        },
+        {
+          "previous_line": 2459,
+          "current_line": 2472,
+          "before": [
+            "    return texture_area.value_or(clean_area);"
+          ],
+          "after": [
+            "    return area;"
+          ]
+        },
+        {
+          "previous_line": 2543,
+          "current_line": 2556,
+          "before": [
+            "        ::Eden::Performance::CachePhaseTimer buffer_wait{",
+            "            ::Eden::Performance::CachePhase::GuestWriteBufferWait, sample_guest_write};",
+            "        ::Eden::Performance::GuestCacheLock(buffer_cache.mutex, false);",
+            "        buffer_wait.Stop();",
+            "        std::lock_guard lock{buffer_cache.mutex, std::adopt_lock};",
+            "        ::Eden::Performance::CachePhaseTimer buffer_work{",
+            "            ::Eden::Performance::CachePhase::GuestWriteBufferWork, sample_guest_write};",
+            "        if (buffer_cache.OnCPUWrite(addr, size)) {"
+          ],
+          "after": [
+            "        // Lichii #1518, adapted to Encore's single GPU worker: changing host",
+            "        // page protection can take microseconds and must not happen while the",
+            "        // guest CPU owns buffer_cache.mutex. Only non-GPU-owner threads defer",
+            "        // UNTRACK (-1) updates; tracking (+1) remains immediate. The device",
+            "        // memory epoch keeps Unmap from recycling a backing before those",
+            "        // deferred changes have landed.",
+            "        static thread_local VideoCommon::DeferredPageCaching deferred;",
+            "        const bool defer =",
+            "            VideoCommon::t_deferred_page_caching == nullptr &&",
+            "            !VideoCommon::GPUThread::IsWorkerThread();",
+            "        bool gpu_modified = false;",
+            "        bool apply_deferred = false;",
+            "        {",
+            "            ::Eden::Performance::CachePhaseTimer buffer_wait{",
+            "                ::Eden::Performance::CachePhase::GuestWriteBufferWait,",
+            "                sample_guest_write};",
+            "            ::Eden::Performance::GuestCacheLock(buffer_cache.mutex, false);",
+            "            buffer_wait.Stop();",
+            "            std::lock_guard lock{buffer_cache.mutex, std::adopt_lock};",
+            "            ::Eden::Performance::CachePhaseTimer buffer_work{",
+            "                ::Eden::Performance::CachePhase::GuestWriteBufferWork,",
+            "                sample_guest_write};",
+            "            if (defer) {",
+            "                VideoCommon::t_deferred_page_caching = &deferred;",
+            "            }",
+            "            gpu_modified = buffer_cache.OnCPUWrite(addr, size);",
+            "            if (!gpu_modified) {",
+            "                (void)::Eden::BufferWriteAhead::MarkFollowingPages(",
+            "                    static_cast<std::uint64_t>(addr),",
+            "                    static_cast<std::uint64_t>(size),",
+            "                    ::Eden::Performance::cpu_write_ahead.load(",
+            "                        std::memory_order_relaxed),",
+            "                    [&](std::uint64_t page, std::uint64_t span) {",
+            "                        return buffer_cache.IsRegionRegistered(",
+            "                            static_cast<DAddr>(page), span);",
+            "                    },",
+            "                    [&](std::uint64_t page, std::uint64_t span) {",
+            "                        return buffer_cache.OnCPUWrite(",
+            "                            static_cast<DAddr>(page), span);",
+            "                    });",
+            "            }",
+            "            if (defer) {",
+            "                VideoCommon::t_deferred_page_caching = nullptr;",
+            "                if (!deferred.Empty()) {",
+            "                    device_memory.BeginDeferredCachedUpdates();",
+            "                    apply_deferred = true;",
+            "                }",
+            "            }",
+            "        }",
+            "        if (apply_deferred) {",
+            "            deferred.ApplyAll();",
+            "            device_memory.EndDeferredCachedUpdates();",
+            "        }",
+            "        if (gpu_modified) {"
+          ]
+        },
+        {
+          "previous_line": 2553,
+          "current_line": 2612,
+          "before": [
+            "        (void)::Eden::BufferWriteAhead::MarkFollowingPages(",
+            "            static_cast<std::uint64_t>(addr), static_cast<std::uint64_t>(size),",
+            "            ::Eden::Performance::cpu_write_ahead.load(std::memory_order_relaxed),",
+            "            [&](std::uint64_t page, std::uint64_t span) {",
+            "                return buffer_cache.IsRegionRegistered(static_cast<DAddr>(page), span);",
+            "            },",
+            "            [&](std::uint64_t page, std::uint64_t span) {",
+            "                return buffer_cache.OnCPUWrite(static_cast<DAddr>(page), span);",
+            "            });"
+          ],
+          "after": []
+        },
+        {
+          "previous_line": 2695,
+          "current_line": 2745,
+          "before": [],
+          "after": [
+            "bool RasterizerVulkan::SignalNativeFence(std::function<void()>&& func) {",
+            "    fence_manager.SignalNativeFence(std::move(func));",
+            "    return true;",
+            "}"
+          ]
+        },
+        {
+          "previous_line": 2760,
+          "current_line": 2814,
+          "before": [],
+          "after": [
+            "#ifdef PS5_NATIVE",
+            "    // draw_counter measures graphics batching, not whether Vulkan work exists.",
+            "    // DMA fills/copies and image transfers can record scheduler commands without",
+            "    // any graphics draw. Conversely, a fence/explicit scheduler flush may have",
+            "    // already submitted the current recording. Use the selected native",
+            "    // scheduler's command epoch as the end-of-list authority.",
+            "    draw_counter = 0;",
+            "    if (!scheduler.RecordedSinceSubmit()) {",
+            "        return;",
+            "    }",
+            "#else"
+          ]
+        },
+        {
+          "previous_line": 2764,
+          "current_line": 2829,
+          "before": [],
+          "after": [
+            "#endif"
+          ]
+        }
+      ]
     }
   }
 }

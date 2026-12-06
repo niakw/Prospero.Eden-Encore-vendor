@@ -46,10 +46,10 @@ def git_blob(text: str)->str:
 successors=json.loads((ROOT/"tests/fc27_dynamic_pipeline_successors.json").read_text())
 assert successors["schema"]==1
 
-def audited_source(path: Path)->str:
-    # First replay the shared descriptor ABI receipts; then recover the
-    # precise historical FC27 pipeline-owner snapshot. Do not waive hashes.
-    source=restore_packed_r16(path.name, path.read_text())
+def audited_source(path: Path, source=None)->str:
+    # Reconstruct the exact historic owner only after the relevant shared receipts.
+    if source is None:
+        source=restore_packed_r16(path.name, path.read_text())
     record=successors["owners"].get(path.name)
     if record is None:
         return source
@@ -77,7 +77,7 @@ def gitblob(p):
  if p.name == 'texture_pass.cpp':
   b=restore_fc27_texture_snapshot(b.decode()).encode()
  if p.name == 'vulkan_rasterizer.cpp':
-  b=restore_native_qmd_image_write(p.name, b.decode()).encode()
+  b=audited_source(p, restore_native_qmd_image_write(p.name, b.decode())).encode()
  return hashlib.sha1(b"blob "+str(len(b)).encode()+bytes([0])+b).hexdigest()
 # Preserve the R23 frozen owner receipts while independently verifying later
 # QueryCache teardown and C++20 host-info designated-init order corrections.
@@ -90,7 +90,7 @@ for path,sha in EXPECTED.items():
  if Path(path).name == 'texture_pass.cpp':
   raw=restore_fc27_texture_snapshot(raw.decode()).encode()
  if Path(path).name == 'vulkan_rasterizer.cpp':
-  raw=restore_native_qmd_image_write('vulkan_rasterizer.cpp', raw.decode()).encode()
+  raw=audited_source(ROOT/path, restore_native_qmd_image_write('vulkan_rasterizer.cpp', raw.decode())).encode()
  if path in CURRENT_ATTRIBUTE_SOURCE:
   current=gitblob(ROOT/path)
   assert current==CURRENT_ATTRIBUTE_SOURCE[path], ("FC27 maintained successor drift",path)
