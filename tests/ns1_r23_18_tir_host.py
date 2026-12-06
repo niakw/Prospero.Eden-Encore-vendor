@@ -2,7 +2,7 @@
 """NS1 #18 coherent four-owner TIR mixed-sample scratch/resolve source contract."""
 from pathlib import Path
 import hashlib
-from native_msaa_handle_receipt import restore_integrated_vk_texture_except_blit
+from native_msaa_handle_receipt import restore_integrated_vk_texture_except_blit, restore_native_qmd_image_write
 import os
 import subprocess
 import tempfile
@@ -16,6 +16,8 @@ files={
 }
 for name,expected in files.items():
  raw=(r/name).read_bytes()
+ if Path(name).name in ("vk_texture_cache.h", "texture_cache.h"):
+  raw=restore_native_qmd_image_write(Path(name).name, raw.decode()).encode()
  sha=hashlib.sha1(b"blob "+str(len(raw)).encode()+bytes([0])+raw).hexdigest()
  # Replay reviewed storage-view and decode-lifetime successors on the audit copy.
  # Require the exact predecessor before running all original TIR assertions.

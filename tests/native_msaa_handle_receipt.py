@@ -162,3 +162,560 @@ def restore_integrated_vk_texture_except_blit(source):
     assert "Lichii #1466: same-image mip blits" in prior
     return prior
 
+
+
+# Exact inverse for QMD3 image write publication. Only historical audit copies
+# are normalized, never shipping C++; all original predecessor hashes remain.
+_NATIVE_QMD_IMAGE_WRITE_RECEIPTS = {
+  "slot_vector.h": {
+    "before_blob": "f0edf23b2242b677cbc59c2249eaa0a85c11df20",
+    "after_blob": "564294415175827b23a4fcf91199bd416d3b9183",
+    "hunks": [
+      {
+        "line": 118,
+        "before": [
+          "        return values[id.Value()].object;",
+          "    }",
+          "",
+          "    template <typename... Args>",
+          "    [[nodiscard]] SlotId insert(Args&&... args) {",
+          "        const u32 index = FreeValueIndex();"
+        ],
+        "after": [
+          "        return values[id.Value()].object;",
+          "    }",
+          "",
+          "    // A cached ID can outlive its slot; never dereference it before checking",
+          "    // both the allocation bounds and the live bit.",
+          "    [[nodiscard]] bool contains(SlotId id) const noexcept {",
+          "        return id && id.Value() < values_capacity &&",
+          "               ((stored_bitset[id.Value() / 64] >> (id.Value() % 64)) & 1) != 0;",
+          "    }",
+          "",
+          "    template <typename... Args>",
+          "    [[nodiscard]] SlotId insert(Args&&... args) {",
+          "        const u32 index = FreeValueIndex();"
+        ]
+      }
+    ]
+  },
+  "vk_rasterizer_deferred.cpp": {
+    "before_blob": "edaa82feb71665e4b6fbfd3ff34d80378e3bca73",
+    "after_blob": "36fa4425575b599f8e2c9d630bb14f2b498775db",
+    "hunks": [
+      {
+        "line": 1271,
+        "before": [
+          "                            !item.tic.IsBuffer())",
+          "                            return false;",
+          "                        const auto id = texture_cache.AcquireNativeImageView(",
+          "                            kepler_compute, *gpu_memory, item.tic, written);",
+          "                        if (id == VideoCommon::NULL_IMAGE_VIEW_ID)",
+          "                            return false;",
+          "                        const auto& view = texture_cache.GetImageView(id);"
+        ],
+        "after": [
+          "                            !item.tic.IsBuffer())",
+          "                            return false;",
+          "                        const auto id = texture_cache.AcquireNativeImageView(",
+          "                            kepler_compute, *gpu_memory, item.tic);",
+          "                        if (id == VideoCommon::NULL_IMAGE_VIEW_ID)",
+          "                            return false;",
+          "                        const auto& view = texture_cache.GetImageView(id);"
+        ]
+      },
+      {
+        "line": 1330,
+        "before": [
+          "                            item.is_written != written)",
+          "                            return false;",
+          "                        const auto id = texture_cache.AcquireNativeImageView(",
+          "                            kepler_compute, *gpu_memory, item.tic, written);",
+          "                        const auto pinned = texture_cache.PinNativeImageView(id);",
+          "                        if (!pinned) return false;",
+          "                        auto& view = texture_cache.GetImageView(id);"
+        ],
+        "after": [
+          "                            item.is_written != written)",
+          "                            return false;",
+          "                        const auto id = texture_cache.AcquireNativeImageView(",
+          "                            kepler_compute, *gpu_memory, item.tic);",
+          "                        const auto pinned = texture_cache.PinNativeImageView(id);",
+          "                        if (!pinned) return false;",
+          "                        auto& view = texture_cache.GetImageView(id);"
+        ]
+      },
+      {
+        "line": 1355,
+        "before": [
+          "                        NativeComputeImageBinding native{};",
+          "                        native.view = handle;",
+          "                        native.storage = storage;",
+          "                        native.guest_gpu_address = guest_base;",
+          "                        native.guest_cpu_address = *guest_cpu_base;",
+          "                        native.guest_bytes = guest_bytes;"
+        ],
+        "after": [
+          "                        NativeComputeImageBinding native{};",
+          "                        native.view = handle;",
+          "                        native.storage = storage;",
+          "                        native.is_written = written;",
+          "                        native.cache_view = id;",
+          "                        native.guest_gpu_address = guest_base;",
+          "                        native.guest_cpu_address = *guest_cpu_base;",
+          "                        native.guest_bytes = guest_bytes;"
+        ]
+      },
+      {
+        "line": 1634,
+        "before": [
+          "        // could otherwise download stale Vulkan storage over newer CPU data.",
+          "        // Keep the existing BufferCache lock and full 49-bit contiguous GMMU",
+          "        // checks, but perform the side effect only after final authentication.",
+          "        {",
+          "            std::scoped_lock lock{buffer_cache.mutex};",
+          "            // A VA can stay mapped while a guest remaps its physical pages.",
+          "            // Recheck the exact pre-staging backing here, under the commit",
+          "            // lock, not merely contiguous coverage. Matches also validates"
+        ],
+        "after": [
+          "        // could otherwise download stale Vulkan storage over newer CPU data.",
+          "        // Keep the existing BufferCache lock and full 49-bit contiguous GMMU",
+          "        // checks, but perform the side effect only after final authentication.",
+          "        std::vector<VideoCommon::ImageId> native_written_images;",
+          "        if (pinned_lifetime)",
+          "            native_written_images.reserve(pinned_lifetime->images.size());",
+          "        std::unique_lock texture_commit_lock{texture_cache.mutex, std::defer_lock};",
+          "        {",
+          "            std::unique_lock buffer_commit_lock{buffer_cache.mutex, std::defer_lock};",
+          "            if (pinned_lifetime)",
+          "                std::lock(buffer_commit_lock, texture_commit_lock);",
+          "            else",
+          "                buffer_commit_lock.lock();",
+          "            // A VA can stay mapped while a guest remaps its physical pages.",
+          "            // Recheck the exact pre-staging backing here, under the commit",
+          "            // lock, not merely contiguous coverage. Matches also validates"
+        ]
+      },
+      {
+        "line": 1653,
+        "before": [
+          "                        return gpu_memory->GpuToCpuAddress(address);",
+          "                    }))",
+          "                return false;",
+          "            // Validate every writable VkBuffer BEFORE marking any guest",
+          "            // page GPU-dirty. A null handle discovered on the Nth binding",
+          "            // must not taint earlier buffers when no vkCmdDispatch exists."
+        ],
+        "after": [
+          "                        return gpu_memory->GpuToCpuAddress(address);",
+          "                    }))",
+          "                return false;",
+          "            // Validate the live image/view slots under the same cache locks",
+          "            // as writable buffers. A fence pin keeps a retired Vulkan object",
+          "            // alive but does NOT make a recycled TextureCache slot its owner.",
+          "            if (pinned_lifetime) {",
+          "                if (!texture_cache.NativeChannelMatches(kepler_compute, *gpu_memory))",
+          "                    return false;",
+          "                for (const auto& image : pinned_lifetime->images) {",
+          "                    const auto id = texture_cache.ResolveNativePinnedImage(",
+          "                        image.cache_view, image.image_pin, image.view_pin, image.is_written);",
+          "                    const auto cpu = gpu_memory->GpuToCpuAddress(image.guest_gpu_address);",
+          "                    if (!id || !cpu || *cpu != image.guest_cpu_address ||",
+          "                        !Shader::Ampere::NativeQmdContiguousGpuSpan(",
+          "                            image.guest_gpu_address, image.guest_bytes,",
+          "                            [this](u64 page) { return gpu_memory->GpuToCpuAddress(page); }))",
+          "                        return false;",
+          "                    if (image.is_written &&",
+          "                        std::find(native_written_images.begin(), native_written_images.end(), *id) ==",
+          "                            native_written_images.end())",
+          "                        native_written_images.push_back(*id);",
+          "                }",
+          "            }",
+          "            // Validate every writable VkBuffer BEFORE marking any guest",
+          "            // page GPU-dirty. A null handle discovered on the Nth binding",
+          "            // must not taint earlier buffers when no vkCmdDispatch exists."
+        ]
+      },
+      {
+        "line": 1727,
+        "before": [
+          "            cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,",
+          "                                   COMPUTE_CONSUMER_STAGES, 0, COMPUTE_WRITE_BARRIER);",
+          "        });",
+          "        // Scheduler::Record is deferred, and Vulkan keeps using the pipeline",
+          "        // after vkCmdDispatch. Retain ownership through the GPU fence, not",
+          "        // merely until the C++ renderer returns to the QMD scheduler."
+        ],
+        "after": [
+          "            cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,",
+          "                                   COMPUTE_CONSUMER_STAGES, 0, COMPUTE_WRITE_BARRIER);",
+          "        });",
+          "        // Publish only after the actual dispatch closure was accepted. CPU",
+          "        // readback/invalidation cannot observe the queue without its dirty",
+          "        // image ownership while texture_commit_lock remains held.",
+          "        for (const auto id : native_written_images)",
+          "            texture_cache.MarkModification(id);",
+          "        if (texture_commit_lock.owns_lock())",
+          "            texture_commit_lock.unlock();",
+          "        // Scheduler::Record is deferred, and Vulkan keeps using the pipeline",
+          "        // after vkCmdDispatch. Retain ownership through the GPU fence, not",
+          "        // merely until the C++ renderer returns to the QMD scheduler."
+        ]
+      }
+    ]
+  },
+  "vk_texture_cache.h": {
+    "before_blob": "e771b38faedd6b1df0b58ba8b30291734d5eb69f",
+    "after_blob": "56e0bcec2a3557b3a6d7220ed054cef69f4a57ab",
+    "hunks": [
+      {
+        "line": 412,
+        "before": [
+          "        if (!native_gpu_pin) native_gpu_pin = std::make_shared<u8>(0);",
+          "        return native_gpu_pin;",
+          "    }",
+          "    [[nodiscard]] bool CanRetireNativeGpu() const noexcept {",
+          "        return !native_gpu_pin || native_gpu_pin.use_count() == 1;",
+          "    }"
+        ],
+        "after": [
+          "        if (!native_gpu_pin) native_gpu_pin = std::make_shared<u8>(0);",
+          "        return native_gpu_pin;",
+          "    }",
+          "    [[nodiscard]] bool MatchesNativeGpuPin(const std::shared_ptr<u8>& pin) const noexcept {",
+          "        return pin && native_gpu_pin == pin;",
+          "    }",
+          "    [[nodiscard]] bool CanRetireNativeGpu() const noexcept {",
+          "        return !native_gpu_pin || native_gpu_pin.use_count() == 1;",
+          "    }"
+        ]
+      },
+      {
+        "line": 532,
+        "before": [
+          "        if (!native_gpu_pin) native_gpu_pin = std::make_shared<u8>(0);",
+          "        return native_gpu_pin;",
+          "    }",
+          "    [[nodiscard]] bool CanRetireNativeGpu() const noexcept {",
+          "        return !native_gpu_pin || native_gpu_pin.use_count() == 1;",
+          "    }"
+        ],
+        "after": [
+          "        if (!native_gpu_pin) native_gpu_pin = std::make_shared<u8>(0);",
+          "        return native_gpu_pin;",
+          "    }",
+          "    [[nodiscard]] bool MatchesNativeGpuPin(const std::shared_ptr<u8>& pin) const noexcept {",
+          "        return pin && native_gpu_pin == pin;",
+          "    }",
+          "    [[nodiscard]] bool CanRetireNativeGpu() const noexcept {",
+          "        return !native_gpu_pin || native_gpu_pin.use_count() == 1;",
+          "    }"
+        ]
+      }
+    ]
+  },
+  "vulkan_rasterizer.cpp": {
+    "before_blob": "2314c76ebd3c40c9c4b5184e64a013536f6e7c08",
+    "after_blob": "e61cd37a2b8d24a170d7d96a2becab1a3eb57c5a",
+    "hunks": [
+      {
+        "line": 1724,
+        "before": [
+          "                            !item.tic.IsBuffer())",
+          "                            return false;",
+          "                        const auto id = texture_cache.AcquireNativeImageView(",
+          "                            *kepler_compute, *gpu_memory, item.tic, written);",
+          "                        if (id == VideoCommon::NULL_IMAGE_VIEW_ID)",
+          "                            return false;",
+          "                        const auto& view = texture_cache.GetImageView(id);"
+        ],
+        "after": [
+          "                            !item.tic.IsBuffer())",
+          "                            return false;",
+          "                        const auto id = texture_cache.AcquireNativeImageView(",
+          "                            *kepler_compute, *gpu_memory, item.tic);",
+          "                        if (id == VideoCommon::NULL_IMAGE_VIEW_ID)",
+          "                            return false;",
+          "                        const auto& view = texture_cache.GetImageView(id);"
+        ]
+      },
+      {
+        "line": 1784,
+        "before": [
+          "                            item.is_written != written)",
+          "                            return false;",
+          "                        const auto id = texture_cache.AcquireNativeImageView(",
+          "                            *kepler_compute, *gpu_memory, item.tic, written);",
+          "                        const auto pinned = texture_cache.PinNativeImageView(id);",
+          "                        if (!pinned) return false;",
+          "                        auto& view = texture_cache.GetImageView(id);"
+        ],
+        "after": [
+          "                            item.is_written != written)",
+          "                            return false;",
+          "                        const auto id = texture_cache.AcquireNativeImageView(",
+          "                            *kepler_compute, *gpu_memory, item.tic);",
+          "                        const auto pinned = texture_cache.PinNativeImageView(id);",
+          "                        if (!pinned) return false;",
+          "                        auto& view = texture_cache.GetImageView(id);"
+        ]
+      },
+      {
+        "line": 1809,
+        "before": [
+          "                        NativeComputeImageBinding native{};",
+          "                        native.view = handle;",
+          "                        native.storage = storage;",
+          "                        native.guest_gpu_address = guest_base;",
+          "                        native.guest_cpu_address = *guest_cpu_base;",
+          "                        native.guest_bytes = guest_bytes;"
+        ],
+        "after": [
+          "                        NativeComputeImageBinding native{};",
+          "                        native.view = handle;",
+          "                        native.storage = storage;",
+          "                        native.is_written = written;",
+          "                        native.cache_view = id;",
+          "                        native.guest_gpu_address = guest_base;",
+          "                        native.guest_cpu_address = *guest_cpu_base;",
+          "                        native.guest_bytes = guest_bytes;"
+        ]
+      },
+      {
+        "line": 2088,
+        "before": [
+          "        // could otherwise download stale Vulkan storage over newer CPU data.",
+          "        // Keep the existing BufferCache lock and full 49-bit contiguous GMMU",
+          "        // checks, but perform the side effect only after final authentication.",
+          "        {",
+          "            std::scoped_lock lock{buffer_cache.mutex};",
+          "            // A VA can stay mapped while a guest remaps its physical pages.",
+          "            // Recheck the exact pre-staging backing here, under the commit",
+          "            // lock, not merely contiguous coverage. Matches also validates"
+        ],
+        "after": [
+          "        // could otherwise download stale Vulkan storage over newer CPU data.",
+          "        // Keep the existing BufferCache lock and full 49-bit contiguous GMMU",
+          "        // checks, but perform the side effect only after final authentication.",
+          "        std::vector<VideoCommon::ImageId> native_written_images;",
+          "        if (pinned_lifetime)",
+          "            native_written_images.reserve(pinned_lifetime->images.size());",
+          "        std::unique_lock texture_commit_lock{texture_cache.mutex, std::defer_lock};",
+          "        {",
+          "            std::unique_lock buffer_commit_lock{buffer_cache.mutex, std::defer_lock};",
+          "            if (pinned_lifetime)",
+          "                std::lock(buffer_commit_lock, texture_commit_lock);",
+          "            else",
+          "                buffer_commit_lock.lock();",
+          "            // A VA can stay mapped while a guest remaps its physical pages.",
+          "            // Recheck the exact pre-staging backing here, under the commit",
+          "            // lock, not merely contiguous coverage. Matches also validates"
+        ]
+      },
+      {
+        "line": 2107,
+        "before": [
+          "                        return gpu_memory->GpuToCpuAddress(address);",
+          "                    }))",
+          "                return false;",
+          "            // Validate every writable VkBuffer BEFORE marking any guest",
+          "            // page GPU-dirty. A null handle discovered on the Nth binding",
+          "            // must not taint earlier buffers when no vkCmdDispatch exists."
+        ],
+        "after": [
+          "                        return gpu_memory->GpuToCpuAddress(address);",
+          "                    }))",
+          "                return false;",
+          "            // Validate the live image/view slots under the same cache locks",
+          "            // as writable buffers. A fence pin keeps a retired Vulkan object",
+          "            // alive but does NOT make a recycled TextureCache slot its owner.",
+          "            if (pinned_lifetime) {",
+          "                if (!texture_cache.NativeChannelMatches(*kepler_compute, *gpu_memory))",
+          "                    return false;",
+          "                for (const auto& image : pinned_lifetime->images) {",
+          "                    const auto id = texture_cache.ResolveNativePinnedImage(",
+          "                        image.cache_view, image.image_pin, image.view_pin, image.is_written);",
+          "                    const auto cpu = gpu_memory->GpuToCpuAddress(image.guest_gpu_address);",
+          "                    if (!id || !cpu || *cpu != image.guest_cpu_address ||",
+          "                        !Shader::Ampere::NativeQmdContiguousGpuSpan(",
+          "                            image.guest_gpu_address, image.guest_bytes,",
+          "                            [this](u64 page) { return gpu_memory->GpuToCpuAddress(page); }))",
+          "                        return false;",
+          "                    if (image.is_written &&",
+          "                        std::find(native_written_images.begin(), native_written_images.end(), *id) ==",
+          "                            native_written_images.end())",
+          "                        native_written_images.push_back(*id);",
+          "                }",
+          "            }",
+          "            // Validate every writable VkBuffer BEFORE marking any guest",
+          "            // page GPU-dirty. A null handle discovered on the Nth binding",
+          "            // must not taint earlier buffers when no vkCmdDispatch exists."
+        ]
+      },
+      {
+        "line": 2181,
+        "before": [
+          "            cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,",
+          "                                   COMPUTE_CONSUMER_STAGES, 0, COMPUTE_WRITE_BARRIER);",
+          "        });",
+          "        // Scheduler::Record is deferred, and Vulkan keeps using the pipeline",
+          "        // after vkCmdDispatch. Retain ownership through the GPU fence, not",
+          "        // merely until the C++ renderer returns to the QMD scheduler."
+        ],
+        "after": [
+          "            cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,",
+          "                                   COMPUTE_CONSUMER_STAGES, 0, COMPUTE_WRITE_BARRIER);",
+          "        });",
+          "        // Publish only after the actual dispatch closure was accepted. CPU",
+          "        // readback/invalidation cannot observe the queue without its dirty",
+          "        // image ownership while texture_commit_lock remains held.",
+          "        for (const auto id : native_written_images)",
+          "            texture_cache.MarkModification(id);",
+          "        if (texture_commit_lock.owns_lock())",
+          "            texture_commit_lock.unlock();",
+          "        // Scheduler::Record is deferred, and Vulkan keeps using the pipeline",
+          "        // after vkCmdDispatch. Retain ownership through the GPU fence, not",
+          "        // merely until the C++ renderer returns to the QMD scheduler."
+        ]
+      }
+    ]
+  },
+  "texture_cache.h": {
+    "before_blob": "d52f6713e1bcfdf873f392a1027e1050345194a7",
+    "after_blob": "d41285a9a785337eb2c783787e168fcb15bbc237",
+    "hunks": [
+      {
+        "line": 998,
+        "before": [
+          "ImageViewId TextureCache<P>::AcquireNativeImageView(",
+          "    const Tegra::Engines::KeplerCompute& expected_compute,",
+          "    const Tegra::MemoryManager& expected_memory,",
+          "    const TICEntry& descriptor, bool is_written) {",
+          "    // BindToChannel/EraseChannel use config_mutex, NOT texture_cache.mutex.",
+          "    // A standalone NativeChannelMatches() returns with that lock released;",
+          "    // the channel may change before image_views is accessed. Hold the same"
+        ],
+        "after": [
+          "ImageViewId TextureCache<P>::AcquireNativeImageView(",
+          "    const Tegra::Engines::KeplerCompute& expected_compute,",
+          "    const Tegra::MemoryManager& expected_memory,",
+          "    const TICEntry& descriptor) {",
+          "    // BindToChannel/EraseChannel use config_mutex, NOT texture_cache.mutex.",
+          "    // A standalone NativeChannelMatches() returns with that lock released;",
+          "    // the channel may change before image_views is accessed. Hold the same"
+        ]
+      },
+      {
+        "line": 1032,
+        "before": [
+          "        pair->second = fresh;",
+          "    }",
+          "    if (pair->second != NULL_IMAGE_VIEW_ID)",
+          "        PrepareImageView(pair->second, is_written, false);",
+          "    return pair->second;",
+          "}",
+          ""
+        ],
+        "after": [
+          "        pair->second = fresh;",
+          "    }",
+          "    if (pair->second != NULL_IMAGE_VIEW_ID)",
+          "        // Acquisition may be followed by a refused QMD or pipeline. Refresh",
+          "        // contents/aliases now, but publish shader writes only on enqueue.",
+          "        PrepareImageView(pair->second, false, false);",
+          "    return pair->second;",
+          "}",
+          ""
+        ]
+      },
+      {
+        "line": 1079,
+        "before": [
+          "        // checked the live channel under config_mutex. Moving a cache image out",
+          "        // of its slot during an eviction transfers its pin into the retirement",
+          "        // queue, which waits for all external GPU owners before destroying it.",
+          "        if (id == NULL_IMAGE_VIEW_ID || id == ImageViewId{})",
+          "            return std::nullopt;",
+          "        auto& view = slot_image_views[id];",
+          "        if (view.IsBuffer() || view.image_id == NULL_IMAGE_ID ||",
+          "            view.image_id == ImageId{})",
+          "            return std::nullopt;",
+          "        auto& image = slot_images[view.image_id];",
+          "        // TIC bytes can remain identical when the GPU remaps the physical"
+        ],
+        "after": [
+          "        // checked the live channel under config_mutex. Moving a cache image out",
+          "        // of its slot during an eviction transfers its pin into the retirement",
+          "        // queue, which waits for all external GPU owners before destroying it.",
+          "        if (id == NULL_IMAGE_VIEW_ID || !slot_image_views.contains(id))",
+          "            return std::nullopt;",
+          "        auto& view = slot_image_views[id];",
+          "        if (view.IsBuffer() || view.image_id == NULL_IMAGE_ID ||",
+          "            !slot_images.contains(view.image_id))",
+          "            return std::nullopt;",
+          "        auto& image = slot_images[view.image_id];",
+          "        // TIC bytes can remain identical when the GPU remaps the physical"
+        ]
+      },
+      {
+        "line": 1109,
+        "before": [
+          "",
+          "}",
+          "",
+          "template <class P>",
+          "std::shared_ptr<u8> TextureCache<P>::PinNativeSampler(SamplerId id) {",
+          "    // Only the Vulkan image/sampler types own native GPU fence pins."
+        ],
+        "after": [
+          "",
+          "}",
+          "",
+          "template <class P>",
+          "std::optional<ImageId> TextureCache<P>::ResolveNativePinnedImage(",
+          "    ImageViewId id, const std::shared_ptr<u8>& image_pin,",
+          "    const std::shared_ptr<u8>& view_pin, bool is_written) noexcept {",
+          "    if constexpr (!(requires(const Image& image, const ImageView& view) {",
+          "        image.MatchesNativeGpuPin(image_pin);",
+          "        view.MatchesNativeGpuPin(view_pin);",
+          "    })) {",
+          "        return std::nullopt;",
+          "    } else {",
+          "        if (id == NULL_IMAGE_VIEW_ID || !slot_image_views.contains(id))",
+          "            return std::nullopt;",
+          "        const auto& view = slot_image_views[id];",
+          "        if (view.IsBuffer() || view.image_id == NULL_IMAGE_ID ||",
+          "            !slot_images.contains(view.image_id) || !view.MatchesNativeGpuPin(view_pin))",
+          "            return std::nullopt;",
+          "        const auto& image = slot_images[view.image_id];",
+          "        if (!image.MatchesNativeGpuPin(image_pin) ||",
+          "            True(image.flags & ImageFlagBits::Remapped) ||",
+          "            (is_written && True(image.flags & (ImageFlagBits::CpuModified |",
+          "                                              ImageFlagBits::IsDecoding))))",
+          "            return std::nullopt;",
+          "        return view.image_id;",
+          "    }",
+          "}",
+          "",
+          "template <class P>",
+          "std::shared_ptr<u8> TextureCache<P>::PinNativeSampler(SamplerId id) {",
+          "    // Only the Vulkan image/sampler types own native GPU fence pins."
+        ]
+      }
+    ]
+  }
+}
+
+def restore_native_qmd_image_write(name, source):
+    record = _NATIVE_QMD_IMAGE_WRITE_RECEIPTS[name]
+    assert blob(source.encode()) == record['after_blob'], ('QMD image commit owner drift', name)
+    lines = source.split('\n')
+    for hunk in reversed(record['hunks']):
+        start = hunk['line']
+        stop = start + len(hunk['after'])
+        assert lines[start:stop] == hunk['after'], ('QMD image commit reverse drift', name)
+        lines[start:stop] = hunk['before']
+    source = '\n'.join(lines)
+    assert blob(source.encode()) == record['before_blob'], ('QMD image predecessor drift', name)
+    return source
