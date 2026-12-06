@@ -687,6 +687,10 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
         }
         const auto& cbufs{maxwell3d->state.shader_stages[stage].const_buffers};
         const auto read_handle{[&](const auto& desc, u32 index) {
+            if (desc.cbuf_index == Shader::IMMEDIATE_HANDLE_CBUF_INDEX) {
+                ASSERT(desc.count == 1);
+                return TexturePair(desc.cbuf_offset, via_header_index);
+            }
             if (desc.cbuf_index == Shader::ATTRIBUTE_HANDLE_CBUF_INDEX) {
                 return TexturePair(attribute_handle, via_header_index);
             }

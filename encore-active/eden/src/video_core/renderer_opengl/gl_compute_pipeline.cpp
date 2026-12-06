@@ -105,6 +105,10 @@ void ComputePipeline::Configure() {
     const auto& cbufs{qmd.const_buffer_config};
     const bool via_header_index{qmd.linked_tsc != 0};
     const auto read_handle{[&](const auto& desc, u32 index) {
+        if (desc.cbuf_index == Shader::IMMEDIATE_HANDLE_CBUF_INDEX) {
+            ASSERT(desc.count == 1);
+            return TexturePair(desc.cbuf_offset, via_header_index);
+        }
         ASSERT(((qmd.const_buffer_enable_mask >> desc.cbuf_index) & 1) != 0);
         const u32 index_offset{index << desc.size_shift};
         const u32 offset{desc.cbuf_offset + index_offset};

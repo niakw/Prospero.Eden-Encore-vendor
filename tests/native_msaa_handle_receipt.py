@@ -1841,7 +1841,428 @@ _DYNAMIC_PAIR_RECEIPTS = {
   }
 }
 
+# Folded bindless handles use the existing descriptor identity. Reverse
+# their exact source delta before replaying the dynamic pair and FC27 receipts.
+_IMMEDIATE_HANDLE_RECEIPTS = {
+  "native_qmd_compute_environment.h": {
+    "before_blob": "34ea71a09c21fa48ebd5ac9883475f36bdcf578e",
+    "after_blob": "9dd1ecddf71f8f77f8fe1b6867159221e29db440",
+    "hunks": [
+      {
+        "line": 1393,
+        "before": [
+          "                                        NativeQmdImageKind kind) -> bool {",
+          "            for (const auto& desc : descriptors) {",
+          "                constexpr u32 max_handles = 256; // preflight resource budget",
+          "                if (!desc.count ||",
+          "                    result.image_handles.size() > max_handles ||",
+          "                    desc.count > max_handles - result.image_handles.size() ||",
+          "                    desc.size_shift >= 32 || (desc.cbuf_offset & 3U))",
+          "                    return false;",
+          "                using Descriptor = std::decay_t<decltype(desc)>;",
+          "                constexpr bool has_pair ="
+        ],
+        "after": [
+          "                                        NativeQmdImageKind kind) -> bool {",
+          "            for (const auto& desc : descriptors) {",
+          "                constexpr u32 max_handles = 256; // preflight resource budget",
+          "                const bool immediate = desc.cbuf_index == Shader::IMMEDIATE_HANDLE_CBUF_INDEX;",
+          "                if (!desc.count ||",
+          "                    result.image_handles.size() > max_handles ||",
+          "                    desc.count > max_handles - result.image_handles.size() ||",
+          "                    desc.size_shift >= 32 ||",
+          "                    (immediate ? desc.count != 1 : (desc.cbuf_offset & 3U) != 0))",
+          "                    return false;",
+          "                using Descriptor = std::decay_t<decltype(desc)>;",
+          "                constexpr bool has_pair ="
+        ]
+      },
+      {
+        "line": 1407,
+        "before": [
+          "                bool separate = false;",
+          "                if constexpr (has_pair) {",
+          "                    separate = desc.has_secondary;",
+          "                    if ((desc.secondary_is_dynamic && !separate) || desc.shift_left >= 32 ||",
+          "                        (separate && (desc.secondary_shift_left >= 32 ||",
+          "                                      (desc.secondary_cbuf_offset & 3U))))",
+          "                        return false;",
+          "                }",
+          "                for (u32 index = 0; index < desc.count; ++index) {",
+          "                    const u64 stride = u64{index} << desc.size_shift;",
+          "                    const u64 first = u64{desc.cbuf_offset} + stride;",
+          "                    if (first > 0x10000U - sizeof(u32))",
+          "                        return false;",
+          "                    NativeQmdImageHandle record{};",
+          "                    record.kind = kind;",
+          "                    record.primary_word = ReadCbufValue(desc.cbuf_index,",
+          "                                                         static_cast<u32>(first));",
+          "                    if constexpr (has_pair) {",
+          "                        record.primary_shift = desc.shift_left;",
+          "                        record.has_secondary = separate;"
+        ],
+        "after": [
+          "                bool separate = false;",
+          "                if constexpr (has_pair) {",
+          "                    separate = desc.has_secondary;",
+          "                    if ((immediate && (separate || desc.secondary_is_dynamic || desc.shift_left)) ||",
+          "                        (desc.secondary_is_dynamic && !separate) || desc.shift_left >= 32 ||",
+          "                        (separate && (desc.secondary_shift_left >= 32 ||",
+          "                                      (desc.secondary_cbuf_offset & 3U))))",
+          "                        return false;",
+          "                }",
+          "                for (u32 index = 0; index < desc.count; ++index) {",
+          "                    const u64 stride = u64{index} << desc.size_shift;",
+          "                    const u64 first = u64{desc.cbuf_offset} + stride;",
+          "                    if (!immediate && first > 0x10000U - sizeof(u32))",
+          "                        return false;",
+          "                    NativeQmdImageHandle record{};",
+          "                    record.kind = kind;",
+          "                    // The raw literal is not a GPU address. It still enters",
+          "                    // the exact same TIC/TSC table and lifetime validation.",
+          "                    record.primary_word = immediate ? desc.cbuf_offset",
+          "                        : ReadCbufValue(desc.cbuf_index, static_cast<u32>(first));",
+          "                    if constexpr (has_pair) {",
+          "                        record.primary_shift = desc.shift_left;",
+          "                        record.has_secondary = separate;"
+        ]
+      }
+    ]
+  },
+  "texture_pass.cpp": {
+    "before_blob": "0891650d2748ca6d221ca8716b9c4140e1dc98c8",
+    "after_blob": "99f6a4f55cac8ae7db099055d955c0a02ff5bbdd",
+    "hunks": [
+      {
+        "line": 399,
+        "before": [
+          "}",
+          "",
+          "static inline u32 GetTextureHandleCached(Environment& env, const ConstBufferAddr& cbuf) {",
+          "    // Must all be uniquely different variables",
+          "    // If has secondary, then it will be cbuf.secondary_{index|offset}, else its 0.",
+          "    // So we can just hand it out the raw variable without using sec_idx or sec_off"
+        ],
+        "after": [
+          "}",
+          "",
+          "static inline u32 GetTextureHandleCached(Environment& env, const ConstBufferAddr& cbuf) {",
+          "    if (cbuf.index == IMMEDIATE_HANDLE_CBUF_INDEX) return cbuf.offset;",
+          "    // Must all be uniquely different variables",
+          "    // If has secondary, then it will be cbuf.secondary_{index|offset}, else its 0.",
+          "    // So we can just hand it out the raw variable without using sec_idx or sec_off"
+        ]
+      },
+      {
+        "line": 584,
+        "before": [
+          "        // but not supported here at the moment",
+          "        return std::nullopt;",
+          "    }",
+          "    if (offset.IsImmediate()) {",
+          "        return ConstBufferAddr{",
+          "            .index = index.U32(),"
+        ],
+        "after": [
+          "        // but not supported here at the moment",
+          "        return std::nullopt;",
+          "    }",
+          "    // A guest CBUF number can never name an internal handle sentinel.",
+          "    if (index.U32() >= Info::MAX_CBUFS) return std::nullopt;",
+          "    if (offset.IsImmediate()) {",
+          "        return ConstBufferAddr{",
+          "            .index = index.U32(),"
+        ]
+      },
+      {
+        "line": 663,
+        "before": [
+          "TextureInst MakeInst(Environment& env, IR::Block* block, IR::Inst& inst, const HostTranslateInfo& host_info) {",
+          "    ConstBufferAddr addr;",
+          "    if (IsBindless(inst)) {",
+          "        const std::optional<ConstBufferAddr> track_addr{TrackCached(inst.Arg(0), env, host_info, block)};",
+          "",
+          "        const auto attribute_source = host_info.support_attribute_texture_handle"
+        ],
+        "after": [
+          "TextureInst MakeInst(Environment& env, IR::Block* block, IR::Inst& inst, const HostTranslateInfo& host_info) {",
+          "    ConstBufferAddr addr;",
+          "    if (IsBindless(inst)) {",
+          "        const IR::Value handle{ResolveConditionalPhi(inst.Arg(0), block).Resolve()};",
+          "        if (handle.IsImmediate() && handle.Type() == IR::Type::U32) {",
+          "            // Constant propagation (including a proved conditional Phi) can",
+          "            // produce the full raw handle. No CBUF read or address alignment",
+          "            // is required; zero is a valid raw handle too.",
+          "            return TextureInst{",
+          "                .cbuf = ConstBufferAddr{",
+          "                    .index = IMMEDIATE_HANDLE_CBUF_INDEX,",
+          "                    .offset = handle.U32(),",
+          "                    .shift_left = 0,",
+          "                    .secondary_index = 0,",
+          "                    .secondary_offset = 0,",
+          "                    .secondary_shift_left = 0,",
+          "                    .dynamic_offset = {},",
+          "                    .count = 1,",
+          "                    .has_secondary = false,",
+          "                },",
+          "                .inst = &inst,",
+          "                .block = block,",
+          "            };",
+          "        }",
+          "        const std::optional<ConstBufferAddr> track_addr{TrackCached(inst.Arg(0), env, host_info, block)};",
+          "",
+          "        const auto attribute_source = host_info.support_attribute_texture_handle"
+        ]
+      },
+      {
+        "line": 732,
+        "before": [
+          "}",
+          "",
+          "u32 GetTextureHandle(Environment& env, const ConstBufferAddr& cbuf) {",
+          "    const u32 secondary_index{cbuf.has_secondary ? cbuf.secondary_index : cbuf.index};",
+          "    const u32 secondary_offset{cbuf.has_secondary ? cbuf.secondary_offset : cbuf.offset};",
+          "    const u32 lhs_raw{env.ReadCbufValue(cbuf.index, cbuf.offset) << cbuf.shift_left};"
+        ],
+        "after": [
+          "}",
+          "",
+          "u32 GetTextureHandle(Environment& env, const ConstBufferAddr& cbuf) {",
+          "    if (cbuf.index == IMMEDIATE_HANDLE_CBUF_INDEX) return cbuf.offset;",
+          "    const u32 secondary_index{cbuf.has_secondary ? cbuf.secondary_index : cbuf.index};",
+          "    const u32 secondary_offset{cbuf.has_secondary ? cbuf.secondary_offset : cbuf.offset};",
+          "    const u32 lhs_raw{env.ReadCbufValue(cbuf.index, cbuf.offset) << cbuf.shift_left};"
+        ]
+      }
+    ]
+  },
+  "shader_info.h": {
+    "before_blob": "9a5044ed45f7f000fba8e92703382d544ae81114",
+    "after_blob": "ea459f12eb8004fddee10a1aeaab825564e1b57f",
+    "hunks": [
+      {
+        "line": 40,
+        "before": [
+          "/// Constant buffer index marking a texture handle that the shader receives as a vertex attribute",
+          "/// instead of reading it from a constant buffer. The host supplies the handle of each draw run.",
+          "constexpr u32 ATTRIBUTE_HANDLE_CBUF_INDEX = 0xFFFF;",
+          "",
+          "enum class TexturePixelFormat {",
+          "    A8B8G8R8_UNORM,"
+        ],
+        "after": [
+          "/// Constant buffer index marking a texture handle that the shader receives as a vertex attribute",
+          "/// instead of reading it from a constant buffer. The host supplies the handle of each draw run.",
+          "constexpr u32 ATTRIBUTE_HANDLE_CBUF_INDEX = 0xFFFF;",
+          "// A bindless handle fully folded in guest IR is a raw TIC/TSC word, not",
+          "// a byte address. Reuse the existing descriptor identity without adding an ABI field.",
+          "constexpr u32 IMMEDIATE_HANDLE_CBUF_INDEX = 0xFFFE;",
+          "",
+          "enum class TexturePixelFormat {",
+          "    A8B8G8R8_UNORM,"
+        ]
+      }
+    ]
+  },
+  "gl_compute_pipeline.cpp": {
+    "before_blob": "02ca434e648dfde93459d10e8ee17b49a1c80159",
+    "after_blob": "6383d3dc81af8142a2b3094be04789bd909662af",
+    "hunks": [
+      {
+        "line": 104,
+        "before": [
+          "    const auto& cbufs{qmd.const_buffer_config};",
+          "    const bool via_header_index{qmd.linked_tsc != 0};",
+          "    const auto read_handle{[&](const auto& desc, u32 index) {",
+          "        ASSERT(((qmd.const_buffer_enable_mask >> desc.cbuf_index) & 1) != 0);",
+          "        const u32 index_offset{index << desc.size_shift};",
+          "        const u32 offset{desc.cbuf_offset + index_offset};"
+        ],
+        "after": [
+          "    const auto& cbufs{qmd.const_buffer_config};",
+          "    const bool via_header_index{qmd.linked_tsc != 0};",
+          "    const auto read_handle{[&](const auto& desc, u32 index) {",
+          "        if (desc.cbuf_index == Shader::IMMEDIATE_HANDLE_CBUF_INDEX) {",
+          "            ASSERT(desc.count == 1);",
+          "            return TexturePair(desc.cbuf_offset, via_header_index);",
+          "        }",
+          "        ASSERT(((qmd.const_buffer_enable_mask >> desc.cbuf_index) & 1) != 0);",
+          "        const u32 index_offset{index << desc.size_shift};",
+          "        const u32 offset{desc.cbuf_offset + index_offset};"
+        ]
+      }
+    ]
+  },
+  "gl_graphics_pipeline.cpp": {
+    "before_blob": "0283be352c8313c213ce904ad0dc9cdb92637414",
+    "after_blob": "8f46b3671ce70e3751639b2ac1ae6a6ff3e9c1f3",
+    "hunks": [
+      {
+        "line": 305,
+        "before": [
+          "        }",
+          "        const auto& cbufs{maxwell3d->state.shader_stages[stage].const_buffers};",
+          "        const auto read_handle{[&](const auto& desc, u32 index) {",
+          "            ASSERT(cbufs[desc.cbuf_index].enabled);",
+          "            const u32 index_offset{index << desc.size_shift};",
+          "            const u32 offset{desc.cbuf_offset + index_offset};"
+        ],
+        "after": [
+          "        }",
+          "        const auto& cbufs{maxwell3d->state.shader_stages[stage].const_buffers};",
+          "        const auto read_handle{[&](const auto& desc, u32 index) {",
+          "            if (desc.cbuf_index == Shader::IMMEDIATE_HANDLE_CBUF_INDEX) {",
+          "                ASSERT(desc.count == 1);",
+          "                return TexturePair(desc.cbuf_offset, via_header_index);",
+          "            }",
+          "            ASSERT(cbufs[desc.cbuf_index].enabled);",
+          "            const u32 index_offset{index << desc.size_shift};",
+          "            const u32 offset{desc.cbuf_offset + index_offset};"
+        ]
+      }
+    ]
+  },
+  "vk_compute_pipeline.cpp": {
+    "before_blob": "0f78ef2e9890c6a612228f63c152fed8483ca4a2",
+    "after_blob": "dda41e7c2bd830b6ce26cbec4a487d408d207ed5",
+    "hunks": [
+      {
+        "line": 187,
+        "before": [
+          "    const auto& cbufs{qmd.const_buffer_config};",
+          "    const bool via_header_index{qmd.linked_tsc != 0};",
+          "    const auto read_handle{[&](const auto& desc, u32 index) {",
+          "        ASSERT(((qmd.const_buffer_enable_mask >> desc.cbuf_index) & 1) != 0);",
+          "        const u32 index_offset{index << desc.size_shift};",
+          "        const u32 offset{desc.cbuf_offset + index_offset};"
+        ],
+        "after": [
+          "    const auto& cbufs{qmd.const_buffer_config};",
+          "    const bool via_header_index{qmd.linked_tsc != 0};",
+          "    const auto read_handle{[&](const auto& desc, u32 index) {",
+          "        if (desc.cbuf_index == Shader::IMMEDIATE_HANDLE_CBUF_INDEX) {",
+          "            ASSERT(desc.count == 1);",
+          "            return TexturePair(desc.cbuf_offset, via_header_index);",
+          "        }",
+          "        ASSERT(((qmd.const_buffer_enable_mask >> desc.cbuf_index) & 1) != 0);",
+          "        const u32 index_offset{index << desc.size_shift};",
+          "        const u32 offset{desc.cbuf_offset + index_offset};"
+        ]
+      }
+    ]
+  },
+  "vk_compute_pipeline_cost.cpp": {
+    "before_blob": "f9ccb8ccd0d68d4adc5ed06f6e795b01aa1149e9",
+    "after_blob": "b6d6a2678ea96bb176932e8eaea21067b32b1efb",
+    "hunks": [
+      {
+        "line": 381,
+        "before": [
+          "    }};",
+          "#endif",
+          "    const auto read_handle{[&](const auto& desc, u32 index) {",
+          "        ASSERT(((qmd.const_buffer_enable_mask >> desc.cbuf_index) & 1) != 0);",
+          "        const u32 index_offset{index << desc.size_shift};",
+          "        const u32 offset{desc.cbuf_offset + index_offset};"
+        ],
+        "after": [
+          "    }};",
+          "#endif",
+          "    const auto read_handle{[&](const auto& desc, u32 index) {",
+          "        if (desc.cbuf_index == Shader::IMMEDIATE_HANDLE_CBUF_INDEX) {",
+          "            ASSERT(desc.count == 1);",
+          "            return TexturePair(desc.cbuf_offset, via_header_index);",
+          "        }",
+          "        ASSERT(((qmd.const_buffer_enable_mask >> desc.cbuf_index) & 1) != 0);",
+          "        const u32 index_offset{index << desc.size_shift};",
+          "        const u32 offset{desc.cbuf_offset + index_offset};"
+        ]
+      }
+    ]
+  },
+  "vk_graphics_pipeline.cpp": {
+    "before_blob": "f8d25d411e2f3e245e5598ac9e8dabe230f5d682",
+    "after_blob": "5c41d26ed02b2936918b6d680348aeb065821f93",
+    "hunks": [
+      {
+        "line": 392,
+        "before": [
+          "        }",
+          "        const auto& cbufs{maxwell3d->state.shader_stages[stage].const_buffers};",
+          "        const auto read_handle{[&](const auto& desc, u32 index) {",
+          "            ASSERT(cbufs[desc.cbuf_index].enabled);",
+          "            const u32 index_offset{index << desc.size_shift};",
+          "            const u32 offset{desc.cbuf_offset + index_offset};"
+        ],
+        "after": [
+          "        }",
+          "        const auto& cbufs{maxwell3d->state.shader_stages[stage].const_buffers};",
+          "        const auto read_handle{[&](const auto& desc, u32 index) {",
+          "            if (desc.cbuf_index == Shader::IMMEDIATE_HANDLE_CBUF_INDEX) {",
+          "                ASSERT(desc.count == 1);",
+          "                return TexturePair(desc.cbuf_offset, via_header_index);",
+          "            }",
+          "            ASSERT(cbufs[desc.cbuf_index].enabled);",
+          "            const u32 index_offset{index << desc.size_shift};",
+          "            const u32 offset{desc.cbuf_offset + index_offset};"
+        ]
+      }
+    ]
+  },
+  "vk_graphics_pipeline_cost.cpp": {
+    "before_blob": "9a4c7d7d472c12ca0805415a565435ada1e97cbc",
+    "after_blob": "b44d473a0ddd55b7a5bd131a7f8be8fe511bb6ea",
+    "hunks": [
+      {
+        "line": 686,
+        "before": [
+          "        }",
+          "        const auto& cbufs{maxwell3d->state.shader_stages[stage].const_buffers};",
+          "        const auto read_handle{[&](const auto& desc, u32 index) {",
+          "            if (desc.cbuf_index == Shader::ATTRIBUTE_HANDLE_CBUF_INDEX) {",
+          "                return TexturePair(attribute_handle, via_header_index);",
+          "            }"
+        ],
+        "after": [
+          "        }",
+          "        const auto& cbufs{maxwell3d->state.shader_stages[stage].const_buffers};",
+          "        const auto read_handle{[&](const auto& desc, u32 index) {",
+          "            if (desc.cbuf_index == Shader::IMMEDIATE_HANDLE_CBUF_INDEX) {",
+          "                ASSERT(desc.count == 1);",
+          "                return TexturePair(desc.cbuf_offset, via_header_index);",
+          "            }",
+          "            if (desc.cbuf_index == Shader::ATTRIBUTE_HANDLE_CBUF_INDEX) {",
+          "                return TexturePair(attribute_handle, via_header_index);",
+          "            }"
+        ]
+      }
+    ]
+  }
+}
+
+def restore_immediate_handle(name, source):
+    name = name.split('/')[-1]
+    record = _IMMEDIATE_HANDLE_RECEIPTS.get(name)
+    if record is None:
+        return source
+    digest = blob(source.encode())
+    pair = _DYNAMIC_PAIR_RECEIPTS.get(name)
+    packed = _PACKED_R16_RECEIPTS.get(name)
+    if digest == record['before_blob'] or (pair and digest == pair['before_blob']) or (packed and digest == packed['before_blob']):
+        return source
+    assert digest == record['after_blob'], ('immediate handle owner drift', name, digest)
+    lines = source.split('\n')
+    for hunk in reversed(record['hunks']):
+        start = hunk['line']
+        stop = start + len(hunk['after'])
+        assert lines[start:stop] == hunk['after'], ('immediate handle reverse drift', name)
+        lines[start:stop] = hunk['before']
+    source = '\n'.join(lines)
+    assert blob(source.encode()) == record['before_blob'], ('immediate handle predecessor drift', name)
+    return source
+
 def restore_dynamic_pair(name, source):
+    source = restore_immediate_handle(name, source)
     name = name.split('/')[-1]
     record = _DYNAMIC_PAIR_RECEIPTS.get(name)
     if record is None:

@@ -400,6 +400,7 @@ static inline bool IsAttributeHandle(const ConstBufferAddr& cbuf) {
 }
 
 static inline u32 GetTextureHandleCached(Environment& env, const ConstBufferAddr& cbuf) {
+    if (cbuf.index == IMMEDIATE_HANDLE_CBUF_INDEX) return cbuf.offset;
     // Must all be uniquely different variables
     // If has secondary, then it will be cbuf.secondary_{index|offset}, else its 0.
     // So we can just hand it out the raw variable without using sec_idx or sec_off
@@ -584,6 +585,8 @@ std::optional<ConstBufferAddr> TryGetConstBuffer(const IR::Inst* inst, Environme
         // but not supported here at the moment
         return std::nullopt;
     }
+    // A guest CBUF number can never name an internal handle sentinel.
+    if (index.U32() >= Info::MAX_CBUFS) return std::nullopt;
     if (offset.IsImmediate()) {
         return ConstBufferAddr{
             .index = index.U32(),
@@ -661,6 +664,27 @@ std::optional<u32> IsAttributeSourcedHandle(const IR::Value& handle) {
 TextureInst MakeInst(Environment& env, IR::Block* block, IR::Inst& inst, const HostTranslateInfo& host_info) {
     ConstBufferAddr addr;
     if (IsBindless(inst)) {
+        const IR::Value handle{ResolveConditionalPhi(inst.Arg(0), block).Resolve()};
+        if (handle.IsImmediate() && handle.Type() == IR::Type::U32) {
+            // Constant propagation (including a proved conditional Phi) can
+            // produce the full raw handle. No CBUF read or address alignment
+            // is required; zero is a valid raw handle too.
+            return TextureInst{
+                .cbuf = ConstBufferAddr{
+                    .index = IMMEDIATE_HANDLE_CBUF_INDEX,
+                    .offset = handle.U32(),
+                    .shift_left = 0,
+                    .secondary_index = 0,
+                    .secondary_offset = 0,
+                    .secondary_shift_left = 0,
+                    .dynamic_offset = {},
+                    .count = 1,
+                    .has_secondary = false,
+                },
+                .inst = &inst,
+                .block = block,
+            };
+        }
         const std::optional<ConstBufferAddr> track_addr{TrackCached(inst.Arg(0), env, host_info, block)};
 
         const auto attribute_source = host_info.support_attribute_texture_handle
@@ -709,6 +733,7 @@ TextureInst MakeInst(Environment& env, IR::Block* block, IR::Inst& inst, const H
 }
 
 u32 GetTextureHandle(Environment& env, const ConstBufferAddr& cbuf) {
+    if (cbuf.index == IMMEDIATE_HANDLE_CBUF_INDEX) return cbuf.offset;
     const u32 secondary_index{cbuf.has_secondary ? cbuf.secondary_index : cbuf.index};
     const u32 secondary_offset{cbuf.has_secondary ? cbuf.secondary_offset : cbuf.offset};
     const u32 lhs_raw{env.ReadCbufValue(cbuf.index, cbuf.offset) << cbuf.shift_left};

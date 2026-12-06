@@ -1394,10 +1394,12 @@ public:
                                         NativeQmdImageKind kind) -> bool {
             for (const auto& desc : descriptors) {
                 constexpr u32 max_handles = 256; // preflight resource budget
+                const bool immediate = desc.cbuf_index == Shader::IMMEDIATE_HANDLE_CBUF_INDEX;
                 if (!desc.count ||
                     result.image_handles.size() > max_handles ||
                     desc.count > max_handles - result.image_handles.size() ||
-                    desc.size_shift >= 32 || (desc.cbuf_offset & 3U))
+                    desc.size_shift >= 32 ||
+                    (immediate ? desc.count != 1 : (desc.cbuf_offset & 3U) != 0))
                     return false;
                 using Descriptor = std::decay_t<decltype(desc)>;
                 constexpr bool has_pair =
@@ -1406,7 +1408,8 @@ public:
                 bool separate = false;
                 if constexpr (has_pair) {
                     separate = desc.has_secondary;
-                    if ((desc.secondary_is_dynamic && !separate) || desc.shift_left >= 32 ||
+                    if ((immediate && (separate || desc.secondary_is_dynamic || desc.shift_left)) ||
+                        (desc.secondary_is_dynamic && !separate) || desc.shift_left >= 32 ||
                         (separate && (desc.secondary_shift_left >= 32 ||
                                       (desc.secondary_cbuf_offset & 3U))))
                         return false;
@@ -1414,12 +1417,14 @@ public:
                 for (u32 index = 0; index < desc.count; ++index) {
                     const u64 stride = u64{index} << desc.size_shift;
                     const u64 first = u64{desc.cbuf_offset} + stride;
-                    if (first > 0x10000U - sizeof(u32))
+                    if (!immediate && first > 0x10000U - sizeof(u32))
                         return false;
                     NativeQmdImageHandle record{};
                     record.kind = kind;
-                    record.primary_word = ReadCbufValue(desc.cbuf_index,
-                                                         static_cast<u32>(first));
+                    // The raw literal is not a GPU address. It still enters
+                    // the exact same TIC/TSC table and lifetime validation.
+                    record.primary_word = immediate ? desc.cbuf_offset
+                        : ReadCbufValue(desc.cbuf_index, static_cast<u32>(first));
                     if constexpr (has_pair) {
                         record.primary_shift = desc.shift_left;
                         record.has_secondary = separate;

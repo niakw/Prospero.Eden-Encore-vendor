@@ -41,6 +41,9 @@ constexpr u32 NUM_TEXTURE_TYPES = 9;
 /// Constant buffer index marking a texture handle that the shader receives as a vertex attribute
 /// instead of reading it from a constant buffer. The host supplies the handle of each draw run.
 constexpr u32 ATTRIBUTE_HANDLE_CBUF_INDEX = 0xFFFF;
+// A bindless handle fully folded in guest IR is a raw TIC/TSC word, not
+// a byte address. Reuse the existing descriptor identity without adding an ABI field.
+constexpr u32 IMMEDIATE_HANDLE_CBUF_INDEX = 0xFFFE;
 
 enum class TexturePixelFormat {
     A8B8G8R8_UNORM,
