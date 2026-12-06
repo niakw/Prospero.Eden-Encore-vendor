@@ -15,6 +15,9 @@ real_fences=cut("bool IGraphicsVideoDecoderSession::EnsureSyncpoint() {",
                 "\nvoid IGraphicsVideoDecoderSession::RegisterBuffer(")
 real_release=cut("void IGraphicsVideoDecoderSession::ReleaseBuffer(",
                  "\nvoid IGraphicsVideoDecoderSession::UnregisterBuffer(")
+real_completion=cut("void IGraphicsVideoDecoderSession::CompleteFence(",
+                    "\nvoid IGraphicsVideoDecoderSession::Pump(")
+completion_header=ROOT/"encore-active/eden/src/core/hle/service/am/service/native_video_completion.h"
 for predicate in ("release_id == NoSyncpoint && release_value == 0",
                   "release_id == 0 || release_id >= MaxSyncpoints",
                   "IsSyncpointAllocated(release_id)"):
@@ -34,6 +37,7 @@ cpp=r"""
 #include <optional>
 #include <set>
 #include <vector>
+#include "__COMPLETION_HEADER__"
 using u32=std::uint32_t;
 namespace Kernel {
 constexpr u32 ResultInvalidHandle=6,ResultBusy=8,ResultOutOfResource=7;
@@ -81,7 +85,9 @@ struct FakeOwner {
  }
 };
 struct GuestSyncpoints {
- std::array<u32,192> ticks{};
+ std::array<u32,192> ticks{}, completed{};
+ void IncrementGuest(u32 id){++ticks.at(id);}
+ void IncrementHost(u32 id){++completed.at(id);}
  unsigned readiness_calls{},value_reads{};
  u32 GetGuestSyncpointValue(u32 id){
   assert(id<192);++value_reads;return ticks[id];
@@ -102,19 +108,22 @@ struct IGraphicsVideoDecoderSession {
  static constexpr u32 NoSyncpoint=~u32{0};
  static constexpr u32 MaxSyncpoints=192;
  struct ReleaseFence{u32 id{},value{};};
- struct AvailableImage{u32 id{};std::optional<ReleaseFence> release;};
+ struct AvailableImage{u32 id{};std::optional<ReleaseFence> release;u32 completion{};};
  struct Output{u32 image{};};
  std::shared_ptr<FakeOwner> m_owner=std::make_shared<FakeOwner>();
  FakeSystem system{};
  std::set<u32> m_registered{7},m_guest_owned{7};
  std::deque<AvailableImage> m_available;
  std::deque<Output> m_outputs;
- u32 m_syncpoint{NoSyncpoint},m_reserved_value{};
- bool m_creator{},m_finalized{};
+ u32 m_syncpoint{NoSyncpoint};
+ Service::AM::VideoDecoderProtocol::NativeVideoCompletion m_completion;
+ bool m_creator{},m_finalized{},m_stopped{};
  unsigned pump_calls{};
  bool EnsureSyncpoint();
  std::optional<std::array<u32,4>> ReserveFence();
  void ReleaseBuffer(HLERequestContext&);
+ void CompleteFence(u32);
+ void CancelPendingFences();
  void Acknowledge(HLERequestContext& ctx,u32 result){
   IPC::ResponseBuilder rb{ctx,2};rb.Push(result);
  }
@@ -122,6 +131,7 @@ struct IGraphicsVideoDecoderSession {
 };
 __REAL_FENCES__
 __REAL_RELEASE__
+__REAL_COMPLETION__
 static HLERequestContext Input(u32 encoded_id,u32 value){
  HLERequestContext c;c.words[2]=7;c.words[4]=encoded_id;c.words[6]=value;return c;
 }
@@ -131,7 +141,7 @@ static void Invalid(u32 encoded_id,u32 value){
  d.ReleaseBuffer(c);
  assert(c.response.size()==1 && c.response[0]==Kernel::ResultInvalidHandle);
  assert(d.m_guest_owned.contains(7)&&d.m_available.empty());
- assert(d.m_reserved_value==0 && d.pump_calls==0);
+ assert(!d.m_completion.Outstanding(1) && d.pump_calls==0);
  assert(d.system.host.sync.value_reads==0);
 }
 int main(){
@@ -166,7 +176,7 @@ int main(){
   assert(d.EnsureSyncpoint()&&d.m_syncpoint==5);
   auto c=Input(~u32{5},10);d.ReleaseBuffer(c);
   assert(c.response.size()==1 && c.response[0]==Kernel::ResultInvalidHandle);
-  assert(d.m_guest_owned.contains(7) && d.m_reserved_value==0);
+  assert(d.m_guest_owned.contains(7) && !d.m_completion.Outstanding(1));
   d.system.host.sync.ticks[5]=10;c.response.clear();d.ReleaseBuffer(c);
   assert(c.response.size()==5 && c.response[0]==ResultSuccess);
  }
@@ -181,7 +191,24 @@ int main(){
   d.m_outputs.push_back({7});
   auto c=Input(0,0);d.ReleaseBuffer(c);
   assert(c.response.size()==1 && c.response[0]==Kernel::ResultBusy);
-  assert(d.m_guest_owned.contains(7)&&d.m_reserved_value==0);
+  assert(d.m_guest_owned.contains(7)&&!d.m_completion.Outstanding(1));
+ }
+ // The real post-Stop release path retires a cancellation without pixels.
+ {
+  IGraphicsVideoDecoderSession d;
+  d.m_stopped=true;
+  d.m_owner->m_native_module->c.pool.reserved[15]=true;
+  auto c=Input(~u32{15},77);
+  d.ReleaseBuffer(c);
+  assert(c.response.size()==5 && c.response[0]==ResultSuccess);
+  assert(d.m_available.size()==1 && d.m_available.front().completion==0);
+  assert(d.m_available.front().release->value==77);
+  assert(d.system.host.sync.ticks[5]==1 && d.system.host.sync.completed[5]==1);
+  assert(d.m_outputs.empty());
+  d.CancelPendingFences();
+  assert(d.system.host.sync.ticks[5]==1 && d.system.host.sync.completed[5]==1);
+  d.CompleteFence(1);
+  assert(d.system.host.sync.ticks[5]==1 && d.system.host.sync.completed[5]==1);
  }
  std::puts("H05_REAL_RELEASE_FENCE_OWNER_PASS"
            " none_sentinel=no_lookup zero=refused unallocated=refused"
@@ -189,7 +216,7 @@ int main(){
            " owner_fence_ready=accepted invalid_module=refused"
            " no_fabricated_image_release=1");
 }
-""".replace("__REAL_FENCES__",real_fences).replace("__REAL_RELEASE__",real_release)
+""".replace("__REAL_FENCES__",real_fences).replace("__REAL_RELEASE__",real_release).replace("__REAL_COMPLETION__",real_completion).replace("__COMPLETION_HEADER__",str(completion_header))
 with tempfile.TemporaryDirectory(prefix="h05-release-fence-") as temp:
  path=Path(temp)/"owner.cpp";path.write_text(cpp)
  for cc in dict.fromkeys(x for x in (shutil.which("clang++"),shutil.which("g++")) if x):

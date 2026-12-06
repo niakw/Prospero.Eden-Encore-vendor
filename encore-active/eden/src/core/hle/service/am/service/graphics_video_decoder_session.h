@@ -14,6 +14,7 @@
 #include "core/hle/service/service.h"
 #include "core/hle/service/kernel_helpers.h"
 #include "core/hle/service/am/service/native_video_ready_state.h"
+#include "core/hle/service/am/service/native_video_completion.h"
 #include "core/hle/kernel/k_auto_object.h"
 #include "core/hle/kernel/k_transfer_memory.h"
 #include "video_core/host1x/nx2_video_decoder.h"
@@ -41,6 +42,7 @@ private:
     struct AvailableImage {
         u32 id{};
         std::optional<ReleaseFence> release;
+        u32 completion{}; // zero: previous run cancelled this reservation
     };
     struct PendingPicture {
         Tegra::Host1x::Nx2Picture picture;
@@ -67,6 +69,8 @@ private:
     void SubmitInput(HLERequestContext& ctx);
     void GetOutputInfo(HLERequestContext& ctx);
     void Pump();
+    void CompleteFence(u32 value);
+    void CancelPendingFences();
     void Acknowledge(HLERequestContext& ctx, Result result);
     [[nodiscard]] bool EnsureSyncpoint();
     [[nodiscard]] std::optional<std::array<u32, 4>> ReserveFence();
@@ -86,11 +90,12 @@ private:
     std::set<u32> m_registered;
     std::set<u32> m_guest_owned;
     u32 m_syncpoint{NoSyncpoint};
-    u32 m_reserved_value{};
+    VideoDecoderProtocol::NativeVideoCompletion m_completion;
     u64 m_submitted{};
     bool m_creator{};
     bool m_initialized{};
     bool m_started{};
+    bool m_stopped{};
     bool m_finalized{};
 };
 } // namespace Service::AM

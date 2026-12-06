@@ -29,7 +29,8 @@ assert "TryAllocateSyncpoint(false)" in real
 assert "SyncpointManager::TryAllocateSyncpoint(bool client_managed)" in source
 assert "if (id == 0 || id >= MaxSyncpoints) return false;" in real
 assert real.index("if (id == 0 || id >= MaxSyncpoints)") < real.index("m_syncpoint = id;")
-assert real.index("m_syncpoint = id;") < real.index("m_reserved_value =")
+assert real.index("m_syncpoint = id;") < real.index("m_completion.Reset(")
+completion_header=OWNER.with_name("native_video_completion.h")
 cpp=r"""
 #include <array>
 #include <cassert>
@@ -39,6 +40,7 @@ cpp=r"""
 #include <memory>
 #include <mutex>
 #include <optional>
+#include "__COMPLETION_HEADER__"
 using u32=std::uint32_t;
 struct Pool {
     u32 next{5};
@@ -83,7 +85,7 @@ struct IGraphicsVideoDecoderSession {
     std::shared_ptr<Owner> m_owner=std::make_shared<Owner>();
     TestSystem system{};
     u32 m_syncpoint{NoSyncpoint};
-    u32 m_reserved_value{};
+    Service::AM::VideoDecoderProtocol::NativeVideoCompletion m_completion;
     bool EnsureSyncpoint();
     std::optional<std::array<u32,4>> ReserveFence();
 };
@@ -92,7 +94,7 @@ static void Deny(u32 returned){
     IGraphicsVideoDecoderSession d;
     d.m_owner->m_native_module->c.pool.next=returned;
     assert(!d.ReserveFence());
-    assert(d.m_syncpoint==d.NoSyncpoint && d.m_reserved_value==0);
+    assert(d.m_syncpoint==d.NoSyncpoint && !d.m_completion.Outstanding(1));
     assert(d.system.host.points.reads==0);
 }
 int main(){
@@ -102,7 +104,7 @@ int main(){
     IGraphicsVideoDecoderSession unavailable;
     unavailable.m_owner->m_native_module.reset();
     assert(!unavailable.ReserveFence());
-    assert(unavailable.m_reserved_value==0);
+    assert(!unavailable.m_completion.Outstanding(1));
     IGraphicsVideoDecoderSession accepted;
     accepted.m_owner->m_native_module->c.pool.next=191;
     auto a=accepted.ReserveFence();
@@ -113,9 +115,40 @@ int main(){
     assert(b && *b==expected_b);
     assert(accepted.system.host.points.reads==1);
     assert(accepted.m_owner->m_native_module->c.pool.allocated==1);
-    accepted.m_reserved_value=std::numeric_limits<u32>::max();
+    accepted.m_completion.Reset(std::numeric_limits<u32>::max());
     assert(!accepted.ReserveFence());
-    assert(accepted.m_reserved_value==std::numeric_limits<u32>::max());
+    assert(!accepted.ReserveFence());
+    // Saturation, rollback, gaps, cancellation and repeated ring reuse.
+    using Ledger=Service::AM::VideoDecoderProtocol::NativeVideoCompletion;
+    Ledger ledger;
+    ledger.Reset(100);
+    u32 published=100;
+    const auto publish=[&]{++published;};
+    for (u32 cycle=0;cycle<16;++cycle) {
+        const u32 first=published+1;
+        for (u32 i=0;i<Ledger::Capacity;++i) {
+            assert(ledger.Reserve()==first+i);
+        }
+        assert(!ledger.Reserve());
+        for (u32 i=Ledger::Capacity-1;i>0;--i) {
+            ledger.Complete(first+i,publish);
+            assert(published==first-1);
+        }
+        ledger.Complete(first,publish);
+        assert(published==first+Ledger::Capacity-1);
+        ledger.Complete(first,publish);
+        assert(published==first+Ledger::Capacity-1);
+    }
+    const auto rolled=ledger.Reserve(); assert(rolled);
+    ledger.Rollback(*rolled);
+    assert(ledger.Reserve()==rolled);
+    const auto second=ledger.Reserve(); assert(second);
+    ledger.Complete(*second,publish);
+    assert(published+2==*second);
+    ledger.CancelAll(publish);
+    assert(published==*second);
+    ledger.CancelAll(publish);
+    assert(published==*second);
     assert(accepted.system.host.points.reads==1);
     std::puts("H05_REAL_SYNCPOINT_OWNER_EXHAUSTION_PASS"
               " pool_zero=refused invalid_high=refused"
@@ -123,7 +156,7 @@ int main(){
               " values=13,14 overflow=refused"
               " no_false_guest_fence=1");
 }
-""".replace("__REAL_OWNER__",real)
+""".replace("__REAL_OWNER__",real).replace("__COMPLETION_HEADER__",str(completion_header))
 compilers=list(dict.fromkeys(c for c in
      (shutil.which("clang++"),shutil.which("g++")) if c))
 assert compilers

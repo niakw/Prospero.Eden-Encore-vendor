@@ -558,9 +558,15 @@ assert "std::nullopt, &wrapping_guest_actions[id]);" in guest_inc
 assert "guest_action_storage[id], id)" not in guest_inc
 assert "host_action_storage[id], id)" in host_inc
 video=(R/"encore-active/eden/src/core/hle/service/am/service/graphics_video_decoder_session.cpp").read_text()
-video_publish=video.split("m_available.erase(ready);",1)[1].split("m_ready->SetRoom",1)[0]
+video_publish=video.split("void IGraphicsVideoDecoderSession::CompleteFence(",1)[1].split(
+    "void IGraphicsVideoDecoderSession::CancelPendingFences(",1)[0]
+assert "m_completion.Complete(value," in video_publish
 assert video_publish.index("syncpoints.IncrementGuest(m_syncpoint);") < video_publish.index(
     "syncpoints.IncrementHost(m_syncpoint);")
+pump=video.split("void IGraphicsVideoDecoderSession::Pump() {",1)[1].split(
+    "void IGraphicsVideoDecoderSession::SubmitInput(",1)[0]
+assert pump.index("m_owner->WriteVideoSurface(") < pump.index("CompleteFence(completion)")
+assert "syncpoints.IncrementGuest(m_syncpoint)" not in pump
 
 # Decoder/VIC teardown must not strand a submitted fence when StopDevice
 # drops queued CDMA words. This is the bounded Lichii #2622 completion

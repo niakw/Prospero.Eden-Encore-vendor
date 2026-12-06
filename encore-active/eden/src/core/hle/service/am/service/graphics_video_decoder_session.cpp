@@ -188,6 +188,7 @@ void IGraphicsVideoDecoderSession::Start(HLERequestContext& ctx) {
         return;
     }
     m_started = true;
+    m_stopped = false;
     m_ready->Set(true, m_pending.size() < MaxFrames);
     m_ready->Notify();
     Acknowledge(ctx, ResultSuccess);
@@ -200,11 +201,15 @@ void IGraphicsVideoDecoderSession::Stop(HLERequestContext& ctx) {
     }
     m_pending.clear();
     if (m_decoder) m_decoder->Reset();
-    if (ctx.GetCommand() == 207) m_started = false;
+    if (ctx.GetCommand() == 207) {
+        m_started = false;
+        m_stopped = true;
+        CancelPendingFences();
+    }
     m_ready->Set(m_started, m_pending.size() < MaxFrames);
     if (!m_started && m_event) m_event->Clear(system.Kernel());
-    // No fake fence completion: buffered output without a decoded image
-    // cannot become a successful GPU presentation on Flush or Stop.
+    // Flush preserves reservations. Stop cancels them without creating
+    // any decoded output; it must not strand GPU work waiting before Finalize.
     Acknowledge(ctx, ResultSuccess);
 }
 
@@ -225,6 +230,7 @@ void IGraphicsVideoDecoderSession::Finalize(HLERequestContext& ctx) {
     }
     if (m_event) m_event->Clear(system.Kernel());
     m_pending.clear();
+    CancelPendingFences();
     m_decoder.reset();
     m_work_buffer.Reset(nullptr);
     m_finalized = true;
@@ -307,13 +313,15 @@ bool IGraphicsVideoDecoderSession::EnsureSyncpoint() {
     // a valid, potentially unrelated GPU fence.
     if (id == 0 || id >= MaxSyncpoints) return false;
     m_syncpoint = id;
-    m_reserved_value = system.Host1x().GetSyncpointManager().GetGuestSyncpointValue(id);
+    m_completion.Reset(system.Host1x().GetSyncpointManager().GetGuestSyncpointValue(id));
     return true;
 }
 
 std::optional<std::array<u32, 4>> IGraphicsVideoDecoderSession::ReserveFence() {
-    if (!EnsureSyncpoint() || m_reserved_value == std::numeric_limits<u32>::max()) return {};
-    return std::array<u32, 4>{~m_syncpoint, 0U, ++m_reserved_value, 0U};
+    if (!EnsureSyncpoint()) return {};
+    const auto value = m_completion.Reserve();
+    if (!value) return {};
+    return std::array<u32, 4>{~m_syncpoint, 0U, *value, 0U};
 }
 
 void IGraphicsVideoDecoderSession::RegisterBuffer(HLERequestContext& ctx) {
@@ -332,10 +340,10 @@ void IGraphicsVideoDecoderSession::RegisterBuffer(HLERequestContext& ctx) {
     // completion fence for a surface that failed to enter the queue.
     try {
         m_registered.insert(image);
-        m_available.push_back({image, std::nullopt});
+        m_available.push_back({image, std::nullopt, (*fence)[2]});
     } catch (const std::bad_alloc&) {
         m_registered.erase(image);
-        --m_reserved_value;
+        m_completion.Rollback((*fence)[2]);
         Acknowledge(ctx, Kernel::ResultOutOfResource);
         return;
     }
@@ -396,13 +404,20 @@ void IGraphicsVideoDecoderSession::ReleaseBuffer(HLERequestContext& ctx) {
     // the just-reserved completion value is rolled back.
     try {
         m_available.push_back({image, release_id == NoSyncpoint
-            ? std::nullopt : std::optional<ReleaseFence>{{release_id, release_value}}});
+            ? std::nullopt : std::optional<ReleaseFence>{{release_id, release_value}}, (*fence)[2]});
     } catch (const std::bad_alloc&) {
-        --m_reserved_value;
+        m_completion.Rollback((*fence)[2]);
         Acknowledge(ctx, Kernel::ResultOutOfResource);
         return;
     }
     m_guest_owned.erase(image);
+    if (m_stopped && !no_release_fence) {
+        // Lichii #2972: a release after Stop can precede a GPU wait and
+        // Finalize. Retire the cancellation, never pretend a frame was written.
+        // Also cancel any earlier reservations made while stopped; a
+        // monotonic syncpoint cannot retire this release across a hole.
+        CancelPendingFences();
+    }
     IPC::ResponseBuilder rb{ctx, 6};
     rb.Push(ResultSuccess);
     for (const u32 word : *fence) rb.Push(word);
@@ -437,11 +452,38 @@ void IGraphicsVideoDecoderSession::UnregisterBuffer(HLERequestContext& ctx) {
             Acknowledge(ctx, Kernel::ResultBusy);
             return;
         }
+        const u32 completion = available->completion;
         m_available.erase(available);
+        // Explicit unregister relinquishes the reservation; no output is
+        // generated. A later written image still cannot leap over a hole.
+        CompleteFence(completion);
     }
     m_registered.erase(image);
     m_guest_owned.erase(image);
     Acknowledge(ctx, ResultSuccess);
+}
+
+void IGraphicsVideoDecoderSession::CompleteFence(u32 value) {
+    if (m_syncpoint == NoSyncpoint) return;
+    auto& syncpoints = system.Host1x().GetSyncpointManager();
+    m_completion.Complete(value, [&] {
+        syncpoints.IncrementGuest(m_syncpoint);
+        syncpoints.IncrementHost(m_syncpoint);
+    });
+}
+
+void IGraphicsVideoDecoderSession::CancelPendingFences() {
+    if (m_syncpoint == NoSyncpoint) return;
+    // Already-written outputs stay available. Cancel only reservation
+    // credit, leaving the old external release fences attached to images.
+    // Start can reuse the retained image, but its old completion credit
+    // has already been retired. No second increment is allowed.
+    for (auto& image : m_available) image.completion = 0;
+    auto& syncpoints = system.Host1x().GetSyncpointManager();
+    m_completion.CancelAll([&] {
+        syncpoints.IncrementGuest(m_syncpoint);
+        syncpoints.IncrementHost(m_syncpoint);
+    });
 }
 
 void IGraphicsVideoDecoderSession::Pump() {
@@ -454,8 +496,9 @@ void IGraphicsVideoDecoderSession::Pump() {
         // head-of-line starvation while retaining each guest-owned fence.
         const auto ready = std::find_if(m_available.begin(), m_available.end(),
             [&](const AvailableImage& image) {
-                return !image.release ||
-                    syncpoints.IsReadyGuest(image.release->id, image.release->value);
+                return (image.completion == 0 || m_completion.Outstanding(image.completion)) &&
+                    (!image.release ||
+                     syncpoints.IsReadyGuest(image.release->id, image.release->value));
             });
         if (ready == m_available.end())
             return; // No image may be overwritten before its release fence.
@@ -465,8 +508,9 @@ void IGraphicsVideoDecoderSession::Pump() {
             // Pool 912 can retire an image while the decoder still has its
             // registered ID in the ready queue. Unregister that dead image
             // instead of permanently blocking every other ready surface.
-            // No frame was written, so neither advance a completion fence
-            // nor consume the queued decoded picture.
+            // No frame was written. Preserve the unresolved reservation in
+            // the ledger until explicit Stop/Finalize cancels it; a later
+            // image's successful write cannot signal this dead image.
             m_available.erase(ready);
             m_registered.erase(image_id);
             continue;
@@ -543,13 +587,13 @@ void IGraphicsVideoDecoderSession::Pump() {
             m_outputs.pop_back();
             return;
         }
+        const u32 completion = next.completion;
         m_available.erase(ready);
         m_pending.pop_front();
-        // This CPU decoder has no deferred renderer fence: once the real
-        // guest output buffer is written, both legacy progress and the native
-        // completed-producer view can retire synchronously.
-        syncpoints.IncrementGuest(m_syncpoint);
-        syncpoints.IncrementHost(m_syncpoint);
+        // Real writes can finish out of reservation order. Publish only the
+        // contiguous completed prefix, to both guest and host counters.
+        // A retained surface from a cancelled run has no remaining credit.
+        if (completion != 0) CompleteFence(completion);
     }
     m_ready->SetRoom(m_pending.size() < MaxFrames);
     m_ready->Notify();
