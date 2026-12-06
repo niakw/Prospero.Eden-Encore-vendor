@@ -2606,15 +2606,12 @@ void TextureCache<P>::RefreshContents(Image& image, ImageId image_id) {
         return;
     }
 
-#ifdef PS5_NATIVE
     // An older decode still owns the image. Preserve the newer guest
     // revision until its owner retires, otherwise HUD/texture pixels go stale.
     if (True(image.flags & ImageFlagBits::IsDecoding)) {
         return;
     }
-#endif
     image.flags &= ~ImageFlagBits::CpuModified;
-#ifdef PS5_NATIVE
     bool upload_completed = false;
     SCOPE_EXIT {
         if (!upload_completed) {
@@ -2624,7 +2621,6 @@ void TextureCache<P>::RefreshContents(Image& image, ImageId image_id) {
             image.flags |= ImageFlagBits::CpuModified;
         }
     };
-#endif
 
 #ifdef EDEN_NS2_ASTC_CACHE_BRIDGE
     if (image.ns2_astc_dirty && Ns2AstcEligible(image)) {
@@ -2633,9 +2629,7 @@ void TextureCache<P>::RefreshContents(Image& image, ImageId image_id) {
                 if (False(image.flags & ImageFlagBits::Tracked))
                     TrackImage(image, image_id);
                 runtime.InsertUploadMemoryBarrier();
-#ifdef PS5_NATIVE
                 upload_completed = true;
-#endif
                 return;
             }
         } catch (...) {
@@ -2652,16 +2646,12 @@ void TextureCache<P>::RefreshContents(Image& image, ImageId image_id) {
     if (image.info.num_samples > 1 && !runtime.CanUploadMSAA()) {
         LOG_WARNING(HW_GPU, "MSAA image uploads are not implemented");
         runtime.TransitionImageLayout(image);
-#ifdef PS5_NATIVE
         upload_completed = true;
-#endif
         return;
     }
     if (True(image.flags & ImageFlagBits::AsynchronousDecode)) {
         QueueAsyncDecode(image, image_id);
-#ifdef PS5_NATIVE
         upload_completed = true;
-#endif
         return;
     }
 
@@ -2686,29 +2676,21 @@ void TextureCache<P>::RefreshContents(Image& image, ImageId image_id) {
         False(image.flags & ImageFlagBits::GpuModified)) {
 
         QueueAsyncUnswizzle(image, image_id);
-#ifdef PS5_NATIVE
         upload_completed = true;
-#endif
         return;
     }
-#ifdef PS5_NATIVE
     try {
         const size_t upload_size = MapSizeBytes(image);
         auto staging = runtime.UploadStagingBuffer(upload_size);
         if (!staging.buffer || staging.mapped_span.size_bytes() < upload_size) {
             return; // Dirty state and tracking restored by the scope guard.
         }
-#else
-    auto staging = runtime.UploadStagingBuffer(MapSizeBytes(image));
-#endif
-    UploadImageContents(image, staging);
-    runtime.InsertUploadMemoryBarrier();
-#ifdef PS5_NATIVE
+        UploadImageContents(image, staging);
+        runtime.InsertUploadMemoryBarrier();
     } catch (const std::bad_alloc&) {
         // Transient memory pressure is retryable; never advertise stale pixels.
         return;
     }
-#endif
 #ifdef EDEN_NS2_ASTC_CACHE_BRIDGE
     if (Ns2AstcEligible(image)) {
         image.ns2_astc_dirty.emplace(
@@ -2718,9 +2700,7 @@ void TextureCache<P>::RefreshContents(Image& image, ImageId image_id) {
             image.ns2_astc_dirty.reset();
     }
 #endif
-#ifdef PS5_NATIVE
     upload_completed = true;
-#endif
 }
 
 #ifdef EDEN_NS2_ASTC_CACHE_BRIDGE
@@ -2736,16 +2716,10 @@ void TextureCache<P>::UploadImageContents(Image& image, StagingBuffer& staging) 
     const GPUVAddr gpu_addr = image.gpu_addr;
 
     if (True(image.flags & ImageFlagBits::AcceleratedUpload)) {
-#ifdef PS5_NATIVE
-        // A pooled staging buffer may be power-of-two rounded and expose
-        // more mapped bytes than the image requested. Do not read unrelated
-        // guest memory or waste CPU DMA time filling the unused tail.
+        // Pooled staging can expose more mapped bytes than the image owns.
+        // Read the guest image payload, not the allocator's rounded capacity.
         gpu_memory->ReadBlock(gpu_addr, mapped_span.data(), MapSizeBytes(image),
                               VideoCommon::CacheType::NoTextureCache);
-#else
-        gpu_memory->ReadBlock(gpu_addr, mapped_span.data(), mapped_span.size_bytes(),
-                              VideoCommon::CacheType::NoTextureCache);
-#endif
         const auto uploads = FullUploadSwizzles(image.info);
         if constexpr (std::is_same_v<Runtime, Vulkan::TextureCacheRuntime>) {
             // Carry the bound guest channel's layout to the ASTC GPU decoder.
@@ -2992,6 +2966,9 @@ void TextureCache<P>::QueueAsyncDecode(Image& image, ImageId image_id) {
     if (::Eden::Performance::detailed_gpu_profile.load(std::memory_order_relaxed)) {
         LOG_INFO(HW_GPU, "Queuing async texture decode");
     }
+#else
+    LOG_INFO(HW_GPU, "Queuing async texture decode");
+#endif
     // Roll back a task whose allocation or queue admission fails.
     const bool was_decoding = True(image.flags & ImageFlagBits::IsDecoding);
     AsyncDecodeContext* incomplete_decode{};
@@ -3007,16 +2984,11 @@ void TextureCache<P>::QueueAsyncDecode(Image& image, ImageId image_id) {
             }
         }
     };
-#else
-    LOG_INFO(HW_GPU, "Queuing async texture decode");
-#endif
 
     image.flags |= ImageFlagBits::IsDecoding;
     auto decode = std::make_unique<AsyncDecodeContext>();
     auto* decode_ptr = decode.get();
-#ifdef PS5_NATIVE
     incomplete_decode = decode_ptr;
-#endif
     decode->image_id = image_id;
     async_decodes.push_back(std::move(decode));
 
@@ -3055,9 +3027,7 @@ void TextureCache<P>::QueueAsyncDecode(Image& image, ImageId image_id) {
 #endif
     };
     texture_decode_worker.QueueWork(std::move(func));
-#ifdef PS5_NATIVE
     decode_admitted = true;
-#endif
 }
 
 template <class P>
@@ -3066,10 +3036,7 @@ void TextureCache<P>::QueueAsyncUnswizzle(Image& image, ImageId image_id) {
         return;
     }
 
-#ifndef PS5_NATIVE
-    image.flags |= ImageFlagBits::IsDecoding;
-#endif
-    // Native: commit IsDecoding only after successful queue admission.
+    // Commit IsDecoding only after successful queue admission.
     // A throwing allocation must not leave a permanently pending image.
     unswizzle_queue.push_back({
         .image_id = image_id,
@@ -3079,9 +3046,7 @@ void TextureCache<P>::QueueAsyncUnswizzle(Image& image, ImageId image_id) {
         .native_tiling = gpu_memory->UsesNativeTiling(),
 #endif
     });
-#ifdef PS5_NATIVE
     image.flags |= ImageFlagBits::IsDecoding;
-#endif
 }
 
 template <class P>

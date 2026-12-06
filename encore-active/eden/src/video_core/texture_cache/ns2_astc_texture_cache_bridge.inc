@@ -37,7 +37,7 @@ bool TextureCache<P>::Ns2UploadDirtyLayers(Image& image) {
             *image.ns2_astc_dirty, image.gpu_addr,
             [&](u32, u64 bytes) {
                 staging.emplace(runtime.UploadStagingBuffer(static_cast<size_t>(bytes)));
-                return staging && staging->mapped_span.size_bytes() >= bytes;
+                return staging && staging->buffer && staging->mapped_span.size_bytes() >= bytes;
             },
             [&](u64 guest, u64 offset, u64 count) {
                 if (!staging || offset > staging->mapped_span.size_bytes() ||
