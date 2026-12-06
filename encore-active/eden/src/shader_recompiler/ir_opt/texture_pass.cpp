@@ -858,7 +858,28 @@ constexpr u32 HandleFieldMask(u32 width) {
 }
 
 std::optional<ConstBufferAddr> TryGetConstBuffer(const IR::Inst* inst, Environment& env, const HostTranslateInfo& host_info, const IR::Block* block) {
+    // As in the upstream handle tracker, a memory load's operands describe
+    // its address, not the value it returned. Encore has no general memory
+    // handle program yet: stop rather than let BFS publish an address word.
+    if (IsTextureInstruction(*inst))
+        throw NotImplementedException("Bindless handle from texture result");
     switch (inst->GetOpcode()) {
+    case IR::Opcode::GetCbufU8: case IR::Opcode::GetCbufS8:
+    case IR::Opcode::GetCbufU16: case IR::Opcode::GetCbufS16:
+    case IR::Opcode::GetCbufF32:
+    case IR::Opcode::LoadGlobalU8: case IR::Opcode::LoadGlobalS8:
+    case IR::Opcode::LoadGlobalU16: case IR::Opcode::LoadGlobalS16:
+    case IR::Opcode::LoadGlobal32: case IR::Opcode::LoadGlobal64:
+    case IR::Opcode::LoadGlobal128:
+    case IR::Opcode::LoadStorageU8: case IR::Opcode::LoadStorageS8:
+    case IR::Opcode::LoadStorageU16: case IR::Opcode::LoadStorageS16:
+    case IR::Opcode::LoadStorage32: case IR::Opcode::LoadStorage64:
+    case IR::Opcode::LoadStorage128: case IR::Opcode::LoadLocal:
+    case IR::Opcode::LoadSharedU8: case IR::Opcode::LoadSharedS8:
+    case IR::Opcode::LoadSharedU16: case IR::Opcode::LoadSharedS16:
+    case IR::Opcode::LoadSharedU32: case IR::Opcode::LoadSharedU64:
+    case IR::Opcode::LoadSharedU128:
+        throw NotImplementedException("Bindless handle from unsupported memory load");
     default:
         return std::nullopt;
     case IR::Opcode::Phi: {
@@ -1098,15 +1119,15 @@ std::optional<ConstBufferAddr> TryGetConstBuffer(const IR::Inst* inst, Environme
     case IR::Opcode::GetCbufU32:
         break;
     }
-    const IR::Value index{inst->Arg(0)};
-    const IR::Value offset{inst->Arg(1)};
+    const IR::Value index{inst->Arg(0).Resolve()};
+    const IR::Value offset{inst->Arg(1).Resolve()};
     if (!index.IsImmediate()) {
-        // Reading a bindless texture from variable indices is valid
-        // but not supported here at the moment
-        return std::nullopt;
+        // The bank selector may itself be a CBUF word; it is not the handle.
+        throw NotImplementedException("Variable bindless handle CBUF bank");
     }
     // A guest CBUF number can never name an internal handle sentinel.
-    if (index.U32() >= Info::MAX_CBUFS) return std::nullopt;
+    if (index.U32() >= Info::MAX_CBUFS)
+        throw NotImplementedException("Invalid bindless handle CBUF bank");
     if (offset.IsImmediate()) {
         return ConstBufferAddr{
             .index = index.U32(),
@@ -1120,23 +1141,32 @@ std::optional<ConstBufferAddr> TryGetConstBuffer(const IR::Inst* inst, Environme
             .has_secondary = false,
         };
     }
-    IR::Inst* const offset_inst{offset.InstRecursive()};
+    const IR::Inst* const offset_inst{offset.TryInstRecursive()};
+    if (!offset_inst) throw NotImplementedException("Invalid bindless handle CBUF offset");
     u32 base_offset{};
     IR::U32 dynamic_offset{offset};
     if (offset_inst->GetOpcode() == IR::Opcode::IAdd32) {
-        if (offset_inst->Arg(0).IsImmediate()) {
-            base_offset = offset_inst->Arg(0).U32();
-            dynamic_offset = IR::U32{offset_inst->Arg(1)};
-        } else if (offset_inst->Arg(1).IsImmediate()) {
-            base_offset = offset_inst->Arg(1).U32();
-            dynamic_offset = IR::U32{offset_inst->Arg(0)};
+        const auto lhs = offset_inst->Arg(0).Resolve();
+        const auto rhs = offset_inst->Arg(1).Resolve();
+        if (lhs.IsImmediate()) {
+            base_offset = lhs.U32();
+            dynamic_offset = IR::U32{rhs};
+        } else if (rhs.IsImmediate()) {
+            base_offset = rhs.U32();
+            dynamic_offset = IR::U32{lhs};
         } else {
-            return std::nullopt;
+            throw NotImplementedException("Bindless handle CBUF offset has no fixed base");
         }
     } else if (offset_inst->GetOpcode() != IR::Opcode::ShiftLeftLogical32 &&
                !DecodeScaledTextureIndex(dynamic_offset)) {
-        return std::nullopt;
+        throw NotImplementedException("Unsupported bindless handle CBUF offset");
     }
+    // Do not reinterpret a known non-representable multiplier as the
+    // legacy eight-byte stride merely because it sits under a fixed base.
+    const auto* dynamic = dynamic_offset.TryInstRecursive();
+    if (dynamic && dynamic->GetOpcode() == IR::Opcode::IMul32 &&
+        !DecodeScaledTextureIndex(dynamic_offset))
+        throw NotImplementedException("Unsupported bindless handle CBUF multiplier");
     auto const size_shift = DynamicDescriptorSizeShift(dynamic_offset);
     auto const sampled_limit = (std::max)(1U, (std::min)(host_info.max_per_stage_descriptor_sampled_images,
                                                          host_info.max_descriptor_set_sampled_images));
