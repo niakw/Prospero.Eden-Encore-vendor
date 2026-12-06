@@ -782,7 +782,9 @@ void BlockLinearUnswizzle3DPass::UnswizzleChunk(
         static_cast<VkDeviceSize>(blocks_x) * blocks_y * bytes_per_block;
     const VkDeviceSize barrier_size = output_slice_size * z_count;
 
-    const bool is_first_chunk = (z_start == 0);
+    // A new upload can start at Z=0 on an already initialized image.
+    // Use the actual queued layout, not the slice coordinate.
+    const bool was_initialized = image.initialized;
 
     const VkBuffer out_buffer = *image.compute_unswizzle_buffer;
     const VkImage dst_image = image.Handle();
@@ -791,7 +793,7 @@ void BlockLinearUnswizzle3DPass::UnswizzleChunk(
     const u32 image_height = image.info.size.height;
 
     scheduler.Record([this, set, descriptor_data, pc, gx, gy, gz, z_start, z_count,
-                      barrier_size, is_first_chunk, out_buffer, dst_image, aspect,
+                      barrier_size, was_initialized, out_buffer, dst_image, aspect,
                       image_width, image_height
                       ](vk::CommandBuffer cmdbuf) {
 
@@ -818,16 +820,16 @@ void BlockLinearUnswizzle3DPass::UnswizzleChunk(
             .size = barrier_size,
         };
 
-        // Each earlier Z batch publishes the image in GENERAL. Reused batches
-        // must preserve prior slices and order preceding graphics/transfer use.
+        // Initialized images are in GENERAL, including a new upload at Z=0.
+        // Preserve prior slices and order preceding graphics/transfer use.
         const VkImageMemoryBarrier pre_barrier{
             .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
             .pNext = nullptr,
-            .srcAccessMask = is_first_chunk ? VkAccessFlags{} :
+            .srcAccessMask = was_initialized ?
                             static_cast<VkAccessFlags>(VK_ACCESS_MEMORY_READ_BIT |
-                                                       VK_ACCESS_MEMORY_WRITE_BIT),
+                                                       VK_ACCESS_MEMORY_WRITE_BIT) : VkAccessFlags{},
             .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
-            .oldLayout = is_first_chunk ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_GENERAL,
+            .oldLayout = was_initialized ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_UNDEFINED,
             .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
             .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
             .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
@@ -837,8 +839,8 @@ void BlockLinearUnswizzle3DPass::UnswizzleChunk(
 
         // Single barrier handles both buffer and image.
         cmdbuf.PipelineBarrier(
-            is_first_chunk ? VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT :
-                             VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+            was_initialized ? VK_PIPELINE_STAGE_ALL_COMMANDS_BIT :
+                              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
             VK_PIPELINE_STAGE_TRANSFER_BIT,
             0,
             nullptr, buffer_barrier, pre_barrier
@@ -878,6 +880,11 @@ void BlockLinearUnswizzle3DPass::UnswizzleChunk(
             nullptr, nullptr, post_barrier
         );
     });
+    // Record may throw before accepting the command. Do not publish GENERAL
+    // until the scheduler has accepted a copy with valid handles.
+    if (dst_image != VK_NULL_HANDLE && out_buffer != VK_NULL_HANDLE) {
+        image.initialized = true;
+    }
 }
 
 } // namespace Vulkan
