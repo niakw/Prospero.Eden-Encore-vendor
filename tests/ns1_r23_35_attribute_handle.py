@@ -3,6 +3,7 @@
 from pathlib import Path
 from native_msaa_handle_receipt import restore_fc27_texture_snapshot, restore_pre_rebind, verified_depth_compare_sha, restore_integrated_rasterizer, INTEGRATED_RASTERIZER, GUEST_CACHE_LOCK_SUCCESSOR, restore_native_qmd_image_write, restore_packed_r16
 import hashlib
+import json
 import os
 import re
 import subprocess
@@ -38,8 +39,41 @@ BOUNDED_GRAPHICS_REVERSE={
   "encore-active/eden/src/video_core/renderer_vulkan/vk_graphics_pipeline_cost.cpp":("f3c82781675b6979a8be96a333184e048ef57f81","2834a18fe7638749ec83cc8f5feb1fcde6c71a9a","void GraphicsPipeline::AddTransition(GraphicsPipeline* transition) {\n#ifdef PS5_NATIVE\n    // Only a fast-path hint: the canonical graphics_cache still owns ALL\n    // pipelines. A pipeline with hundreds of different successors must not\n    // accumulate unbounded state or scan every former successor on each miss.\n    // The two HUD/overlay hot indices remain pinned across ring replacement.\n    if (transition_keys.size() >= kNativeTransitionHintLimit) {\n        size_t slot = next_transition_replacement;\n        for (size_t skipped = 0; skipped < 2; ++skipped) {\n            if (slot != hot_transition_indices[0] &&\n                slot != hot_transition_indices[1]) break;\n            slot = (slot + 1) % kNativeTransitionHintLimit;\n        }\n        // Both vectors are already fully allocated here. Replacing a hint\n        // cannot invalidate a live shader pipeline or allocate GPU objects.\n        transition_keys[slot] = transition->key;\n        transitions[slot] = transition;\n        next_transition_replacement = (slot + 1) % kNativeTransitionHintLimit;\n        return;\n    }\n    // Before the hint ring is full, preserve the exception-safe pairing\n    // of keys and pointers on the GPU owner.\n    try {\n        transition_keys.push_back(transition->key);\n    } catch (...) {\n        return;\n    }\n#else\n    transition_keys.push_back(transition->key);\n#endif\n#ifdef PS5_NATIVE\n    try {\n        transitions.push_back(transition);\n    } catch (...) {\n        transition_keys.pop_back();\n        return;\n    }\n#else\n    transitions.push_back(transition);\n#endif\n}","void GraphicsPipeline::AddTransition(GraphicsPipeline* transition) {\n#ifdef PS5_NATIVE\n    // Both appends are optional memoization. The canonical graphics cache\n    // already owns the target and will resolve a missing edge on demand.\n    try {\n        transition_keys.push_back(transition->key);\n    } catch (...) {\n        return;\n    }\n#else\n    transition_keys.push_back(transition->key);\n#endif\n#ifdef PS5_NATIVE\n    // Both arrays must describe the same transition index. An allocation\n    // failure while appending the pointer must not leave an orphaned key:\n    // Next() would later index past transitions and corrupt a guest draw.\n    try {\n        transitions.push_back(transition);\n    } catch (...) {\n        // Transition memoization is optional. The primary graphics cache\n        // already owns the pipeline; a later lookup can use its slow path.\n        // Do not abort a guest draw solely because this edge could not fit.\n        transition_keys.pop_back();\n        return;\n    }\n#else\n    transitions.push_back(transition);\n#endif\n}"),
   "encore-active/eden/src/video_core/renderer_vulkan/vk_graphics_pipeline.h":("cc53133dd516e2d1d245326866ab3ce0c852b36b","515a766a6cc4d6fcba7692ad396f45396b746d28","    // Transition hints are not the pipeline owners. Limit their memory\n    // growth and the O(N) unsuccessful Next() search on shader-heavy titles.\n    // The canonical graphics_cache remains complete and handles all misses.\n    static constexpr size_t kNativeTransitionHintLimit = 64;\n    // GPU owner only: the two hot indices stay valid across vector growth\n    // and are never replaced when the bounded ring rolls over.\n    std::array<size_t, 2> hot_transition_indices{};\n    size_t next_transition_replacement{};\n","    // GPU owner only. Two valid indices remain stable across vector growth.\n    std::array<size_t, 2> hot_transition_indices{};\n"),
 }
+def git_blob(text: str)->str:
+    raw=text.encode()
+    return hashlib.sha1(b"blob "+str(len(raw)).encode()+bytes([0])+raw).hexdigest()
+
+successors=json.loads((ROOT/"tests/fc27_dynamic_pipeline_successors.json").read_text())
+assert successors["schema"]==1
+
+def audited_source(path: Path)->str:
+    # First replay the shared descriptor ABI receipts; then recover the
+    # precise historical FC27 pipeline-owner snapshot. Do not waive hashes.
+    source=restore_packed_r16(path.name, path.read_text())
+    record=successors["owners"].get(path.name)
+    if record is None:
+        return source
+    if git_blob(source)!=record["current"]:
+        return source
+    lines=source.split("\n")
+    for h in reversed(record["hunks"]):
+        i=h["current_line"]
+        end=i+len(h["after"])
+        assert lines[i:end]==h["after"], ("FC27 successor hunk drift",path.name,i)
+        lines[i:end]=h["before"]
+    restored="\n".join(lines)
+    assert git_blob(restored)==record["previous"], ("FC27 exact predecessor drift",path.name)
+    # Verify both directions; no unreviewed byte may disappear from the audit.
+    for h in reversed(record["hunks"]):
+        i=h["previous_line"]
+        end=i+len(h["before"])
+        assert lines[i:end]==h["before"], ("FC27 inverse hunk drift",path.name,i)
+        lines[i:end]=h["after"]
+    assert "\n".join(lines)==source, ("FC27 inverse owner drift",path.name)
+    return restored
+
 def gitblob(p):
- b=restore_packed_r16(p.name, p.read_text()).encode()
+ b=audited_source(p).encode()
  if p.name == 'texture_pass.cpp':
   b=restore_fc27_texture_snapshot(b.decode()).encode()
  if p.name == 'vulkan_rasterizer.cpp':
@@ -52,7 +86,7 @@ PRE_TEARDOWN = "RasterizerVulkan::~RasterizerVulkan() {\n    scheduler.WaitWorke
 POST_HOST_INFO_ORDER = "        .support_viewport_mask = device.IsNvViewportArray2Supported(),\n        .support_geometry_shader_passthrough = device.IsNvGeometryShaderPassthroughSupported(),\n        .support_conditional_barrier = device.SupportsConditionalBarriers(),"
 PRE_HOST_INFO_ORDER = "        .support_geometry_shader_passthrough = device.IsNvGeometryShaderPassthroughSupported(),\n        .support_conditional_barrier = device.SupportsConditionalBarriers(),\n        .support_viewport_mask = device.IsNvViewportArray2Supported(),"
 for path,sha in EXPECTED.items():
- raw=restore_packed_r16(Path(path).name, (ROOT/path).read_text()).encode()
+ raw=audited_source(ROOT/path).encode()
  if Path(path).name == 'texture_pass.cpp':
   raw=restore_fc27_texture_snapshot(raw.decode()).encode()
  if Path(path).name == 'vulkan_rasterizer.cpp':
@@ -319,6 +353,8 @@ header=(ROOT/"encore-active/eden/src/video_core/renderer_vulkan/vk_rasterizer.h"
 assert shader.count("IsAttributeSourcedHandle(")>=2
 assert shader.count("ATTRIBUTE_HANDLE_CBUF_INDEX")>=2
 assert "support_attribute_texture_handle{}" in profile
+assert "max_per_stage_descriptor_samplers{}" in profile
+assert "ApplyDescriptorLimitFallback(max_per_stage_descriptor_samplers);" in profile
 assert "single_lane_geometry_subgroups{}" in profile, "lost subgroup support"
 assert "ResolveConditionalPhi(operand, block)" in shader, "lost conditional Phi shader fix"
 assert "MaxwellDepthClampClip(" in rast, "lost EDS3 depth clamp"

@@ -1629,6 +1629,28 @@
           ]
         }
       ]
+    },
+    "host_translate_info.h": {
+      "current": "e74b27de78b51e8785f86b76a51088d71de4d620",
+      "previous": "af549e742edca3ce3e790ea5343136094a42b197",
+      "hunks": [
+        {
+          "previous_line": 21,
+          "current_line": 21,
+          "before": [],
+          "after": [
+            "    u32 max_per_stage_descriptor_samplers{};       ///< maximum combined samplers per stage"
+          ]
+        },
+        {
+          "previous_line": 49,
+          "current_line": 50,
+          "before": [],
+          "after": [
+            "        ApplyDescriptorLimitFallback(max_per_stage_descriptor_samplers);"
+          ]
+        }
+      ]
     }
   }
 }
