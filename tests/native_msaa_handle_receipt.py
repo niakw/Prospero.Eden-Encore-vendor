@@ -5510,6 +5510,7 @@ _ASTC_TILING_20261206 = {
 }
 
 def restore_native_astc_tiling(name, source):
+    source = restore_bcn_guest_staging(name, source)
     record = _ASTC_TILING_20261206.get(name.split('/')[-1])
     if record is None or blob(source.encode()) != record["after_blob"]:
         return source
@@ -5525,6 +5526,935 @@ def restore_native_astc_tiling(name, source):
         start = hunk["old_line"]
         end = start + len(hunk["before"])
         assert lines[start:end] == hunk["before"], ("ASTC tiling forward drift", name)
+        lines[start:end] = hunk["after"]
+    assert "\n".join(lines) == source
+    return predecessor
+
+# BCn guest staging successors, reversed only for frozen historical oracles.
+_BCN_GUEST_STAGING_20261206 = {
+  "block_linear_unswizzle_3d_bcn.comp": {
+    "before_blob": "e084837f25aa8d8a19b9683f0050391dd0c0c4fa",
+    "after_blob": "70278af1fcb9a40048fef1387496c90f6893cce1",
+    "hunks": [
+      {
+        "old_line": 41,
+        "new_line": 41,
+        "before": [
+          "",
+          "    uint block_depth;           // Offset 48",
+          "    uint block_depth_mask;      // Offset 52",
+          "    int _pad;                   // Offset 56",
+          "",
+          "    ivec3 destination;          // Offset 60",
+          "} pc;",
+          "#else",
+          "BEGIN_PUSH_CONSTANTS"
+        ],
+        "after": [
+          "",
+          "    uint block_depth;           // Offset 48",
+          "    uint block_depth_mask;      // Offset 52",
+          "    uint native_tiling;         // Offset 56",
+          "",
+          "    ivec3 destination;          // Offset 64",
+          "} pc;",
+          "#else",
+          "BEGIN_PUSH_CONSTANTS"
+        ]
+      },
+      {
+        "old_line": 136,
+        "new_line": 136,
+        "before": [
+          "    pos.z = block_coord.z + pc.origin.z;",
+          "",
+          "    uint swizzle = SwizzleOffset(pos.xy);",
+          "    uint block_y = pos.y >> GOB_SIZE_Y_SHIFT;",
+          "    uint offset  = 0u;",
+          "    // Apply block-linear offsets"
+        ],
+        "after": [
+          "    pos.z = block_coord.z + pc.origin.z;",
+          "",
+          "    uint swizzle = SwizzleOffset(pos.xy);",
+          "#ifdef VULKAN",
+          "    if (pc.native_tiling != 0u) {",
+          "        const uint difference = ((swizzle >> 5u) ^ (swizzle >> 6u)) & 1u;",
+          "        swizzle ^= (difference << 5u) ^ (difference << 6u);",
+          "    }",
+          "#endif",
+          "    uint block_y = pos.y >> GOB_SIZE_Y_SHIFT;",
+          "    uint offset  = 0u;",
+          "    // Apply block-linear offsets"
+        ]
+      }
+    ]
+  },
+  "vk_compute_pass.cpp": {
+    "before_blob": "fba99dd5fe21f627a56a753ce6dd1064352fb795",
+    "after_blob": "1d3f26d6e085c5955ccca6559109cc95ddf69dfc",
+    "hunks": [
+      {
+        "old_line": 4,
+        "new_line": 4,
+        "before": [
+          "// SPDX-License-Identifier: GPL-2.0-or-later",
+          "",
+          "#include <array>",
+          "#include <memory>",
+          "#include <numeric>",
+          "#include <optional>"
+        ],
+        "after": [
+          "// SPDX-License-Identifier: GPL-2.0-or-later",
+          "",
+          "#include <array>",
+          "#include <cstddef>",
+          "#include <memory>",
+          "#include <numeric>",
+          "#include <optional>"
+        ]
+      },
+      {
+        "old_line": 649,
+        "new_line": 650,
+        "before": [
+          "",
+          "    u32 block_depth;             // Offset 48",
+          "    u32 block_depth_mask;        // Offset 52",
+          "    s32 _pad;                    // Offset 56",
+          "",
+          "    s32 destination[3];          // Offset 60",
+          "    s32 _pad_end;                // Offset 72",
+          "};",
+          "static_assert(sizeof(BlockLinearUnswizzle3DPushConstants) <= 128);",
+          "",
+          "BlockLinearUnswizzle3DPass::BlockLinearUnswizzle3DPass(",
+          "    const Device& device_, Scheduler& scheduler_,"
+        ],
+        "after": [
+          "",
+          "    u32 block_depth;             // Offset 48",
+          "    u32 block_depth_mask;        // Offset 52",
+          "    u32 native_tiling;           // Offset 56",
+          "",
+          "    s32 _pad_before_destination; // Offset 60",
+          "    s32 destination[3];          // Offset 64",
+          "};",
+          "static_assert(offsetof(BlockLinearUnswizzle3DPushConstants, native_tiling) == 56);",
+          "static_assert(offsetof(BlockLinearUnswizzle3DPushConstants, destination) == 64);",
+          "static_assert(sizeof(BlockLinearUnswizzle3DPushConstants) == 80);",
+          "",
+          "BlockLinearUnswizzle3DPass::BlockLinearUnswizzle3DPass(",
+          "    const Device& device_, Scheduler& scheduler_,"
+        ]
+      },
+      {
+        "old_line": 718,
+        "new_line": 721,
+        "before": [
+          "    Image& image,",
+          "    const StagingBufferRef& swizzled,",
+          "    std::span<const VideoCommon::SwizzleParameters> swizzles,",
+          "    u32 z_start, u32 z_count)",
+          "{",
+          "    using namespace VideoCommon::Accelerated;",
+          ""
+        ],
+        "after": [
+          "    Image& image,",
+          "    const StagingBufferRef& swizzled,",
+          "    std::span<const VideoCommon::SwizzleParameters> swizzles,",
+          "    u32 z_start, u32 z_count, bool native_tiling)",
+          "{",
+          "    using namespace VideoCommon::Accelerated;",
+          ""
+        ]
+      },
+      {
+        "old_line": 740,
+        "new_line": 743,
+        "before": [
+          "        const u32 current_z_start = z_start + z_offset;",
+          "",
+          "        UnswizzleChunk(image, swizzled, sw, params, blocks_x, blocks_y,",
+          "                       current_z_start, current_chunk_slices);",
+          "    }",
+          "}",
+          ""
+        ],
+        "after": [
+          "        const u32 current_z_start = z_start + z_offset;",
+          "",
+          "        UnswizzleChunk(image, swizzled, sw, params, blocks_x, blocks_y,",
+          "                       current_z_start, current_chunk_slices, native_tiling);",
+          "    }",
+          "}",
+          ""
+        ]
+      },
+      {
+        "old_line": 750,
+        "new_line": 753,
+        "before": [
+          "    const VideoCommon::SwizzleParameters& sw,",
+          "    const BlockLinearSwizzle3DParams& params,",
+          "    u32 blocks_x, u32 blocks_y,",
+          "    u32 z_start, u32 z_count)",
+          "{",
+          "    BlockLinearUnswizzle3DPushConstants pc{};",
+          "    pc.origin[0] = params.origin[0];"
+        ],
+        "after": [
+          "    const VideoCommon::SwizzleParameters& sw,",
+          "    const BlockLinearSwizzle3DParams& params,",
+          "    u32 blocks_x, u32 blocks_y,",
+          "    u32 z_start, u32 z_count, bool native_tiling)",
+          "{",
+          "    BlockLinearUnswizzle3DPushConstants pc{};",
+          "    pc.origin[0] = params.origin[0];"
+        ]
+      },
+      {
+        "old_line": 769,
+        "new_line": 772,
+        "before": [
+          "    pc.block_height_mask    = params.block_height_mask;",
+          "    pc.block_depth          = params.block_depth;",
+          "    pc.block_depth_mask     = params.block_depth_mask;",
+          "",
+          "    pc.blocks_dim[0] = blocks_x;",
+          "    pc.blocks_dim[1] = blocks_y;"
+        ],
+        "after": [
+          "    pc.block_height_mask    = params.block_height_mask;",
+          "    pc.block_depth          = params.block_depth;",
+          "    pc.block_depth_mask     = params.block_depth_mask;",
+          "    pc.native_tiling        = native_tiling ? 1U : 0U;",
+          "",
+          "    pc.blocks_dim[0] = blocks_x;",
+          "    pc.blocks_dim[1] = blocks_y;"
+        ]
+      },
+      {
+        "old_line": 816,
+        "new_line": 820,
+        "before": [
+          "        cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_COMPUTE, *pipeline);",
+          "        cmdbuf.BindDescriptorSets(VK_PIPELINE_BIND_POINT_COMPUTE, *layout, 0, set, {});",
+          "        cmdbuf.PushConstants(*layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);",
+          "        cmdbuf.Dispatch(gx, gy, gz);",
+          "",
+          "        // Single barrier for compute -> transfer (buffer ready, image transition)"
+        ],
+        "after": [
+          "        cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_COMPUTE, *pipeline);",
+          "        cmdbuf.BindDescriptorSets(VK_PIPELINE_BIND_POINT_COMPUTE, *layout, 0, set, {});",
+          "        cmdbuf.PushConstants(*layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);",
+          "        // Every chunk writes the start of the same output buffer. Retire the",
+          "        // previous transfer's reads before allowing another compute write.",
+          "        if (was_initialized) {",
+          "            const VkBufferMemoryBarrier reuse_barrier{",
+          "                .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,",
+          "                .pNext = nullptr,",
+          "                .srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT,",
+          "                .dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT,",
+          "                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,",
+          "                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,",
+          "                .buffer = out_buffer,",
+          "                .offset = 0,",
+          "                .size = barrier_size,",
+          "            };",
+          "            cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT,",
+          "                                   VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0,",
+          "                                   nullptr, reuse_barrier, nullptr);",
+          "        }",
+          "        cmdbuf.Dispatch(gx, gy, gz);",
+          "",
+          "        // Single barrier for compute -> transfer (buffer ready, image transition)"
+        ]
+      }
+    ]
+  },
+  "vk_compute_pass.h": {
+    "before_blob": "d6d3c57a1fe92d712c28ed775fc75d3d5bf553fe",
+    "after_blob": "40979dc33e66a0f39f9f279c7db50edf01c32d7c",
+    "hunks": [
+      {
+        "old_line": 152,
+        "new_line": 152,
+        "before": [
+          "    void Unswizzle(Image& image,",
+          "                   const StagingBufferRef& swizzled,",
+          "                   std::span<const VideoCommon::SwizzleParameters> swizzles,",
+          "                   u32 z_start, u32 z_count);",
+          "",
+          "    void UnswizzleChunk(",
+          "        Image& image,",
+          "        const StagingBufferRef& swizzled,",
+          "        const VideoCommon::SwizzleParameters& sw,",
+          "        const BlockLinearSwizzle3DParams& params,",
+          "        u32 blocks_x, u32 blocks_y,",
+          "        u32 z_start, u32 z_count);",
+          "",
+          "private:",
+          "    Scheduler& scheduler;"
+        ],
+        "after": [
+          "    void Unswizzle(Image& image,",
+          "                   const StagingBufferRef& swizzled,",
+          "                   std::span<const VideoCommon::SwizzleParameters> swizzles,",
+          "                   u32 z_start, u32 z_count, bool native_tiling = false);",
+          "",
+          "    void UnswizzleChunk(",
+          "        Image& image,",
+          "        const StagingBufferRef& swizzled,",
+          "        const VideoCommon::SwizzleParameters& sw,",
+          "        const BlockLinearSwizzle3DParams& params,",
+          "        u32 blocks_x, u32 blocks_y,",
+          "        u32 z_start, u32 z_count, bool native_tiling);",
+          "",
+          "private:",
+          "    Scheduler& scheduler;"
+        ]
+      }
+    ]
+  },
+  "vk_compute_pass_cost.cpp": {
+    "before_blob": "fba9df15e9183151a3bacc4bd512092bd3c14850",
+    "after_blob": "8972b0e9768dbf5148bad3f54216297ac05069dc",
+    "hunks": [
+      {
+        "old_line": 5,
+        "new_line": 5,
+        "before": [
+          "// SPDX-License-Identifier: GPL-2.0-or-later",
+          "",
+          "#include <array>",
+          "#include <memory>",
+          "#include <new>",
+          "#include <numeric>"
+        ],
+        "after": [
+          "// SPDX-License-Identifier: GPL-2.0-or-later",
+          "",
+          "#include <array>",
+          "#include <cstddef>",
+          "#include <memory>",
+          "#include <new>",
+          "#include <numeric>"
+        ]
+      },
+      {
+        "old_line": 658,
+        "new_line": 659,
+        "before": [
+          "",
+          "    u32 block_depth;             // Offset 48",
+          "    u32 block_depth_mask;        // Offset 52",
+          "    s32 _pad;                    // Offset 56",
+          "",
+          "    s32 destination[3];          // Offset 60",
+          "    s32 _pad_end;                // Offset 72",
+          "};",
+          "static_assert(sizeof(BlockLinearUnswizzle3DPushConstants) <= 128);",
+          "",
+          "BlockLinearUnswizzle3DPass::BlockLinearUnswizzle3DPass(",
+          "    const Device& device_, Scheduler& scheduler_,"
+        ],
+        "after": [
+          "",
+          "    u32 block_depth;             // Offset 48",
+          "    u32 block_depth_mask;        // Offset 52",
+          "    u32 native_tiling;           // Offset 56",
+          "",
+          "    s32 _pad_before_destination; // Offset 60",
+          "    s32 destination[3];          // Offset 64",
+          "};",
+          "static_assert(offsetof(BlockLinearUnswizzle3DPushConstants, native_tiling) == 56);",
+          "static_assert(offsetof(BlockLinearUnswizzle3DPushConstants, destination) == 64);",
+          "static_assert(sizeof(BlockLinearUnswizzle3DPushConstants) == 80);",
+          "",
+          "BlockLinearUnswizzle3DPass::BlockLinearUnswizzle3DPass(",
+          "    const Device& device_, Scheduler& scheduler_,"
+        ]
+      },
+      {
+        "old_line": 727,
+        "new_line": 730,
+        "before": [
+          "    Image& image,",
+          "    const StagingBufferRef& swizzled,",
+          "    std::span<const VideoCommon::SwizzleParameters> swizzles,",
+          "    u32 z_start, u32 z_count)",
+          "{",
+          "    using namespace VideoCommon::Accelerated;",
+          ""
+        ],
+        "after": [
+          "    Image& image,",
+          "    const StagingBufferRef& swizzled,",
+          "    std::span<const VideoCommon::SwizzleParameters> swizzles,",
+          "    u32 z_start, u32 z_count, bool native_tiling)",
+          "{",
+          "    using namespace VideoCommon::Accelerated;",
+          ""
+        ]
+      },
+      {
+        "old_line": 742,
+        "new_line": 745,
+        "before": [
+          "    const auto& input = swizzles[0];",
+          "    // The descriptor below subtracts this offset from guest_size_bytes and",
+          "    // adds it to the Vulkan buffer offset. Both operations must be valid.",
+          "    // Do not compare against mapped_span: guest block-linear and linear",
+          "    // staging byte counts can intentionally differ.",
+          "    if (input.buffer_offset >= image.guest_size_bytes ||",
+          "        input.buffer_offset > (~VkDeviceSize{0} - swizzled.offset)) {",
+          "        throw std::bad_alloc{};",
+          "    }",
+          "#endif"
+        ],
+        "after": [
+          "    const auto& input = swizzles[0];",
+          "    // The descriptor below subtracts this offset from guest_size_bytes and",
+          "    // adds it to the Vulkan buffer offset. Both operations must be valid.",
+          "    // The complete swizzled allocation must be staged, including padding.",
+          "    if (input.buffer_offset >= image.guest_size_bytes ||",
+          "        input.buffer_offset > (~VkDeviceSize{0} - swizzled.offset) ||",
+          "        swizzled.mapped_span.size_bytes() < image.guest_size_bytes) {",
+          "        throw std::bad_alloc{};",
+          "    }",
+          "#endif"
+        ]
+      },
+      {
+        "old_line": 783,
+        "new_line": 786,
+        "before": [
+          "        const u32 current_z_start = z_start + z_offset;",
+          "",
+          "        UnswizzleChunk(image, swizzled, sw, params, blocks_x, blocks_y,",
+          "                       current_z_start, current_chunk_slices);",
+          "    }",
+          "}",
+          ""
+        ],
+        "after": [
+          "        const u32 current_z_start = z_start + z_offset;",
+          "",
+          "        UnswizzleChunk(image, swizzled, sw, params, blocks_x, blocks_y,",
+          "                       current_z_start, current_chunk_slices, native_tiling);",
+          "    }",
+          "}",
+          ""
+        ]
+      },
+      {
+        "old_line": 793,
+        "new_line": 796,
+        "before": [
+          "    const VideoCommon::SwizzleParameters& sw,",
+          "    const BlockLinearSwizzle3DParams& params,",
+          "    u32 blocks_x, u32 blocks_y,",
+          "    u32 z_start, u32 z_count)",
+          "{",
+          "    BlockLinearUnswizzle3DPushConstants pc{};",
+          "    pc.origin[0] = params.origin[0];"
+        ],
+        "after": [
+          "    const VideoCommon::SwizzleParameters& sw,",
+          "    const BlockLinearSwizzle3DParams& params,",
+          "    u32 blocks_x, u32 blocks_y,",
+          "    u32 z_start, u32 z_count, bool native_tiling)",
+          "{",
+          "    BlockLinearUnswizzle3DPushConstants pc{};",
+          "    pc.origin[0] = params.origin[0];"
+        ]
+      },
+      {
+        "old_line": 812,
+        "new_line": 815,
+        "before": [
+          "    pc.block_height_mask    = params.block_height_mask;",
+          "    pc.block_depth          = params.block_depth;",
+          "    pc.block_depth_mask     = params.block_depth_mask;",
+          "",
+          "    pc.blocks_dim[0] = blocks_x;",
+          "    pc.blocks_dim[1] = blocks_y;"
+        ],
+        "after": [
+          "    pc.block_height_mask    = params.block_height_mask;",
+          "    pc.block_depth          = params.block_depth;",
+          "    pc.block_depth_mask     = params.block_depth_mask;",
+          "    pc.native_tiling        = native_tiling ? 1U : 0U;",
+          "",
+          "    pc.blocks_dim[0] = blocks_x;",
+          "    pc.blocks_dim[1] = blocks_y;"
+        ]
+      },
+      {
+        "old_line": 877,
+        "new_line": 881,
+        "before": [
+          "        cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_COMPUTE, *pipeline);",
+          "        cmdbuf.BindDescriptorSets(VK_PIPELINE_BIND_POINT_COMPUTE, *layout, 0, set, {});",
+          "        cmdbuf.PushConstants(*layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);",
+          "        cmdbuf.Dispatch(gx, gy, gz);",
+          "",
+          "        // Single barrier for compute -> transfer (buffer ready, image transition)"
+        ],
+        "after": [
+          "        cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_COMPUTE, *pipeline);",
+          "        cmdbuf.BindDescriptorSets(VK_PIPELINE_BIND_POINT_COMPUTE, *layout, 0, set, {});",
+          "        cmdbuf.PushConstants(*layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);",
+          "        // Every chunk writes the start of the same output buffer. Retire the",
+          "        // previous transfer's reads before allowing another compute write.",
+          "        if (was_initialized) {",
+          "            const VkBufferMemoryBarrier reuse_barrier{",
+          "                .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,",
+          "                .pNext = nullptr,",
+          "                .srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT,",
+          "                .dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT,",
+          "                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,",
+          "                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,",
+          "                .buffer = out_buffer,",
+          "                .offset = 0,",
+          "                .size = barrier_size,",
+          "            };",
+          "            cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT,",
+          "                                   VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0,",
+          "                                   nullptr, reuse_barrier, nullptr);",
+          "        }",
+          "        cmdbuf.Dispatch(gx, gy, gz);",
+          "",
+          "        // Single barrier for compute -> transfer (buffer ready, image transition)"
+        ]
+      }
+    ]
+  },
+  "vk_texture_cache.cpp": {
+    "before_blob": "167e2fd02720818bf97ca2ab35d6ab51c898acc6",
+    "after_blob": "8a2d9415a4cb773d0cf8ec5f09fcee50419fc4a3",
+    "hunks": [
+      {
+        "old_line": 3178,
+        "new_line": 3178,
+        "before": [
+          "    }",
+          "",
+          "    if (bl3d_unswizzle_pass && IsPixelFormatBCn(image.info.format) && image.info.type == ImageType::e3D && image.info.resources.levels == 1 && image.info.resources.layers == 1) {",
+          "        return bl3d_unswizzle_pass->Unswizzle(image, map, swizzles, z_start, z_count);",
+          "    }",
+          "",
+          "    ASSERT(false);"
+        ],
+        "after": [
+          "    }",
+          "",
+          "    if (bl3d_unswizzle_pass && IsPixelFormatBCn(image.info.format) && image.info.type == ImageType::e3D && image.info.resources.levels == 1 && image.info.resources.layers == 1) {",
+          "        return bl3d_unswizzle_pass->Unswizzle(image, map, swizzles, z_start, z_count, native_tiling);",
+          "    }",
+          "",
+          "    ASSERT(false);"
+        ]
+      }
+    ]
+  },
+  "vk_texture_cache.h": {
+    "before_blob": "74ddf29f3a4c94885d78b360f6694f44be7bacbf",
+    "after_blob": "92f6374d9b0f96bcd11caffaa485e032b9db4341",
+    "hunks": [
+      {
+        "old_line": 109,
+        "new_line": 109,
+        "before": [
+          "        return false;",
+          "    }",
+          "",
+          "    bool CanUploadMSAA() const noexcept {",
+          "        return true;",
+          "    }"
+        ],
+        "after": [
+          "        return false;",
+          "    }",
+          "",
+          "    bool CanAccelerateBcn3D() const noexcept {",
+          "        return bl3d_unswizzle_pass.has_value();",
+          "    }",
+          "",
+          "    bool CanUploadMSAA() const noexcept {",
+          "        return true;",
+          "    }"
+        ]
+      }
+    ]
+  },
+  "vk_texture_cache_cost.cpp": {
+    "before_blob": "72b6f58d267e6d9465c8a9fe20078d0502bfd455",
+    "after_blob": "23a21a7fe518c5c3b1b352d2ca0f0b27727a8863",
+    "hunks": [
+      {
+        "old_line": 2565,
+        "new_line": 2565,
+        "before": [
+          "    if (!replacement) {",
+          "        throw std::bad_alloc{};",
+          "    }",
+          "    compute_unswizzle_buffer = std::move(replacement);",
+          "    compute_unswizzle_buffer_size = required_size;",
+          "#else"
+        ],
+        "after": [
+          "    if (!replacement) {",
+          "        throw std::bad_alloc{};",
+          "    }",
+          "    // Only growth can replace an already recorded VkBuffer. Complete its",
+          "    // uses before releasing the old allocation; ordinary batches never drain.",
+          "    if (has_compute_unswizzle_buffer) {",
+          "        runtime->Finish();",
+          "    }",
+          "    compute_unswizzle_buffer = std::move(replacement);",
+          "    compute_unswizzle_buffer_size = required_size;",
+          "#else"
+        ]
+      },
+      {
+        "old_line": 3984,
+        "new_line": 3989,
+        "before": [
+          "    }",
+          "",
+          "    if (bl3d_unswizzle_pass && IsPixelFormatBCn(image.info.format) && image.info.type == ImageType::e3D && image.info.resources.levels == 1 && image.info.resources.layers == 1) {",
+          "        return bl3d_unswizzle_pass->Unswizzle(image, map, swizzles, z_start, z_count);",
+          "    }",
+          "",
+          "    ASSERT(false);"
+        ],
+        "after": [
+          "    }",
+          "",
+          "    if (bl3d_unswizzle_pass && IsPixelFormatBCn(image.info.format) && image.info.type == ImageType::e3D && image.info.resources.levels == 1 && image.info.resources.layers == 1) {",
+          "        return bl3d_unswizzle_pass->Unswizzle(image, map, swizzles, z_start, z_count, native_tiling);",
+          "    }",
+          "",
+          "    ASSERT(false);"
+        ]
+      }
+    ]
+  },
+  "texture_cache.h": {
+    "before_blob": "776c503c933dfe1c98ebde2a5680b1e2d43adc3f",
+    "after_blob": "ad5288e08d964a1c4784097914fadd1dd061824f",
+    "hunks": [
+      {
+        "old_line": 10,
+        "new_line": 10,
+        "before": [
+          "#include <cstdint>",
+          "#include <exception>",
+          "#include <new>",
+          "#include <iterator>",
+          "#include <limits>",
+          "#include <span>"
+        ],
+        "after": [
+          "#include <cstdint>",
+          "#include <exception>",
+          "#include <new>",
+          "#include <mutex>",
+          "#include <stdexcept>",
+          "#include <iterator>",
+          "#include <limits>",
+          "#include <span>"
+        ]
+      },
+      {
+        "old_line": 2667,
+        "new_line": 2669,
+        "before": [
+          "    if (gpu_unswizzle_enabled &&",
+          "#ifdef PS5_NATIVE",
+          "        swizzle_chunk_size != 0 && swizzle_slices_per_batch != 0 &&",
+          "#endif",
+          "        IsPixelFormatBCn(image.info.format) &&",
+          "        image.info.type == ImageType::e3D &&"
+        ],
+        "after": [
+          "    if (gpu_unswizzle_enabled &&",
+          "#ifdef PS5_NATIVE",
+          "        swizzle_chunk_size != 0 && swizzle_slices_per_batch != 0 &&",
+          "        False(image.flags & ImageFlagBits::Converted) &&",
+          "        [&] {",
+          "            if constexpr (requires { runtime.CanAccelerateBcn3D(); }) {",
+          "                return runtime.CanAccelerateBcn3D();",
+          "            }",
+          "            return false;",
+          "        }() &&",
+          "#endif",
+          "        IsPixelFormatBCn(image.info.format) &&",
+          "        image.info.type == ImageType::e3D &&"
+        ]
+      },
+      {
+        "old_line": 3063,
+        "new_line": 3072,
+        "before": [
+          "    // A throwing allocation must not leave a permanently pending image.",
+          "    unswizzle_queue.push_back({",
+          "        .image_id = image_id,",
+          "        .info = image.info",
+          "    });",
+          "#ifdef PS5_NATIVE",
+          "    image.flags |= ImageFlagBits::IsDecoding;"
+        ],
+        "after": [
+          "    // A throwing allocation must not leave a permanently pending image.",
+          "    unswizzle_queue.push_back({",
+          "        .image_id = image_id,",
+          "        .info = image.info,",
+          "#ifdef PS5_NATIVE",
+          "        .address_space = gpu_memory->GetID(),",
+          "        .native_tiling = gpu_memory->UsesNativeTiling(),",
+          "#endif",
+          "    });",
+          "#ifdef PS5_NATIVE",
+          "    image.flags |= ImageFlagBits::IsDecoding;"
+        ]
+      },
+      {
+        "old_line": 3286,
+        "new_line": 3299,
+        "before": [
+          "",
+          "    if (!task.initialized) {",
+          "        task.total_size = MapSizeBytes(image);",
+          "#ifndef PS5_NATIVE",
+          "        task.staging_buffer = runtime.UploadStagingBuffer(task.total_size, true);",
+          "#endif",
+          ""
+        ],
+        "after": [
+          "",
+          "    if (!task.initialized) {",
+          "        task.total_size = MapSizeBytes(image);",
+          "#ifdef PS5_NATIVE",
+          "        // The compute input is the full block-linear guest allocation, not",
+          "        // the linear BCn output size. Padding and depth groups are real bytes.",
+          "        task.total_size = image.guest_size_bytes;",
+          "#else",
+          "        task.staging_buffer = runtime.UploadStagingBuffer(task.total_size, true);",
+          "#endif",
+          ""
+        ]
+      },
+      {
+        "old_line": 3310,
+        "new_line": 3327,
+        "before": [
+          "        // The current staging allocation must hold complete 3D slices.",
+          "        // Reject zero, overflow and misaligned guest sizes before ANY read or",
+          "        // accelerated upload; an incomplete final slice can overrun staging.",
+          "        const bool invalid_slices =",
+          "            task.bytes_per_slice == 0 || task.bytes_per_slice > task.total_size ||",
+          "            task.total_size % task.bytes_per_slice != 0 ||",
+          "            // This accelerated path admits one layer/level of 3D BCn;",
+          "            // extra slices are as invalid as missing ones. Otherwise",
+          "            // depth - z_start can underflow in the last upload batch.",
+          "            task.total_size / task.bytes_per_slice != static_cast<size_t>(info.size.depth);",
+          "        if (invalid_slices) {",
+          "            // No GPU staging exists yet; reject invalid geometry without",
+          "            // reserving a potentially huge upload buffer."
+        ],
+        "after": [
+          "        // The current staging allocation must hold complete 3D slices.",
+          "        // Reject zero, overflow and misaligned guest sizes before ANY read or",
+          "        // accelerated upload; an incomplete final slice can overrun staging.",
+          "        const size_t linear_size = image.unswizzled_size_bytes;",
+          "        const bool invalid_slices =",
+          "            task.bytes_per_slice == 0 || task.bytes_per_slice > linear_size ||",
+          "            task.total_size < linear_size ||",
+          "            linear_size % task.bytes_per_slice != 0 ||",
+          "            // This accelerated path admits one layer/level of 3D BCn;",
+          "            // extra slices are as invalid as missing ones. Otherwise",
+          "            // depth - z_start can underflow in the last upload batch.",
+          "            linear_size / task.bytes_per_slice != static_cast<size_t>(info.size.depth);",
+          "        if (invalid_slices) {",
+          "            // No GPU staging exists yet; reject invalid geometry without",
+          "            // reserving a potentially huge upload buffer."
+        ]
+      },
+      {
+        "old_line": 3390,
+        "new_line": 3409,
+        "before": [
+          "",
+          "#ifdef PS5_NATIVE",
+          "        try {",
+          "#endif",
+          "        gpu_memory->ReadBlock(image.gpu_addr + task.current_offset,",
+          "                              task.staging_buffer.mapped_span.data() + task.current_offset,"
+        ],
+        "after": [
+          "",
+          "#ifdef PS5_NATIVE",
+          "        try {",
+          "            // Channel binding and erasure use config_mutex, independently of",
+          "            // texture_cache.mutex. Never stage bytes from a different owner.",
+          "            std::scoped_lock channel_lock{config_mutex};",
+          "            if (!gpu_memory || gpu_memory->GetID() != task.address_space ||",
+          "                gpu_memory->UsesNativeTiling() != task.native_tiling) {",
+          "                throw std::runtime_error(\"BCn staging address space changed\");",
+          "            }",
+          "#endif",
+          "        gpu_memory->ReadBlock(image.gpu_addr + task.current_offset,",
+          "                              task.staging_buffer.mapped_span.data() + task.current_offset,"
+        ]
+      },
+      {
+        "old_line": 3413,
+        "new_line": 3439,
+        "before": [
+          "    }",
+          "",
+          "    const bool is_final_batch = task.current_offset >= task.total_size;",
+          "    const size_t bytes_ready = task.current_offset - task.last_submitted_offset;",
+          "    const u32 complete_slices = static_cast<u32>(bytes_ready / task.bytes_per_slice);",
+          "",
+          "    if (complete_slices >= swizzle_slices_per_batch || (is_final_batch && complete_slices > 0)) {",
+          "        const u32 z_start = static_cast<u32>(task.last_submitted_offset / task.bytes_per_slice);"
+        ],
+        "after": [
+          "    }",
+          "",
+          "    const bool is_final_batch = task.current_offset >= task.total_size;",
+          "#ifdef PS5_NATIVE",
+          "    // A linear slice is not a contiguous swizzled input slice. Finish all",
+          "    // bounded guest reads before any dispatch, then batch the linear output.",
+          "    const u32 complete_slices = is_final_batch",
+          "        ? image.info.size.depth - static_cast<u32>(task.last_submitted_offset / task.bytes_per_slice)",
+          "        : 0U;",
+          "#else",
+          "    const size_t bytes_ready = task.current_offset - task.last_submitted_offset;",
+          "    const u32 complete_slices = static_cast<u32>(bytes_ready / task.bytes_per_slice);",
+          "#endif",
+          "",
+          "    if (complete_slices >= swizzle_slices_per_batch || (is_final_batch && complete_slices > 0)) {",
+          "        const u32 z_start = static_cast<u32>(task.last_submitted_offset / task.bytes_per_slice);"
+        ]
+      },
+      {
+        "old_line": 3426,
+        "new_line": 3460,
+        "before": [
+          "            try {",
+          "#endif",
+          "            const auto uploads = FullUploadSwizzles(task.info);",
+          "            runtime.AccelerateImageUpload(image, task.staging_buffer, FixSmallVectorADL(uploads), z_start, z_count);",
+          "#ifdef PS5_NATIVE",
+          "            } catch (...) {",
+          "                // Upload setup/recording may reject a batch. Submitted GPU"
+        ],
+        "after": [
+          "            try {",
+          "#endif",
+          "            const auto uploads = FullUploadSwizzles(task.info);",
+          "#ifdef PS5_NATIVE",
+          "            if constexpr (std::is_same_v<Runtime, Vulkan::TextureCacheRuntime>) {",
+          "                runtime.AccelerateImageUpload(image, task.staging_buffer, FixSmallVectorADL(uploads),",
+          "                                              z_start, z_count, task.native_tiling);",
+          "            } else",
+          "#endif",
+          "            {",
+          "                runtime.AccelerateImageUpload(image, task.staging_buffer, FixSmallVectorADL(uploads), z_start, z_count);",
+          "            }",
+          "#ifdef PS5_NATIVE",
+          "            } catch (...) {",
+          "                // Upload setup/recording may reject a batch. Submitted GPU"
+        ]
+      }
+    ]
+  },
+  "texture_cache_base.h": {
+    "before_blob": "5a8c8e59b4a2f1163afb55f21080e8ac2a8f30eb",
+    "after_blob": "e2c530867f27f207ae3c916c2faa3d4a9ccd4d0a",
+    "hunks": [
+      {
+        "old_line": 149,
+        "new_line": 149,
+        "before": [
+          "    struct PendingUnswizzle {",
+          "        ImageId image_id;",
+          "        VideoCommon::ImageInfo info;",
+          "        size_t current_offset = 0;",
+          "        size_t total_size = 0;",
+          "        AsyncBuffer staging_buffer;"
+        ],
+        "after": [
+          "    struct PendingUnswizzle {",
+          "        ImageId image_id;",
+          "        VideoCommon::ImageInfo info;",
+          "#ifdef PS5_NATIVE",
+          "        size_t address_space{};",
+          "        bool native_tiling{};",
+          "#endif",
+          "        size_t current_offset = 0;",
+          "        size_t total_size = 0;",
+          "        AsyncBuffer staging_buffer;"
+        ]
+      }
+    ]
+  },
+  "vulkan_rasterizer.cpp": {
+    "before_blob": "cbe36bc408dce12a5a860f3ad619a804818f108f",
+    "after_blob": "d352e7eca8d84d503d6c8ab0123acefaac89354b",
+    "hunks": [
+      {
+        "old_line": 3164,
+        "new_line": 3164,
+        "before": [
+          "            ::Eden::Performance::CachePhase::FrameTextureHeld, frame_sample};",
+          "#endif",
+          "#ifdef PS5_NATIVE",
+          "        texture_cache.TickFrame(frame_memory_usage);",
+          "#else",
+          "        texture_cache.TickFrame();"
+        ],
+        "after": [
+          "            ::Eden::Performance::CachePhase::FrameTextureHeld, frame_sample};",
+          "#endif",
+          "#ifdef PS5_NATIVE",
+          "        // Deferred BCn guest reads can flush GPU-owned texture pages. The",
+          "        // frame already owns texture_cache.mutex; retain the readback without",
+          "        // attempting to acquire that non-recursive mutex again.",
+          "        NativeTextureReadLockScope frame_texture_read_scope{this};",
+          "        texture_cache.TickFrame(frame_memory_usage);",
+          "#else",
+          "        texture_cache.TickFrame();"
+        ]
+      }
+    ]
+  }
+}
+
+def restore_bcn_guest_staging(name, source):
+    record = _BCN_GUEST_STAGING_20261206.get(name.split('/')[-1])
+    if record is None or blob(source.encode()) != record["after_blob"]:
+        return source
+    lines = source.split("\n")
+    for hunk in reversed(record["hunks"]):
+        start = hunk["new_line"]
+        end = start + len(hunk["after"])
+        assert lines[start:end] == hunk["after"], ("BCn source inverse drift", name)
+        lines[start:end] = hunk["before"]
+    predecessor = "\n".join(lines)
+    assert blob(predecessor.encode()) == record["before_blob"], ("BCn predecessor drift", name)
+    for hunk in reversed(record["hunks"]):
+        start = hunk["old_line"]
+        end = start + len(hunk["before"])
+        assert lines[start:end] == hunk["before"], ("BCn forward drift", name)
         lines[start:end] = hunk["after"]
     assert "\n".join(lines) == source
     return predecessor

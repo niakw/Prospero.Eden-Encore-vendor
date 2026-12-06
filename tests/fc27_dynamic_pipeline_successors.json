@@ -2103,6 +2103,77 @@
           ]
         }
       ]
+    },
+    "vk_rasterizer.h": {
+      "previous": "6e0bf7ab2a3a2147f9db0c630070db30d9b35d56",
+      "current": "db4ba2da35d0b6c076e8cc795931bf871d1d8b42",
+      "hunks": [
+        {
+          "previous_line": 26,
+          "current_line": 26,
+          "before": [],
+          "after": [
+            "#ifdef PS5_NATIVE"
+          ]
+        },
+        {
+          "previous_line": 27,
+          "current_line": 28,
+          "before": [],
+          "after": [
+            "#endif"
+          ]
+        },
+        {
+          "previous_line": 131,
+          "current_line": 133,
+          "before": [],
+          "after": [
+            "    bool SignalNativeSyncPoint(u32 value) override;",
+            "    bool SignalNativeFence(std::function<void()>&& func) override;"
+          ]
+        },
+        {
+          "previous_line": 190,
+          "current_line": 194,
+          "before": [
+            "    void UpdateDynamicStates();"
+          ],
+          "after": [
+            "    void UpdateDynamicStates(const GraphicsPipeline* prepared_pipeline = nullptr);"
+          ]
+        },
+        {
+          "previous_line": 216,
+          "current_line": 220,
+          "before": [
+            "    void UpdateAlphaToCoverageEnable(Tegra::Engines::Maxwell3D::Regs& regs);",
+            "    void UpdateAlphaToOneEnable(Tegra::Engines::Maxwell3D::Regs& regs);"
+          ],
+          "after": [
+            "    void UpdateAlphaToCoverageEnable(Tegra::Engines::Maxwell3D::Regs& regs,",
+            "                                 const GraphicsPipeline* pipeline);",
+            "    void UpdateAlphaToOneEnable(Tegra::Engines::Maxwell3D::Regs& regs,",
+            "                                 const GraphicsPipeline* pipeline);"
+          ]
+        },
+        {
+          "previous_line": 244,
+          "current_line": 250,
+          "before": [],
+          "after": [
+            "#ifdef PS5_NATIVE"
+          ]
+        },
+        {
+          "previous_line": 258,
+          "current_line": 265,
+          "before": [],
+          "after": [
+            "#endif"
+          ]
+        }
+      ]
     }
   }
 }
