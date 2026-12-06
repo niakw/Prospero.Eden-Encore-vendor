@@ -196,6 +196,7 @@ struct TextureBufferDescriptor {
     bool secondary_is_dynamic{};
     u32 primary_mask{~0U};
     u32 secondary_mask{~0U};
+    u32 literal_bits{};
 
     auto operator<=>(const TextureBufferDescriptor&) const = default;
 };
@@ -212,6 +213,7 @@ struct ImageBufferDescriptor {
     u32 size_shift;
     u32 shift_left{};
     u32 primary_mask{~0U};
+    u32 literal_bits{};
 
     auto operator<=>(const ImageBufferDescriptor&) const = default;
 };
@@ -234,6 +236,7 @@ struct TextureDescriptor {
     bool secondary_is_dynamic{};
     u32 primary_mask{~0U};
     u32 secondary_mask{~0U};
+    u32 literal_bits{};
 
     auto operator<=>(const TextureDescriptor&) const = default;
 };
@@ -286,6 +289,7 @@ struct ImageDescriptor {
     u32 size_shift;
     u32 shift_left{};
     u32 primary_mask{~0U};
+    u32 literal_bits{};
 
     auto operator<=>(const ImageDescriptor&) const = default;
 };

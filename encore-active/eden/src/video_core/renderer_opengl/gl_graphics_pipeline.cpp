@@ -325,12 +325,12 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
                         gpu_memory->Read<u32>(addr), desc.primary_mask, desc.shift_left);
                     const u32 rhs_raw = Shader::TransformTextureHandleWord(
                         gpu_memory->Read<u32>(separate_addr), desc.secondary_mask, desc.secondary_shift_left);
-                    const u32 raw{lhs_raw | rhs_raw};
+                    const u32 raw{lhs_raw | rhs_raw | desc.literal_bits};
                     return TexturePair(raw, via_header_index);
                 }
             }
             return TexturePair(Shader::TransformTextureHandleWord(
-            gpu_memory->Read<u32>(addr), desc.primary_mask, desc.shift_left), via_header_index);
+            gpu_memory->Read<u32>(addr), desc.primary_mask, desc.shift_left) | desc.literal_bits, via_header_index);
         }};
         const auto add_image{[&](const auto& desc, bool blacklist) LAMBDA_FORCEINLINE {
             for (u32 index = 0; index < desc.count; ++index) {

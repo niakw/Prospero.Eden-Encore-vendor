@@ -56,6 +56,7 @@ struct NativeQmdImageHandle {
     u32 secondary_shift{};
     bool has_secondary{};
     bool is_written{};
+    u32 literal_bits{};
 };
 inline constexpr std::size_t kNativeQmdStorageSlots = Shader::Info::MAX_SSBOS;
 
@@ -113,7 +114,7 @@ struct NativeQmdResourcePlan {
                 a.primary_shift != b.primary_shift ||
                 a.secondary_shift != b.secondary_shift ||
                 a.has_secondary != b.has_secondary ||
-                a.is_written != b.is_written)
+                a.is_written != b.is_written || a.literal_bits != b.literal_bits)
                 return false;
         }
         return true;
@@ -1021,7 +1022,7 @@ struct NativeQmdTextureTables {
             const u64 primary = u64{handle.primary_word} << handle.primary_shift;
             const u64 secondary = handle.has_secondary
                 ? u64{handle.secondary_word} << handle.secondary_shift : 0;
-            const u64 raw64 = primary | secondary;
+            const u64 raw64 = primary | secondary | handle.literal_bits;
             if (raw64 > 0xffffffffU) return false;
             const u32 raw = static_cast<u32>(raw64);
             const u32 tic = linked_tsc ? raw : (raw & 0xfffffU);
@@ -1129,7 +1130,7 @@ struct NativeQmdTextureTables {
             const u64 primary = u64{wanted.primary_word} << wanted.primary_shift;
             const u64 secondary = wanted.has_secondary
                 ? u64{wanted.secondary_word} << wanted.secondary_shift : 0;
-            const u64 raw64 = primary | secondary;
+            const u64 raw64 = primary | secondary | wanted.literal_bits;
             if (raw64 > 0xffffffffU) return std::nullopt;
             const u32 raw = static_cast<u32>(raw64);
             if (src.raw_handle != raw ||
@@ -1399,7 +1400,7 @@ public:
                     result.image_handles.size() > max_handles ||
                     desc.count > max_handles - result.image_handles.size() ||
                     desc.size_shift >= 32 || desc.shift_left >= 32 ||
-                    (immediate ? (desc.count != 1 || desc.shift_left != 0 || desc.primary_mask != ~0U)
+                    (immediate ? (desc.count != 1 || desc.shift_left != 0 || desc.primary_mask != ~0U || desc.literal_bits != 0)
                                : (desc.cbuf_offset & 3U) != 0))
                     return false;
                 using Descriptor = std::decay_t<decltype(desc)>;
@@ -1427,6 +1428,7 @@ public:
                     record.primary_word = immediate ? desc.cbuf_offset
                         : ReadCbufValue(desc.cbuf_index, static_cast<u32>(first)) & desc.primary_mask;
                     record.primary_shift = desc.shift_left;
+                    record.literal_bits = desc.literal_bits;
                     if constexpr (has_pair) {
                         record.has_secondary = separate;
                         if (separate) {
