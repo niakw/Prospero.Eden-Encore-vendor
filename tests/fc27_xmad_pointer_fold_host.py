@@ -8,6 +8,7 @@ unverified until a user-approved native build and console run.
 from pathlib import Path
 from native_msaa_handle_receipt import restore_packed_r16
 import hashlib
+import json
 import os
 import subprocess
 import tempfile
@@ -17,20 +18,51 @@ CONST=ROOT/"encore-active/eden/src/shader_recompiler/ir_opt/constant_propagation
 CACHE=ROOT/"encore-active/eden/src/video_core/renderer_vulkan/vk_pipeline_cache_cost.cpp"
 PINNED=ROOT/"sources/eden/src/shader_recompiler/ir_opt/constant_propagation_pass.cpp"
 
-def blob(path: Path)->str:
-    raw=restore_packed_r16(path.name, path.read_text()).encode()
+def git_blob(text: str)->str:
+    raw=text.encode()
     return hashlib.sha1(b"blob "+str(len(raw)).encode()+bytes([0])+raw).hexdigest()
 
-const_blob=blob(CONST)
+successors=json.loads((ROOT/"tests/fc27_dynamic_pipeline_successors.json").read_text())
+assert successors["schema"]==1
+
+def audited_source(path: Path)->str:
+    # First replay the shared descriptor ABI receipts; then recover the
+    # precise historical FC27 pipeline-owner snapshot. Do not waive hashes.
+    source=restore_packed_r16(path.name, path.read_text())
+    record=successors["owners"].get(path.name)
+    if record is None:
+        return source
+    if git_blob(source)!=record["current"]:
+        return source
+    lines=source.split("\n")
+    for h in reversed(record["hunks"]):
+        i=h["current_line"]
+        end=i+len(h["after"])
+        assert lines[i:end]==h["after"], ("FC27 successor hunk drift",path.name,i)
+        lines[i:end]=h["before"]
+    restored="\n".join(lines)
+    assert git_blob(restored)==record["previous"], ("FC27 exact predecessor drift",path.name)
+    # Verify both directions; no unreviewed byte may disappear from the audit.
+    for h in reversed(record["hunks"]):
+        i=h["previous_line"]
+        end=i+len(h["before"])
+        assert lines[i:end]==h["before"], ("FC27 inverse hunk drift",path.name,i)
+        lines[i:end]=h["after"]
+    assert "\n".join(lines)==source, ("FC27 inverse owner drift",path.name)
+    return restored
+
+
+const_source=audited_source(CONST)
+const_blob=git_blob(const_source)
 assert const_blob in {"ce074980d021e14c80b76b4acb1372791c106b5f","9cbdcbffe4117f9bc7957a69d15e6a277fcfe12b"}, const_blob
 if const_blob=="9cbdcbffe4117f9bc7957a69d15e6a277fcfe12b":
-    current=CONST.read_text()
+    current=const_source
     assert current.count("            if (count == 0) {\n                return 0U;\n            }\n            const u32 mask{count == 32 ? ~0U : (1U << count) - 1};\n            return (base >> shift) & mask;\n")==1
     restored=current.replace("            if (count == 0) {\n                return 0U;\n            }\n            const u32 mask{count == 32 ? ~0U : (1U << count) - 1};\n            return (base >> shift) & mask;\n","            return (base >> shift) & ((1U << count) - 1);\n",1).encode()
     assert hashlib.sha1(b"blob "+str(len(restored)).encode()+bytes([0])+restored).hexdigest()=="ce074980d021e14c80b76b4acb1372791c106b5f"
-cache_blob=blob(CACHE)
+cache_source=audited_source(CACHE)
+cache_blob=git_blob(cache_source)
 # Verify the complete deduplicated prewarm successor before replaying the frozen shader proof.
-cache_source = restore_packed_r16(CACHE.name, CACHE.read_text())
 # Reconstruct only the exact PS5 cached-pipeline limit successor for
 # this historical shader algebra receipt. Do not run the old proof against
 # unreviewed Vulkan sources.
@@ -126,7 +158,7 @@ if cache_blob in {"52470b6160f6049801d963960adf6952c79a45cf",
                   "d222fb5565cdf8db30c6d3d464f107ff26a042c8",
                   "79660c5cc4ff046f24e7ffa50ab066a86857698c"}:
     from ps5_recent_prewarm_receipt import reverse_adaptive_prewarm
-    source_cache_pre_admission = reverse_adaptive_prewarm(CACHE.read_text())
+    source_cache_pre_admission = reverse_adaptive_prewarm(cache_source)
     cache_blob = "a0e2a45b9b0f080b739d97abb92e9485a0063f73"
 else:
     source_cache_pre_admission = CACHE.read_text()
@@ -176,7 +208,7 @@ if cache_blob in {"cfac496d574010b8121611c8616d38bf7cdcbc41",
     assert "recent_cache_builds.pop_front();" in selected
     assert "prefer_recent_cache ? stop_loading : startup_reader.get_token()" in selected
     assert "workers.WaitForRequests();" in selected
-assert blob(PINNED)=="57c08588fbd1a160acbcdd516c2d38d15f95818b"
+assert git_blob(PINNED.read_text())=="57c08588fbd1a160acbcdd516c2d38d15f95818b"
 
 src=CONST.read_text()
 pinned=PINNED.read_text()
