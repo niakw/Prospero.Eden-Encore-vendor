@@ -21,7 +21,7 @@ void EmitBarrier(EmitContext& ctx) {
     auto memory_semantics{spv::MemorySemanticsMask::AcquireRelease |
                           spv::MemorySemanticsMask::WorkgroupMemory};
     if (ctx.requires_coherent_image_memory) {
-        memory_semantics |= spv::MemorySemanticsMask::ImageMemory;
+        memory_semantics = memory_semantics | spv::MemorySemanticsMask::ImageMemory;
     }
     ctx.OpControlBarrier(ctx.Const(static_cast<u32>(execution)),
                          ctx.Const(static_cast<u32>(memory)),
