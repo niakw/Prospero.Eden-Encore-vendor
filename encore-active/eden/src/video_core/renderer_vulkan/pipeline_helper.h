@@ -7,6 +7,7 @@
 #pragma once
 
 #include <cstddef>
+#include <limits>
 #include <optional>
 #include <span>
 
@@ -297,13 +298,27 @@ public:
         if (storage_descriptors > set_limit || stage_storage > set_limit - storage_descriptors) {
             throw Shader::NotImplementedException("Storage descriptors exceed Vulkan set limit");
         }
-        storage_descriptors += stage_storage;
-        // Combined textures consume one sampler and one sampled image; uniform
-        // texel buffers consume only a sampled image. Validate the final
-        // reflected layout, including static descriptors and all stages.
-        const u32 stage_samplers = Shader::NumDescriptors(info.texture_descriptors);
-        const u32 stage_sampled = stage_samplers +
-                                 Shader::NumDescriptors(info.texture_buffer_descriptors);
+        // Count every reflected array element without allowing a zero count
+        // or a wrapped u32 sum to reach vkCreateDescriptorSetLayout.
+        const auto count_descriptors = [](const auto& descriptors) {
+            u64 total{};
+            for (const auto& descriptor : descriptors) {
+                if (!descriptor.count ||
+                    total + descriptor.count > (std::numeric_limits<u32>::max)()) {
+                    throw Shader::NotImplementedException("Invalid Vulkan descriptor count");
+                }
+                total += descriptor.count;
+            }
+            return static_cast<u32>(total);
+        };
+        // Combined textures count once as a resource, but against both the
+        // sampler and sampled-image limits. Texel buffers share image limits.
+        const u32 stage_samplers = count_descriptors(info.texture_descriptors);
+        const u64 stage_sampled = u64{stage_samplers} +
+                                  count_descriptors(info.texture_buffer_descriptors);
+        const u32 stage_uniform = count_descriptors(info.constant_buffer_descriptors);
+        const u64 stage_images = u64{count_descriptors(info.image_descriptors)} +
+                                  count_descriptors(info.image_buffer_descriptors);
         const u32 sampler_limit = device->GetMaxDescriptorSetSamplers();
         const u32 sampled_limit = device->GetMaxDescriptorSetSampledImages();
         if (stage_samplers > device->GetMaxPerStageDescriptorSamplers() ||
@@ -314,8 +329,30 @@ public:
             stage_sampled > sampled_limit - sampled_descriptors) {
             throw Shader::NotImplementedException("Sampled descriptors exceed Vulkan sampler/image limits");
         }
+        const u32 uniform_limit = device->GetMaxDescriptorSetUniformBuffers();
+        const u32 image_limit = device->GetMaxDescriptorSetStorageImages();
+        if (stage_uniform > device->GetMaxPerStageDescriptorUniformBuffers() ||
+            uniform_descriptors > uniform_limit ||
+            stage_uniform > uniform_limit - uniform_descriptors) {
+            throw Shader::NotImplementedException("Uniform descriptors exceed Vulkan buffer limits");
+        }
+        if (stage_images > device->GetMaxPerStageDescriptorStorageImages() ||
+            image_descriptors > image_limit ||
+            stage_images > image_limit - image_descriptors) {
+            throw Shader::NotImplementedException("Storage image descriptors exceed Vulkan image limits");
+        }
+        // This is the descriptor portion of maxPerStageResources; fragment
+        // color attachments are not included in this descriptor-only check.
+        if (u64{stage_storage} + stage_uniform + stage_sampled + stage_images >
+            device->GetMaxPerStageResources()) {
+            throw Shader::NotImplementedException("Descriptors exceed Vulkan per-stage resource limit");
+        }
+        // Publish counters only after all resource classes have been admitted.
+        storage_descriptors += stage_storage;
         sampler_descriptors += stage_samplers;
-        sampled_descriptors += stage_sampled;
+        sampled_descriptors += static_cast<u32>(stage_sampled);
+        uniform_descriptors += stage_uniform;
+        image_descriptors += static_cast<u32>(stage_images);
         is_compute |= (stage & VK_SHADER_STAGE_COMPUTE_BIT) != 0;
 
         Add(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, stage, info.constant_buffer_descriptors);
@@ -369,6 +406,8 @@ private:
     u32 storage_descriptors{};
     u32 sampler_descriptors{};
     u32 sampled_descriptors{};
+    u32 uniform_descriptors{};
+    u32 image_descriptors{};
     size_t offset{};
 };
 
