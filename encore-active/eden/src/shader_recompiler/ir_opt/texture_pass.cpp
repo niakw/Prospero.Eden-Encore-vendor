@@ -14,6 +14,7 @@
 #include <boost/container/small_vector.hpp>
 
 #include "common/settings.h"
+#include "common/scope_exit.h"
 #include "shader_recompiler/byte_addressed_image.h"
 #include "shader_recompiler/environment.h"
 #include "shader_recompiler/frontend/ir/basic_block.h"
@@ -503,9 +504,29 @@ std::optional<ConstBufferAddr> Track(const IR::Value& value, Environment& env, c
 static inline std::optional<ConstBufferAddr> TrackCached(const IR::Value& v, Environment& env, const HostTranslateInfo& host_info, const IR::Block* block) {
     const IR::Value resolved = ResolveTextureHandleValue(v, block);
     if (const IR::Inst* key = resolved.TryInstRecursive()) {
-        if (auto it = env.track_cache.find(key); it != env.track_cache.end()) return it->second;
+        if (auto it = env.track_cache.find(key); it != env.track_cache.end()) {
+            if (!it->second)
+                throw NotImplementedException("Cyclic bindless handle expression");
+            return it->second;
+        }
+        // Each BFS has its own visited set, but the mask/OR/shift visitors
+        // recursively start new searches. A shared active-path marker is
+        // necessary for loop-carried Phi values. Limit acyclic nesting too.
+        constexpr u32 max_tracking_depth = 128;
+        if (env.track_depth >= max_tracking_depth)
+            throw NotImplementedException("Bindless handle tracking depth");
+        env.track_cache.emplace(key, std::nullopt);
+        ++env.track_depth;
+        SCOPE_EXIT {
+            --env.track_depth;
+            // Do not cache failures or keep in-progress markers after an
+            // exception. A recursive insertion can rehash the map.
+            const auto it = env.track_cache.find(key);
+            if (it != env.track_cache.end() && !it->second)
+                env.track_cache.erase(key);
+        };
         auto found = Track(resolved, env, host_info, block);
-        if (found) env.track_cache.emplace(key, *found);
+        if (found) env.track_cache.find(key)->second = *found;
         return found;
     }
     return Track(resolved, env, host_info, block);
