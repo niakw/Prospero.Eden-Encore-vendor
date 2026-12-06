@@ -2892,9 +2892,8 @@ void PipelineCache::SerializeVulkanPipelineCache(const std::filesystem::path& fi
                                                  u32 cache_version) {
     auto timer = Eden::Performance::VulkanTimer(18);
 #ifdef PS5_NATIVE
-    // A soft rejection (including a failed rename) must reach the same
-    // owner-thread retry handoff as an exception. Publish the exact size
-    // only after the staging file is successfully installed.
+    // A soft rejection must re-arm the existing GPU-owner quota. Only a
+    // complete, compatible and installed snapshot is a successful save.
     struct SaveReceipt {
         std::atomic_bool& failed;
         bool saved{};
@@ -2902,63 +2901,75 @@ void PipelineCache::SerializeVulkanPipelineCache(const std::filesystem::path& fi
             if (!saved) failed.store(true, std::memory_order_release);
         }
     } receipt{flush_worker_failed};
-    // The foreground title may exit while background serializer work exists.
-    // Serialize staged files to one writer at a time. Never erase the
-    // previously verified driver cache in a write/rename failure path.
+    // Keep shutdown and background saves serialized, including the read.
     static std::mutex save_mutex;
-    const std::lock_guard save_lock{save_mutex};
-    auto staging = filename;
-    staging += ".new";
+    std::unique_lock<std::mutex> save_lock;
+    std::filesystem::path staging;
+    bool staging_started{};
     try {
-        std::ofstream file;
-        file.exceptions(std::ios::failbit | std::ios::badbit);
-        file.open(staging, std::ios::binary | std::ios::trunc);
-        file.write(VULKAN_CACHE_MAGIC_NUMBER.data(), VULKAN_CACHE_MAGIC_NUMBER.size())
-            .write(reinterpret_cast<const char*>(&cache_version), sizeof(cache_version));
-
+        save_lock = std::unique_lock{save_mutex};
         size_t cache_size = 0;
         std::vector<char> cache_data;
         if (!pipeline_cache || pipeline_cache.Read(&cache_size, nullptr) != VK_SUCCESS ||
             cache_size < kNativeDriverCacheHeaderSize) {
             throw std::runtime_error("Driver cache size query failed or returned a short header");
         }
-        {
-            if (cache_size > kNativeDriverCacheStagingLimit) {
-                LOG_WARNING(Render_Vulkan, "Driver cache exceeds native staging budget; retaining old cache");
-                file.close();
-                std::error_code cleanup_error;
-                std::filesystem::remove(staging, cleanup_error);
-                return;
-            }
-            cache_data.resize(cache_size);
-            // The cache can grow between the query and the data read while
-            // pipeline workers compile. Never replace a complete disk cache
-            // with an incomplete or failed snapshot.
-            if (pipeline_cache.Read(&cache_size, cache_data.data()) != VK_SUCCESS ||
-                cache_size < kNativeDriverCacheHeaderSize || cache_size > cache_data.size()) {
-                throw std::runtime_error("Driver cache snapshot incomplete or invalid");
-            }
+        if (cache_size > kNativeDriverCacheStagingLimit) {
+            throw std::runtime_error("Driver cache exceeds native staging budget");
         }
-        if (cache_size != 0)
-            file.write(cache_data.data(), static_cast<std::streamsize>(cache_size));
+        cache_data.resize(cache_size);
+        // Encore deliberately rejects VK_INCOMPLETE, even with usable
+        // bytes: an overtaken read must not replace the complete checkpoint.
+        if (pipeline_cache.Read(&cache_size, cache_data.data()) != VK_SUCCESS ||
+            cache_size < kNativeDriverCacheHeaderSize || cache_size > cache_data.size()) {
+            throw std::runtime_error("Driver cache snapshot incomplete or invalid");
+        }
+        // Enforce the same identity contract as LoadVulkanPipelineCache,
+        // before opening the staging file or changing the last good cache.
+        std::array<unsigned char, kNativeDriverCacheHeaderSize> driver_header{};
+        std::copy_n(cache_data.begin(), driver_header.size(), driver_header.begin());
+        if (!NativeDriverCacheHeaderMatches(driver_header, device.GetPhysical().GetProperties())) {
+            throw std::runtime_error("Driver cache snapshot has an incompatible header");
+        }
+        staging = filename;
+        staging += ".new";
+        std::ofstream file;
+        file.exceptions(std::ios::failbit | std::ios::badbit);
+        staging_started = true;
+        file.open(staging, std::ios::binary | std::ios::trunc);
+        file.write(VULKAN_CACHE_MAGIC_NUMBER.data(), VULKAN_CACHE_MAGIC_NUMBER.size())
+            .write(reinterpret_cast<const char*>(&cache_version), sizeof(cache_version));
+        file.write(cache_data.data(), static_cast<std::streamsize>(cache_size));
         file.flush();
         file.close();
         std::error_code rename_error;
         std::filesystem::rename(staging, filename, rename_error);
         if (rename_error) {
-            LOG_WARNING(Common_Filesystem, "Driver cache rename failed: {}", rename_error.message());
             std::error_code cleanup_error;
             std::filesystem::remove(staging, cleanup_error);
-            return;
+            staging_started = false;
+            throw std::runtime_error("Driver cache rename failed");
         }
         last_cache_size.store(cache_size, std::memory_order_relaxed);
         receipt.saved = true;
-        LOG_INFO(Render_Vulkan, "Saved PS5 driver pipeline cache atomically: {}",
-                 Common::FS::PathToUTF8String(filename));
+        // Preserve the launcher/services success marker. Diagnostics are
+        // not part of the save receipt and cannot invalidate a saved file.
+        try {
+            LOG_INFO(Render_Vulkan, "Saved PS5 driver pipeline cache atomically: {}",
+                     Common::FS::PathToUTF8String(filename));
+        } catch (...) {
+        }
     } catch (const std::exception& error) {
-        LOG_WARNING(Common_Filesystem, "Retained old driver cache after failed save: {}", error.what());
-        std::error_code cleanup_error;
-        std::filesystem::remove(staging, cleanup_error);
+        if (staging_started) {
+            std::error_code cleanup_error;
+            std::filesystem::remove(staging, cleanup_error);
+        }
+        // Cache saving is optional, including at shutdown after allocation
+        // failure. A failed warning must not terminate the process.
+        try {
+            LOG_WARNING(Common_Filesystem, "Retained old driver cache after failed save: {}", error.what());
+        } catch (...) {
+        }
     }
 #else
     try {

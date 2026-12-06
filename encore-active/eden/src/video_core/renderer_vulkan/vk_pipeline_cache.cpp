@@ -9,6 +9,8 @@
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <mutex>
+#include <limits>
 #include <span>
 #include <thread>
 #include <vector>
@@ -558,6 +560,10 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
 }
 
 PipelineCache::~PipelineCache() {
+    // All accepted background writes must finish before the final
+    // checkpoint; no concurrent writer may overwrite it after shutdown.
+    workers.WaitForRequests();
+    serialization_thread.WaitForRequests();
     if (use_vulkan_pipeline_cache && !vulkan_pipeline_cache_filename.empty()) {
         SerializeVulkanPipelineCache(vulkan_pipeline_cache_filename, vulkan_pipeline_cache,
                                      CACHE_VERSION);
@@ -888,9 +894,6 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
     if (use_vulkan_pipeline_cache) {
         SerializeVulkanPipelineCache(vulkan_pipeline_cache_filename, vulkan_pipeline_cache,
                                      CACHE_VERSION);
-        size_t size = 0;
-        vulkan_pipeline_cache.Read(&size, nullptr);
-        last_cache_size.store(size, std::memory_order_relaxed);
         last_flush = std::chrono::steady_clock::now();
     }
 
@@ -921,9 +924,6 @@ void PipelineCache::QueueVulkanPipelineCacheFlush() {
     serialization_thread.QueueWork([this] {
         SerializeVulkanPipelineCache(vulkan_pipeline_cache_filename, vulkan_pipeline_cache,
                                      CACHE_VERSION);
-        size_t size = 0;
-        vulkan_pipeline_cache.Read(&size, nullptr);
-        last_cache_size.store(size, std::memory_order_relaxed);
         flush_in_flight.store(false, std::memory_order_release);
     });
 }
@@ -1210,34 +1210,60 @@ std::unique_ptr<ComputePipeline> PipelineCache::CreateComputePipeline(
 
 void PipelineCache::SerializeVulkanPipelineCache(const std::filesystem::path& filename,
                                                  const vk::PipelineCache& pipeline_cache,
-                                                 u32 cache_version) try {
-    std::ofstream file(filename, std::ios::binary);
-    file.exceptions(std::ifstream::failbit);
-    if (!file.is_open()) {
-        LOG_ERROR(Common_Filesystem, "Failed to open Vulkan driver pipeline cache file {}",
-                  Common::FS::PathToUTF8String(filename));
-        return;
-    }
-    file.write(VULKAN_CACHE_MAGIC_NUMBER.data(), VULKAN_CACHE_MAGIC_NUMBER.size())
-        .write(reinterpret_cast<const char*>(&cache_version), sizeof(cache_version));
-
-    size_t cache_size = 0;
-    std::vector<char> cache_data;
-    if (pipeline_cache) {
-        pipeline_cache.Read(&cache_size, nullptr);
-        cache_data.resize(cache_size);
-        pipeline_cache.Read(&cache_size, cache_data.data());
-    }
-    file.write(cache_data.data(), cache_size);
-
-    LOG_INFO(Render_Vulkan, "Vulkan driver pipelines cached at: {}",
-             Common::FS::PathToUTF8String(filename));
-
-} catch (const std::ios_base::failure& e) {
-    LOG_ERROR(Common_Filesystem, "{}", e.what());
-    if (!Common::FS::RemoveFile(filename)) {
-        LOG_ERROR(Common_Filesystem, "Failed to delete Vulkan driver pipeline cache file {}",
-                  Common::FS::PathToUTF8String(filename));
+                                                 u32 cache_version) {
+    // The portable renderer also must not discard a good disk checkpoint
+    // on an unsuccessful driver read or partial filesystem write.
+    static std::mutex save_mutex;
+    std::unique_lock<std::mutex> save_lock;
+    std::filesystem::path staging;
+    bool staging_started{};
+    try {
+        save_lock = std::unique_lock{save_mutex};
+        constexpr size_t header_size = sizeof(VkPipelineCacheHeaderVersionOne);
+        size_t cache_size = 0;
+        if (!pipeline_cache || pipeline_cache.Read(&cache_size, nullptr) != VK_SUCCESS ||
+            cache_size < header_size ||
+            cache_size > static_cast<size_t>((std::numeric_limits<std::streamsize>::max)())) {
+            return;
+        }
+        std::vector<char> cache_data(cache_size);
+        if (pipeline_cache.Read(&cache_size, cache_data.data()) != VK_SUCCESS ||
+            cache_size < header_size || cache_size > cache_data.size()) {
+            return;
+        }
+        staging = filename;
+        staging += ".new";
+        std::ofstream file;
+        file.exceptions(std::ios::failbit | std::ios::badbit);
+        staging_started = true;
+        file.open(staging, std::ios::binary | std::ios::trunc);
+        file.write(VULKAN_CACHE_MAGIC_NUMBER.data(), VULKAN_CACHE_MAGIC_NUMBER.size())
+            .write(reinterpret_cast<const char*>(&cache_version), sizeof(cache_version));
+        file.write(cache_data.data(), static_cast<std::streamsize>(cache_size));
+        file.flush();
+        file.close();
+        std::error_code rename_error;
+        std::filesystem::rename(staging, filename, rename_error);
+        if (rename_error) {
+            std::error_code cleanup_error;
+            std::filesystem::remove(staging, cleanup_error);
+            return;
+        }
+        last_cache_size.store(cache_size, std::memory_order_relaxed);
+        try {
+            LOG_INFO(Render_Vulkan, "Vulkan driver pipelines cached at: {}",
+                     Common::FS::PathToUTF8String(filename));
+        } catch (...) {
+        }
+    } catch (const std::exception& error) {
+        if (staging_started) {
+            std::error_code cleanup_error;
+            std::filesystem::remove(staging, cleanup_error);
+        }
+        try {
+            LOG_WARNING(Common_Filesystem, "Retained old driver cache after failed save: {}", error.what());
+        } catch (...) {
+        }
     }
 }
 
