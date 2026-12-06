@@ -4,11 +4,13 @@
 // SPDX-FileCopyrightText: Copyright 2023 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <algorithm>
 #include <cstddef>
 #include <limits>
 #include <map>
 #include <memory>
 #include <span>
+#include <stdexcept>
 #include <type_traits>
 #include "common/container/unordered_map.h"
 #include <utility>
@@ -24,6 +26,7 @@
 #include "video_core/renderer_vulkan/vk_buffer_cache.h"
 #include "video_core/renderer_vulkan/vk_compute_pass.h"
 #include "video_core/renderer_vulkan/vk_query_cache.h"
+#include "video_core/renderer_vulkan/vk_query_copy.h"
 #include "video_core/renderer_vulkan/vk_resource_pool.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_staging_buffer_pool.h"
@@ -1624,37 +1627,55 @@ void QueryCacheRuntime::SyncValues(std::span<SyncValuesType> values, VkBuffer ba
         return;
     }
     impl->redirect_cache.clear();
+    impl->redirect_cache.resize(values.size());
     impl->little_cache.clear();
+    std::vector<size_t> sync_order(values.size());
     size_t total_size = 0;
-    for (auto& sync_val : values) {
-        total_size += sync_val.size;
-        bool found = false;
-        DAddr base = Common::AlignDown(sync_val.address, Core::DEVICE_PAGESIZE);
-        DAddr base_end = base + Core::DEVICE_PAGESIZE;
-        for (size_t i = 0; i < impl->little_cache.size(); i++) {
-            const auto set_found = [&] {
-                impl->redirect_cache.push_back(i);
-                found = true;
-            };
-            auto& loc = impl->little_cache[i];
-            if (base < loc.second && loc.first < base_end) {
-                set_found();
-                break;
-            }
-            if (loc.first == base_end) {
-                loc.first = base;
-                set_found();
-                break;
-            }
-            if (loc.second == base) {
-                loc.second = base_end;
-                set_found();
-                break;
-            }
+    for (size_t i = 0; i < values.size(); ++i) {
+        const auto& sync_val = values[i];
+        if (sync_val.size == 0 ||
+            sync_val.size > std::numeric_limits<DAddr>::max() - sync_val.address ||
+            sync_val.size > std::numeric_limits<size_t>::max() - total_size) {
+            throw std::overflow_error("Query sync value range overflow");
         }
-        if (!found) {
-            impl->redirect_cache.push_back(impl->little_cache.size());
+        total_size += sync_val.size;
+        sync_order[i] = i;
+    }
+    // Sort indices, not values: copies retain the original query order.
+    // Separated pages otherwise require a quadratic scan of earlier groups.
+    const auto by_page = [&](size_t a, size_t b) {
+        return Common::AlignDown(values[a].address, Core::DEVICE_PAGESIZE) <
+               Common::AlignDown(values[b].address, Core::DEVICE_PAGESIZE);
+    };
+    // Monotonic pages, including arbitrary addresses within one page, need
+    // only a linear scan. Sort only batches whose page order differs.
+    if (!std::is_sorted(sync_order.begin(), sync_order.end(), by_page)) {
+        std::sort(sync_order.begin(), sync_order.end(), by_page);
+    }
+    for (const size_t i : sync_order) {
+        const auto& sync_val = values[i];
+        const DAddr base = Common::AlignDown(sync_val.address, Core::DEVICE_PAGESIZE);
+        const DAddr last_page = Common::AlignDown(
+            sync_val.address + sync_val.size - 1, Core::DEVICE_PAGESIZE);
+        if (last_page > std::numeric_limits<DAddr>::max() - Core::DEVICE_PAGESIZE) {
+            throw std::overflow_error("Query sync page end overflow");
+        }
+        const DAddr base_end = last_page + Core::DEVICE_PAGESIZE;
+        if (impl->little_cache.empty() || impl->little_cache.back().second < base) {
             impl->little_cache.emplace_back(base, base_end);
+        } else {
+            // Sorted starts make the last group the only possible match,
+            // including a result connecting two formerly separate groups.
+            auto& loc = impl->little_cache.back();
+            loc.second = (std::max)(loc.second, base_end);
+        }
+        impl->redirect_cache[i] = impl->little_cache.size() - 1;
+    }
+    // ObtainCPUBuffer takes a u32 length. Never truncate a combined page
+    // span to a shorter buffer and then record copies beyond its end.
+    for (const auto& range : impl->little_cache) {
+        if (range.second - range.first > std::numeric_limits<u32>::max()) {
+            throw std::overflow_error("Query sync buffer span exceeds u32");
         }
     }
 
@@ -1709,7 +1730,13 @@ void QueryCacheRuntime::SyncValues(std::span<SyncValuesType> values, VkBuffer ba
     impl->scheduler.Record([src_buffer, dst_buffers = std::move(impl->buffers_to_upload_to), vk_copies = std::move(impl->copies_setup)](vk::CommandBuffer cmdbuf) {
         size_t size = dst_buffers.size();
         for (size_t i = 0; i < size; i++) {
-            cmdbuf.CopyBuffer(src_buffer, dst_buffers[i].first, vk_copies[i]);
+            const auto& group = vk_copies[i];
+            if (group.size() == 1) {
+                cmdbuf.CopyBuffer(src_buffer, dst_buffers[i].first, group);
+            } else if (!group.empty()) {
+                const auto normalized = NonOverlappingQueryCopies(group);
+                cmdbuf.CopyBuffer(src_buffer, dst_buffers[i].first, normalized);
+            }
         }
     });
 }

@@ -26,6 +26,7 @@
 #include "video_core/renderer_vulkan/vk_buffer_cache.h"
 #include "video_core/renderer_vulkan/vk_compute_pass.h"
 #include "video_core/renderer_vulkan/vk_query_cache.h"
+#include "video_core/renderer_vulkan/vk_query_copy.h"
 #include "video_core/renderer_vulkan/vk_resource_pool.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_staging_buffer_pool.h"
@@ -1837,8 +1838,13 @@ void QueryCacheRuntime::SyncValues(std::span<SyncValuesType> values, VkBuffer ba
                             copy_offsets = std::move(impl->copy_offsets)](vk::CommandBuffer cmdbuf) {
         const std::span<const VkBufferCopy> copies{vk_copies};
         for (size_t i = 0; i < dst_buffers.size(); ++i) {
-            cmdbuf.CopyBuffer(src_buffer, dst_buffers[i].first,
-                             copies.subspan(copy_offsets[i], copy_offsets[i + 1] - copy_offsets[i]));
+            const auto group = copies.subspan(copy_offsets[i], copy_offsets[i + 1] - copy_offsets[i]);
+            if (group.size() == 1) {
+                cmdbuf.CopyBuffer(src_buffer, dst_buffers[i].first, group);
+            } else if (!group.empty()) {
+                const auto normalized = NonOverlappingQueryCopies(group);
+                cmdbuf.CopyBuffer(src_buffer, dst_buffers[i].first, normalized);
+            }
         }
     });
 }
