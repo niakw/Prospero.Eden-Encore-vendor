@@ -194,6 +194,8 @@ struct TextureBufferDescriptor {
     u32 count;
     u32 size_shift;
     bool secondary_is_dynamic{};
+    u32 primary_mask{~0U};
+    u32 secondary_mask{~0U};
 
     auto operator<=>(const TextureBufferDescriptor&) const = default;
 };
@@ -208,6 +210,8 @@ struct ImageBufferDescriptor {
     u32 cbuf_offset;
     u32 count;
     u32 size_shift;
+    u32 shift_left{};
+    u32 primary_mask{~0U};
 
     auto operator<=>(const ImageBufferDescriptor&) const = default;
 };
@@ -228,10 +232,36 @@ struct TextureDescriptor {
     u32 count;
     u32 size_shift;
     bool secondary_is_dynamic{};
+    u32 primary_mask{~0U};
+    u32 secondary_mask{~0U};
 
     auto operator<=>(const TextureDescriptor&) const = default;
 };
 using TextureDescriptors = boost::container::small_vector<TextureDescriptor, 12>;
+
+// Exact guest 32-bit handle algebra. Masks operate on the input word;
+// shifts operate on the masked word. Never issue an undefined host shift.
+[[nodiscard]] constexpr u32 TransformTextureHandleWord(u32 word, u32 mask,
+                                                        u32 shift) noexcept {
+    return shift < 32 ? (word & mask) << shift : 0U;
+}
+
+// Compose another logical left shift without losing earlier masks or
+// retaining high bits which the guest shift discards. Keeping the masked
+// input representable also preserves QMD's checked raw-word decoder.
+constexpr void AppendTextureHandleShift(u32& mask, u32& shift, u32 extra) noexcept {
+    if (shift >= 32 || extra >= 32 || extra >= 32 - shift) {
+        mask = 0;
+        shift = 0;
+        return;
+    }
+    shift += extra;
+    mask &= ~0U >> shift;
+}
+
+constexpr void AppendTextureHandleMask(u32& mask, u32 shift, u32 output_mask) noexcept {
+    mask &= shift < 32 ? output_mask >> shift : 0U;
+}
 
 // A separate sampler word is fixed unless the compiler proved that both
 // CBUF tables share the same index and stride. Use the same rule for all
@@ -254,6 +284,8 @@ struct ImageDescriptor {
     u32 cbuf_offset;
     u32 count;
     u32 size_shift;
+    u32 shift_left{};
+    u32 primary_mask{~0U};
 
     auto operator<=>(const ImageDescriptor&) const = default;
 };

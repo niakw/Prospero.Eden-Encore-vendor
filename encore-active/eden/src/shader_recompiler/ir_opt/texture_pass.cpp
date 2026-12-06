@@ -299,7 +299,7 @@ u32 DynamicSampledTextureArrayCount(Environment& env, const TextureInstVector& t
     // array. Counting each instruction used to divide the descriptor budget by
     // the number of samples, then clamp valid dynamic indices to a wrong slot.
     // Mirror that descriptor identity, excluding the flags Add combines with OR.
-    using ArrayKey = std::array<u32, 12>;
+    using ArrayKey = std::array<u32, 14>;
     boost::container::small_vector<ArrayKey, 16> arrays;
     for (const TextureInst& inst : to_replace) {
         const auto opcode = IndexedInstruction(*inst.inst);
@@ -317,7 +317,7 @@ u32 DynamicSampledTextureArrayCount(Environment& env, const TextureInstVector& t
             cbuf.has_secondary ? 1U : 0U, cbuf.index, cbuf.offset, cbuf.shift_left,
             cbuf.secondary_index, cbuf.secondary_offset, cbuf.secondary_shift_left,
             cbuf.count, DynamicDescriptorSizeShift(cbuf.dynamic_offset),
-            cbuf.secondary_is_dynamic ? 1U : 0U,
+            cbuf.secondary_is_dynamic ? 1U : 0U, cbuf.primary_mask, cbuf.secondary_mask,
         };
         if (std::ranges::find(arrays, key) == arrays.end()) {
             arrays.push_back(key);
@@ -401,17 +401,17 @@ static inline bool IsAttributeHandle(const ConstBufferAddr& cbuf) {
 
 static inline u32 GetTextureHandleCached(Environment& env, const ConstBufferAddr& cbuf) {
     if (cbuf.index == IMMEDIATE_HANDLE_CBUF_INDEX) return cbuf.offset;
-    // Must all be uniquely different variables
-    // If has secondary, then it will be cbuf.secondary_{index|offset}, else its 0.
-    // So we can just hand it out the raw variable without using sec_idx or sec_off
-    // because comparing 0 against 0 will yield true.
-    const HandleKey hk{cbuf.index, cbuf.offset, cbuf.shift_left, cbuf.secondary_index, cbuf.secondary_offset, cbuf.secondary_shift_left, cbuf.count, cbuf.has_secondary};
+    const HandleKey hk{cbuf.index, cbuf.offset, cbuf.shift_left, cbuf.secondary_index,
+                       cbuf.secondary_offset, cbuf.secondary_shift_left, cbuf.count,
+                       cbuf.has_secondary, cbuf.primary_mask, cbuf.secondary_mask};
     if (auto it = env.handle_cache.find(hk); it != env.handle_cache.end())
         return it->second;
-    const u32 sec_idx = cbuf.has_secondary ? cbuf.secondary_index  : cbuf.index;
-    const u32 sec_off = cbuf.has_secondary ? cbuf.secondary_offset : cbuf.offset;
-    const u32 lhs = ReadCbufCached(env, cbuf.index, cbuf.offset) << cbuf.shift_left;
-    const u32 rhs = ReadCbufCached(env, sec_idx, sec_off) << cbuf.secondary_shift_left;
+    const u32 lhs = TransformTextureHandleWord(ReadCbufCached(env, cbuf.index, cbuf.offset),
+                                               cbuf.primary_mask, cbuf.shift_left);
+    const u32 rhs = cbuf.has_secondary
+        ? TransformTextureHandleWord(ReadCbufCached(env, cbuf.secondary_index, cbuf.secondary_offset),
+                                     cbuf.secondary_mask, cbuf.secondary_shift_left)
+        : 0U;
     const u32 handle = lhs | rhs;
     env.handle_cache.emplace(hk, handle);
     return handle;
@@ -515,8 +515,8 @@ std::optional<ConstBufferAddr> TryGetConstBuffer(const IR::Inst* inst, Environme
         // Commutative OR of two shared-index tables must have a stable
         // descriptor identity even if the guest swaps its operands.
         if ((!lhs_dynamic && rhs_dynamic) ||
-            (both_dynamic && std::tie(lhs->index, lhs->offset, lhs->shift_left) >
-                                 std::tie(rhs->index, rhs->offset, rhs->shift_left)) ||
+            (both_dynamic && std::tie(lhs->index, lhs->offset, lhs->shift_left, lhs->primary_mask) >
+                                 std::tie(rhs->index, rhs->offset, rhs->shift_left, rhs->primary_mask)) ||
             (!both_dynamic && !lhs_dynamic && !rhs_dynamic &&
              (lhs->shift_left > 0 || lhs->index > rhs->index || lhs->offset > rhs->offset))) {
             std::swap(lhs, rhs);
@@ -532,6 +532,8 @@ std::optional<ConstBufferAddr> TryGetConstBuffer(const IR::Inst* inst, Environme
             .count = both_dynamic ? (std::min)(lhs->count, rhs->count) : lhs->count,
             .has_secondary = true,
             .secondary_is_dynamic = both_dynamic,
+            .primary_mask = lhs->primary_mask,
+            .secondary_mask = rhs->primary_mask,
         };
     }
     case IR::Opcode::ShiftLeftLogical32: {
@@ -541,7 +543,10 @@ std::optional<ConstBufferAddr> TryGetConstBuffer(const IR::Inst* inst, Environme
         }
         std::optional lhs{TrackCached(inst->Arg(0), env, host_info, block)};
         if (lhs) {
-            lhs->shift_left = shift.U32();
+            AppendTextureHandleShift(lhs->primary_mask, lhs->shift_left, shift.U32());
+            if (lhs->has_secondary) {
+                AppendTextureHandleShift(lhs->secondary_mask, lhs->secondary_shift_left, shift.U32());
+            }
         }
         return lhs;
     }
@@ -569,7 +574,11 @@ std::optional<ConstBufferAddr> TryGetConstBuffer(const IR::Inst* inst, Environme
         }
         std::optional lhs{TrackCached(op1, env, host_info, block)};
         if (lhs) {
-            lhs->shift_left = static_cast<u32>(std::countr_zero(op2.U32()));
+            // A mask is not a shift: preserve every bit of the actual AND.
+            AppendTextureHandleMask(lhs->primary_mask, lhs->shift_left, op2.U32());
+            if (lhs->has_secondary) {
+                AppendTextureHandleMask(lhs->secondary_mask, lhs->secondary_shift_left, op2.U32());
+            }
         }
         return lhs;
         break;
@@ -734,11 +743,12 @@ TextureInst MakeInst(Environment& env, IR::Block* block, IR::Inst& inst, const H
 
 u32 GetTextureHandle(Environment& env, const ConstBufferAddr& cbuf) {
     if (cbuf.index == IMMEDIATE_HANDLE_CBUF_INDEX) return cbuf.offset;
-    const u32 secondary_index{cbuf.has_secondary ? cbuf.secondary_index : cbuf.index};
-    const u32 secondary_offset{cbuf.has_secondary ? cbuf.secondary_offset : cbuf.offset};
-    const u32 lhs_raw{env.ReadCbufValue(cbuf.index, cbuf.offset) << cbuf.shift_left};
-    const u32 rhs_raw{env.ReadCbufValue(secondary_index, secondary_offset)
-                      << cbuf.secondary_shift_left};
+    const u32 lhs_raw = TransformTextureHandleWord(env.ReadCbufValue(cbuf.index, cbuf.offset),
+                                                   cbuf.primary_mask, cbuf.shift_left);
+    const u32 rhs_raw = cbuf.has_secondary
+        ? TransformTextureHandleWord(env.ReadCbufValue(cbuf.secondary_index, cbuf.secondary_offset),
+                                     cbuf.secondary_mask, cbuf.secondary_shift_left)
+        : 0U;
     return lhs_raw | rhs_raw;
 }
 
@@ -769,6 +779,8 @@ public:
             return desc.cbuf_index == existing.cbuf_index &&
                    desc.cbuf_offset == existing.cbuf_offset &&
                    desc.shift_left == existing.shift_left &&
+                   desc.primary_mask == existing.primary_mask &&
+                   desc.secondary_mask == existing.secondary_mask &&
                    desc.secondary_cbuf_index == existing.secondary_cbuf_index &&
                    desc.secondary_cbuf_offset == existing.secondary_cbuf_offset &&
                    desc.secondary_shift_left == existing.secondary_shift_left &&
@@ -782,6 +794,8 @@ public:
         const u32 index{Add(image_buffer_descriptors, desc, [&desc](const auto& existing) {
             return desc.format == existing.format && desc.cbuf_index == existing.cbuf_index &&
                    desc.cbuf_offset == existing.cbuf_offset && desc.count == existing.count &&
+                   desc.shift_left == existing.shift_left &&
+                   desc.primary_mask == existing.primary_mask &&
                    desc.size_shift == existing.size_shift;
         })};
         image_buffer_descriptors[index].is_written |= desc.is_written;
@@ -797,6 +811,8 @@ public:
                    desc.cbuf_index == existing.cbuf_index &&
                    desc.cbuf_offset == existing.cbuf_offset &&
                    desc.shift_left == existing.shift_left &&
+                   desc.primary_mask == existing.primary_mask &&
+                   desc.secondary_mask == existing.secondary_mask &&
                    desc.secondary_cbuf_index == existing.secondary_cbuf_index &&
                    desc.secondary_cbuf_offset == existing.secondary_cbuf_offset &&
                    desc.secondary_shift_left == existing.secondary_shift_left &&
@@ -814,6 +830,8 @@ public:
             return desc.type == existing.type && desc.format == existing.format &&
                    desc.cbuf_index == existing.cbuf_index &&
                    desc.cbuf_offset == existing.cbuf_offset && desc.count == existing.count &&
+                   desc.shift_left == existing.shift_left &&
+                   desc.primary_mask == existing.primary_mask &&
                    desc.size_shift == existing.size_shift;
         })};
         image_descriptors[index].is_written |= desc.is_written;
@@ -1035,6 +1053,8 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
                     .cbuf_offset = cbuf.offset,
                     .count = count,
                     .size_shift = size_shift,
+                    .shift_left = cbuf.shift_left,
+                    .primary_mask = cbuf.primary_mask,
                 });
             } else {
                 index = descriptors.Add(ImageDescriptor{
@@ -1048,6 +1068,8 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
                     .cbuf_offset = cbuf.offset,
                     .count = count,
                     .size_shift = size_shift,
+                    .shift_left = cbuf.shift_left,
+                    .primary_mask = cbuf.primary_mask,
                 });
             }
             break;
@@ -1065,6 +1087,8 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
                     .count = count,
                     .size_shift = size_shift,
                     .secondary_is_dynamic = cbuf.secondary_is_dynamic,
+                    .primary_mask = cbuf.primary_mask,
+                    .secondary_mask = cbuf.secondary_mask,
                 });
             } else {
                 count = std::min(count, sampled_dynamic_cap);
@@ -1086,6 +1110,8 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
                     .count = count,
                     .size_shift = size_shift,
                     .secondary_is_dynamic = cbuf.secondary_is_dynamic,
+                    .primary_mask = cbuf.primary_mask,
+                    .secondary_mask = cbuf.secondary_mask,
                 });
                 flags.is_integer.Assign(is_integer ? 1 : 0);
             }

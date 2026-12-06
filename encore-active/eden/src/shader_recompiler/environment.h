@@ -40,9 +40,11 @@ struct HandleKey {
     u32 sec_index, sec_offset, sec_shift_left;
     u32 count;
     bool has_secondary;
+    u32 primary_mask{~0U};
+    u32 secondary_mask{~0U};
     constexpr bool operator==(const HandleKey& o) const noexcept {
-        return std::tie(index, offset, shift_left, sec_index, sec_offset, sec_shift_left, count, has_secondary)
-            == std::tie(o.index, o.offset, o.shift_left, o.sec_index, o.sec_offset, o.sec_shift_left, o.count, o.has_secondary);
+        return std::tie(index, offset, shift_left, sec_index, sec_offset, sec_shift_left, count, has_secondary, primary_mask, secondary_mask)
+            == std::tie(o.index, o.offset, o.shift_left, o.sec_index, o.sec_offset, o.sec_shift_left, o.count, o.has_secondary, o.primary_mask, o.secondary_mask);
     }
 };
 struct HandleKeyHash {
@@ -52,6 +54,7 @@ struct HandleKeyHash {
         h ^= (size_t(k.sec_index) << 33) ^ (size_t(k.sec_offset) << 2);
         h ^= (size_t(k.sec_shift_left) << 3);
         h ^= (size_t(k.count) << 7);
+        h ^= (size_t(k.primary_mask) << 16) ^ size_t(k.secondary_mask);
         return h ^ (k.has_secondary ? 0x9e3779b97f4a7c15ULL : 0ULL);
     }
 };
@@ -68,6 +71,9 @@ struct ConstBufferAddr {
     bool has_secondary;
     // Both tables use one proved, identical shader-side element index.
     bool secondary_is_dynamic{};
+    // Input masks precede the corresponding logical left shift.
+    u32 primary_mask{~0U};
+    u32 secondary_mask{~0U};
 };
 
 class Environment {

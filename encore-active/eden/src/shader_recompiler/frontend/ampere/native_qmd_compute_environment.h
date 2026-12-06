@@ -1398,8 +1398,9 @@ public:
                 if (!desc.count ||
                     result.image_handles.size() > max_handles ||
                     desc.count > max_handles - result.image_handles.size() ||
-                    desc.size_shift >= 32 ||
-                    (immediate ? desc.count != 1 : (desc.cbuf_offset & 3U) != 0))
+                    desc.size_shift >= 32 || desc.shift_left >= 32 ||
+                    (immediate ? (desc.count != 1 || desc.shift_left != 0 || desc.primary_mask != ~0U)
+                               : (desc.cbuf_offset & 3U) != 0))
                     return false;
                 using Descriptor = std::decay_t<decltype(desc)>;
                 constexpr bool has_pair =
@@ -1408,8 +1409,8 @@ public:
                 bool separate = false;
                 if constexpr (has_pair) {
                     separate = desc.has_secondary;
-                    if ((immediate && (separate || desc.secondary_is_dynamic || desc.shift_left)) ||
-                        (desc.secondary_is_dynamic && !separate) || desc.shift_left >= 32 ||
+                    if ((immediate && (separate || desc.secondary_is_dynamic)) ||
+                        (desc.secondary_is_dynamic && !separate) ||
                         (separate && (desc.secondary_shift_left >= 32 ||
                                       (desc.secondary_cbuf_offset & 3U))))
                         return false;
@@ -1424,9 +1425,9 @@ public:
                     // The raw literal is not a GPU address. It still enters
                     // the exact same TIC/TSC table and lifetime validation.
                     record.primary_word = immediate ? desc.cbuf_offset
-                        : ReadCbufValue(desc.cbuf_index, static_cast<u32>(first));
+                        : ReadCbufValue(desc.cbuf_index, static_cast<u32>(first)) & desc.primary_mask;
+                    record.primary_shift = desc.shift_left;
                     if constexpr (has_pair) {
-                        record.primary_shift = desc.shift_left;
                         record.has_secondary = separate;
                         if (separate) {
                             // Keep the FC27 fixed sampler fixed. Only an
@@ -1436,7 +1437,7 @@ public:
                             if (second > 0x10000U - sizeof(u32))
                                 return false;
                             record.secondary_word = ReadCbufValue(
-                                desc.secondary_cbuf_index, static_cast<u32>(second));
+                                desc.secondary_cbuf_index, static_cast<u32>(second)) & desc.secondary_mask;
                             record.secondary_shift = desc.secondary_shift_left;
                         }
                     }
