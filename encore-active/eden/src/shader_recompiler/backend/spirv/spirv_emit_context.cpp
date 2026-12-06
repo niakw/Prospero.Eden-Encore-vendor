@@ -1074,7 +1074,7 @@ void EmitContext::DefineGlobalMemoryFunctions(const IR::Program& program) {
     using DefPtr = Id StorageDefinitions::*;
     const Id zero{u32_zero_value};
     const auto define_body{[&](DefPtr ssbo_member, Id addr, Id element_pointer, u32 shift,
-                               auto&& callback) {
+                               auto&& callback, u32 access_shift = 0) {
         AddLabel();
         const size_t num_buffers{info.storage_buffers_descriptors.size()};
         for (size_t index = 0; index < num_buffers; ++index) {
@@ -1128,15 +1128,23 @@ void EmitContext::DefineGlobalMemoryFunctions(const IR::Program& program) {
                 // load or store cross the end of an SSBO. The shared emitter
                 // then floors its byte offset to an element index, so also
                 // refuse unaligned addresses instead of aliasing earlier data.
-                const u64 width = u64{1} << shift; // 4, 8 or 16 bytes
+                // The original access width remains distinct from the U32 view
+                // used to assemble a naturally aligned wide guest load.
+                const u64 width = u64{1} << (access_shift ? access_shift : shift);
                 const Id span{Constant(U64, width)};
                 const Id byte_offset{OpISub(U64, addr, ssbo_addr)};
                 const Id enough_bytes{OpUGreaterThanEqual(U1, ssbo_size, span)};
                 const Id fully_covered{OpULessThanEqual(
                     U1, byte_offset, OpISub(U64, ssbo_size, span))};
-                const Id aligned{OpIEqual(
-                    U1, OpBitwiseAnd(U64, byte_offset, Constant(U64, width - 1)),
+                const u64 element_width = u64{1} << shift;
+                const Id element_aligned{OpIEqual(
+                    U1, OpBitwiseAnd(U64, byte_offset, Constant(U64, element_width - 1)),
                     Constant(U64, u64{0}))};
+                const Id aligned{access_shift > shift
+                    ? OpLogicalAnd(U1, element_aligned, OpIEqual(
+                          U1, OpBitwiseAnd(U64, addr, Constant(U64, width - 1)),
+                          Constant(U64, u64{0})))
+                    : element_aligned};
                 return OpLogicalAnd(
                     U1, OpUGreaterThanEqual(U1, addr, ssbo_addr),
                     OpLogicalAnd(
@@ -1159,11 +1167,13 @@ void EmitContext::DefineGlobalMemoryFunctions(const IR::Program& program) {
         const Id function_type{TypeFunction(type, U64)};
         const Id func_id{OpFunction(type, spv::FunctionControlMask::MaskNone, function_type)};
         const Id addr{OpFunctionParameter(U64)};
-        // NS1 Maxwell bindings can be aligned only to minStorageBufferOffsetAlignment.
-        // When that is smaller than an 8/16-byte access, a vector access floors to the previous
-        // vector. Split into U32 words. Native Ampere keeps its stricter full-width QMD3 guard.
-        if (!Shader::Ampere::NativeSpirvCbufBoundsActive() && shift > 2 &&
-            profile.min_ssbo_alignment < (1U << shift)) {
+        // A wide guest load can start at any word of a less-aligned binding.
+        // Use the same routed SSBO for all words, with the original full access
+        // width and guest natural alignment checked by the native QMD3 guard.
+        const bool native_word_load = Shader::Ampere::NativeSpirvCbufBoundsActive() &&
+                                      shift > 2 && profile.min_ssbo_alignment >= sizeof(u32);
+        if (((!Shader::Ampere::NativeSpirvCbufBoundsActive() && shift > 2) ||
+             native_word_load) && profile.min_ssbo_alignment < (1U << shift)) {
             const u32 count = 1U << (shift - 2);
             define_body(&StorageDefinitions::U32, addr, storage_types.U32.element, 2,
                         [&](Id, Id ssbo_id, Id word_index) {
@@ -1177,7 +1187,7 @@ void EmitContext::DefineGlobalMemoryFunctions(const IR::Program& program) {
                             }
                             OpReturnValue(
                                 OpCompositeConstruct(type, std::span{words}.first(count)));
-                        });
+                        }, shift);
             OpReturnValue(ConstantNull(type));
             OpFunctionEnd();
             return func_id;
