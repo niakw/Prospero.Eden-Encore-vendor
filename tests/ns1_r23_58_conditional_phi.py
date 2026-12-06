@@ -14,7 +14,7 @@ assert header_sha in {"afe153f18075d00b8e822a1d992dcd8f5cad9a8c",
                       "194476705f21bd1c27f532fdd5cc04d99a3cd620",
                       "fa5e7572ef99bba3db17154c63f60dddba7a87c6"}
 if header_sha in {"194476705f21bd1c27f532fdd5cc04d99a3cd620",
-                  "05a5f9c9c99ca92530bb80f079ae045951c43dae"}:
+                  "fa5e7572ef99bba3db17154c63f60dddba7a87c6"}:
     # The new header must preserve the exact predecessor's traversal and
     # conditional resolver behavior, not merely pass a new SHA inventory.
     subprocess.run(["python3","-B",str(root/"tests/ps5_ir_bfs_adaptive_host.py")],
@@ -24,15 +24,23 @@ assert verified_depth_compare_sha(source) in {"85c523e435ee8803ef3d2087567aa1a4b
 h=header.read_text()
 s=source.read_text()
 # FC27's selected shader owner retains the R23 conditional-Phi walker, and
-# additionally composes one dynamic texture table with a fixed sampler.
+# additionally composes one dynamic texture table with a fixed sampler or
+# two shared-index tables, including descriptors capped to a single element.
 # The exact whole-source SHA above rejects any unknown shader change.
-assert "if (lhs->count > 1 && rhs->count > 1)" in s
+assert "const bool lhs_dynamic = !lhs->dynamic_offset.IsEmpty();" in s
+assert "const bool rhs_dynamic = !rhs->dynamic_offset.IsEmpty();" in s
+assert "const bool both_dynamic = lhs_dynamic && rhs_dynamic;" in s
+assert "if (both_dynamic && !SameDynamicTextureIndex(lhs->dynamic_offset, rhs->dynamic_offset))" in s
+assert 'throw NotImplementedException("Independent dynamic texture handle tables");' in s
+assert ".count = both_dynamic ? (std::min)(lhs->count, rhs->count) : lhs->count," in s
+assert ".secondary_is_dynamic = both_dynamic," in s
 assert "DynamicDescriptorIndexLimit(dynamic_offset, size_shift)" in s
 assert "template <typename Pred, typename Resolve = std::identity>" in h
 assert "value = resolve(value);" in h
 assert "const Value arg_value{resolve(inst->Arg(arg))};" in h
 assert s.count("env.track_cache.clear();")>=2
-assert "ResolveConditionalPhi(operand, block)" in s
+assert "value = ResolveConditionalPhi(value, block).Resolve();" in s
+assert "ResolveTextureHandleValue(operand, block)" in s or "ResolveTextureHandleValue(value, block)" in s
 assert "std::ranges::find(visited, block)" in s
 start="const IR::Block* ConditionalHeader(const IR::Block* body) {"
 end="\nstd::pair<IR::Value, bool> Condition("
