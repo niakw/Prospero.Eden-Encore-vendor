@@ -19,7 +19,7 @@ struct AstcMipSlice {
     // skipped-mip staging until a full trimmed-mip owner exists.
     if (mips.empty() || mips.front().level != 0 || mips.front().buffer_offset != 0 ||
         image_layers <= 1 || image_layers > 4096 || host_levels == 0 ||
-        host_levels > 16 || layers.empty() ||
+        host_levels > 16 || mips.size() != host_levels || layers.empty() ||
         layer_stride == 0 || layer_stride > (std::numeric_limits<std::uint32_t>::max)() ||
         layers.size() > image_layers || layer_stride > staged_bytes / layers.size())
         return false;
@@ -28,12 +28,15 @@ struct AstcMipSlice {
         for (std::size_t j = 0; j < i; ++j)
             if (layers[i] == layers[j]) return false;
     }
+    // A dirty layer is published as complete only after every guest mip
+    // has been decoded. FullUploadSwizzles supplies ordered level offsets;
+    // a missing, repeated, wrapped or unaligned offset must not be recorded.
     for (std::size_t i = 0; i < mips.size(); ++i) {
-        if (mips[i].level >= host_levels ||
-            mips[i].buffer_offset >= layer_stride)
+        const auto offset = mips[i].buffer_offset;
+        if (mips[i].level != i || offset >= layer_stride ||
+            offset % 16 != 0 || layer_stride - offset < 16 ||
+            (i != 0 && offset <= mips[i - 1].buffer_offset))
             return false;
-        for (std::size_t j = 0; j < i; ++j)
-            if (mips[i].level == mips[j].level) return false;
     }
     return true;
 }

@@ -40,7 +40,8 @@ assert "value = resolve(value);" in h
 assert "const Value arg_value{resolve(inst->Arg(arg))};" in h
 assert s.count("env.track_cache.clear();")>=2
 assert "value = ResolveConditionalPhi(value, block).Resolve();" in s
-assert "ResolveTextureHandleValue(operand, block)" in s or "ResolveTextureHandleValue(value, block)" in s
+assert "return ResolveTextureHandleValue(operand, block);" in s
+assert "ResolveTextureHandleValue(value, block)" in s
 assert "std::ranges::find(visited, block)" in s
 start="const IR::Block* ConditionalHeader(const IR::Block* body) {"
 end="\nstd::pair<IR::Value, bool> Condition("
