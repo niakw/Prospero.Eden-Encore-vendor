@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Exact-source receipt for Lichii #2100 static Vulkan cache hardening."""
 from pathlib import Path
+from native_msaa_handle_receipt import restore_mesh_draw_limits
 import hashlib
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -88,7 +89,10 @@ assert text.count(amd_cube) == 1
 assert text.count(amd_minmax) == 1
 amd_workaround = text.index("AMD drivers (2026+) have broken float16 math", text.index(amd_cube))
 assert text.index(amd_classification) < text.index(amd_cube) < amd_workaround < text.index(amd_minmax)
-predecessor = text.replace(load_after, load_before, 1).replace(save_after, save_before, 1)
+# Undo the independently qualified Mesh-property query before the older
+# static-cache receipt; the original predecessor SHA stays immutable.
+predecessor = restore_mesh_draw_limits("vulkan_device.cpp", text)
+predecessor = predecessor.replace(load_after, load_before, 1).replace(save_after, save_before, 1)
 predecessor = predecessor.replace(amd_classification, "    sets_per_pool = 64;\n    if (is_amd_driver) {", 1)
 for block in (amd_cube, amd_minmax):
     predecessor = predecessor.replace(block, block.replace("if (amd_gcn4_or_older)", "if (!features.shader_float16_int8.shaderFloat16)"), 1)
