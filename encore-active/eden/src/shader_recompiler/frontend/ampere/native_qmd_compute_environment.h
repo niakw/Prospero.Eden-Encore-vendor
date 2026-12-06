@@ -1160,6 +1160,8 @@ public:
             !launch.program_address ||
             launch.program_address >= (u64{1} << 49))
             throw std::invalid_argument{"invalid native QMD Compute environment"};
+        if (u64{launch.local_pos_bytes} + launch.local_crs_bytes > (1ULL << 24))
+            throw std::invalid_argument{"overlapping native local memory allocations"};
         for (const auto dim : launch.block)
             if (!dim) throw std::invalid_argument{"zero native Compute block dimension"};
         for (const auto dim : launch.grid)
@@ -1211,6 +1213,9 @@ public:
     }
     [[nodiscard]] u32 LocalMemorySize() const override {
         return launch.local_pos_bytes + launch.local_crs_bytes;
+    }
+    [[nodiscard]] u32 LocalMemoryHighSize() const override {
+        return launch.local_crs_bytes;
     }
     [[nodiscard]] u32 SharedMemorySize() const override {
         return launch.shared_bytes;

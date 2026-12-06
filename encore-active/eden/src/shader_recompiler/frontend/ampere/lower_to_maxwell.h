@@ -314,9 +314,9 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
     const auto writes_link = [](const Instruction& instruction, u32 link) {
         const u32 op = instruction.Bits(0, 12);
         if (op == 0x20c || op == 0x80c || op == 0xa0c || op == 0xc0c ||
-            op == 0x20b || op == 0x80b || op == 0xa0b || op == 0x918 || op == 0x947 || op == 0x950) return false;
+            op == 0x20b || op == 0x80b || op == 0xa0b || op == 0x918 || op == 0x947 || op == 0x950 || op == 0x387) return false;
         const u32 destination = instruction.Bits(16, 8);
-        const u32 count = op == 0x83b ? 4U : op == 0x23c || op == 0x225 || op == 0x625 || op == 0x311 ? 2U : 1U;
+        const u32 count = op == 0x83b || (op == 0x983 && instruction.Bits(73, 3) == 6) ? 4U : op == 0x23c || op == 0x225 || op == 0x625 || op == 0x311 ? 2U : 1U;
         return destination != 255 && link >= destination && link - destination < count;
     };
     // True when control can enter (first, last] from outside it: a branch, call or reconvergence
@@ -363,7 +363,7 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
             // Their high operands must not alias Maxwell scratch state.
             if (bit == 32 && insn.Bits(9, 3) != 1 &&
                 opcode != 0xb60 && opcode != 0xb66 &&
-                opcode != 0x386 && opcode != 0x986 &&
+                opcode != 0x386 && opcode != 0x986 && opcode != 0x387 &&
                 opcode != 0x20b && opcode != 0x208 &&
                 opcode != 0x220 && opcode != 0x221 &&
                 opcode != 0x223 &&
@@ -3576,16 +3576,24 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
             break;
         }
 
-        case 0x387: case 0x983: { // Scalar local spills with register-relative byte offsets.
+        case 0x387: case 0x983: { // Local B32/B128 spills (Lichii b2dd8f11).
             const bool store = opcode == 0x387;
             const u32 data = store ? insn.Bits(32, 8) : static_cast<u32>(dest);
+            const u32 size = insn.Bits(73, 3);
+            const u32 words = size == 6 ? 4 : 1;
+            const u32 address = insn.Bits(24, 8);
             if ((store && insn.Bits(16, 8)) || (!store && insn.Bits(32, 8)) ||
-                (data >= reserved_register && data != 255) ||
-                (insn.Bits(40, 24) & 3) ||
-                (insn.words[2] != 0x00100800U && (store || insn.words[2] != 0x00300800U)))
+                (address != 255 && address >= reserved_register) ||
+                (data != 255 && (data + words > reserved_register || (data & (words - 1)))) ||
+                (!store && words > 1 && data == 255) ||
+                (insn.Bits(40, 24) & 3) || (size != 4 && size != 6) ||
+                (insn.words[2] & ~(store ? 0x400U : 0x200400U)) != 0x00100800U)
                 return fail(index, "native local scalar spill mode");
+            // Keep a wide access in ONE Maxwell instruction: LDL snapshots its
+            // pointer before writing any destination, and bounds-checks every
+            // word against the original byte offset rather than wrapped tails.
             emit((store ? 0xef50000000000000ULL : 0xef40000000000000ULL) | predicate |
-                 data | (u64{insn.Bits(24, 8)} << 8) | (u64{insn.Bits(40, 24)} << 20) | (u64{4} << 48));
+                 data | (u64{address} << 8) | (u64{insn.Bits(40, 24)} << 20) | (u64{size} << 48));
             break;
         }
         case 0x883: { // UP2UR UR, UPR, URZ, mask: bit k of the result is UPk (R239 bit 6-k).

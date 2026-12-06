@@ -33,6 +33,7 @@ public:
     [[nodiscard]] u32 ReadViewportTransformState() override;
     [[nodiscard]] u32 TextureBoundBuffer() const override;
     [[nodiscard]] u32 LocalMemorySize() const override;
+    [[nodiscard]] u32 LocalMemoryHighSize() const override;
     [[nodiscard]] u32 SharedMemorySize() const override;
     [[nodiscard]] std::array<u32, 3> WorkgroupSize() const override;
     [[nodiscard]] bool HasHLEMacroState() const override;

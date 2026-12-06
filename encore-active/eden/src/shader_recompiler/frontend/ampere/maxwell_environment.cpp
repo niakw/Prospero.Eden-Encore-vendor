@@ -135,6 +135,9 @@ u32 NativeMaxwellEnvironment::TextureBoundBuffer() const {
 u32 NativeMaxwellEnvironment::LocalMemorySize() const {
     return original.LocalMemorySize();
 }
+u32 NativeMaxwellEnvironment::LocalMemoryHighSize() const {
+    return original.LocalMemoryHighSize();
+}
 u32 NativeMaxwellEnvironment::SharedMemorySize() const {
     return original.SharedMemorySize();
 }

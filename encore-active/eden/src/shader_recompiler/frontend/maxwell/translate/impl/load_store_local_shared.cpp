@@ -37,7 +37,20 @@ IR::U32 Offset(TranslatorVisitor& v, u64 insn) {
 }
 
 std::pair<IR::U32, IR::U32> WordOffset(TranslatorVisitor& v, u64 insn) {
-    const IR::U32 offset{Offset(v, insn)};
+    IR::U32 offset{Offset(v, insn)};
+    // QMD3 native compute only: place the high allocation before the low
+    // allocation in the contiguous host private array (Lichii a9a0d07b).
+    if (v.env.HasNativeInstructions() && v.env.ShaderStage() == Stage::Compute) {
+        if (const u32 high_size{v.env.LocalMemoryHighSize()}; high_size != 0) {
+            constexpr u32 local_address_mask = 0xffffff;
+            if (offset.IsImmediate()) {
+                offset = v.ir.Imm32((offset.U32() + high_size) & local_address_mask);
+            } else {
+                offset = v.ir.BitwiseAnd(v.ir.IAdd(offset, v.ir.Imm32(high_size)),
+                                         v.ir.Imm32(local_address_mask));
+            }
+        }
+    }
     if (offset.IsImmediate()) {
         return {v.ir.Imm32(offset.U32() / 4), offset};
     } else {
@@ -222,7 +235,8 @@ void TranslatorVisitor::STL(u64 insn) {
         }
         WriteLocal(*this, word_offset, offset, src);
         for (int i = 1; i < bit_size / 32; ++i) {
-            WriteLocal(*this, ir.IAdd(word_offset, ir.Imm32(i)), offset, X(reg + i),
+            WriteLocal(*this, ir.IAdd(word_offset, ir.Imm32(i)), offset,
+                       (env.HasNativeInstructions() && reg == IR::Reg::RZ) ? src : X(reg + i),
                        static_cast<u32>(i * 4));
         }
         break;

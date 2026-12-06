@@ -28,6 +28,8 @@ inline bool NativeVectorCrossesScratch(const Instruction& input, u32 reserved) {
     const u32 width = input.Bits(73, 3);
     const u32 count = width == 6 ? 4 : width == 5 ? 2 : 1;
     switch (opcode) {
+    case 0x387: case 0x983:
+        return crosses(opcode == 0x387 ? 32 : 16, width == 6 ? 4 : 1);
     case 0x225: return crosses(16, 2) || crosses(64, 2);
     case 0x625: return crosses(16, 2);
     case 0x825: return crosses(16, 2) || crosses(64, 2);
@@ -96,7 +98,8 @@ inline RegisterPressure PrepareRegisterPressure(const Instruction& input, u32 re
         operand(opcode == 0x388 ? 32 : 16, count); operand(24); break;
     }
     case 0x387: case 0x983:
-        operand(opcode == 0x387 ? 32 : 16); operand(24); break;
+        operand(opcode == 0x387 ? 32 : 16, input.Bits(73, 3) == 6 ? 4 : 1);
+        operand(24); break;
     case 0x3a8: // ATOMG with a genuine GPR address pair + GPR data.
         operand(16); operand(24, 2); operand(32); break;
     case 0x3c4: // REDUX consumes a real GPR and writes the separate U bank.

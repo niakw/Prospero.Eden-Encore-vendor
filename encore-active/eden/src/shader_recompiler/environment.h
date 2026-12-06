@@ -88,6 +88,10 @@ public:
 
     [[nodiscard]] virtual u32 LocalMemorySize() const = 0;
 
+    // Native QMD3 compute allocates local memory at both ends of a 24-bit
+    // address space. Other environments retain the ordinary linear layout.
+    [[nodiscard]] virtual u32 LocalMemoryHighSize() const { return 0; }
+
     [[nodiscard]] virtual u32 SharedMemorySize() const = 0;
 
     [[nodiscard]] virtual std::array<u32, 3> WorkgroupSize() const = 0;
