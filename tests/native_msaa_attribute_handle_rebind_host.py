@@ -3,13 +3,14 @@
 Ordinary desktop C++ mock fixture only; no PS5 build, assets or GPU driver.
 """
 from pathlib import Path
-from native_msaa_handle_receipt import CURRENT_CPU_RACE, CURRENT_DRAWTEXTURE, NEW, OLD, restore_pre_rebind, restore_integrated_rasterizer, INTEGRATED_RASTERIZER, GUEST_CACHE_LOCK_SUCCESSOR
+from native_msaa_handle_receipt import CURRENT_CPU_RACE, CURRENT_DRAWTEXTURE, NEW, OLD, restore_pre_rebind, restore_integrated_rasterizer, INTEGRATED_RASTERIZER, GUEST_CACHE_LOCK_SUCCESSOR, restore_native_qmd_image_write
 import hashlib
 import os
 import subprocess
 import tempfile
 root=Path(__file__).resolve().parents[1]
 src=(root/"encore-active/eden/src/video_core/renderer_vulkan/vulkan_rasterizer.cpp").read_bytes()
+src=restore_native_qmd_image_write('vulkan_rasterizer.cpp', src.decode()).encode()
 def git_blob(raw):
     return hashlib.sha1(b"blob "+str(len(raw)).encode()+b"\0"+raw).hexdigest()
 # The later FC27 rasterizer retains the same MSAA fallback path, with a

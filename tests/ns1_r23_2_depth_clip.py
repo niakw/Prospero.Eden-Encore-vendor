@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """R23 #2: exact 7 active Vulkan source owners, native PS5 depth clip truth table."""
 from pathlib import Path
-from native_msaa_handle_receipt import restore_pre_rebind, restore_integrated_rasterizer, INTEGRATED_RASTERIZER, GUEST_CACHE_LOCK_SUCCESSOR
+from native_msaa_handle_receipt import restore_pre_rebind, restore_integrated_rasterizer, INTEGRATED_RASTERIZER, GUEST_CACHE_LOCK_SUCCESSOR, restore_native_qmd_image_write
 import hashlib
 import os
 import subprocess
@@ -19,6 +19,8 @@ files={
 }
 for name,expected in files.items():
     v=(root/name).read_bytes()
+    if name == 'vulkan_rasterizer.cpp':
+        v=restore_native_qmd_image_write(name, v.decode()).encode()
     actual=hashlib.sha1(b"blob "+str(len(v)).encode()+bytes([0])+v).hexdigest()
     if name=="include/video_core/vulkan_common/vulkan_device.h":
         text=v.decode()

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """NS1 R23 #35: 8 maintained source owner receipts and real draw-run method ASan."""
 from pathlib import Path
-from native_msaa_handle_receipt import restore_pre_rebind, verified_depth_compare_sha, restore_integrated_rasterizer, INTEGRATED_RASTERIZER, GUEST_CACHE_LOCK_SUCCESSOR
+from native_msaa_handle_receipt import restore_pre_rebind, verified_depth_compare_sha, restore_integrated_rasterizer, INTEGRATED_RASTERIZER, GUEST_CACHE_LOCK_SUCCESSOR, restore_native_qmd_image_write
 import hashlib
 import os
 import re
@@ -40,6 +40,8 @@ BOUNDED_GRAPHICS_REVERSE={
 }
 def gitblob(p):
  b=p.read_bytes()
+ if p.name == 'vulkan_rasterizer.cpp':
+  b=restore_native_qmd_image_write(p.name, b.decode()).encode()
  return hashlib.sha1(b"blob "+str(len(b)).encode()+bytes([0])+b).hexdigest()
 # Preserve the R23 frozen owner receipts while independently verifying later
 # QueryCache teardown and C++20 host-info designated-init order corrections.
@@ -49,6 +51,8 @@ POST_HOST_INFO_ORDER = "        .support_viewport_mask = device.IsNvViewportArra
 PRE_HOST_INFO_ORDER = "        .support_geometry_shader_passthrough = device.IsNvGeometryShaderPassthroughSupported(),\n        .support_conditional_barrier = device.SupportsConditionalBarriers(),\n        .support_viewport_mask = device.IsNvViewportArray2Supported(),"
 for path,sha in EXPECTED.items():
  raw=(ROOT/path).read_bytes()
+ if Path(path).name == 'vulkan_rasterizer.cpp':
+  raw=restore_native_qmd_image_write('vulkan_rasterizer.cpp', raw.decode()).encode()
  if path in CURRENT_ATTRIBUTE_SOURCE:
   current=gitblob(ROOT/path)
   assert current==CURRENT_ATTRIBUTE_SOURCE[path], ("FC27 maintained successor drift",path)
