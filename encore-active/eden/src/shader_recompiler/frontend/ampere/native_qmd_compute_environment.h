@@ -835,6 +835,39 @@ struct NativeQmdTypedTextureRecord {
     }
 }
 
+// Byte-addressed B32 SUST writes the physical bits of one 32-bit color texel.
+// The SPIR-V storage view is R32ui even when the guest TIC is float/normalized.
+// Match the exact linear TIC keys of format_lookup_table.cpp; its generic
+// fallback is not evidence that an unknown guest format is a valid alias.
+[[nodiscard]] inline bool NativeQmdByteAddressedB32TicMatches(
+    const Shader::ImageDescriptor& desc, const Tegra::Texture::TICEntry& tic) {
+    using Tegra::Texture::ComponentType;
+    using Tegra::Texture::TextureFormat;
+    using Tegra::Texture::TextureType;
+    const auto kind = tic.r_type.Value();
+    const auto type = tic.texture_type.Value();
+    if (!desc.is_byte_addressed || !desc.is_integer || !desc.is_written || desc.is_read ||
+        desc.count != 1 || desc.type != Shader::TextureType::Color2D ||
+        desc.format != Shader::ImageFormat::R32_UINT || tic.srgb_conversion ||
+        (type != TextureType::Texture2D && type != TextureType::Texture2DNoMipmap) ||
+        tic.g_type.Value() != kind || tic.b_type.Value() != kind || tic.a_type.Value() != kind)
+        return false;
+    switch (tic.format.Value()) {
+    case TextureFormat::R32:
+        return kind == ComponentType::UINT || kind == ComponentType::SINT ||
+               kind == ComponentType::FLOAT;
+    case TextureFormat::R16G16:
+        return kind == ComponentType::UINT || kind == ComponentType::SINT ||
+               kind == ComponentType::FLOAT || kind == ComponentType::UNORM ||
+               kind == ComponentType::SNORM;
+    case TextureFormat::A8B8G8R8:
+        return kind == ComponentType::UINT || kind == ComponentType::SINT ||
+               kind == ComponentType::UNORM || kind == ComponentType::SNORM;
+    default:
+        return false;
+    }
+}
+
 // This matches the actual descriptor flattening order, but acts ONLY on
 // typed snapshots. It does not acquire cache views, samplers or GPU leases.
 [[nodiscard]] inline bool NativeQmdTypedImageLayoutMatches(
@@ -863,6 +896,12 @@ struct NativeQmdTypedTextureRecord {
                         (kind == NativeQmdImageKind::SampledTexture) ||
                     !NativeQmdTicLayoutSupported(record.tic))
                     return false;
+                bool byte_addressed = false;
+                if constexpr (std::is_same_v<Descriptor, Shader::ImageDescriptor>) {
+                    byte_addressed = desc.is_byte_addressed;
+                    if (byte_addressed && !NativeQmdByteAddressedB32TicMatches(desc, record.tic))
+                        return false;
+                }
                 // SPIR-V's element type is distinct from its image
                 // dimension and explicit format. An integer guest TIC may
                 // not be bound to a reflected float image (or vice versa).
@@ -874,16 +913,18 @@ struct NativeQmdTypedTextureRecord {
                     const bool tic_integer =
                         channel_type == Tegra::Texture::ComponentType::UINT ||
                         channel_type == Tegra::Texture::ComponentType::SINT;
-                    if (desc.is_integer != tic_integer)
+                    if (!byte_addressed && desc.is_integer != tic_integer)
                         return false;
                 }
                 if constexpr (std::is_same_v<Descriptor, Shader::ImageDescriptor> ||
                               std::is_same_v<Descriptor, Shader::ImageBufferDescriptor>) {
-                    if (!NativeQmdStorageImageFormatMatches(desc.format, record.tic))
+                    if (!byte_addressed && !NativeQmdStorageImageFormatMatches(desc.format, record.tic))
                         return false;
                 }
                 if constexpr (has_type) {
-                    if (!NativeQmdTicMatchesShaderType(desc.type, record.tic))
+                    // Byte addressing uses integer pixel coordinates regardless of the TIC's
+                    // normalized-coordinate bit. The exact 2D type was checked above.
+                    if (!byte_addressed && !NativeQmdTicMatchesShaderType(desc.type, record.tic))
                         return false;
                     // SPIR-V texture descriptors carry an explicit MSAA
                     // bit, unlike storage image descriptors. Never infer
