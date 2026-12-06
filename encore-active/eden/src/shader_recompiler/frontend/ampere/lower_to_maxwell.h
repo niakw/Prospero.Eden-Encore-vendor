@@ -141,7 +141,7 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
         const bool uniform_destination = op == 0x291 || op == 0x2be || op == 0x896 || op == 0x883 || op == 0x2a4 || op == 0x8a4 || op == 0x290 || op == 0x890 ||
             op == 0x891 || op == 0x892 || op == 0x899 || op == 0x882 || op == 0xc82 || op == 0x2bd || op == 0x3c4 ||
             op == 0x3c2 || op == 0x886 || op == 0xab9 || op == 0xabb || op == 0x9c3 || op == 0x287 || op == 0x887 ||
-            op == 0x292 || op == 0x299 || op == 0x499 || op == 0x2bf || op == 0x4a4;
+            op == 0x292 || op == 0x299 || op == 0x89a || op == 0x499 || op == 0x2bf || op == 0x4a4;
         if (uniform_destination) uses_extended_uniform_bank |= extended_uniform(instruction.Bits(16, 8));
         switch (op) {
         case 0x291: case 0x2a4: case 0x290: case 0x292: case 0x299:
@@ -149,6 +149,9 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
             [[fallthrough]];
         case 0x8a4: case 0x890: case 0x891: case 0x892: case 0x899:
             uses_extended_uniform_bank |= extended_uniform(instruction.Bits(24, 8)) || extended_uniform(instruction.Bits(64, 8));
+            break;
+        case 0x89a: // USGXT has one uniform input, not a GPR.
+            uses_extended_uniform_bank |= extended_uniform(instruction.Bits(24, 8));
             break;
         case 0x499:
             uses_extended_uniform_bank |= extended_uniform(instruction.Bits(64, 8));
@@ -208,7 +211,7 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
             break;
         default: break;
         }
-        uses_uniform_bank |= op == 0xc3e || (op == 0x987 && instruction.Bits(91, 1)) || op == 0x4a4 || op == 0x2bf || op == 0xc07 || op == 0xc0a || op == 0xd07 || op == 0xd04 || op == 0xf60 || op == 0xc13 || op == 0xc19 || op == 0xd06 || op == 0x2a5 || op == 0xd05 || op == 0xc09 || op == 0xf63 || op == 0xf66 || op == 0xd08 || (op == 0x83b && instruction.Bits(91, 1)) || op == 0x2be || op == 0x526 || op == 0x988 || (op == 0x984 && instruction.Bits(91, 1)) || op == 0xc11 || op == 0x883 || (op == 0x98e && instruction.Bits(91, 1)) || op == 0x291 || op == 0x896 || op == 0x892 || op == 0x89c || op == 0x3c4 || op == 0x2bd || op == 0xc10 || op == 0xc0b || op == 0xc0c || op == 0x986 || op == 0x981 || op == 0x9a8 || op == 0xc12 || op == 0xc17 || op == 0xe24 || op == 0xc24 || op == 0xd00 || op == 0xd09 || op == 0xd01 || op == 0x9c3 || op == 0xc45 || op == 0x2a4 || op == 0x8a4 || op == 0x891 || op == 0x890 || op == 0x290 || op == 0x28c || op == 0x88c || op == 0x287 || op == 0x887 || op == 0x958 || op == 0xab9 || op == 0xabb || op == 0x899 || op == 0xc20 || op == 0xe21 || op == 0xc23 || op == 0xe23 || op == 0xc02 || op == 0x292 || op == 0x299 ||
+        uses_uniform_bank |= op == 0xc3e || (op == 0x987 && instruction.Bits(91, 1)) || op == 0x4a4 || op == 0x2bf || op == 0xc07 || op == 0xc0a || op == 0xd07 || op == 0xd04 || op == 0xf60 || op == 0xc13 || op == 0xc19 || op == 0xd06 || op == 0x2a5 || op == 0xd05 || op == 0xc09 || op == 0xf63 || op == 0xf66 || op == 0xd08 || (op == 0x83b && instruction.Bits(91, 1)) || op == 0x2be || op == 0x526 || op == 0x988 || (op == 0x984 && instruction.Bits(91, 1)) || op == 0xc11 || op == 0x883 || (op == 0x98e && instruction.Bits(91, 1)) || op == 0x291 || op == 0x896 || op == 0x892 || op == 0x89c || op == 0x3c4 || op == 0x2bd || op == 0xc10 || op == 0xc0b || op == 0xc0c || op == 0x986 || op == 0x981 || op == 0x9a8 || op == 0xc12 || op == 0xc17 || op == 0xe24 || op == 0xc24 || op == 0xd00 || op == 0xd09 || op == 0xd01 || op == 0x9c3 || op == 0xc45 || op == 0x2a4 || op == 0x8a4 || op == 0x891 || op == 0x890 || op == 0x290 || op == 0x28c || op == 0x88c || op == 0x287 || op == 0x887 || op == 0x958 || op == 0xab9 || op == 0xabb || op == 0x899 || op == 0xc20 || op == 0xe21 || op == 0xc23 || op == 0xe23 || op == 0xc02 || op == 0x292 || op == 0x299 || op == 0x89a ||
                              op == 0x886 || op == 0x3c2 || op == 0xc82 || op == 0x882 || op == 0xd24 || op == 0x499 || (op == 0x98e && instruction.Bits(91, 1)) || (op == 0x81c && instruction.Bits(67, 1));
     }
     const bool uses_async_copy = std::any_of(code.begin(), code.end(), [](const auto& instruction) {
@@ -410,14 +413,24 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
             }
             opcode = opcode == 0x291 ? 0x211 : opcode == 0x2a4 ? 0x224 : opcode == 0x4a4 ? 0x424 : opcode == 0x8a4 ? 0x824 : opcode == 0x891 ? 0x811 : opcode == 0x892 ? 0x812 : opcode == 0x890 ? 0x810 : opcode == 0x292 ? 0x212 : 0x210;
         }
-        const bool uniform_predicate_bank = original_opcode == 0x290 || original_opcode == 0x890 || original_opcode == 0x892;
+        // Carry-producing ULEA writes a uniform predicate, not a guest Pn.
+        // Reuse the complete uniform-predicate bank exchange used by UIADD3.
+        // All other ULEA modes keep their previous admission and translation.
+        const bool uniform_lea_carry = original_opcode == 0x291 &&
+            (insn.words[2] & ~0x000ef800U) == 0x078000ffU &&
+            !(insn.words[1] & ~0xffU) && insn.Bits(81, 3) != 7;
+        const bool uniform_predicate_bank = original_opcode == 0x290 ||
+            original_opcode == 0x890 || original_opcode == 0x892 || uniform_lea_carry;
         if (uniform_predicate_bank) {
             const auto map = [](u32 code) { return ((code & 7) == 7 ? 7U : 6U - (code & 7)) | (code & 8); };
             const u32 execution = map(insn.Bits(12, 4));
             insn.words[0] = (insn.words[0] & ~0xf000U) | (execution << 12);
             const u32 first = map(insn.Bits(81, 3));
             const u32 carry_a = map(insn.Bits(87, 4));
-            if (original_opcode == 0x892) {
+            if (uniform_lea_carry) {
+                // No carry input in this exact low-word form.
+                insn.words[2] = (insn.words[2] & ~(7U << 17)) | (first << 17);
+            } else if (original_opcode == 0x892) {
                 insn.words[2] = (insn.words[2] & ~((7U << 17) | (15U << 23))) |
                     (first << 17) | (carry_a << 23);
             } else {
@@ -426,7 +439,9 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
                     (first << 17) | (second << 20) | (carry_a << 23) | (carry_b << 13);
             }
         }
-        const bool uniform_predication = !uniform_predicate_bank && (opcode == 0x899 || opcode == 0x499 || opcode == 0xabb || opcode == 0xab9 || opcode == 0xc82 || opcode == 0x882 ||
+        const bool uniform_wide_right_shift = opcode == 0x299 &&
+            (insn.words[2] & ~0x3fU) == 0x08001200U && !(insn.words[1] & ~0x3fU);
+        const bool uniform_predication = !uniform_predicate_bank && (uniform_wide_right_shift || opcode == 0x899 || opcode == 0x499 || opcode == 0xabb || opcode == 0xab9 || opcode == 0xc82 || opcode == 0x882 ||
             original_opcode == 0x291 || original_opcode == 0x2a4 || original_opcode == 0x2a5 || original_opcode == 0x8a4 || original_opcode == 0x891 || original_opcode == 0x890 || original_opcode == 0x290);
         const u32 native_predicate = insn.Bits(12, 4);
         const bool guarded_uniform = uniform_predication && native_predicate != 7;
@@ -1448,8 +1463,49 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
             emit(0x38f0000000070000ULL | (u64{250} << 8) | (u64{1} << (target + 20)));
             break;
         }
-        case 0x299: { // USHF.L.W.U32.HI Ud, URZ, Us, Uc: Ud = Uc << (Us & 31), register shift amount
+        case 0x89a: { // USGXT[.U32] URd, URa, width.
+            const u32 target = uniform_register(static_cast<u32>(dest));
+            const u32 source = uniform_register(insn.Bits(24, 8));
+            if ((insn.words[2] & ~0x200U) != 0x08000000U ||
+                insn.words[1] > 32 || target == ~0U || target == 255 ||
+                source == ~0U || native_predicate != 7)
+                return fail(index, "native uniform sign extend mode");
+            // Same reviewed bitfield operation as the scalar SGXT form.
+            emit(0x3800000000000000ULL | predicate | target | (u64{source} << 8) |
+                 (u64{insn.words[1] << 8} << 20) | (u64{insn.Bits(73, 1)} << 48));
+            break;
+        }
+        case 0x299: { // USHF register amount.
             const u32 high = insn.Bits(64, 8);
+            if (uniform_wide_right_shift) {
+                const u32 target = uniform_register(static_cast<u32>(dest));
+                const u32 low = uniform_register(insn.Bits(24, 8));
+                const u32 upper = uniform_register(high);
+                const u32 amount = uniform_register(insn.words[1]);
+                if (target == ~0U || target == 255 || low == ~0U ||
+                    upper == ~0U || amount == ~0U)
+                    return fail(index, "native uniform wide shift register");
+                // Lichii #2999: clamped logical shifts provide the low
+                // word of a 64-bit right shift, without a 64-bit host ALU.
+                // All intermediates are reserved scratch, so source/result
+                // aliases and the existing uniform guard remain intact.
+                mov_imm(250, 32);
+                emit(0x5c10000000000000ULL | predicate | 251 | (u64{250} << 8) |
+                     (u64{amount} << 20) | (u64{1} << 48));
+                emit(0x5c28000000000000ULL | predicate | 250 | (u64{low} << 8) |
+                     (u64{amount} << 20));
+                emit(0x5c48000000000000ULL | predicate | 251 | (u64{upper} << 8) |
+                     (u64{251} << 20));
+                emit(0x5c40000000000000ULL | predicate | 250 | (u64{250} << 8) |
+                     (u64{251} << 20) | (u64{1} << 41) | (u64{7} << 48));
+                emit(0x1c00000000000000ULL | predicate | 251 | (u64{amount} << 8) |
+                     (u64{0xffffffe0U} << 20));
+                emit(0x5c28000000000000ULL | predicate | 251 | (u64{upper} << 8) |
+                     (u64{251} << 20));
+                emit(0x5c40000000000000ULL | predicate | target | (u64{250} << 8) |
+                     (u64{251} << 20) | (u64{1} << 41) | (u64{7} << 48));
+                break;
+            }
             const u32 source = uniform_register(insn.words[1]), carrier = uniform_register(high);
             // Bit 76 selects USHF.R.W.U32.HI: Ud = Uc >> (Us & 31).
             const bool right = insn.words[2] == (0x08011e00U | high);
