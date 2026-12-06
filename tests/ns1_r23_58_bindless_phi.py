@@ -28,15 +28,23 @@ if header_sha!="afe153f18075d00b8e822a1d992dcd8f5cad9a8c":
 bfs=(r/"src/shader_recompiler/frontend/ir/breadth_first_search.h").read_text()
 texture=(r/"src/shader_recompiler/ir_opt/texture_pass.cpp").read_text()
 # FC27's selected shader owner retains the R23 conditional-Phi walker, and
-# additionally composes one dynamic texture table with a fixed sampler.
+# additionally composes one dynamic texture table with a fixed sampler or
+# two shared-index tables, even when either reflected count is clamped to one.
 # The exact whole-source SHA above rejects any unknown shader change.
-assert "if (lhs->count > 1 && rhs->count > 1)" in texture
+assert "const bool lhs_dynamic = !lhs->dynamic_offset.IsEmpty();" in texture
+assert "const bool rhs_dynamic = !rhs->dynamic_offset.IsEmpty();" in texture
+assert "const bool both_dynamic = lhs_dynamic && rhs_dynamic;" in texture
+assert "if (both_dynamic && !SameDynamicTextureIndex(lhs->dynamic_offset, rhs->dynamic_offset))" in texture
+assert 'throw NotImplementedException("Independent dynamic texture handle tables");' in texture
+assert ".count = both_dynamic ? (std::min)(lhs->count, rhs->count) : lhs->count," in texture
+assert ".secondary_is_dynamic = both_dynamic," in texture
+assert "value = ResolveConditionalPhi(value, block).Resolve();" in texture
 assert "DynamicDescriptorIndexLimit(dynamic_offset, size_shift)" in texture
 assert "template <typename Pred, typename Resolve = std::identity>" in bfs
 assert "value = resolve(value);" in bfs
 assert "resolve(inst->Arg(arg))" in bfs
 start="const IR::Block* ConditionalHeader(const IR::Block* body) {"
-end="constexpr u32 DESCRIPTOR_SIZE = 8;"
+end="// Resolve the exact scalar selected from an explicitly constructed or"
 assert texture.count(start)==1 and texture.count(end)==1
 extract=start+texture.split(start,1)[1].split(end,1)[0]
 assert extract.count("std::ranges::find(visited, block)")==1
