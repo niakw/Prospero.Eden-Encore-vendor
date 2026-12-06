@@ -596,6 +596,42 @@ bool SameDynamicTextureIndex(const IR::U32& lhs, const IR::U32& rhs) {
            a->Arg(0).Resolve() == b->Arg(0).Resolve();
 }
 
+// Repeated reads of the same word with the same shift can share one
+// reflected term: (word & a) | (word & b) == word & (a | b).
+// Keep the original table/stride and merge only identical source words.
+std::optional<ConstBufferAddr> MergeRepeatedHandleWords(ConstBufferAddr lhs, ConstBufferAddr rhs) {
+    if (!lhs.has_secondary && rhs.has_secondary) std::swap(lhs, rhs);
+    const auto same_offset = [](const IR::U32& a, const IR::U32& b) {
+        if (a.IsEmpty() || b.IsEmpty()) return a.IsEmpty() && b.IsEmpty();
+        return a.Resolve() == b.Resolve() || SameDynamicTextureIndex(a, b);
+    };
+    const auto merge = [&](u32 index, u32 offset, u32 shift, u32 mask,
+                           const IR::U32& dynamic_offset, u32 count) {
+        if (lhs.index == index && lhs.offset == offset && lhs.shift_left == shift &&
+            same_offset(lhs.dynamic_offset, dynamic_offset)) {
+            lhs.primary_mask |= mask;
+            if (!dynamic_offset.IsEmpty()) lhs.count = (std::min)(lhs.count, count);
+            return true;
+        }
+        if (lhs.has_secondary && lhs.secondary_index == index &&
+            lhs.secondary_offset == offset && lhs.secondary_shift_left == shift &&
+            same_offset(lhs.secondary_is_dynamic ? lhs.dynamic_offset : IR::U32{}, dynamic_offset)) {
+            lhs.secondary_mask |= mask;
+            if (!dynamic_offset.IsEmpty()) lhs.count = (std::min)(lhs.count, count);
+            return true;
+        }
+        return false;
+    };
+    if (!merge(rhs.index, rhs.offset, rhs.shift_left, rhs.primary_mask,
+               rhs.dynamic_offset, rhs.count)) return std::nullopt;
+    if (rhs.has_secondary &&
+        !merge(rhs.secondary_index, rhs.secondary_offset, rhs.secondary_shift_left,
+               rhs.secondary_mask, rhs.secondary_is_dynamic ? rhs.dynamic_offset : IR::U32{},
+               rhs.count)) return std::nullopt;
+    lhs.literal_bits |= rhs.literal_bits;
+    return lhs;
+}
+
 std::optional<ConstBufferAddr> TryGetConstBuffer(const IR::Inst* inst, Environment& env, const HostTranslateInfo& host_info, const IR::Block* block) {
     switch (inst->GetOpcode()) {
     default:
@@ -618,8 +654,11 @@ std::optional<ConstBufferAddr> TryGetConstBuffer(const IR::Inst* inst, Environme
             lhs->literal_bits |= rhs->offset;
             return lhs;
         }
+        if (auto merged = MergeRepeatedHandleWords(*lhs, *rhs)) return merged;
         if (lhs->has_secondary || rhs->has_secondary) {
-            return std::nullopt;
+            // The legacy descriptor has exactly two source words. A BFS
+            // fallback would silently keep only part of this expression.
+            throw NotImplementedException("More than two distinct bindless handle terms");
         }
         // Count may already be clamped to one. The IR offset, not count,
         // determines whether a source is dynamic.
