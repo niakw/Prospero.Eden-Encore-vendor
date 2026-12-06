@@ -58,6 +58,15 @@ for name,expected in files.items():
   raw=source.encode()
   sha=hashlib.sha1(b"blob "+str(len(raw)).encode()+bytes([0])+raw).hexdigest()
   assert sha=="30ccaa1225febf0ba1f43c7afdbdbbdb4aa8e399", ("reviewed predecessor drift",name,sha)
+ # Reconstruct the reviewed non-Dref sampler variant predecessor, too.
+ if name.endswith("/renderer_vulkan/vk_texture_cache_cost.cpp") and sha == "d13b4c52d9ea532c3089684b891318e62deca601":
+  source=raw.decode()
+  current="    VariantKey key{};\n    key.reduce_anisotropy = has_added_anisotropy && !image_view.SupportsAnisotropy();\n    key.force_nearest = has_linear_filtering && IsPixelFormatInteger(image_view.format);\n    // Maxwell ignores TSC comparison for a non-Dref instruction. Match\n    // EglantinePS5's plain-sample variant while retaining our format guard.\n    key.drop_depth_comparison =\n        has_depth_comparison && (!is_depth || !image_view.SupportsDepthComparison());\n    key.drop_reduction = has_minmax_reduction && !image_view.SupportsMinmaxFilter();\n    key.drop_custom_border = has_custom_border_colors && image_view.RequiresBorderColorFormat();\n    key.srgb_border = has_srgb_border_color && IsPixelFormatSRGB(image_view.format);\n"
+  previous="    VariantKey key{};\n    key.reduce_anisotropy = has_added_anisotropy && !image_view.SupportsAnisotropy();\n    key.force_nearest = has_linear_filtering && IsPixelFormatInteger(image_view.format);\n    key.drop_depth_comparison =\n        is_depth && has_depth_comparison && !image_view.SupportsDepthComparison();\n    key.drop_reduction = has_minmax_reduction && !image_view.SupportsMinmaxFilter();\n    key.drop_custom_border = has_custom_border_colors && image_view.RequiresBorderColorFormat();\n    key.srgb_border = has_srgb_border_color && IsPixelFormatSRGB(image_view.format);\n"
+  assert source.count(current)==1, "plain sampler successor drift"
+  raw=source.replace(current,previous,1).encode()
+  sha=hashlib.sha1(b"blob "+str(len(raw)).encode()+bytes([0])+raw).hexdigest()
+  assert sha=="e9191238ccddd94aa22570eba501fb05fff5b207", ("plain sampler predecessor drift",sha)
  # F07 portable framebuffer freshness is shared with the existing PS5 selector.
  # Reverse only this exact method on the audit copy, then authenticate its full predecessor.
  if name.endswith("/texture_cache/texture_cache.h") and sha == "30ccaa1225febf0ba1f43c7afdbdbbdb4aa8e399":
