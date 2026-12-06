@@ -17,7 +17,18 @@ def blob(path: Path) -> str:
 
 assert blob(PINNED)=="4ce1ff6c19c4937855d4460a515aec6a8a1e07e0"
 assert blob(BFS)=="fa5e7572ef99bba3db17154c63f60dddba7a87c6"
-assert blob(ACTIVE)=="91f8b99278624d6dfb10bbc45531cf9301ef112c"
+# Preserve the exact historical pruning owner while admitting only the reviewed
+# LDG.CG delta (vendor 14c90b05). All behavioral assertions below use live C++.
+historical=ACTIVE.read_bytes()
+for current, previous in (
+    (b"    const IR::Value value{&*block.PrependNewInst(it, new_opcode, {storage_index, offset},\n"
+     b"                                               inst.Flags<u32>())};",
+     b"    const IR::Value value{&*block.PrependNewInst(it, new_opcode, {storage_index, offset})};"),
+    (b"    base.requires_coherent_global_memory |= source.requires_coherent_global_memory;\n", b""),
+):
+    assert historical.count(current)==1, current
+    historical=historical.replace(current, previous)
+assert hashlib.sha1(b"blob "+str(len(historical)).encode()+b"\0"+historical).hexdigest()=="91f8b99278624d6dfb10bbc45531cf9301ef112c"
 bfs=BFS.read_text()
 active=ACTIVE.read_text()
 for needle in (
