@@ -134,6 +134,21 @@ void Fermi2D::Blit() {
     constexpr s64 null_derivative = 1ULL << 32;
     Surface src = regs.src;
     const auto bytes_per_pixel = BytesPerBlock(PixelFormatFromRenderTargetFormat(src.format));
+    // Reject empty backing surfaces before either GPU delegation or software
+    // conversion. A pitch-linear width register may exceed the row pitch;
+    // preserve that supported alignment path, but require one complete pixel.
+    const auto valid_surface = [](const Surface& surface, u32 bpp) {
+        return bpp != 0 && surface.height != 0 &&
+               (surface.linear == MemoryLayout::Pitch ? surface.pitch >= bpp
+                                                      : surface.width != 0);
+    };
+    const auto dst_bytes_per_pixel =
+        BytesPerBlock(PixelFormatFromRenderTargetFormat(regs.dst.format));
+    if (!valid_surface(src, bytes_per_pixel) ||
+        !valid_surface(regs.dst, dst_bytes_per_pixel) ||
+        args.dst_width == 0 || args.dst_height == 0) {
+        return;
+    }
     const bool delegate_to_gpu = src.width > 512 && src.height > 512 && bytes_per_pixel <= 8 &&
                                  src.format != regs.dst.format;
 
