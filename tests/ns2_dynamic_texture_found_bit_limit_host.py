@@ -17,22 +17,32 @@ source=OWNER.read_text()
 start="u32 DynamicDescriptorIndexLimit(const IR::U32& dynamic_offset, u32 size_shift) {"
 stop="\n}\n\nu32 SaturatingSub("
 assert source.count(start)==1 and source.count(stop)==1
-helper=start+source.split(start,1)[1].split(stop,1)[0]+"\n}"
+# Include the actual stride decoder on which the bounded-index helper now depends.
+decoder_start="struct ScaledTextureIndex {"
+decoder_end="u32 DynamicDescriptorCount("
+assert source.count(decoder_start)==1 and source.count(decoder_end)==1
+decoder=source[source.index(decoder_start):source.index(decoder_end)]
+helper=decoder+start+source.split(start,1)[1].split(stop,1)[0]+"\n}"
 assert "Upstream Lichii 5e33a765 / #1914" in source
 assert "DynamicDescriptorIndexLimit(dynamic_offset, size_shift)" in source
 assert ".count = (std::min)(DynamicDescriptorCount" in source
 
 fixture=r"""
 #include <array>
+#include <bit>
+#include <optional>
+#include <utility>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <iostream>
 using u32=std::uint32_t;
+constexpr u32 DESCRIPTOR_SIZE_SHIFT=3;
 
 namespace IR {
 enum class Opcode {
     ShiftLeftLogical32,
+    IMul32,
     BitwiseXor32,
     FindUMsb32,
     FindSMsb32,
@@ -47,6 +57,8 @@ struct Value {
     bool IsImmediate() const { return immediate; }
     u32 U32() const { assert(immediate); return value; }
     const Inst* InstRecursive() const { return inst; }
+    const Inst* TryInstRecursive() const { return inst; }
+    Value Resolve() const { return *this; }
 };
 using U32=Value;
 struct Inst {
@@ -86,6 +98,21 @@ int main(){
     assert(DynamicDescriptorIndexLimit(Ref(wrong_shift),3)==~0U);
     assert(DynamicDescriptorIndexLimit(Ref(input),3)==~0U);
     assert(DynamicDescriptorIndexLimit(Imm(0),3)==~0U);
+    Inst mul{Opcode::IMul32,{Ref(ums),Imm(16),Imm(0)}};
+    Inst reversed{Opcode::IMul32,{Imm(32),Ref(select_both),Imm(0)}};
+    Inst bad_mul{Opcode::IMul32,{Ref(ums),Imm(12),Imm(0)}};
+    Inst short_mul{Opcode::IMul32,{Ref(ums),Imm(4),Imm(0)}};
+    Inst huge_mul{Opcode::IMul32,{Ref(ums),Imm(0x80000000U),Imm(0)}};
+    Inst dynamic_mul{Opcode::IMul32,{Ref(ums),Ref(input),Imm(0)}};
+    assert(DynamicDescriptorSizeShift(Ref(mul))==4U);
+    assert(DynamicDescriptorSizeShift(Ref(reversed))==5U);
+    assert(DynamicDescriptorIndexLimit(Ref(mul),4)==32U);
+    assert(DynamicDescriptorIndexLimit(Ref(reversed),5)==32U);
+    assert(DynamicDescriptorIndexLimit(Ref(mul),3)==~0U);
+    for(const auto* unsupported : {&bad_mul,&short_mul,&huge_mul,&dynamic_mul}) {
+        assert(!DecodeScaledTextureIndex(Ref(*unsupported)));
+        assert(DynamicDescriptorIndexLimit(Ref(*unsupported),3)==~0U);
+    }
     std::cout<<"found_bit=32 unknown="<<~0U<<"\n";
 }
 """.replace("__HELPER__",helper)
@@ -107,4 +134,4 @@ with tempfile.TemporaryDirectory(prefix="ns2-dynamic-texture-limit-") as td:
             if run.returncode:
                 raise RuntimeError(run.stdout+run.stderr)
 
-print("NS2_DYNAMIC_TEXTURE_FOUND_BIT_LIMIT_HOST_PASS upstream=5e33a765 limit=32 select=1 xor31=1 unknown=unbounded ps5=unverified")
+print("NS2_DYNAMIC_TEXTURE_FOUND_BIT_LIMIT_HOST_PASS upstream=5e33a765 limit=32 select=1 xor31=1 multiply=1 reversed=1 unknown=unbounded ps5=unverified")

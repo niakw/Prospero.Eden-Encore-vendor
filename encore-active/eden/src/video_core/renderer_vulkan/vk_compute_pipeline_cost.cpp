@@ -391,7 +391,9 @@ bool ComputePipeline::Configure(Tegra::Engines::KeplerCompute& kepler_compute,
         const u32 offset{desc.cbuf_offset + index_offset};
         const GPUVAddr addr{cbufs[desc.cbuf_index].Address() + offset};
         if constexpr (std::is_same_v<decltype(desc), const Shader::TextureDescriptor&> ||
-                      std::is_same_v<decltype(desc), const Shader::TextureBufferDescriptor&>) {
+                      std::is_same_v<decltype(desc), const Shader::TextureBufferDescriptor&> ||
+                      std::is_same_v<decltype(desc), const Shader::ImageDescriptor&> ||
+                      std::is_same_v<decltype(desc), const Shader::ImageBufferDescriptor&>) {
             if (desc.has_secondary) {
                 ASSERT(((qmd.const_buffer_enable_mask >> desc.secondary_cbuf_index) & 1) != 0);
                 const u32 secondary_offset{Shader::SecondaryTextureHandleOffset(desc, index_offset)};

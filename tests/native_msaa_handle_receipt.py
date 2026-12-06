@@ -4486,6 +4486,76 @@ _RIGHT_SHIFT_RECEIPTS = {
 }
 
 def restore_right_shift(name, source):
+    if name.split('/')[-1] == 'vk_graphics_pipeline_cost.cpp' and blob(source.encode()) == 'ae0c24719cffbc7b549bab50d64951c9d2326586':
+        after = "if constexpr (std::is_same_v<decltype(desc), const Shader::TextureDescriptor&> ||\n                          std::is_same_v<decltype(desc), const Shader::TextureBufferDescriptor&> ||\n                          std::is_same_v<decltype(desc), const Shader::ImageDescriptor&> ||\n                          std::is_same_v<decltype(desc), const Shader::ImageBufferDescriptor&>) {"
+        before = "if constexpr (std::is_same_v<decltype(desc), const Shader::TextureDescriptor&> ||\n                          std::is_same_v<decltype(desc), const Shader::TextureBufferDescriptor&>) {"
+        assert source.count(after) == 1, ('paired storage binder reverse drift', name)
+        source = source.replace(after, before, 1)
+        assert blob(source.encode()) == '1945921f49327d68735fbed3a0a7c9d5008b40d2', ('paired storage binder predecessor drift', name)
+    if name.split('/')[-1] == 'vk_compute_pipeline_cost.cpp' and blob(source.encode()) == '5d760da00e0b3f563b8354ef3c048c71a98d07fe':
+        after = "if constexpr (std::is_same_v<decltype(desc), const Shader::TextureDescriptor&> ||\n                      std::is_same_v<decltype(desc), const Shader::TextureBufferDescriptor&> ||\n                      std::is_same_v<decltype(desc), const Shader::ImageDescriptor&> ||\n                      std::is_same_v<decltype(desc), const Shader::ImageBufferDescriptor&>) {"
+        before = "if constexpr (std::is_same_v<decltype(desc), const Shader::TextureDescriptor&> ||\n                      std::is_same_v<decltype(desc), const Shader::TextureBufferDescriptor&>) {"
+        assert source.count(after) == 1, ('paired storage binder reverse drift', name)
+        source = source.replace(after, before, 1)
+        assert blob(source.encode()) == '430e3724bc30e7f9b5f10f601a88bebbc148edfe', ('paired storage binder predecessor drift', name)
+    if name.split('/')[-1] == 'vk_graphics_pipeline.cpp' and blob(source.encode()) == 'e11070b81f613e5241de13b0266508ba6bc499af':
+        after = "if constexpr (std::is_same_v<decltype(desc), const Shader::TextureDescriptor&> ||\n                          std::is_same_v<decltype(desc), const Shader::TextureBufferDescriptor&> ||\n                          std::is_same_v<decltype(desc), const Shader::ImageDescriptor&> ||\n                          std::is_same_v<decltype(desc), const Shader::ImageBufferDescriptor&>) {"
+        before = "if constexpr (std::is_same_v<decltype(desc), const Shader::TextureDescriptor&> ||\n                          std::is_same_v<decltype(desc), const Shader::TextureBufferDescriptor&>) {"
+        assert source.count(after) == 1, ('paired storage binder reverse drift', name)
+        source = source.replace(after, before, 1)
+        assert blob(source.encode()) == 'dc11abf1f86e61b0b61fd8d34ad6eb74c5e17394', ('paired storage binder predecessor drift', name)
+    if name.split('/')[-1] == 'vk_compute_pipeline.cpp' and blob(source.encode()) == '55961fc82436e5901e9e532a19e0beef3ffd8832':
+        after = "if constexpr (std::is_same_v<decltype(desc), const Shader::TextureDescriptor&> ||\n                      std::is_same_v<decltype(desc), const Shader::TextureBufferDescriptor&> ||\n                      std::is_same_v<decltype(desc), const Shader::ImageDescriptor&> ||\n                      std::is_same_v<decltype(desc), const Shader::ImageBufferDescriptor&>) {"
+        before = "if constexpr (std::is_same_v<decltype(desc), const Shader::TextureDescriptor&> ||\n                      std::is_same_v<decltype(desc), const Shader::TextureBufferDescriptor&>) {"
+        assert source.count(after) == 1, ('paired storage binder reverse drift', name)
+        source = source.replace(after, before, 1)
+        assert blob(source.encode()) == 'ec47f47a1b11a2728dc0f6e02d439047e555fb5d', ('paired storage binder predecessor drift', name)
+    if name.split('/')[-1] == 'gl_graphics_pipeline.cpp' and blob(source.encode()) == '6bf8477dc7bf8df6cc9b70d0e9851099dec92bcf':
+        after = "if constexpr (std::is_same_v<decltype(desc), const Shader::TextureDescriptor&> ||\n                          std::is_same_v<decltype(desc), const Shader::TextureBufferDescriptor&> ||\n                          std::is_same_v<decltype(desc), const Shader::ImageDescriptor&> ||\n                          std::is_same_v<decltype(desc), const Shader::ImageBufferDescriptor&>) {"
+        before = "if constexpr (std::is_same_v<decltype(desc), const TextureDescriptor&> ||\n                          std::is_same_v<decltype(desc), const TextureBufferDescriptor&>) {"
+        assert source.count(after) == 1, ('paired storage binder reverse drift', name)
+        source = source.replace(after, before, 1)
+        assert blob(source.encode()) == 'ab53f992648d8a36c50c22edc6463b2bb448e7f3', ('paired storage binder predecessor drift', name)
+    if name.split('/')[-1] == 'gl_compute_pipeline.cpp' and blob(source.encode()) == '39017ea9eed243b1ffe05147fdcd4fb868662b1a':
+        after = "if constexpr (std::is_same_v<decltype(desc), const Shader::TextureDescriptor&> ||\n                      std::is_same_v<decltype(desc), const Shader::TextureBufferDescriptor&> ||\n                      std::is_same_v<decltype(desc), const Shader::ImageDescriptor&> ||\n                      std::is_same_v<decltype(desc), const Shader::ImageBufferDescriptor&>) {"
+        before = "if constexpr (std::is_same_v<decltype(desc), const Shader::TextureDescriptor&> ||\n                      std::is_same_v<decltype(desc), const Shader::TextureBufferDescriptor&>) {"
+        assert source.count(after) == 1, ('paired storage binder reverse drift', name)
+        source = source.replace(after, before, 1)
+        assert blob(source.encode()) == '40fe91107a71e8cdeed119776b36ca70cfdfc567', ('paired storage binder predecessor drift', name)
+    if name.split('/')[-1] == 'shader_info.h' and blob(source.encode()) == '1ae5b9cc3f30d4dd58059f5f90ec1fee3103ea26':
+        after = "    u32 literal_bits{};\n    // Storage image handles may be assembled from two CBUF words, just\n    // like sampled handles. No sampler descriptor is allocated for them.\n    bool has_secondary{};\n    u32 secondary_cbuf_index{};\n    u32 secondary_cbuf_offset{};\n    u32 secondary_shift_left{};\n    bool secondary_is_dynamic{};\n    u32 secondary_mask{~0U};\n\n    auto operator<=>(const ImageDescriptor&) const = default;"
+        before = "    u32 literal_bits{};\n\n    auto operator<=>(const ImageDescriptor&) const = default;"
+        assert source.count(after) == 1, ('paired storage reverse drift', name)
+        source = source.replace(after, before, 1)
+        after = "    u32 literal_bits{};\n    // Storage image handles may be assembled from two CBUF words, just\n    // like sampled handles. No sampler descriptor is allocated for them.\n    bool has_secondary{};\n    u32 secondary_cbuf_index{};\n    u32 secondary_cbuf_offset{};\n    u32 secondary_shift_left{};\n    bool secondary_is_dynamic{};\n    u32 secondary_mask{~0U};\n\n    auto operator<=>(const ImageBufferDescriptor&) const = default;"
+        before = "    u32 literal_bits{};\n\n    auto operator<=>(const ImageBufferDescriptor&) const = default;"
+        assert source.count(after) == 1, ('paired storage reverse drift', name)
+        source = source.replace(after, before, 1)
+        assert blob(source.encode()) == '3d242372be0172657c8aba19c087b7114d9fd24a', ('paired storage predecessor drift', name)
+    if name.split('/')[-1] == 'texture_pass.cpp' and blob(source.encode()) == '1ab113a21a845f729979b639e5a0f9d619024e6d':
+        after = "                    .shift_left = cbuf.shift_left,\n                    .primary_mask = cbuf.primary_mask,\n                    .literal_bits = cbuf.literal_bits,\n                    .has_secondary = cbuf.has_secondary,\n                    .secondary_cbuf_index = cbuf.secondary_index,\n                    .secondary_cbuf_offset = cbuf.secondary_offset,\n                    .secondary_shift_left = cbuf.secondary_shift_left,\n                    .secondary_is_dynamic = cbuf.secondary_is_dynamic,\n                    .secondary_mask = cbuf.secondary_mask,\n                });"
+        before = "                    .shift_left = cbuf.shift_left,\n                    .primary_mask = cbuf.primary_mask,\n                    .literal_bits = cbuf.literal_bits,\n                });"
+        assert source.count(after) == 2, ('paired storage reverse drift', name)
+        source = source.replace(after, before, 2)
+        after = "                   desc.literal_bits == existing.literal_bits &&\n                   desc.has_secondary == existing.has_secondary &&\n                   desc.secondary_cbuf_index == existing.secondary_cbuf_index &&\n                   desc.secondary_cbuf_offset == existing.secondary_cbuf_offset &&\n                   desc.secondary_shift_left == existing.secondary_shift_left &&\n                   desc.secondary_is_dynamic == existing.secondary_is_dynamic &&\n                   desc.secondary_mask == existing.secondary_mask &&\n                   desc.size_shift == existing.size_shift;"
+        before = "                   desc.literal_bits == existing.literal_bits &&\n                   desc.size_shift == existing.size_shift;"
+        assert source.count(after) == 2, ('paired storage reverse drift', name)
+        source = source.replace(after, before, 2)
+        after = "        case IR::Opcode::ImageWrite: {\n            const bool is_written"
+        before = "        case IR::Opcode::ImageWrite: {\n            if (cbuf.has_secondary) {\n                throw NotImplementedException(\"Unexpected separate sampler\");\n            }\n            const bool is_written"
+        assert source.count(after) == 1, ('paired storage reverse drift', name)
+        source = source.replace(after, before, 1)
+        after = "            addr = PruneDeadHandlePair(*track_addr);\n        } else if (attribute_source) {"
+        before = "            addr = PruneDeadHandlePair(*track_addr);\n            if (addr.secondary_is_dynamic && IsStorageImageOpcode(IndexedInstruction(inst))) {\n                throw NotImplementedException(\"Paired dynamic storage image handle\");\n            }\n        } else if (attribute_source) {"
+        assert source.count(after) == 1, ('paired storage reverse drift', name)
+        source = source.replace(after, before, 1)
+        assert blob(source.encode()) == 'd3788fe0422893c8ff83e29a9a47d30452128688', ('paired storage predecessor drift', name)
+    if name.split('/')[-1] == 'native_qmd_compute_environment.h' and blob(source.encode()) == '6830f13c9e8f29a52a6d71703413235707891c16':
+        after = "                constexpr bool has_pair =\n                    std::is_same_v<Descriptor, Shader::TextureDescriptor> ||\n                    std::is_same_v<Descriptor, Shader::TextureBufferDescriptor> ||\n                    std::is_same_v<Descriptor, Shader::ImageDescriptor> ||\n                    std::is_same_v<Descriptor, Shader::ImageBufferDescriptor>;"
+        before = "                constexpr bool has_pair =\n                    std::is_same_v<Descriptor, Shader::TextureDescriptor> ||\n                    std::is_same_v<Descriptor, Shader::TextureBufferDescriptor>;"
+        assert source.count(after) == 1, ('paired storage reverse drift', name)
+        source = source.replace(after, before, 1)
+        assert blob(source.encode()) == '77458ef1f7773ed0f64f5c59f5b49b085c3eaee2', ('paired storage predecessor drift', name)
     if name.split('/')[-1] == 'texture_pass.cpp' and blob(source.encode()) == 'd3788fe0422893c8ff83e29a9a47d30452128688':
         after = "    } else if (offset_inst->GetOpcode() != IR::Opcode::ShiftLeftLogical32 &&\n               !DecodeScaledTextureIndex(dynamic_offset)) {\n        return std::nullopt;\n    }\n    auto const size_shift = DynamicDescriptorSizeShift(dynamic_offset);"
         before = "    } else if (offset_inst->GetOpcode() != IR::Opcode::ShiftLeftLogical32) {\n        return std::nullopt;\n    }\n    auto const size_shift = DynamicDescriptorSizeShift(dynamic_offset);"

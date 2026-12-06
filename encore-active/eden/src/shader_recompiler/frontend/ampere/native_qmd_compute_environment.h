@@ -1408,7 +1408,9 @@ public:
                 using Descriptor = std::decay_t<decltype(desc)>;
                 constexpr bool has_pair =
                     std::is_same_v<Descriptor, Shader::TextureDescriptor> ||
-                    std::is_same_v<Descriptor, Shader::TextureBufferDescriptor>;
+                    std::is_same_v<Descriptor, Shader::TextureBufferDescriptor> ||
+                    std::is_same_v<Descriptor, Shader::ImageDescriptor> ||
+                    std::is_same_v<Descriptor, Shader::ImageBufferDescriptor>;
                 bool separate = false;
                 if constexpr (has_pair) {
                     separate = desc.has_secondary;

@@ -214,6 +214,14 @@ struct ImageBufferDescriptor {
     u32 shift_left{};
     u32 primary_mask{~0U};
     u32 literal_bits{};
+    // Storage image handles may be assembled from two CBUF words, just
+    // like sampled handles. No sampler descriptor is allocated for them.
+    bool has_secondary{};
+    u32 secondary_cbuf_index{};
+    u32 secondary_cbuf_offset{};
+    u32 secondary_shift_left{};
+    bool secondary_is_dynamic{};
+    u32 secondary_mask{~0U};
 
     auto operator<=>(const ImageBufferDescriptor&) const = default;
 };
@@ -329,6 +337,14 @@ struct ImageDescriptor {
     u32 shift_left{};
     u32 primary_mask{~0U};
     u32 literal_bits{};
+    // Storage image handles may be assembled from two CBUF words, just
+    // like sampled handles. No sampler descriptor is allocated for them.
+    bool has_secondary{};
+    u32 secondary_cbuf_index{};
+    u32 secondary_cbuf_offset{};
+    u32 secondary_shift_left{};
+    bool secondary_is_dynamic{};
+    u32 secondary_mask{~0U};
 
     auto operator<=>(const ImageDescriptor&) const = default;
 };

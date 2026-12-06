@@ -699,7 +699,9 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
             const u32 offset{desc.cbuf_offset + index_offset};
             const GPUVAddr addr{cbufs[desc.cbuf_index].address + offset};
             if constexpr (std::is_same_v<decltype(desc), const Shader::TextureDescriptor&> ||
-                          std::is_same_v<decltype(desc), const Shader::TextureBufferDescriptor&>) {
+                          std::is_same_v<decltype(desc), const Shader::TextureBufferDescriptor&> ||
+                          std::is_same_v<decltype(desc), const Shader::ImageDescriptor&> ||
+                          std::is_same_v<decltype(desc), const Shader::ImageBufferDescriptor&>) {
                 if (desc.has_secondary) {
                     ASSERT(cbufs[desc.secondary_cbuf_index].enabled);
                     const u32 second_offset{Shader::SecondaryTextureHandleOffset(desc, index_offset)};

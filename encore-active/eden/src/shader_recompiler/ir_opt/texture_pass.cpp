@@ -1203,9 +1203,6 @@ TextureInst MakeInst(Environment& env, IR::Block* block, IR::Inst& inst, const H
                                           : std::nullopt;
         if (track_addr) {
             addr = PruneDeadHandlePair(*track_addr);
-            if (addr.secondary_is_dynamic && IsStorageImageOpcode(IndexedInstruction(inst))) {
-                throw NotImplementedException("Paired dynamic storage image handle");
-            }
         } else if (attribute_source) {
             addr = ConstBufferAddr{
                 .index = ATTRIBUTE_HANDLE_CBUF_INDEX,
@@ -1300,6 +1297,12 @@ public:
                    desc.shift_left == existing.shift_left &&
                    desc.primary_mask == existing.primary_mask &&
                    desc.literal_bits == existing.literal_bits &&
+                   desc.has_secondary == existing.has_secondary &&
+                   desc.secondary_cbuf_index == existing.secondary_cbuf_index &&
+                   desc.secondary_cbuf_offset == existing.secondary_cbuf_offset &&
+                   desc.secondary_shift_left == existing.secondary_shift_left &&
+                   desc.secondary_is_dynamic == existing.secondary_is_dynamic &&
+                   desc.secondary_mask == existing.secondary_mask &&
                    desc.size_shift == existing.size_shift;
         })};
         image_buffer_descriptors[index].is_written |= desc.is_written;
@@ -1338,6 +1341,12 @@ public:
                    desc.shift_left == existing.shift_left &&
                    desc.primary_mask == existing.primary_mask &&
                    desc.literal_bits == existing.literal_bits &&
+                   desc.has_secondary == existing.has_secondary &&
+                   desc.secondary_cbuf_index == existing.secondary_cbuf_index &&
+                   desc.secondary_cbuf_offset == existing.secondary_cbuf_offset &&
+                   desc.secondary_shift_left == existing.secondary_shift_left &&
+                   desc.secondary_is_dynamic == existing.secondary_is_dynamic &&
+                   desc.secondary_mask == existing.secondary_mask &&
                    desc.size_shift == existing.size_shift;
         })};
         image_descriptors[index].is_written |= desc.is_written;
@@ -1520,9 +1529,6 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
         case IR::Opcode::ImageAtomicXor32:
         case IR::Opcode::ImageAtomicExchange32:
         case IR::Opcode::ImageWrite: {
-            if (cbuf.has_secondary) {
-                throw NotImplementedException("Unexpected separate sampler");
-            }
             const bool is_written{inst->GetOpcode() != IR::Opcode::ImageRead};
             const bool is_read{inst->GetOpcode() != IR::Opcode::ImageWrite};
             const bool byte_address{flags.image_byte_address != 0};
@@ -1562,6 +1568,12 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
                     .shift_left = cbuf.shift_left,
                     .primary_mask = cbuf.primary_mask,
                     .literal_bits = cbuf.literal_bits,
+                    .has_secondary = cbuf.has_secondary,
+                    .secondary_cbuf_index = cbuf.secondary_index,
+                    .secondary_cbuf_offset = cbuf.secondary_offset,
+                    .secondary_shift_left = cbuf.secondary_shift_left,
+                    .secondary_is_dynamic = cbuf.secondary_is_dynamic,
+                    .secondary_mask = cbuf.secondary_mask,
                 });
             } else {
                 index = descriptors.Add(ImageDescriptor{
@@ -1578,6 +1590,12 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
                     .shift_left = cbuf.shift_left,
                     .primary_mask = cbuf.primary_mask,
                     .literal_bits = cbuf.literal_bits,
+                    .has_secondary = cbuf.has_secondary,
+                    .secondary_cbuf_index = cbuf.secondary_index,
+                    .secondary_cbuf_offset = cbuf.secondary_offset,
+                    .secondary_shift_left = cbuf.secondary_shift_left,
+                    .secondary_is_dynamic = cbuf.secondary_is_dynamic,
+                    .secondary_mask = cbuf.secondary_mask,
                 });
             }
             break;
