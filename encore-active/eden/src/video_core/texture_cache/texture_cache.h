@@ -999,7 +999,7 @@ template <class P>
 ImageViewId TextureCache<P>::AcquireNativeImageView(
     const Tegra::Engines::KeplerCompute& expected_compute,
     const Tegra::MemoryManager& expected_memory,
-    const TICEntry& descriptor, bool is_written) {
+    const TICEntry& descriptor) {
     // BindToChannel/EraseChannel use config_mutex, NOT texture_cache.mutex.
     // A standalone NativeChannelMatches() returns with that lock released;
     // the channel may change before image_views is accessed. Hold the same
@@ -1033,7 +1033,9 @@ ImageViewId TextureCache<P>::AcquireNativeImageView(
         pair->second = fresh;
     }
     if (pair->second != NULL_IMAGE_VIEW_ID)
-        PrepareImageView(pair->second, is_written, false);
+        // Acquisition may be followed by a refused QMD or pipeline. Refresh
+        // contents/aliases now, but publish shader writes only on enqueue.
+        PrepareImageView(pair->second, false, false);
     return pair->second;
 }
 
@@ -1078,11 +1080,11 @@ TextureCache<P>::PinNativeImageView(ImageViewId id) {
         // checked the live channel under config_mutex. Moving a cache image out
         // of its slot during an eviction transfers its pin into the retirement
         // queue, which waits for all external GPU owners before destroying it.
-        if (id == NULL_IMAGE_VIEW_ID || id == ImageViewId{})
+        if (id == NULL_IMAGE_VIEW_ID || !slot_image_views.contains(id))
             return std::nullopt;
         auto& view = slot_image_views[id];
         if (view.IsBuffer() || view.image_id == NULL_IMAGE_ID ||
-            view.image_id == ImageId{})
+            !slot_images.contains(view.image_id))
             return std::nullopt;
         auto& image = slot_images[view.image_id];
         // TIC bytes can remain identical when the GPU remaps the physical
@@ -1106,6 +1108,32 @@ TextureCache<P>::PinNativeImageView(ImageViewId id) {
             .image_view = std::move(view_pin)};
     }
 
+}
+
+template <class P>
+std::optional<ImageId> TextureCache<P>::ResolveNativePinnedImage(
+    ImageViewId id, const std::shared_ptr<u8>& image_pin,
+    const std::shared_ptr<u8>& view_pin, bool is_written) noexcept {
+    if constexpr (!(requires(const Image& image, const ImageView& view) {
+        image.MatchesNativeGpuPin(image_pin);
+        view.MatchesNativeGpuPin(view_pin);
+    })) {
+        return std::nullopt;
+    } else {
+        if (id == NULL_IMAGE_VIEW_ID || !slot_image_views.contains(id))
+            return std::nullopt;
+        const auto& view = slot_image_views[id];
+        if (view.IsBuffer() || view.image_id == NULL_IMAGE_ID ||
+            !slot_images.contains(view.image_id) || !view.MatchesNativeGpuPin(view_pin))
+            return std::nullopt;
+        const auto& image = slot_images[view.image_id];
+        if (!image.MatchesNativeGpuPin(image_pin) ||
+            True(image.flags & ImageFlagBits::Remapped) ||
+            (is_written && True(image.flags & (ImageFlagBits::CpuModified |
+                                              ImageFlagBits::IsDecoding))))
+            return std::nullopt;
+        return view.image_id;
+    }
 }
 
 template <class P>

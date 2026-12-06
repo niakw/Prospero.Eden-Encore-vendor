@@ -1272,7 +1272,7 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
                             !item.tic.IsBuffer())
                             return false;
                         const auto id = texture_cache.AcquireNativeImageView(
-                            kepler_compute, *gpu_memory, item.tic, written);
+                            kepler_compute, *gpu_memory, item.tic);
                         if (id == VideoCommon::NULL_IMAGE_VIEW_ID)
                             return false;
                         const auto& view = texture_cache.GetImageView(id);
@@ -1331,7 +1331,7 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
                             item.is_written != written)
                             return false;
                         const auto id = texture_cache.AcquireNativeImageView(
-                            kepler_compute, *gpu_memory, item.tic, written);
+                            kepler_compute, *gpu_memory, item.tic);
                         const auto pinned = texture_cache.PinNativeImageView(id);
                         if (!pinned) return false;
                         auto& view = texture_cache.GetImageView(id);
@@ -1356,6 +1356,8 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
                         NativeComputeImageBinding native{};
                         native.view = handle;
                         native.storage = storage;
+                        native.is_written = written;
+                        native.cache_view = id;
                         native.guest_gpu_address = guest_base;
                         native.guest_cpu_address = *guest_cpu_base;
                         native.guest_bytes = guest_bytes;
@@ -1633,8 +1635,16 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
         // could otherwise download stale Vulkan storage over newer CPU data.
         // Keep the existing BufferCache lock and full 49-bit contiguous GMMU
         // checks, but perform the side effect only after final authentication.
+        std::vector<VideoCommon::ImageId> native_written_images;
+        if (pinned_lifetime)
+            native_written_images.reserve(pinned_lifetime->images.size());
+        std::unique_lock texture_commit_lock{texture_cache.mutex, std::defer_lock};
         {
-            std::scoped_lock lock{buffer_cache.mutex};
+            std::unique_lock buffer_commit_lock{buffer_cache.mutex, std::defer_lock};
+            if (pinned_lifetime)
+                std::lock(buffer_commit_lock, texture_commit_lock);
+            else
+                buffer_commit_lock.lock();
             // A VA can stay mapped while a guest remaps its physical pages.
             // Recheck the exact pre-staging backing here, under the commit
             // lock, not merely contiguous coverage. Matches also validates
@@ -1644,6 +1654,27 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
                         return gpu_memory->GpuToCpuAddress(address);
                     }))
                 return false;
+            // Validate the live image/view slots under the same cache locks
+            // as writable buffers. A fence pin keeps a retired Vulkan object
+            // alive but does NOT make a recycled TextureCache slot its owner.
+            if (pinned_lifetime) {
+                if (!texture_cache.NativeChannelMatches(kepler_compute, *gpu_memory))
+                    return false;
+                for (const auto& image : pinned_lifetime->images) {
+                    const auto id = texture_cache.ResolveNativePinnedImage(
+                        image.cache_view, image.image_pin, image.view_pin, image.is_written);
+                    const auto cpu = gpu_memory->GpuToCpuAddress(image.guest_gpu_address);
+                    if (!id || !cpu || *cpu != image.guest_cpu_address ||
+                        !Shader::Ampere::NativeQmdContiguousGpuSpan(
+                            image.guest_gpu_address, image.guest_bytes,
+                            [this](u64 page) { return gpu_memory->GpuToCpuAddress(page); }))
+                        return false;
+                    if (image.is_written &&
+                        std::find(native_written_images.begin(), native_written_images.end(), *id) ==
+                            native_written_images.end())
+                        native_written_images.push_back(*id);
+                }
+            }
             // Validate every writable VkBuffer BEFORE marking any guest
             // page GPU-dirty. A null handle discovered on the Nth binding
             // must not taint earlier buffers when no vkCmdDispatch exists.
@@ -1697,6 +1728,13 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
             cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                                    COMPUTE_CONSUMER_STAGES, 0, COMPUTE_WRITE_BARRIER);
         });
+        // Publish only after the actual dispatch closure was accepted. CPU
+        // readback/invalidation cannot observe the queue without its dirty
+        // image ownership while texture_commit_lock remains held.
+        for (const auto id : native_written_images)
+            texture_cache.MarkModification(id);
+        if (texture_commit_lock.owns_lock())
+            texture_commit_lock.unlock();
         // Scheduler::Record is deferred, and Vulkan keeps using the pipeline
         // after vkCmdDispatch. Retain ownership through the GPU fence, not
         // merely until the C++ renderer returns to the QMD scheduler.

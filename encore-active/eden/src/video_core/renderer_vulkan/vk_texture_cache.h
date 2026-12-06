@@ -413,6 +413,9 @@ public:
         if (!native_gpu_pin) native_gpu_pin = std::make_shared<u8>(0);
         return native_gpu_pin;
     }
+    [[nodiscard]] bool MatchesNativeGpuPin(const std::shared_ptr<u8>& pin) const noexcept {
+        return pin && native_gpu_pin == pin;
+    }
     [[nodiscard]] bool CanRetireNativeGpu() const noexcept {
         return !native_gpu_pin || native_gpu_pin.use_count() == 1;
     }
@@ -529,6 +532,9 @@ public:
     [[nodiscard]] std::shared_ptr<u8> PinNativeGpu() {
         if (!native_gpu_pin) native_gpu_pin = std::make_shared<u8>(0);
         return native_gpu_pin;
+    }
+    [[nodiscard]] bool MatchesNativeGpuPin(const std::shared_ptr<u8>& pin) const noexcept {
+        return pin && native_gpu_pin == pin;
     }
     [[nodiscard]] bool CanRetireNativeGpu() const noexcept {
         return !native_gpu_pin || native_gpu_pin.use_count() == 1;

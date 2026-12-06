@@ -119,6 +119,13 @@ public:
         return values[id.Value()].object;
     }
 
+    // A cached ID can outlive its slot; never dereference it before checking
+    // both the allocation bounds and the live bit.
+    [[nodiscard]] bool contains(SlotId id) const noexcept {
+        return id && id.Value() < values_capacity &&
+               ((stored_bitset[id.Value() / 64] >> (id.Value() % 64)) & 1) != 0;
+    }
+
     template <typename... Args>
     [[nodiscard]] SlotId insert(Args&&... args) {
         const u32 index = FreeValueIndex();

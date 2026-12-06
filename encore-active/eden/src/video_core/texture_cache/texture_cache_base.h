@@ -213,7 +213,7 @@ public:
     [[nodiscard]] ImageViewId AcquireNativeImageView(
         const Tegra::Engines::KeplerCompute& expected_compute,
         const Tegra::MemoryManager& expected_memory,
-        const TICEntry& descriptor, bool is_written = false);
+        const TICEntry& descriptor);
     [[nodiscard]] SamplerId AcquireNativeSampler(
         const Tegra::Engines::KeplerCompute& expected_compute,
         const Tegra::MemoryManager& expected_memory,
@@ -230,6 +230,11 @@ public:
     };
     [[nodiscard]] std::optional<NativePinnedImageView>
     PinNativeImageView(ImageViewId id);
+    // Revalidate the live slot, not just the lifetime of a retired VkImage.
+    // Caller holds mutex through dispatch enqueue and MarkModification.
+    [[nodiscard]] std::optional<ImageId> ResolveNativePinnedImage(
+        ImageViewId id, const std::shared_ptr<u8>& image_pin,
+        const std::shared_ptr<u8>& view_pin, bool is_written) noexcept;
     [[nodiscard]] std::shared_ptr<u8> PinNativeSampler(SamplerId id);
 #endif
 

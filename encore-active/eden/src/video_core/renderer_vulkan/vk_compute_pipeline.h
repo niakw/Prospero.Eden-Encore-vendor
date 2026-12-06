@@ -56,6 +56,8 @@ struct NativeComputeImageBinding {
     VkImageView view{VK_NULL_HANDLE};
     VkSampler sampler{VK_NULL_HANDLE};
     bool storage{};
+    bool is_written{};
+    VideoCommon::ImageViewId cache_view{};
     // Authenticated guest TIC layout, pinned to the exact physical mapping.
     // Metadata is revalidated after Vulkan descriptor staging.
     u64 guest_gpu_address{};
