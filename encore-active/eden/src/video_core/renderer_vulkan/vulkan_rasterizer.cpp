@@ -355,7 +355,8 @@ void SyncProbe(Scheduler& scheduler, const char* kind, const void* pipeline) {
 } // namespace
 
 template <typename Func>
-void RasterizerVulkan::PrepareDraw(bool is_indexed, Func&& draw_func) {
+void RasterizerVulkan::PrepareDraw(bool is_indexed, std::optional<u32> mesh_group_count,
+                                    Func&& draw_func) {
 
     SCOPE_EXIT {
         gpu.TickWork();
@@ -548,15 +549,25 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, Func&& draw_func) {
         }
     }
 #endif
-    // Authenticate the final graphics pipeline AFTER descriptor preflight may
-    // have reselected it. Never dispatch mesh work without the host feature.
-    mesh_draw = pipeline->IsMeshPipeline();
-    if (mesh_draw && !device.IsExtMeshShaderSupported()) {
+    // Validate the actual selected stage, not the legacy primitive topology.
+    // A workgroup count beyond the host limit cannot simply be split: each
+    // vkCmdDrawMeshTasksEXT resets WorkGroupID, changing guest shader semantics.
+    const auto validate_mesh_pipeline = [&] {
+        mesh_draw = pipeline->IsMeshPipeline();
+        if (!mesh_draw) return true;
+        if (!mesh_group_count) {
+            LOG_ERROR(Render_Vulkan, "Task/Mesh indirect draw unsupported");
+        } else if (device.SupportsMeshDrawCount(pipeline->HasTaskStage(), *mesh_group_count)) {
+            return true;
+        } else {
+            LOG_ERROR(Render_Vulkan, "Task/Mesh draw rejected: unsupported workgroup count {}",
+                      *mesh_group_count);
+        }
         ::Eden::Performance::RecordGraphicsDrawDrop(
             ::Eden::Performance::GraphicsDrawDrop::ConfigureRejected);
-        LOG_ERROR(Render_Vulkan, "Task/Mesh draw rejected: VK_EXT_mesh_shader unavailable");
-        return;
-    }
+        return false;
+    };
+    if (!validate_mesh_pipeline()) return;
 #ifdef PS5_NATIVE
     // Only reserve thread-local storage here. Cache descriptors and shader
     // bindings are still read and validated under the paired cache locks.
@@ -604,6 +615,8 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, Func&& draw_func) {
             candidate.started = true;
         }
     }
+    // Shadow validation may have reselected a pipeline under the cache locks.
+    if (!validate_mesh_pipeline()) return;
     prepared_pipeline = pipeline;
     probe_pipeline = pipeline;
     SCOPE_EXIT {
@@ -638,6 +651,7 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, Func&& draw_func) {
         native_msaa_clear.reset();
         native_samples = VK_SAMPLE_COUNT_1_BIT;
         pipeline = pipeline_cache.CurrentGraphicsPipeline();
+        if (pipeline && !validate_mesh_pipeline()) return;
         if (pipeline) {
             prepared_pipeline = pipeline;
             probe_pipeline = pipeline;
@@ -835,10 +849,16 @@ void RasterizerVulkan::Draw(bool is_indexed, u32 instance_count) {
         attribute_handle_source.reset();
         attribute_handle_runs.clear();
     };
-    PrepareDraw(is_indexed, [this, is_indexed, instance_count] {
+    const auto& state = maxwell3d->draw_manager.draw_state;
+    const u32 mesh_group_count = is_indexed ? state.index_buffer.count : state.vertex_buffer.count;
+    PrepareDraw(is_indexed, mesh_group_count, [this, is_indexed, instance_count, mesh_group_count] {
         const auto& draw_state = maxwell3d->draw_manager.draw_state;
         const u32 num_instances{instance_count};
-        const DrawParams draw_params{MakeDrawParams(draw_state, num_instances, is_indexed)};
+        // Quads/QuadStrip expansion applies to legacy vertices, never to
+        // Task/Mesh workgroups. Preserve the exact guest count in the FIFO.
+        const DrawParams draw_params = prepared_pipeline->IsMeshPipeline()
+            ? DrawParams{0, 1, 0, mesh_group_count, 0, false}
+            : MakeDrawParams(draw_state, num_instances, is_indexed);
 
         const auto record_draw = [this, pipeline = prepared_pipeline](DrawParams params) {
             scheduler.Record([params, pipeline](vk::CommandBuffer cmdbuf) {
@@ -898,7 +918,7 @@ void RasterizerVulkan::Draw(bool is_indexed, u32 instance_count) {
 void RasterizerVulkan::DrawIndirect() {
     const auto& params = maxwell3d->draw_manager.indirect_state;
     buffer_cache.SetDrawIndirect(&params);
-    PrepareDraw(params.is_indexed, [this, &params] {
+    PrepareDraw(params.is_indexed, std::nullopt, [this, &params] {
         // A native mesh indirect command has a different buffer ABI.
         // Reject it explicitly; invoking legacy DrawIndirect would use the
         // wrong command format and could corrupt the render stream.

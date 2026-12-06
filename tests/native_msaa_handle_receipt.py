@@ -1170,7 +1170,104 @@ _PACKED_R16_RECEIPTS = {
   }
 }
 
+# Exact successor of the live native Mesh draw owner; reverse before older
+# R16/FC27 receipts, never change the historical expected SHA.
+_MESH_DRAW_LIMIT_RECEIPTS = {
+  "vulkan_device.h": {
+    "before_blob": "c107b22b698667f8aeed4149de6f16f136c3397e",
+    "after_blob": "d821b4786ac9ca737d1fe6eafc98d81284bbcfee",
+    "edits": [
+      [
+        "    /// Returns true if the device supports VK_KHR_image_format_list.",
+        "    // The guest supplies a one-dimensional workgroup count. Task and\n    // mesh-only pipelines have different physical-device limits.\n    [[nodiscard]] bool SupportsMeshDrawCount(bool has_task, u32 count) const noexcept {\n        if (!IsExtMeshShaderSupported()) return false;\n        const auto& mesh = properties.mesh_shader;\n        const auto* limits = has_task ? mesh.maxTaskWorkGroupCount : mesh.maxMeshWorkGroupCount;\n        const u32 total = has_task ? mesh.maxTaskWorkGroupTotalCount : mesh.maxMeshWorkGroupTotalCount;\n        return count <= limits[0] && count <= total && limits[1] >= 1 && limits[2] >= 1;\n    }\n\n    /// Returns true if the device supports VK_KHR_image_format_list."
+      ],
+      [
+        "        VkPhysicalDeviceCustomBorderColorPropertiesEXT custom_border_color{};",
+        "        VkPhysicalDeviceCustomBorderColorPropertiesEXT custom_border_color{};\n        VkPhysicalDeviceMeshShaderPropertiesEXT mesh_shader{};"
+      ]
+    ]
+  },
+  "vulkan_device.cpp": {
+    "before_blob": "910493e6289b8816d445a9e5d23abae5a233a07e",
+    "after_blob": "8ffa02dfbb5222178652c006600d14ac6bccc1e9",
+    "edits": [
+      [
+        "    // Perform the property fetch.",
+        "    if (extensions.mesh_shader) {\n        properties.mesh_shader.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_PROPERTIES_EXT;\n        SetNext(next, properties.mesh_shader);\n    }\n\n    // Perform the property fetch."
+      ]
+    ]
+  },
+  "vk_graphics_pipeline.h": {
+    "before_blob": "99f316e69a09426908ba9eeea76bb1f441337526",
+    "after_blob": "1b1f58870f8677b988ffe9570512ac34781d1bd7",
+    "edits": [
+      [
+        "    GraphicsPipeline& operator=(GraphicsPipeline&&) noexcept = delete;",
+        "    [[nodiscard]] bool HasTaskStage() const noexcept {\n        return stage_infos[0].is_task;\n    }\n    GraphicsPipeline& operator=(GraphicsPipeline&&) noexcept = delete;"
+      ]
+    ]
+  },
+  "vk_rasterizer.h": {
+    "before_blob": "db4ba2da35d0b6c076e8cc795931bf871d1d8b42",
+    "after_blob": "e88af7977b51227135b7e722fede43be4b81ad4c",
+    "edits": [
+      [
+        "    void PrepareDraw(bool is_indexed, Func&&);",
+        "    void PrepareDraw(bool is_indexed, std::optional<u32> mesh_group_count, Func&&);"
+      ]
+    ]
+  },
+  "vulkan_rasterizer.cpp": {
+    "before_blob": "d4160005e4129daaff2b892f884a2a81eb31c078",
+    "after_blob": "cbe36bc408dce12a5a860f3ad619a804818f108f",
+    "edits": [
+      [
+        "void RasterizerVulkan::PrepareDraw(bool is_indexed, Func&& draw_func) {",
+        "void RasterizerVulkan::PrepareDraw(bool is_indexed, std::optional<u32> mesh_group_count,\n                                    Func&& draw_func) {"
+      ],
+      [
+        "    // Authenticate the final graphics pipeline AFTER descriptor preflight may\n    // have reselected it. Never dispatch mesh work without the host feature.\n    mesh_draw = pipeline->IsMeshPipeline();\n    if (mesh_draw && !device.IsExtMeshShaderSupported()) {\n        ::Eden::Performance::RecordGraphicsDrawDrop(\n            ::Eden::Performance::GraphicsDrawDrop::ConfigureRejected);\n        LOG_ERROR(Render_Vulkan, \"Task/Mesh draw rejected: VK_EXT_mesh_shader unavailable\");\n        return;\n    }",
+        "    // Validate the actual selected stage, not the legacy primitive topology.\n    // A workgroup count beyond the host limit cannot simply be split: each\n    // vkCmdDrawMeshTasksEXT resets WorkGroupID, changing guest shader semantics.\n    const auto validate_mesh_pipeline = [&] {\n        mesh_draw = pipeline->IsMeshPipeline();\n        if (!mesh_draw) return true;\n        if (!mesh_group_count) {\n            LOG_ERROR(Render_Vulkan, \"Task/Mesh indirect draw unsupported\");\n        } else if (device.SupportsMeshDrawCount(pipeline->HasTaskStage(), *mesh_group_count)) {\n            return true;\n        } else {\n            LOG_ERROR(Render_Vulkan, \"Task/Mesh draw rejected: unsupported workgroup count {}\",\n                      *mesh_group_count);\n        }\n        ::Eden::Performance::RecordGraphicsDrawDrop(\n            ::Eden::Performance::GraphicsDrawDrop::ConfigureRejected);\n        return false;\n    };\n    if (!validate_mesh_pipeline()) return;"
+      ],
+      [
+        "    prepared_pipeline = pipeline;\n    probe_pipeline = pipeline;\n    SCOPE_EXIT {",
+        "    // Shadow validation may have reselected a pipeline under the cache locks.\n    if (!validate_mesh_pipeline()) return;\n    prepared_pipeline = pipeline;\n    probe_pipeline = pipeline;\n    SCOPE_EXIT {"
+      ],
+      [
+        "        pipeline = pipeline_cache.CurrentGraphicsPipeline();\n        if (pipeline) {\n            prepared_pipeline = pipeline;",
+        "        pipeline = pipeline_cache.CurrentGraphicsPipeline();\n        if (pipeline && !validate_mesh_pipeline()) return;\n        if (pipeline) {\n            prepared_pipeline = pipeline;"
+      ],
+      [
+        "    PrepareDraw(is_indexed, [this, is_indexed, instance_count] {\n        const auto& draw_state = maxwell3d->draw_manager.draw_state;\n        const u32 num_instances{instance_count};\n        const DrawParams draw_params{MakeDrawParams(draw_state, num_instances, is_indexed)};",
+        "    const auto& state = maxwell3d->draw_manager.draw_state;\n    const u32 mesh_group_count = is_indexed ? state.index_buffer.count : state.vertex_buffer.count;\n    PrepareDraw(is_indexed, mesh_group_count, [this, is_indexed, instance_count, mesh_group_count] {\n        const auto& draw_state = maxwell3d->draw_manager.draw_state;\n        const u32 num_instances{instance_count};\n        // Quads/QuadStrip expansion applies to legacy vertices, never to\n        // Task/Mesh workgroups. Preserve the exact guest count in the FIFO.\n        const DrawParams draw_params = prepared_pipeline->IsMeshPipeline()\n            ? DrawParams{0, 1, 0, mesh_group_count, 0, false}\n            : MakeDrawParams(draw_state, num_instances, is_indexed);"
+      ],
+      [
+        "    PrepareDraw(params.is_indexed, [this, &params] {",
+        "    PrepareDraw(params.is_indexed, std::nullopt, [this, &params] {"
+      ]
+    ]
+  }
+}
+
+def restore_mesh_draw_limits(name, source):
+    record = _MESH_DRAW_LIMIT_RECEIPTS.get(name.split('/')[-1])
+    if record is None:
+        return source
+    digest = blob(source.encode())
+    # Some callers normalize R16 before invoking the older QMD receipt.
+    # Accept only that exact already-verified predecessor as well.
+    packed = _PACKED_R16_RECEIPTS.get(name)
+    if digest == record['before_blob'] or (packed and digest == packed['before_blob']):
+        return source
+    assert digest == record['after_blob'], ('mesh draw owner drift', name, digest)
+    for before, after in reversed(record['edits']):
+        assert source.count(after) == 1, ('mesh draw reverse drift', name)
+        source = source.replace(after, before, 1)
+    assert blob(source.encode()) == record['before_blob'], ('mesh draw predecessor drift', name)
+    return source
+
 def restore_packed_r16(name, source):
+    source = restore_mesh_draw_limits(name, source)
     record = _PACKED_R16_RECEIPTS.get(name)
     if record is None:
         return source

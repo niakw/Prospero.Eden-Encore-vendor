@@ -175,7 +175,7 @@ private:
     static constexpr VkDeviceSize DEFAULT_BUFFER_SIZE = 4 * sizeof(float);
 
     template <typename Func>
-    void PrepareDraw(bool is_indexed, Func&&);
+    void PrepareDraw(bool is_indexed, std::optional<u32> mesh_group_count, Func&&);
 
     struct AttributeHandleRun {
         u32 first{};

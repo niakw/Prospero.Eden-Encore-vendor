@@ -624,6 +624,16 @@ FN_MAX_LIMIT_LIST
                features.mesh_shader.meshShader;
     }
 
+    // The guest supplies a one-dimensional workgroup count. Task and
+    // mesh-only pipelines have different physical-device limits.
+    [[nodiscard]] bool SupportsMeshDrawCount(bool has_task, u32 count) const noexcept {
+        if (!IsExtMeshShaderSupported()) return false;
+        const auto& mesh = properties.mesh_shader;
+        const auto* limits = has_task ? mesh.maxTaskWorkGroupCount : mesh.maxMeshWorkGroupCount;
+        const u32 total = has_task ? mesh.maxTaskWorkGroupTotalCount : mesh.maxMeshWorkGroupTotalCount;
+        return count <= limits[0] && count <= total && limits[1] >= 1 && limits[2] >= 1;
+    }
+
     /// Returns true if the device supports VK_KHR_image_format_list.
     bool IsKhrImageFormatListSupported() const {
         return extensions.image_format_list || instance_version >= VK_API_VERSION_1_2;
@@ -1225,6 +1235,7 @@ private:
         VkPhysicalDeviceMaintenance5PropertiesKHR maintenance5{};
         VkPhysicalDeviceDepthStencilResolveProperties depth_stencil_resolve{};
         VkPhysicalDeviceCustomBorderColorPropertiesEXT custom_border_color{};
+        VkPhysicalDeviceMeshShaderPropertiesEXT mesh_shader{};
 
         VkPhysicalDeviceProperties properties{};
     };
