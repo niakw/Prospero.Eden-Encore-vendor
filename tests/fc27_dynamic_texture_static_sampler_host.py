@@ -413,3 +413,74 @@ with tempfile.TemporaryDirectory(prefix="fc27-dyn-tex-") as tmp:
         subprocess.run([str(p/"transitions")],check=True,timeout=20)
 
 print("FC27_DYNAMIC_TEXTURE_STATIC_SAMPLER_PASS table_gt32=1 sampler_fixed=1 zero_base_shift=1 cache=21 ps5_visual=unverified")
+
+
+# Compile the actual capped-layout helper and the actual reflected descriptor
+# definition, not a second implementation. This is a host helper qualification;
+# IR remapping and GPU fidelity still need the integrated runtime.
+info_source=(TEX.parent.parent/"shader_info.h").read_text()
+type_begin=info_source.index("enum class TextureType : u32 {")
+type_end=info_source.index("};",type_begin)+2
+desc_begin=info_source.index("struct TextureDescriptor {")
+alias="using TextureDescriptors = boost::container::small_vector<TextureDescriptor, 12>;"
+desc_end=info_source.index(alias,desc_begin)+len(alias)
+cap_helper=method(live_texture,"TextureDescriptors CappedSampledDescriptors(")
+assert live_texture.count("CappedSampledDescriptors(textures, cap)")==1
+assert live_texture.count("CappedSampledDescriptors(descs, cap, &indices.textures)")==1
+assert "RemapTextureDescriptors(program, indices);" in live_texture
+cap_cpp=r"""
+#include <algorithm>
+#include <cassert>
+#include <compare>
+#include <cstdint>
+#include <iterator>
+#include <vector>
+#include <boost/container/small_vector.hpp>
+using u32=std::uint32_t;
+""" + info_source[type_begin:type_end] + "\n" + info_source[desc_begin:desc_end] + "\n" + cap_helper + r"""
+int main() {
+    TextureDescriptor a{};
+    a.type=TextureType::Color2D; a.cbuf_index=2; a.cbuf_offset=0x168; a.count=64;
+    a.size_shift=3; a.has_secondary=true; a.secondary_cbuf_index=2; a.secondary_cbuf_offset=0x570;
+    auto b=a; b.count=128;
+    auto c=a; c.secondary_is_dynamic=true;
+    auto d=a; d.primary_mask=0xffff;
+    auto e=a; e.is_integer=true;
+    auto f=a; f.cbuf_offset+=8;
+    auto g=a; g.type=TextureType::ColorArray2D;
+    auto h=a; h.literal_bits=1;
+    auto i=a; i.is_depth=true;
+    auto j=a; j.is_multisample=true;
+    auto k=a; k.secondary_mask=0xffff;
+    auto l=a; l.secondary_shift_left=1;
+    auto m=a; m.size_shift=2;
+    TextureDescriptors input{a,b,c,d,e,f,g,h,i,j,k,l,m};
+    std::vector<u32> remap{99};
+    auto full=CappedSampledDescriptors(input,128,&remap);
+    assert(full.size()==input.size());
+    for (u32 n=0;n<input.size();++n) assert(remap[n]==n);
+    auto capped=CappedSampledDescriptors(input,64,&remap);
+    assert(capped.size()==input.size()-1);
+    assert(remap[0]==0&&remap[1]==0);
+    for(u32 n=2;n<input.size();++n) assert(remap[n]==n-1);
+    assert(input[1].count==128);
+    for (u32 cap=1;cap<=128;++cap) {
+        auto layout=CappedSampledDescriptors(input,cap,&remap);
+        assert(layout.size()==input.size()-(cap<=64?1:0));
+        for (u32 n=0;n<input.size();++n) {
+            auto expect=input[n];expect.count=std::min(expect.count,cap);
+            assert(layout[remap[n]]==expect);
+        }
+    }
+    assert(CappedSampledDescriptors({},1,&remap).empty()&&remap.empty());
+}
+"""
+boost_includes=["-I"+str(p) for p in sorted((ROOT/"sources/eden-cpm/boost/boost-1.90.0").glob("libs/*/include"))]
+with tempfile.TemporaryDirectory(prefix="encore-sampled-cap-") as tmp:
+    p=Path(tmp)
+    (p/"cap.cpp").write_text(cap_cpp)
+    subprocess.run([os.getenv("CXX","clang++"),"-std=c++20","-O1","-g",
+        "-Wall","-Wextra","-Werror","-fsanitize=address,undefined","-fno-sanitize-recover=all",
+        *boost_includes,str(p/"cap.cpp"),"-o",str(p/"cap")],check=True,timeout=60)
+    subprocess.run([str(p/"cap")],check=True,timeout=20)
+print("SAMPLED_CAP_LAYOUT_HOST_PASS caps=128 exact_identity=1 stable_remap=1 GPU_IR_integration=unverified")

@@ -1749,11 +1749,38 @@ struct SampledBudget {
     u64 resources{};
 };
 
+// Keep the full reflection identity, including handle algebra and image type.
+// Two distinct arrays can become identical only after applying the host cap.
+TextureDescriptors CappedSampledDescriptors(const TextureDescriptors& input, u32 cap,
+                                           std::vector<u32>* remap = nullptr) {
+    TextureDescriptors result;
+    if (remap) {
+        remap->clear();
+        remap->reserve(input.size());
+    }
+    for (auto desc : input) {
+        desc.count = (std::min)(desc.count, cap);
+        const auto it = std::ranges::find(result, desc);
+        const u32 index = static_cast<u32>(std::distance(result.begin(), it));
+        if (it == result.end()) {
+            result.push_back(desc);
+        }
+        if (remap) {
+            remap->push_back(index);
+        }
+    }
+    return result;
+}
+
 SampledBudget MeasureSampledBudget(const IR::Program& program, u32 cap) {
     const auto& info = program.info;
     SampledBudget result{};
-    for (const auto& desc : info.texture_descriptors) {
-        result.samplers += (std::min)(desc.count, cap);
+    const auto& textures = info.texture_descriptors;
+    if (std::ranges::any_of(textures, [cap](const auto& desc) { return desc.count > cap; })) {
+        const auto capped = CappedSampledDescriptors(textures, cap);
+        for (const auto& desc : capped) result.samplers += desc.count;
+    } else {
+        for (const auto& desc : textures) result.samplers += desc.count;
     }
     result.sampled = result.samplers + NumDescriptors(info.texture_buffer_descriptors);
     result.resources = result.sampled + NumDescriptors(info.constant_buffer_descriptors) +
@@ -1793,8 +1820,8 @@ void ApplySampledArrayCap(IR::Program& program, u32 cap) {
         }
     }
     if (!changed) return;
-    // Keep descriptor identities stable: the rescaling pass and reflection
-    // use these indices. Only change the length and its actual IR consumers.
+    // Clamp all original bindings before remapping any descriptor indices.
+    // The rescaling pass and reflection must receive the same final layout.
     for (IR::Block* block : program.post_order_blocks) {
         for (IR::Inst& inst : block->Instructions()) {
             if (!IsSampledTextureAccess(inst.GetOpcode())) continue;
@@ -1814,6 +1841,21 @@ void ApplySampledArrayCap(IR::Program& program, u32 cap) {
             }
         }
     }
+
+    JoinedTextureDescriptors indices;
+    auto merged = CappedSampledDescriptors(descs, cap, &indices.textures);
+    if (merged.size() == descs.size()) return;
+    // The existing dual-vertex remapper also updates IsTextureScaled. Keep
+    // texel buffers and storage images on their original binding indices.
+    const auto identity = [](std::vector<u32>& map, size_t count) {
+        map.reserve(count);
+        for (size_t i = 0; i < count; ++i) map.push_back(static_cast<u32>(i));
+    };
+    identity(indices.texture_buffers, program.info.texture_buffer_descriptors.size());
+    identity(indices.image_buffers, program.info.image_buffer_descriptors.size());
+    identity(indices.images, program.info.image_descriptors.size());
+    RemapTextureDescriptors(program, indices);
+    descs = std::move(merged);
 }
 } // Anonymous namespace
 
@@ -1821,8 +1863,8 @@ void LimitPipelineSampledTextureArrays(std::span<IR::Program* const> programs,
                                       const HostTranslateInfo& host_info) {
     HostTranslateInfo limits{host_info};
     limits.ApplyDescriptorLimitPolicy();
-    // Pick the largest uniform cap that fits. Smaller arrays retain their
-    // full length; fixed resources and texel/storage arrays are untouched.
+    // Pick the largest uniform cap that fits the final deduplicated layout.
+    // Smaller arrays retain their full length; fixed resources and texel/storage arrays are untouched.
     const auto fits = [&](u32 cap) {
         u64 samplers{}, sampled{};
         for (const auto* program : programs) {
