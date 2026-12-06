@@ -303,6 +303,8 @@ video_core/host1x/vic.cpp
 video_core/macro.cpp
 video_core/memory_manager.cpp
 video_core/renderer_opengl/gl_buffer_cache.cpp
+video_core/renderer_opengl/gl_compute_pipeline.cpp
+video_core/renderer_opengl/gl_graphics_pipeline.cpp
 video_core/renderer_opengl/gl_query_cache.cpp
 video_core/renderer_opengl/gl_rasterizer.cpp
 video_core/renderer_opengl/gl_shader_cache.cpp
