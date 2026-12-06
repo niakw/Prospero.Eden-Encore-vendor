@@ -108,7 +108,6 @@ endif()
 
 set(GLSL_FLAGS "-DUseUniformBlock=1")
 set(SPIR_V_VERSION "spirv1.3")
-set(QUIET_FLAG "--quiet")
 
 set(SHADER_INCLUDE ${CMAKE_CURRENT_BINARY_DIR}/include)
 set(SHADER_DIR ${SHADER_INCLUDE}/video_core/host_shaders)
@@ -117,26 +116,13 @@ set(HOST_SHADERS_INCLUDE ${SHADER_INCLUDE} PARENT_SCOPE)
 set(INPUT_FILE ${CMAKE_CURRENT_SOURCE_DIR}/source_shader.h.in)
 set(HEADER_GENERATOR ${CMAKE_CURRENT_SOURCE_DIR}/StringShaderHeader.cmake)
 
-# Check if `--quiet` is available on host's glslangValidator version
-# glslangValidator prints to STDERR iff an unrecognized flag is passed to it
-execute_process(
-    COMMAND
-        ${GLSLANGVALIDATOR} ${QUIET_FLAG}
-    ERROR_VARIABLE
-        GLSLANG_ERROR
-    # STDOUT variable defined to silence unnecessary output during CMake configuration
-    OUTPUT_VARIABLE
-        GLSLANG_OUTPUT
-)
-
-if (NOT GLSLANG_ERROR STREQUAL "")
-    message(WARNING "Refusing to use unavailable flag `${QUIET_FLAG}` on `${GLSLANGVALIDATOR}`")
-    set(QUIET_FLAG "")
-endif()
-
+# Use glslang without optional diagnostic flags: no configure-time subprocess.
 foreach(SOURCE_FILE IN ITEMS ${SHADER_FILES})
     get_filename_component(FILENAME ${SOURCE_FILE} NAME)
-    string(REPLACE "." "_" SHADER_NAME ${FILENAME})
+    get_filename_component(SHADER_STEM "${FILENAME}" NAME_WE)
+    get_filename_component(SHADER_EXT "${FILENAME}" EXT)
+    string(SUBSTRING "${SHADER_EXT}" 1 -1 SHADER_EXT)
+    set(SHADER_NAME "${SHADER_STEM}_${SHADER_EXT}")
     # Skip generating source headers on Vulkan exclusive files
     if (NOT ${FILENAME} MATCHES "vulkan.*" AND NOT FILENAME MATCHES "^queries_prefix_scan_sum")
         set(SOURCE_HEADER_FILE ${SHADER_DIR}/${SHADER_NAME}.h)
@@ -165,7 +151,7 @@ foreach(SOURCE_FILE IN ITEMS ${SHADER_FILES})
             OUTPUT
                 ${SPIRV_HEADER_FILE}
             COMMAND
-                ${GLSLANGVALIDATOR} -V ${QUIET_FLAG} -I"${FIDELITYFX_INCLUDE_DIR}" ${GLSL_FLAGS} --variable-name ${SPIRV_VARIABLE_NAME} -o ${SPIRV_HEADER_FILE} ${SOURCE_FILE} --target-env ${SPIR_V_VERSION}
+                ${GLSLANGVALIDATOR} -V -I"${FIDELITYFX_INCLUDE_DIR}" ${GLSL_FLAGS} --variable-name ${SPIRV_VARIABLE_NAME} -o ${SPIRV_HEADER_FILE} ${SOURCE_FILE} --target-env ${SPIR_V_VERSION}
             MAIN_DEPENDENCY
                 ${SOURCE_FILE}
             DEPENDS
@@ -177,24 +163,11 @@ endforeach()
 
 # Integer variants of the MSAA conversion shaders. They only differ from the float
 # source in the sampler and output types, so they are generated from it via defines.
-set(SHADER_TYPE_VARIANTS
-    "convert_msaa_to_non_msaa.frag|sint|isampler2DMS|ivec4"
-    "convert_msaa_to_non_msaa.frag|uint|usampler2DMS|uvec4"
-    "convert_non_msaa_to_msaa.frag|sint|isampler2D|ivec4"
-    "convert_non_msaa_to_msaa.frag|uint|usampler2D|uvec4"
-)
-
-foreach(VARIANT IN ITEMS ${SHADER_TYPE_VARIANTS})
-    string(REPLACE "|" ";" VARIANT_PARTS ${VARIANT})
-    list(GET VARIANT_PARTS 0 VARIANT_FILENAME)
-    list(GET VARIANT_PARTS 1 VARIANT_SUFFIX)
-    list(GET VARIANT_PARTS 2 VARIANT_SAMPLER)
-    list(GET VARIANT_PARTS 3 VARIANT_TEXEL)
-
+function(add_shader_type_variant VARIANT_FILENAME VARIANT_SUFFIX VARIANT_SAMPLER VARIANT_TEXEL)
     set(VARIANT_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/${VARIANT_FILENAME})
     get_filename_component(VARIANT_STEM ${VARIANT_FILENAME} NAME_WE)
     get_filename_component(VARIANT_EXT ${VARIANT_FILENAME} EXT)
-    string(REPLACE "." "" VARIANT_EXT ${VARIANT_EXT})
+    string(SUBSTRING "${VARIANT_EXT}" 1 -1 VARIANT_EXT)
     set(VARIANT_NAME ${VARIANT_STEM}_${VARIANT_SUFFIX}_${VARIANT_EXT})
 
     string(TOUPPER ${VARIANT_NAME}_SPV VARIANT_VARIABLE_NAME)
@@ -203,19 +176,27 @@ foreach(VARIANT IN ITEMS ${SHADER_TYPE_VARIANTS})
         OUTPUT
             ${VARIANT_HEADER_FILE}
         COMMAND
-            ${GLSLANGVALIDATOR} -V ${QUIET_FLAG} -I"${FIDELITYFX_INCLUDE_DIR}" ${GLSL_FLAGS}
+            ${GLSLANGVALIDATOR} -V -I"${FIDELITYFX_INCLUDE_DIR}" ${GLSL_FLAGS}
             -DSAMPLER_TYPE=${VARIANT_SAMPLER} -DTEXEL_TYPE=${VARIANT_TEXEL}
             --variable-name ${VARIANT_VARIABLE_NAME} -o ${VARIANT_HEADER_FILE} ${VARIANT_SOURCE}
             --target-env ${SPIR_V_VERSION}
         MAIN_DEPENDENCY
             ${VARIANT_SOURCE}
     )
-    set(SHADER_HEADERS ${SHADER_HEADERS} ${VARIANT_HEADER_FILE})
-endforeach()
+    set(SHADER_HEADERS ${SHADER_HEADERS} ${VARIANT_HEADER_FILE} PARENT_SCOPE)
+endfunction()
+
+add_shader_type_variant(convert_msaa_to_non_msaa.frag sint isampler2DMS ivec4)
+add_shader_type_variant(convert_msaa_to_non_msaa.frag uint usampler2DMS uvec4)
+add_shader_type_variant(convert_non_msaa_to_msaa.frag sint isampler2D ivec4)
+add_shader_type_variant(convert_non_msaa_to_msaa.frag uint usampler2D uvec4)
 
 foreach(FILEPATH IN ITEMS ${FIDELITYFX_FILES})
     get_filename_component(FILENAME ${FILEPATH} NAME)
-    string(REPLACE "." "_" HEADER_NAME ${FILENAME})
+    get_filename_component(HEADER_STEM "${FILENAME}" NAME_WE)
+    get_filename_component(HEADER_EXT "${FILENAME}" EXT)
+    string(SUBSTRING "${HEADER_EXT}" 1 -1 HEADER_EXT)
+    set(HEADER_NAME "${HEADER_STEM}_${HEADER_EXT}")
     set(SOURCE_FILE ${FILEPATH})
     set(SOURCE_HEADER_FILE ${SHADER_DIR}/${HEADER_NAME}.h)
     add_custom_command(
