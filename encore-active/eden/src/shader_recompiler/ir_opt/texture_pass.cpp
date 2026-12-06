@@ -276,7 +276,24 @@ bool IsStorageImageOpcode(IR::Opcode opcode) {
     }
 }
 
-u32 DynamicSampledTextureArrayCount(const TextureInstVector& to_replace) {
+static inline TextureType ReadTextureTypeCached(Environment& env, const ConstBufferAddr& cbuf);
+
+// Resolve the same type in the budget pass and in descriptor reflection.
+// A dimension query carries no reliable texture type until its TIC is read.
+TextureType ResolvedTextureType(Environment& env, const TextureInst& texture_inst,
+                                IR::Opcode opcode) {
+    const auto type = texture_inst.inst->Flags<IR::TextureInstInfo>().type.Value();
+    if (opcode == IR::Opcode::ImageQueryDimensions) {
+        return ReadTextureTypeCached(env, texture_inst.cbuf);
+    }
+    if (opcode == IR::Opcode::ImageFetch && type == TextureType::Color1D &&
+        ReadTextureTypeCached(env, texture_inst.cbuf) == TextureType::Buffer) {
+        return TextureType::Buffer;
+    }
+    return type;
+}
+
+u32 DynamicSampledTextureArrayCount(Environment& env, const TextureInstVector& to_replace) {
     // Count DISTINCT sampled descriptor arrays, not shader sample instructions.
     // Descriptors::Add(TextureDescriptor) merges repeated uses of an identical
     // array. Counting each instruction used to divide the descriptor budget by
@@ -285,9 +302,13 @@ u32 DynamicSampledTextureArrayCount(const TextureInstVector& to_replace) {
     using ArrayKey = std::array<u32, 11>;
     boost::container::small_vector<ArrayKey, 16> arrays;
     for (const TextureInst& inst : to_replace) {
-        const auto flags{inst.inst->Flags<IR::TextureInstInfo>()};
-        if (inst.cbuf.count <= 1 || IsStorageImageOpcode(IndexedInstruction(*inst.inst)) ||
-            flags.type == TextureType::Buffer) {
+        const auto opcode = IndexedInstruction(*inst.inst);
+        if (inst.cbuf.count <= 1 || IsStorageImageOpcode(opcode)) {
+            continue;
+        }
+        auto flags{inst.inst->Flags<IR::TextureInstInfo>()};
+        flags.type.Assign(ResolvedTextureType(env, inst, opcode));
+        if (flags.type == TextureType::Buffer) {
             continue;
         }
         const auto& cbuf = inst.cbuf;
@@ -853,7 +874,7 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
         program.info.texture_descriptors,
         program.info.image_descriptors,
     };
-    const u32 sampled_dynamic_cap = DynamicSampledTextureCap(program.info, host_info, DynamicSampledTextureArrayCount(to_replace));
+    const u32 sampled_dynamic_cap = DynamicSampledTextureCap(program.info, host_info, DynamicSampledTextureArrayCount(env, to_replace));
     // Format classification belongs to the complete resolved TIC handle,
     // not merely its first CBUF word (separate sampler/shift can differ).
     std::optional<u32> last_format_handle;
@@ -880,7 +901,7 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
         bool is_rect_sample{false};
         switch (inst->GetOpcode()) {
         case IR::Opcode::ImageQueryDimensions:
-            flags.type.Assign(ReadTextureTypeCached(env, cbuf));
+            flags.type.Assign(ResolvedTextureType(env, texture_inst, inst->GetOpcode()));
             inst->SetFlags(flags);
             break;
         case IR::Opcode::ImageSampleImplicitLod:
@@ -896,16 +917,8 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
             } else {
                 inst->SetArg(4, IR::U32{});
             }
-            if (flags.type != TextureType::Color1D) {
-                break;
-            }
-            if (ReadTextureTypeCached(env, cbuf) == TextureType::Buffer) {
-                // Replace with the bound texture type only when it's a texture buffer
-                // If the instruction is 1D and the bound type is 2D, don't change the code and let
-                // the rasterizer robustness handle it
-                // This happens on Fire Emblem: Three Houses
-                flags.type.Assign(TextureType::Buffer);
-            }
+            // Keep the 1D/2D mismatch robustness policy; only a bound buffer changes the type.
+            flags.type.Assign(ResolvedTextureType(env, texture_inst, inst->GetOpcode()));
             break;
         default:
             break;
