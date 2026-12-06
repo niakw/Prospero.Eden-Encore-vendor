@@ -511,6 +511,29 @@ Id Emit(MethodPtrType sparse_ptr, MethodPtrType non_sparse_ptr, EmitContext& ctx
     return ctx.OpCompositeExtract(result_type, sample, 1U);
 }
 
+// Sirit v1.0.5 reserves the sparse gather operands without the optional mask.
+// Pass the same SPIR-V words through its counted operand span instead.
+struct GatherOperands {
+    std::optional<spv::ImageOperandsMask> mask;
+    boost::container::static_vector<Id, 5> operands;
+
+    std::span<const Id> Span() const noexcept {
+        return {operands.data(), operands.size()};
+    }
+};
+
+GatherOperands PrepareGatherOperands(IR::Inst* inst, const ImageOperands& image_operands) {
+    GatherOperands result{};
+    result.mask = image_operands.MaskOptional();
+    if (result.mask && inst->GetAssociatedPseudoOperation(IR::Opcode::GetSparseFromOp)) {
+        result.operands.push_back(Id{static_cast<u32>(*result.mask)});
+        result.mask.reset();
+    }
+    const auto span = image_operands.Span();
+    result.operands.insert(result.operands.end(), span.begin(), span.end());
+    return result;
+}
+
 bool IsDynamicPtp(IR::Inst* inst, const IR::Value& offset, const IR::Value& offset2) {
     if (offset2.IsEmpty() || offset.IsEmpty() ||
         inst->GetAssociatedPseudoOperation(IR::Opcode::GetSparseFromOp)) {
@@ -827,10 +850,11 @@ Id EmitImageGather(EmitContext& ctx, IR::Inst* inst, const IR::Value& index, Id 
         })};
         return is_integer ? ctx.OpBitcast(ctx.F32[4], color) : color;
     }
-    const ImageOperands operands(ctx, offset, offset2);
+    const ImageOperands image_operands(ctx, offset, offset2);
+    const auto operands = PrepareGatherOperands(inst, image_operands);
     const Id color{Emit(&EmitContext::OpImageSparseGather, &EmitContext::OpImageGather, ctx, inst,
                         result_type, Texture(ctx, info, index), coords,
-                        ctx.Const(info.gather_component), operands.MaskOptional(),
+                        ctx.Const(info.gather_component), operands.mask,
                         operands.Span())};
     return is_integer ? ctx.OpBitcast(ctx.F32[4], color) : color;
 }
@@ -853,10 +877,11 @@ Id EmitImageGatherDref(EmitContext& ctx, IR::Inst* inst, const IR::Value& index,
         })};
         return is_integer ? ctx.OpBitcast(ctx.F32[4], color) : color;
     }
-    const ImageOperands operands(ctx, offset, offset2);
+    const ImageOperands image_operands(ctx, offset, offset2);
+    const auto operands = PrepareGatherOperands(inst, image_operands);
     const Id color{Emit(&EmitContext::OpImageSparseDrefGather, &EmitContext::OpImageDrefGather,
                         ctx, inst, result_type, Texture(ctx, info, index), coords, dref,
-                        operands.MaskOptional(), operands.Span())};
+                        operands.mask, operands.Span())};
     return is_integer ? ctx.OpBitcast(ctx.F32[4], color) : color;
 }
 
