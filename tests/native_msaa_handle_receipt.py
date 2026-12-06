@@ -4919,7 +4919,684 @@ _TEXTURE_SYNC_20261206 = {
     "ns2_astc_assemble_layers.inc": ("ef1b437249e2a65dd0f05530b07b61b13ee279f2", "528dd4f4ba78a40a894d9f7c86ad125878201156", "// SPDX-License-Identifier: GPL-3.0-or-later\n// Maintained experimental N57 per-layer ASTC GPU decode owner.\n// Included only by the versioned PS5 Vulkan compute source, never built alone.\n// Partial uploads require N60 to hold staging until runtime.Finish retires GPU.\nvoid ASTCDecoderPass::AssembleLayers(\n    Image& image, const StagingBufferRef& map,\n    std::span<const VideoCommon::SwizzleParameters> swizzles,\n    std::span<const u32> layers) {\n    using namespace VideoCommon::Accelerated;\n    // Partial decoding is only valid after a successful full initialization.\n    // No speculative UNDEFINED -> GENERAL transition may discard other layers.\n    if (!image.IsInitializedForLayerUpload() ||\n        image.info.type != VideoCommon::ImageType::e2D ||\n        image.info.resources.layers <= 1 || image.info.resources.levels <= 0) {\n        throw std::runtime_error(\"NS2 ASTC partial decode requires initialized 2D array\");\n    }\n    const u64 stride = image.info.layer_stride;\n    std::vector<Eden::NS2::Eglantine::AstcMipSlice> mips;\n    mips.reserve(swizzles.size());\n    for (const auto& swizzle : swizzles) {\n        if (swizzle.level < 0) {\n            throw std::runtime_error(\"NS2 ASTC negative mip level\");\n        }\n        mips.push_back({swizzle.buffer_offset, static_cast<u32>(swizzle.level)});\n    }\n    if (!Eden::NS2::Eglantine::PreflightAstcLayerDecode(\n            static_cast<u32>(image.info.resources.layers),\n            static_cast<u32>(image.info.resources.levels), stride,\n            map.mapped_span.size_bytes(), layers, mips)) {\n        throw std::runtime_error(\"NS2 ASTC invalid partial staging or layer selection\");\n    }\n    const std::array<u32, 2> block_dims{\n        VideoCore::Surface::DefaultBlockWidth(image.info.format),\n        VideoCore::Surface::DefaultBlockHeight(image.info.format),\n    };\n    scheduler.RequestOutsideRenderPassOperationContext();\n    const VkPipeline vk_pipeline = *pipeline;\n    const VkImageAspectFlags aspect_mask = image.AspectMask();\n    const VkImage vk_image = image.Handle();\n    scheduler.Record([vk_pipeline, vk_image, aspect_mask](vk::CommandBuffer cmdbuf) {\n        const VkImageMemoryBarrier barrier{\n            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,\n            .pNext = nullptr,\n            .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |\n                             VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,\n            .dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,\n            .oldLayout = VK_IMAGE_LAYOUT_GENERAL,\n            .newLayout = VK_IMAGE_LAYOUT_GENERAL,\n            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,\n            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,\n            .image = vk_image,\n            .subresourceRange{\n                .aspectMask = aspect_mask,\n                .baseMipLevel = 0,\n                .levelCount = VK_REMAINING_MIP_LEVELS,\n                .baseArrayLayer = 0,\n                .layerCount = VK_REMAINING_ARRAY_LAYERS,\n            },\n        };\n        cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER,\n                               VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, barrier);\n        cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_COMPUTE, vk_pipeline);\n    });\n    for (size_t index = 0; index < layers.size(); ++index) {\n        for (const auto& swizzle : swizzles) {\n            const VkDeviceSize input_offset =\n                map.offset + index * stride + swizzle.buffer_offset;\n            compute_pass_descriptor_queue.Acquire(scheduler, 2);\n            compute_pass_descriptor_queue.AddBuffer(\n                map.buffer, input_offset, stride - swizzle.buffer_offset);\n            compute_pass_descriptor_queue.AddImage(\n                image.StorageImageLayerView(swizzle.level, layers[index]));\n            const void* const descriptor_data{compute_pass_descriptor_queue.UpdateData()};\n            const auto params = MakeBlockLinearSwizzle2DParams(swizzle, image.info);\n            ASSERT(params.origin == (std::array<u32, 3>{0, 0, 0}));\n            ASSERT(params.destination == (std::array<s32, 3>{0, 0, 0}));\n            ASSERT(params.bytes_per_block_log2 == 4);\n            const u32 dx = Common::DivCeil(swizzle.num_tiles.width, 8U);\n            const u32 dy = Common::DivCeil(swizzle.num_tiles.height, 8U);\n            scheduler.Record([this, dx, dy, block_dims, params, descriptor_data](\n                                 vk::CommandBuffer cmdbuf) {\n                const AstcPushConstants uniforms{\n                    .blocks_dims = block_dims,\n                    .layer_stride = params.layer_stride,\n                    .block_size = params.block_size,\n                    .x_shift = params.x_shift,\n                    .block_height = params.block_height,\n                    .block_height_mask = params.block_height_mask,\n                };\n                const VkDescriptorSet set = descriptor_allocator.Commit();\n                device.GetLogical().UpdateDescriptorSet(set, *descriptor_template, descriptor_data);\n                cmdbuf.BindDescriptorSets(VK_PIPELINE_BIND_POINT_COMPUTE, *layout, 0, set, {});\n                cmdbuf.PushConstants(*layout, VK_SHADER_STAGE_COMPUTE_BIT, uniforms);\n                cmdbuf.Dispatch(dx, dy, 1);\n            });\n        }\n    }\n    scheduler.Record([vk_image, aspect_mask](vk::CommandBuffer cmdbuf) {\n        const VkImageMemoryBarrier barrier{\n            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,\n            .pNext = nullptr,\n            .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,\n            .dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT |\n                             VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT |\n                             VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |\n                             VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |\n                             VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,\n            .oldLayout = VK_IMAGE_LAYOUT_GENERAL,\n            .newLayout = VK_IMAGE_LAYOUT_GENERAL,\n            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,\n            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,\n            .image = vk_image,\n            .subresourceRange{\n                .aspectMask = aspect_mask,\n                .baseMipLevel = 0,\n                .levelCount = VK_REMAINING_MIP_LEVELS,\n                .baseArrayLayer = 0,\n                .layerCount = VK_REMAINING_ARRAY_LAYERS,\n            },\n        };\n        cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,\n                               vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER, 0, barrier);\n    });\n    { auto timer = Eden::Performance::VulkanTimer(12); scheduler.Flush(); }\n}\n\n", "// SPDX-License-Identifier: GPL-3.0-or-later\n// Maintained experimental N57 per-layer ASTC GPU decode owner.\n// Included only by the versioned PS5 Vulkan compute source, never built alone.\n// Partial uploads require N60 to hold staging until runtime.Finish retires GPU.\nvoid ASTCDecoderPass::AssembleLayers(\n    Image& image, const StagingBufferRef& map,\n    std::span<const VideoCommon::SwizzleParameters> swizzles,\n    std::span<const u32> layers) {\n    using namespace VideoCommon::Accelerated;\n    // Partial decoding is only valid after a successful full initialization.\n    // No speculative UNDEFINED -> GENERAL transition may discard other layers.\n    if (!image.IsInitializedForLayerUpload() ||\n        image.info.type != VideoCommon::ImageType::e2D ||\n        image.info.resources.layers <= 1 || image.info.resources.levels <= 0) {\n        throw std::runtime_error(\"NS2 ASTC partial decode requires initialized 2D array\");\n    }\n    const u64 stride = image.info.layer_stride;\n    std::vector<Eden::NS2::Eglantine::AstcMipSlice> mips;\n    mips.reserve(swizzles.size());\n    for (const auto& swizzle : swizzles) {\n        if (swizzle.level < 0) {\n            throw std::runtime_error(\"NS2 ASTC negative mip level\");\n        }\n        mips.push_back({swizzle.buffer_offset, static_cast<u32>(swizzle.level)});\n    }\n    if (!Eden::NS2::Eglantine::PreflightAstcLayerDecode(\n            static_cast<u32>(image.info.resources.layers),\n            static_cast<u32>(image.info.resources.levels), stride,\n            map.mapped_span.size_bytes(), layers, mips)) {\n        throw std::runtime_error(\"NS2 ASTC invalid partial staging or layer selection\");\n    }\n    const std::array<u32, 2> block_dims{\n        VideoCore::Surface::DefaultBlockWidth(image.info.format),\n        VideoCore::Surface::DefaultBlockHeight(image.info.format),\n    };\n    scheduler.RequestOutsideRenderPassOperationContext();\n    const VkPipeline vk_pipeline = *pipeline;\n    const VkImageAspectFlags aspect_mask = image.AspectMask();\n    const VkImage vk_image = image.Handle();\n    scheduler.Record([vk_pipeline, vk_image, aspect_mask](vk::CommandBuffer cmdbuf) {\n        const VkImageMemoryBarrier barrier{\n            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,\n            .pNext = nullptr,\n            .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,\n            .dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,\n            .oldLayout = VK_IMAGE_LAYOUT_GENERAL,\n            .newLayout = VK_IMAGE_LAYOUT_GENERAL,\n            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,\n            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,\n            .image = vk_image,\n            .subresourceRange{\n                .aspectMask = aspect_mask,\n                .baseMipLevel = 0,\n                .levelCount = VK_REMAINING_MIP_LEVELS,\n                .baseArrayLayer = 0,\n                .layerCount = VK_REMAINING_ARRAY_LAYERS,\n            },\n        };\n        cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER,\n                               VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, barrier);\n        cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_COMPUTE, vk_pipeline);\n    });\n    for (size_t index = 0; index < layers.size(); ++index) {\n        for (const auto& swizzle : swizzles) {\n            const VkDeviceSize input_offset =\n                map.offset + index * stride + swizzle.buffer_offset;\n            compute_pass_descriptor_queue.Acquire(scheduler, 2);\n            compute_pass_descriptor_queue.AddBuffer(\n                map.buffer, input_offset, stride - swizzle.buffer_offset);\n            compute_pass_descriptor_queue.AddImage(\n                image.StorageImageLayerView(swizzle.level, layers[index]));\n            const void* const descriptor_data{compute_pass_descriptor_queue.UpdateData()};\n            const auto params = MakeBlockLinearSwizzle2DParams(swizzle, image.info);\n            ASSERT(params.origin == (std::array<u32, 3>{0, 0, 0}));\n            ASSERT(params.destination == (std::array<s32, 3>{0, 0, 0}));\n            ASSERT(params.bytes_per_block_log2 == 4);\n            const u32 dx = Common::DivCeil(swizzle.num_tiles.width, 8U);\n            const u32 dy = Common::DivCeil(swizzle.num_tiles.height, 8U);\n            scheduler.Record([this, dx, dy, block_dims, params, descriptor_data](\n                                 vk::CommandBuffer cmdbuf) {\n                const AstcPushConstants uniforms{\n                    .blocks_dims = block_dims,\n                    .layer_stride = params.layer_stride,\n                    .block_size = params.block_size,\n                    .x_shift = params.x_shift,\n                    .block_height = params.block_height,\n                    .block_height_mask = params.block_height_mask,\n                };\n                const VkDescriptorSet set = descriptor_allocator.Commit();\n                device.GetLogical().UpdateDescriptorSet(set, *descriptor_template, descriptor_data);\n                cmdbuf.BindDescriptorSets(VK_PIPELINE_BIND_POINT_COMPUTE, *layout, 0, set, {});\n                cmdbuf.PushConstants(*layout, VK_SHADER_STAGE_COMPUTE_BIT, uniforms);\n                cmdbuf.Dispatch(dx, dy, 1);\n            });\n        }\n    }\n    scheduler.Record([vk_image, aspect_mask](vk::CommandBuffer cmdbuf) {\n        const VkImageMemoryBarrier barrier{\n            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,\n            .pNext = nullptr,\n            .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,\n            .dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,\n            .oldLayout = VK_IMAGE_LAYOUT_GENERAL,\n            .newLayout = VK_IMAGE_LAYOUT_GENERAL,\n            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,\n            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,\n            .image = vk_image,\n            .subresourceRange{\n                .aspectMask = aspect_mask,\n                .baseMipLevel = 0,\n                .levelCount = VK_REMAINING_MIP_LEVELS,\n                .baseArrayLayer = 0,\n                .layerCount = VK_REMAINING_ARRAY_LAYERS,\n            },\n        };\n        cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,\n                               vk::PIPELINE_STAGE_GRAPHICS_COMPUTE, 0, barrier);\n    });\n    { auto timer = Eden::Performance::VulkanTimer(12); scheduler.Flush(); }\n}\n\n"),
 }
 
+# Exact historical audit inverse of the two reviewed texture admission/retirement commits.
+_TEXTURE_REVISION_20261207 = [
+  {
+    "before_blob": "ad5288e08d964a1c4784097914fadd1dd061824f",
+    "after_blob": "7568e610a85decf37d1efb7905440148e77c02bd",
+    "hunks": [
+      {
+        "old_line": 2605,
+        "new_line": 2605,
+        "before": [
+          "        return;",
+          "    }",
+          "",
+          "#ifdef PS5_NATIVE",
+          "    // An older decode still owns the image. Preserve the newer guest",
+          "    // revision until its owner retires, otherwise HUD/texture pixels go stale.",
+          "    if (True(image.flags & ImageFlagBits::IsDecoding)) {",
+          "        return;",
+          "    }",
+          "#endif",
+          "    image.flags &= ~ImageFlagBits::CpuModified;",
+          "#ifdef PS5_NATIVE",
+          "    bool upload_completed = false;",
+          "    SCOPE_EXIT {",
+          "        if (!upload_completed) {"
+        ],
+        "after": [
+          "        return;",
+          "    }",
+          "",
+          "    // An older decode still owns the image. Preserve the newer guest",
+          "    // revision until its owner retires, otherwise HUD/texture pixels go stale.",
+          "    if (True(image.flags & ImageFlagBits::IsDecoding)) {",
+          "        return;",
+          "    }",
+          "    image.flags &= ~ImageFlagBits::CpuModified;",
+          "    bool upload_completed = false;",
+          "    SCOPE_EXIT {",
+          "        if (!upload_completed) {"
+        ]
+      },
+      {
+        "old_line": 2623,
+        "new_line": 2620,
+        "before": [
+          "            image.flags |= ImageFlagBits::CpuModified;",
+          "        }",
+          "    };",
+          "#endif",
+          "",
+          "#ifdef EDEN_NS2_ASTC_CACHE_BRIDGE",
+          "    if (image.ns2_astc_dirty && Ns2AstcEligible(image)) {"
+        ],
+        "after": [
+          "            image.flags |= ImageFlagBits::CpuModified;",
+          "        }",
+          "    };",
+          "",
+          "#ifdef EDEN_NS2_ASTC_CACHE_BRIDGE",
+          "    if (image.ns2_astc_dirty && Ns2AstcEligible(image)) {"
+        ]
+      },
+      {
+        "old_line": 2632,
+        "new_line": 2628,
+        "before": [
+          "                if (False(image.flags & ImageFlagBits::Tracked))",
+          "                    TrackImage(image, image_id);",
+          "                runtime.InsertUploadMemoryBarrier();",
+          "#ifdef PS5_NATIVE",
+          "                upload_completed = true;",
+          "#endif",
+          "                return;",
+          "            }",
+          "        } catch (...) {"
+        ],
+        "after": [
+          "                if (False(image.flags & ImageFlagBits::Tracked))",
+          "                    TrackImage(image, image_id);",
+          "                runtime.InsertUploadMemoryBarrier();",
+          "                upload_completed = true;",
+          "                return;",
+          "            }",
+          "        } catch (...) {"
+        ]
+      },
+      {
+        "old_line": 2651,
+        "new_line": 2645,
+        "before": [
+          "    if (image.info.num_samples > 1 && !runtime.CanUploadMSAA()) {",
+          "        LOG_WARNING(HW_GPU, \"MSAA image uploads are not implemented\");",
+          "        runtime.TransitionImageLayout(image);",
+          "#ifdef PS5_NATIVE",
+          "        upload_completed = true;",
+          "#endif",
+          "        return;",
+          "    }",
+          "    if (True(image.flags & ImageFlagBits::AsynchronousDecode)) {",
+          "        QueueAsyncDecode(image, image_id);",
+          "#ifdef PS5_NATIVE",
+          "        upload_completed = true;",
+          "#endif",
+          "        return;",
+          "    }",
+          ""
+        ],
+        "after": [
+          "    if (image.info.num_samples > 1 && !runtime.CanUploadMSAA()) {",
+          "        LOG_WARNING(HW_GPU, \"MSAA image uploads are not implemented\");",
+          "        runtime.TransitionImageLayout(image);",
+          "        upload_completed = true;",
+          "        return;",
+          "    }",
+          "    if (True(image.flags & ImageFlagBits::AsynchronousDecode)) {",
+          "        QueueAsyncDecode(image, image_id);",
+          "        upload_completed = true;",
+          "        return;",
+          "    }",
+          ""
+        ]
+      },
+      {
+        "old_line": 2685,
+        "new_line": 2675,
+        "before": [
+          "        False(image.flags & ImageFlagBits::GpuModified)) {",
+          "",
+          "        QueueAsyncUnswizzle(image, image_id);",
+          "#ifdef PS5_NATIVE",
+          "        upload_completed = true;",
+          "#endif",
+          "        return;",
+          "    }",
+          "#ifdef PS5_NATIVE",
+          "    try {",
+          "        const size_t upload_size = MapSizeBytes(image);",
+          "        auto staging = runtime.UploadStagingBuffer(upload_size);",
+          "        if (!staging.buffer || staging.mapped_span.size_bytes() < upload_size) {",
+          "            return; // Dirty state and tracking restored by the scope guard.",
+          "        }",
+          "#else",
+          "    auto staging = runtime.UploadStagingBuffer(MapSizeBytes(image));",
+          "#endif",
+          "    UploadImageContents(image, staging);",
+          "    runtime.InsertUploadMemoryBarrier();",
+          "#ifdef PS5_NATIVE",
+          "    } catch (const std::bad_alloc&) {",
+          "        // Transient memory pressure is retryable; never advertise stale pixels.",
+          "        return;",
+          "    }",
+          "#endif",
+          "#ifdef EDEN_NS2_ASTC_CACHE_BRIDGE",
+          "    if (Ns2AstcEligible(image)) {",
+          "        image.ns2_astc_dirty.emplace("
+        ],
+        "after": [
+          "        False(image.flags & ImageFlagBits::GpuModified)) {",
+          "",
+          "        QueueAsyncUnswizzle(image, image_id);",
+          "        upload_completed = true;",
+          "        return;",
+          "    }",
+          "    try {",
+          "        const size_t upload_size = MapSizeBytes(image);",
+          "        auto staging = runtime.UploadStagingBuffer(upload_size);",
+          "        if (!staging.buffer || staging.mapped_span.size_bytes() < upload_size) {",
+          "            return; // Dirty state and tracking restored by the scope guard.",
+          "        }",
+          "        UploadImageContents(image, staging);",
+          "        runtime.InsertUploadMemoryBarrier();",
+          "    } catch (const std::bad_alloc&) {",
+          "        // Transient memory pressure is retryable; never advertise stale pixels.",
+          "        return;",
+          "    }",
+          "#ifdef EDEN_NS2_ASTC_CACHE_BRIDGE",
+          "    if (Ns2AstcEligible(image)) {",
+          "        image.ns2_astc_dirty.emplace("
+        ]
+      },
+      {
+        "old_line": 2717,
+        "new_line": 2699,
+        "before": [
+          "            image.ns2_astc_dirty.reset();",
+          "    }",
+          "#endif",
+          "#ifdef PS5_NATIVE",
+          "    upload_completed = true;",
+          "#endif",
+          "}",
+          "",
+          "#ifdef EDEN_NS2_ASTC_CACHE_BRIDGE"
+        ],
+        "after": [
+          "            image.ns2_astc_dirty.reset();",
+          "    }",
+          "#endif",
+          "    upload_completed = true;",
+          "}",
+          "",
+          "#ifdef EDEN_NS2_ASTC_CACHE_BRIDGE"
+        ]
+      },
+      {
+        "old_line": 2735,
+        "new_line": 2715,
+        "before": [
+          "    const GPUVAddr gpu_addr = image.gpu_addr;",
+          "",
+          "    if (True(image.flags & ImageFlagBits::AcceleratedUpload)) {",
+          "#ifdef PS5_NATIVE",
+          "        // A pooled staging buffer may be power-of-two rounded and expose",
+          "        // more mapped bytes than the image requested. Do not read unrelated",
+          "        // guest memory or waste CPU DMA time filling the unused tail.",
+          "        gpu_memory->ReadBlock(gpu_addr, mapped_span.data(), MapSizeBytes(image),",
+          "                              VideoCommon::CacheType::NoTextureCache);",
+          "#else",
+          "        gpu_memory->ReadBlock(gpu_addr, mapped_span.data(), mapped_span.size_bytes(),",
+          "                              VideoCommon::CacheType::NoTextureCache);",
+          "#endif",
+          "        const auto uploads = FullUploadSwizzles(image.info);",
+          "        if constexpr (std::is_same_v<Runtime, Vulkan::TextureCacheRuntime>) {",
+          "            // Carry the bound guest channel's layout to the ASTC GPU decoder."
+        ],
+        "after": [
+          "    const GPUVAddr gpu_addr = image.gpu_addr;",
+          "",
+          "    if (True(image.flags & ImageFlagBits::AcceleratedUpload)) {",
+          "        // Pooled staging can expose more mapped bytes than the image owns.",
+          "        // Read the guest image payload, not the allocator's rounded capacity.",
+          "        gpu_memory->ReadBlock(gpu_addr, mapped_span.data(), MapSizeBytes(image),",
+          "                              VideoCommon::CacheType::NoTextureCache);",
+          "        const auto uploads = FullUploadSwizzles(image.info);",
+          "        if constexpr (std::is_same_v<Runtime, Vulkan::TextureCacheRuntime>) {",
+          "            // Carry the bound guest channel's layout to the ASTC GPU decoder."
+        ]
+      },
+      {
+        "old_line": 2991,
+        "new_line": 2965,
+        "before": [
+          "    if (::Eden::Performance::detailed_gpu_profile.load(std::memory_order_relaxed)) {",
+          "        LOG_INFO(HW_GPU, \"Queuing async texture decode\");",
+          "    }",
+          "    // Roll back a task whose allocation or queue admission fails.",
+          "    const bool was_decoding = True(image.flags & ImageFlagBits::IsDecoding);",
+          "    AsyncDecodeContext* incomplete_decode{};"
+        ],
+        "after": [
+          "    if (::Eden::Performance::detailed_gpu_profile.load(std::memory_order_relaxed)) {",
+          "        LOG_INFO(HW_GPU, \"Queuing async texture decode\");",
+          "    }",
+          "#else",
+          "    LOG_INFO(HW_GPU, \"Queuing async texture decode\");",
+          "#endif",
+          "    // Roll back a task whose allocation or queue admission fails.",
+          "    const bool was_decoding = True(image.flags & ImageFlagBits::IsDecoding);",
+          "    AsyncDecodeContext* incomplete_decode{};"
+        ]
+      },
+      {
+        "old_line": 3006,
+        "new_line": 2983,
+        "before": [
+          "            }",
+          "        }",
+          "    };",
+          "#else",
+          "    LOG_INFO(HW_GPU, \"Queuing async texture decode\");",
+          "#endif",
+          "",
+          "    image.flags |= ImageFlagBits::IsDecoding;",
+          "    auto decode = std::make_unique<AsyncDecodeContext>();",
+          "    auto* decode_ptr = decode.get();",
+          "#ifdef PS5_NATIVE",
+          "    incomplete_decode = decode_ptr;",
+          "#endif",
+          "    decode->image_id = image_id;",
+          "    async_decodes.push_back(std::move(decode));",
+          ""
+        ],
+        "after": [
+          "            }",
+          "        }",
+          "    };",
+          "",
+          "    image.flags |= ImageFlagBits::IsDecoding;",
+          "    auto decode = std::make_unique<AsyncDecodeContext>();",
+          "    auto* decode_ptr = decode.get();",
+          "    incomplete_decode = decode_ptr;",
+          "    decode->image_id = image_id;",
+          "    async_decodes.push_back(std::move(decode));",
+          ""
+        ]
+      },
+      {
+        "old_line": 3054,
+        "new_line": 3026,
+        "before": [
+          "#endif",
+          "    };",
+          "    texture_decode_worker.QueueWork(std::move(func));",
+          "#ifdef PS5_NATIVE",
+          "    decode_admitted = true;",
+          "#endif",
+          "}",
+          "",
+          "template <class P>"
+        ],
+        "after": [
+          "#endif",
+          "    };",
+          "    texture_decode_worker.QueueWork(std::move(func));",
+          "    decode_admitted = true;",
+          "}",
+          "",
+          "template <class P>"
+        ]
+      },
+      {
+        "old_line": 3065,
+        "new_line": 3035,
+        "before": [
+          "        return;",
+          "    }",
+          "",
+          "#ifndef PS5_NATIVE",
+          "    image.flags |= ImageFlagBits::IsDecoding;",
+          "#endif",
+          "    // Native: commit IsDecoding only after successful queue admission.",
+          "    // A throwing allocation must not leave a permanently pending image.",
+          "    unswizzle_queue.push_back({",
+          "        .image_id = image_id,"
+        ],
+        "after": [
+          "        return;",
+          "    }",
+          "",
+          "    // Commit IsDecoding only after successful queue admission.",
+          "    // A throwing allocation must not leave a permanently pending image.",
+          "    unswizzle_queue.push_back({",
+          "        .image_id = image_id,"
+        ]
+      },
+      {
+        "old_line": 3078,
+        "new_line": 3045,
+        "before": [
+          "        .native_tiling = gpu_memory->UsesNativeTiling(),",
+          "#endif",
+          "    });",
+          "#ifdef PS5_NATIVE",
+          "    image.flags |= ImageFlagBits::IsDecoding;",
+          "#endif",
+          "}",
+          "",
+          "template <class P>"
+        ],
+        "after": [
+          "        .native_tiling = gpu_memory->UsesNativeTiling(),",
+          "#endif",
+          "    });",
+          "    image.flags |= ImageFlagBits::IsDecoding;",
+          "}",
+          "",
+          "template <class P>"
+        ]
+      }
+    ]
+  },
+  {
+    "before_blob": "7568e610a85decf37d1efb7905440148e77c02bd",
+    "after_blob": "df24abf56c0a6e0da47bf96fba42f8773da8834f",
+    "hunks": [
+      {
+        "old_line": 3007,
+        "new_line": 3007,
+        "before": [
+          "    auto func = [out_size, copies, info = image.info,",
+          "                 input = std::move(local_unswizzle_data_buffer),",
+          "                 async_decode = decode_ptr]() mutable {",
+          "#ifdef PS5_NATIVE",
+          "        try {",
+          "#endif",
+          "            async_decode->decoded_data.resize_destructive(out_size);",
+          "            std::span copies_span{copies.data(), copies.size()};",
+          "            ConvertImage(input, info, async_decode->decoded_data, copies_span);",
+          "            std::unique_lock lock{async_decode->mutex};",
+          "            async_decode->copies = std::move(copies);",
+          "            async_decode->complete = true;",
+          "#ifdef PS5_NATIVE",
+          "        } catch (...) {",
+          "            // Keep worker alive; the consumer retries the guest revision.",
+          "            std::unique_lock lock{async_decode->mutex};",
+          "            async_decode->decoded_data.resize_destructive(0);",
+          "            async_decode->complete = true;",
+          "        }",
+          "#endif",
+          "    };",
+          "    texture_decode_worker.QueueWork(std::move(func));",
+          "    decode_admitted = true;"
+        ],
+        "after": [
+          "    auto func = [out_size, copies, info = image.info,",
+          "                 input = std::move(local_unswizzle_data_buffer),",
+          "                 async_decode = decode_ptr]() mutable {",
+          "        try {",
+          "            async_decode->decoded_data.resize_destructive(out_size);",
+          "            std::span copies_span{copies.data(), copies.size()};",
+          "            ConvertImage(input, info, async_decode->decoded_data, copies_span);",
+          "            std::unique_lock lock{async_decode->mutex};",
+          "            async_decode->copies = std::move(copies);",
+          "            async_decode->complete = true;",
+          "        } catch (...) {",
+          "            // Keep worker alive; the consumer retries the guest revision.",
+          "            std::unique_lock lock{async_decode->mutex};",
+          "            async_decode->decoded_data.resize_destructive(0);",
+          "            async_decode->complete = true;",
+          "        }",
+          "    };",
+          "    texture_decode_worker.QueueWork(std::move(func));",
+          "    decode_admitted = true;"
+        ]
+      },
+      {
+        "old_line": 3072,
+        "new_line": 3068,
+        "before": [
+          "    // a rejected visibility barrier must invalidate the whole upload batch.",
+          "    std::array<ImageId, kMaxCompletedDecodesPerTick> submitted_images{};",
+          "    size_t submitted_count = 0;",
+          "#endif",
+          "    auto i = async_decodes.begin();",
+          "    while (i != async_decodes.end()) {"
+        ],
+        "after": [
+          "    // a rejected visibility barrier must invalidate the whole upload batch.",
+          "    std::array<ImageId, kMaxCompletedDecodesPerTick> submitted_images{};",
+          "    size_t submitted_count = 0;",
+          "#else",
+          "    // Reserve before consuming any contexts, so tracking the already queued",
+          "    // uploads cannot fail after their worker contexts have been retired.",
+          "    std::vector<ImageId> submitted_images;",
+          "    submitted_images.reserve(async_decodes.size());",
+          "#endif",
+          "    auto i = async_decodes.begin();",
+          "    while (i != async_decodes.end()) {"
+        ]
+      },
+      {
+        "old_line": 3115,
+        "new_line": 3116,
+        "before": [
+          "            continue;",
+          "        }",
+          "        Image& image = slot_images[async_decode->image_id];",
+          "#ifdef PS5_NATIVE",
+          "        // A texture may have been remapped or resized while decode was queued.",
+          "        // Do not copy the old revision beyond its current staging allocation.",
+          "        const size_t expected_size = MapSizeBytes(image);"
+        ],
+        "after": [
+          "            continue;",
+          "        }",
+          "        Image& image = slot_images[async_decode->image_id];",
+          "        // A texture may have been remapped or resized while decode was queued.",
+          "        // Do not copy the old revision beyond its current staging allocation.",
+          "        const size_t expected_size = MapSizeBytes(image);"
+        ]
+      },
+      {
+        "old_line": 3155,
+        "new_line": 3155,
+        "before": [
+          "            i = async_decodes.erase(i);",
+          "            continue;",
+          "        }",
+          "#else",
+          "        auto staging = runtime.UploadStagingBuffer(MapSizeBytes(image));",
+          "#endif",
+          "        std::memcpy(staging.mapped_span.data(), async_decode->decoded_data.data(),",
+          "                    async_decode->decoded_data.size());",
+          "#ifdef PS5_NATIVE",
+          "        // A failed GPU submission must not strand a completed worker decode.",
+          "        // Staging here is non-deferred; the pool owns its lifetime. Keep the",
+          "        // source image dirty so a later refresh can upload a fresh revision.",
+          "        try {",
+          "#endif",
+          "        image.UploadMemory(staging, FixSmallVectorADL(async_decode->copies));",
+          "#ifdef PS5_NATIVE",
+          "        } catch (...) {",
+          "            image.flags &= ~ImageFlagBits::IsDecoding;",
+          "            image.flags |= ImageFlagBits::CpuModified;"
+        ],
+        "after": [
+          "            i = async_decodes.erase(i);",
+          "            continue;",
+          "        }",
+          "        std::memcpy(staging.mapped_span.data(), async_decode->decoded_data.data(),",
+          "                    async_decode->decoded_data.size());",
+          "        // A failed GPU submission must not strand a completed worker decode.",
+          "        // Staging here is non-deferred; the pool owns its lifetime. Keep the",
+          "        // source image dirty so a later refresh can upload a fresh revision.",
+          "        try {",
+          "            image.UploadMemory(staging, FixSmallVectorADL(async_decode->copies));",
+          "        } catch (...) {",
+          "            image.flags &= ~ImageFlagBits::IsDecoding;",
+          "            image.flags |= ImageFlagBits::CpuModified;"
+        ]
+      },
+      {
+        "old_line": 3178,
+        "new_line": 3172,
+        "before": [
+          "            i = async_decodes.erase(i);",
+          "            continue;",
+          "        }",
+          "#endif",
+          "        image.flags &= ~ImageFlagBits::IsDecoding;",
+          "        has_uploads = true;",
+          "#ifdef PS5_NATIVE",
+          "        submitted_images[submitted_count++] = async_decode->image_id;",
+          "        ++completed_decodes;",
+          "#endif",
+          "        // The context owns async_decode->mutex. Unlock before destroying it.",
+          "        lock.unlock();",
+          "        i = async_decodes.erase(i);",
+          "    }",
+          "    if (has_uploads) {",
+          "#ifdef PS5_NATIVE",
+          "        try {",
+          "#endif",
+          "            runtime.InsertUploadMemoryBarrier();",
+          "#ifdef PS5_NATIVE",
+          "        } catch (...) {",
+          "            // Re-upload current guest revisions after a rejected visibility",
+          "            // barrier. All decoder contexts were unlocked/erased above.",
+          "            for (size_t j = 0; j < submitted_count; ++j) {",
+          "                const ImageId id = submitted_images[j];",
+          "                Image& image = slot_images[id];",
+          "                image.flags |= ImageFlagBits::CpuModified;",
+          "                if (True(image.flags & ImageFlagBits::Tracked)) {",
+          "                    UntrackImage(image, id);",
+          "                }",
+          "            }",
+          "        }",
+          "#endif",
+          "    }",
+          "}",
+          ""
+        ],
+        "after": [
+          "            i = async_decodes.erase(i);",
+          "            continue;",
+          "        }",
+          "        image.flags &= ~ImageFlagBits::IsDecoding;",
+          "        has_uploads = true;",
+          "#ifdef PS5_NATIVE",
+          "        submitted_images[submitted_count++] = async_decode->image_id;",
+          "        ++completed_decodes;",
+          "#else",
+          "        submitted_images.push_back(async_decode->image_id);",
+          "#endif",
+          "        // The context owns async_decode->mutex. Unlock before destroying it.",
+          "        lock.unlock();",
+          "        i = async_decodes.erase(i);",
+          "    }",
+          "    if (has_uploads) {",
+          "        try {",
+          "            runtime.InsertUploadMemoryBarrier();",
+          "        } catch (...) {",
+          "            // Re-upload current guest revisions after a rejected visibility",
+          "            // barrier. All decoder contexts were unlocked/erased above.",
+          "#ifdef PS5_NATIVE",
+          "            for (size_t j = 0; j < submitted_count; ++j) {",
+          "                const ImageId id = submitted_images[j];",
+          "#else",
+          "            for (const ImageId id : submitted_images) {",
+          "#endif",
+          "                Image& image = slot_images[id];",
+          "                image.flags |= ImageFlagBits::CpuModified;",
+          "                if (True(image.flags & ImageFlagBits::Tracked)) {",
+          "                    UntrackImage(image, id);",
+          "                }",
+          "            }",
+          "        }",
+          "    }",
+          "}",
+          ""
+        ]
+      },
+      {
+        "old_line": 3231,
+        "new_line": 3226,
+        "before": [
+          "",
+          "    PendingUnswizzle& task = unswizzle_queue.front();",
+          "    Image& image = slot_images[task.image_id];",
+          "#ifdef PS5_NATIVE",
+          "    // This task may span several frames. A new CPU write or guest remap",
+          "    // invalidates its staged bytes even when texture dimensions do not change.",
+          "    // Abandon the old content before dispatching another GPU upload batch.",
+          "    if (True(image.flags & (ImageFlagBits::CpuModified | ImageFlagBits::Remapped)) ||",
+          "        swizzle_chunk_size == 0 || swizzle_slices_per_batch == 0) {",
+          "        if (task.initialized) {",
+          "            // Previously submitted batches may still be on the GPU worker.",
+          "            // Return their source buffer using the EXISTING deferred free."
+        ],
+        "after": [
+          "",
+          "    PendingUnswizzle& task = unswizzle_queue.front();",
+          "    Image& image = slot_images[task.image_id];",
+          "    // This task may span several frames. A new CPU write or guest remap",
+          "    // invalidates its staged bytes even when texture dimensions do not change.",
+          "    // Abandon the old content before dispatching another GPU upload batch.",
+          "    if (True(image.flags & (ImageFlagBits::CpuModified | ImageFlagBits::Remapped))",
+          "#ifdef PS5_NATIVE",
+          "        || swizzle_chunk_size == 0 || swizzle_slices_per_batch == 0",
+          "#endif",
+          "    ) {",
+          "        if (task.initialized) {",
+          "            // Previously submitted batches may still be on the GPU worker.",
+          "            // Return their source buffer using the EXISTING deferred free."
+        ]
+      },
+      {
+        "old_line": 3253,
+        "new_line": 3250,
+        "before": [
+          "        // as soon as RefreshContents observes the retained CPU modification.",
+          "        return;",
+          "    }",
+          "#endif",
+          "",
+          "#ifdef PS5_NATIVE",
+          "    if(current_unswizzle_frame > 0) {"
+        ],
+        "after": [
+          "        // as soon as RefreshContents observes the retained CPU modification.",
+          "        return;",
+          "    }",
+          "",
+          "#ifdef PS5_NATIVE",
+          "    if(current_unswizzle_frame > 0) {"
+        ]
+      }
+    ]
+  }
+]
+
+
+def restore_texture_revision_20261207(name, source):
+    if name.split('/')[-1] != 'texture_cache.h':
+        return source
+    for record in reversed(_TEXTURE_REVISION_20261207):
+        if blob(source.encode()) != record['after_blob']:
+            continue
+        lines = source.split('\n')
+        for hunk in reversed(record['hunks']):
+            start = hunk['new_line']
+            end = start + len(hunk['after'])
+            assert lines[start:end] == hunk['after'], ('texture revision inverse drift', name)
+            lines[start:end] = hunk['before']
+        predecessor = '\n'.join(lines)
+        assert blob(predecessor.encode()) == record['before_blob'], ('texture revision predecessor drift', name)
+        for hunk in reversed(record['hunks']):
+            start = hunk['old_line']
+            end = start + len(hunk['before'])
+            assert lines[start:end] == hunk['before'], ('texture revision forward drift', name)
+            lines[start:end] = hunk['after']
+        assert '\n'.join(lines) == source
+        source = predecessor
+    return source
+
+
 def restore_texture_sync_20261206(name, source):
+    source = restore_texture_revision_20261207(name, source)
     source = restore_native_astc_tiling(name, source)
     source = restore_texture_layout_20261206(name, source)
     import hashlib
