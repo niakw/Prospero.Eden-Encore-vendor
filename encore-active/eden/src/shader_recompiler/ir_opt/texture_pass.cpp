@@ -782,6 +782,65 @@ ConstBufferAddr ShiftExactHandle(ConstBufferAddr addr, u32 amount, bool right) {
     return PruneDeadHandlePair(addr);
 }
 
+// Decompose an OR-pair into its actual variable words. A fixed secondary
+// must not inherit the primary's dynamic index when used alone.
+ConstBufferAddr SingleHandleTerm(ConstBufferAddr addr, bool secondary) {
+    addr.literal_bits = 0;
+    if (secondary) {
+        addr.index = addr.secondary_index;
+        addr.offset = addr.secondary_offset;
+        addr.shift_left = addr.secondary_shift_left;
+        addr.primary_mask = addr.secondary_mask;
+        if (!addr.secondary_is_dynamic) {
+            addr.dynamic_offset = {};
+            addr.count = 1;
+        }
+    }
+    addr.has_secondary = false;
+    addr.secondary_is_dynamic = false;
+    addr.secondary_index = 0;
+    addr.secondary_offset = 0;
+    addr.secondary_shift_left = 0;
+    addr.secondary_mask = ~0U;
+    return addr;
+}
+
+// Distribute AND over both reflected OR expressions. At an overlapping
+// variable position only an identical source bit can be represented as
+// one masked word (x & x == x). Distinct variable bits need a program.
+// Keep literal intersections and the variable/constant cross-terms too.
+std::optional<ConstBufferAddr> IntersectHandleExpressions(ConstBufferAddr lhs,
+                                                          ConstBufferAddr rhs) {
+    if (lhs.index == IMMEDIATE_HANDLE_CBUF_INDEX)
+        return MaskExactHandle(rhs, lhs.offset);
+    if (rhs.index == IMMEDIATE_HANDLE_CBUF_INDEX)
+        return MaskExactHandle(lhs, rhs.offset);
+    if (SameHandleExpression(lhs, rhs)) return lhs;
+    RemoveForcedHandleBits(lhs);
+    RemoveForcedHandleBits(rhs);
+    std::array<ConstBufferAddr, 2> left{SingleHandleTerm(lhs, false), SingleHandleTerm(lhs, true)};
+    std::array<ConstBufferAddr, 2> right{SingleHandleTerm(rhs, false), SingleHandleTerm(rhs, true)};
+    // Prove all variable intersections before combining any terms. The
+    // legacy specialized CBUF mask may still handle an unproved pair.
+    for (u32 a = 0; a < (lhs.has_secondary ? 2U : 1U); ++a) {
+        for (u32 b = 0; b < (rhs.has_secondary ? 2U : 1U); ++b) {
+            if (!(VariableHandleBits(left[a]) & VariableHandleBits(right[b]))) continue;
+            if (!SameHandlePrimarySource(left[a], right[b]) || left[a].count != right[b].count)
+                return std::nullopt;
+        }
+    }
+    auto result = CombineHandleOr(MaskExactHandle(lhs, rhs.literal_bits),
+                                  MaskExactHandle(rhs, lhs.literal_bits));
+    for (u32 a = 0; a < (lhs.has_secondary ? 2U : 1U); ++a) {
+        for (u32 b = 0; b < (rhs.has_secondary ? 2U : 1U); ++b) {
+            const u32 overlap = VariableHandleBits(left[a]) & VariableHandleBits(right[b]);
+            if (overlap)
+                result = CombineHandleOr(result, MaskExactHandle(left[a], overlap));
+        }
+    }
+    return result;
+}
+
 constexpr u32 HandleFieldMask(u32 width) {
     return width >= 32 ? ~0U : (1U << width) - 1U;
 }
@@ -790,6 +849,23 @@ std::optional<ConstBufferAddr> TryGetConstBuffer(const IR::Inst* inst, Environme
     switch (inst->GetOpcode()) {
     default:
         return std::nullopt;
+    case IR::Opcode::Phi: {
+        // ResolveConditionalPhi already handles a proved control-flow arm.
+        // For an unresolved join, undefined incoming values impose no
+        // constraint; every defined arm must reflect the same expression.
+        std::optional<ConstBufferAddr> chosen;
+        for (size_t arg = 0; arg < inst->NumArgs(); ++arg) {
+            const auto incoming = ResolveTextureHandleValue(inst->Arg(arg), block);
+            const auto* source = incoming.TryInstRecursive();
+            if (source && source->GetOpcode() == IR::Opcode::UndefU32) continue;
+            const auto value = TrackCached(incoming, env, host_info, block);
+            if (!value || (chosen && !SameHandleExpression(*chosen, *value)))
+                throw NotImplementedException("Distinct bindless handle phi arms");
+            chosen = value;
+        }
+        if (!chosen) throw NotImplementedException("Undefined bindless handle phi");
+        return chosen;
+    }
     case IR::Opcode::SelectU32: {
         // The resolver already folds literal conditions and identical SSA
         // arms. A different SSA read can still describe the exact same
@@ -959,22 +1035,25 @@ std::optional<ConstBufferAddr> TryGetConstBuffer(const IR::Inst* inst, Environme
             std::swap(op1, op2);
         }
         if (!op2.IsImmediate() && !op1.IsImmediate()) {
-            do {
-                auto try_index = TryGetConstant(op1, env);
-                if (try_index) {
-                    op1 = op2;
-                    op2 = IR::Value{*try_index};
-                    break;
-                }
-                auto try_index_2 = TryGetConstant(op2, env);
-                if (try_index_2) {
-                    op2 = IR::Value{*try_index_2};
-                    break;
-                }
-                return std::nullopt;
-            } while (false);
+            // Prefer a descriptor expression valid for every CBUF value.
+            // If that is not representable, retain the established
+            // bank-1 specialized mask path and its environment read.
+            const auto lhs = TrackCached(op1, env, host_info, block);
+            const auto rhs = TrackCached(op2, env, host_info, block);
+            if (lhs && rhs) {
+                if (auto exact = IntersectHandleExpressions(*lhs, *rhs)) return exact;
+            }
+            if (const auto mask = TryGetConstant(op1, env)) {
+                op1 = op2;
+                op2 = IR::Value{*mask};
+            } else if (const auto mask = TryGetConstant(op2, env)) {
+                op2 = IR::Value{*mask};
+            } else {
+                throw NotImplementedException("Distinct variable bindless handle AND terms");
+            }
         }
         std::optional lhs{TrackCached(op1, env, host_info, block)};
+        if (!lhs) throw NotImplementedException("Unresolved bindless handle mask operand");
         if (lhs) {
             if (lhs->index == IMMEDIATE_HANDLE_CBUF_INDEX)
                 return LiteralHandle(lhs->offset & op2.U32());
