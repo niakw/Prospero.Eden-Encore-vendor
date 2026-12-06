@@ -33,7 +33,11 @@ void BFE(TranslatorVisitor& v, u64 insn, const IR::U32& src) {
     if (bfe.brev != 0) {
         base = v.ir.BitReverse(base);
     }
-    IR::U32 result{v.ir.BitFieldExtract(base, offset, count, bfe.is_signed != 0)};
+    // SPIR-V/GLSL require offset + width <= 32. Match the shared constant
+    // folding semantics even when the guest supplies these fields at runtime.
+    const IR::U32 safe_offset{v.ir.IMin(offset, v.ir.Imm32(31), false)};
+    const IR::U32 safe_count{v.ir.IMin(count, v.ir.ISub(max_size, safe_offset), false)};
+    IR::U32 result{v.ir.BitFieldExtract(base, safe_offset, safe_count, bfe.is_signed != 0)};
     if (bfe.is_signed != 0) {
         const IR::U1 is_negative{v.ir.ILessThan(base, zero, true)};
         const IR::U32 replicated_bit{v.ir.Select(is_negative, v.ir.Imm32(-1), zero)};
@@ -43,6 +47,8 @@ void BFE(TranslatorVisitor& v, u64 insn, const IR::U32& src) {
         // Exceeding condition
         const IR::U32 exceed_result{v.ir.BitFieldInsert(result, exceed_bit, v.ir.Imm32(31), one)};
         result = IR::U32{v.ir.Select(exceed_count, exceed_result, result)};
+    } else {
+        result = IR::U32{v.ir.Select(replicate, zero, result)};
     }
     // Zero count condition
     result = IR::U32{v.ir.Select(zero_count, zero, result)};
