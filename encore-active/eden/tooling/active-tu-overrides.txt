@@ -252,6 +252,8 @@ shader_recompiler/frontend/maxwell/opcodes.cpp
 shader_recompiler/frontend/maxwell/structured_control_flow.cpp
 shader_recompiler/frontend/maxwell/translate/impl/atomic_operations_global_memory.cpp
 shader_recompiler/frontend/maxwell/translate/impl/atomic_operations_shared_memory.cpp
+shader_recompiler/frontend/maxwell/translate/impl/bitfield_extract.cpp
+shader_recompiler/frontend/maxwell/translate/impl/bitfield_insert.cpp
 shader_recompiler/frontend/maxwell/translate/impl/double_add.cpp
 shader_recompiler/frontend/maxwell/translate/impl/double_fused_multiply_add.cpp
 shader_recompiler/frontend/maxwell/translate/impl/double_multiply.cpp
