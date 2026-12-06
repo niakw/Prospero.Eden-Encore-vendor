@@ -232,7 +232,8 @@ RasterizerVulkan::~RasterizerVulkan() {
 }
 
 template <typename Func>
-void RasterizerVulkan::PrepareDraw(bool is_indexed, Func&& draw_func) {
+void RasterizerVulkan::PrepareDraw(bool is_indexed, std::optional<u32> mesh_group_count,
+                                    Func&& draw_func) {
 
     SCOPE_EXIT {
         gpu.TickWork();
@@ -242,6 +243,15 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, Func&& draw_func) {
 
     GraphicsPipeline* const pipeline{pipeline_cache.CurrentGraphicsPipeline()};
     if (!pipeline) {
+        return;
+    }
+    // The portable pipeline builder does not create Task/Mesh pipelines.
+    // Keep the shared rasterizer ABI and fail closed before recording a
+    // legacy draw against an incompatible pipeline, even if a cached
+    // pipeline reaches this boundary.
+    if (pipeline->IsMeshPipeline()) {
+        LOG_ERROR(Render_Vulkan, "Portable Task/Mesh draw unsupported (direct={})",
+                  mesh_group_count.has_value());
         return;
     }
     std::scoped_lock lock{buffer_cache.mutex, texture_cache.mutex};
@@ -259,7 +269,10 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, Func&& draw_func) {
 }
 
 void RasterizerVulkan::Draw(bool is_indexed, u32 instance_count) {
-    PrepareDraw(is_indexed, [this, is_indexed, instance_count](GraphicsPipeline* pipeline) {
+    const auto& state = maxwell3d->draw_manager.draw_state;
+    const u32 mesh_group_count = is_indexed ? state.index_buffer.count : state.vertex_buffer.count;
+    PrepareDraw(is_indexed, mesh_group_count,
+                [this, is_indexed, instance_count](GraphicsPipeline* pipeline) {
         const auto& draw_state = maxwell3d->draw_manager.draw_state;
         const u32 num_instances{instance_count};
         const DrawParams draw_params{MakeDrawParams(draw_state, num_instances, is_indexed)};
@@ -295,7 +308,7 @@ void RasterizerVulkan::Draw(bool is_indexed, u32 instance_count) {
 void RasterizerVulkan::DrawIndirect() {
     const auto& params = maxwell3d->draw_manager.indirect_state;
     buffer_cache.SetDrawIndirect(&params);
-    PrepareDraw(params.is_indexed, [this, &params](GraphicsPipeline* pipeline) {
+    PrepareDraw(params.is_indexed, std::nullopt, [this, &params](GraphicsPipeline* pipeline) {
         const auto indirect_buffer = buffer_cache.GetDrawIndirectBuffer();
         const auto& buffer = indirect_buffer.first;
         const auto& offset = indirect_buffer.second;
