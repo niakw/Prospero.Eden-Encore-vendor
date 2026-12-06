@@ -2038,6 +2038,10 @@ void EmitContext::DefineMesh(const IR::Program& program) {
     mesh_primitive_indices =
         DefineVariable(*this, TypeArray(U32[3], primitive_count),
                        spv::BuiltIn::PrimitiveTriangleIndicesEXT, spv::StorageClass::Output);
+    mesh_cull_primitive =
+        DefineVariable(*this, TypeArray(U1, primitive_count), spv::BuiltIn::CullPrimitiveEXT,
+                       spv::StorageClass::Output);
+    Decorate(mesh_cull_primitive, spv::Decoration::PerPrimitiveEXT);
     std::array<Id, IR::NUM_GENERICS> generics[2]{};
     Id point_size{}, primitive_layer{}, primitive_viewport{}, primitive_id_output{};
     const auto per_primitive_builtin = [&](Id& variable, spv::BuiltIn builtin) {

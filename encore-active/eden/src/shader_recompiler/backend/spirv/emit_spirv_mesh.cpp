@@ -114,7 +114,9 @@ void TaskEpilogue(EmitContext& ctx) {
         throw NotImplementedException("Task shader payload missing mesh-group count");
     }
     Barrier(ctx);
-    const Id count{ctx.OpLoad(ctx.U32[1], PayloadWord(ctx, ctx.Const(1U)))};
+    const Id raw_count{ctx.OpLoad(ctx.U32[1], PayloadWord(ctx, ctx.Const(1U)))};
+    // Bound the native workgroup count as in Lichii's reviewed mesh emitter.
+    const Id count{ctx.OpUMin(ctx.U32[1], raw_count, ctx.Const(65535U))};
     const Id one{ctx.Const(1U)};
     // Marker for OpEmitMeshTasksEXT count, 1, 1, payload (PatchMeshInstructions).
     ctx.OpStore(count, one);
@@ -164,13 +166,22 @@ void MeshEpilogue(EmitContext& ctx) {
             const Id byte{ctx.OpIAdd(ctx.U32[1], ctx.OpIMul(ctx.U32[1], primitive, ctx.Const(3U)),
                                      ctx.Const(4U))};
             std::array<Id, 3> indices;
+            Id out_of_bounds{ctx.false_value};
             for (u32 element = 0; element < 3; ++element) {
                 const Id address{ctx.OpIAdd(ctx.U32[1], byte, ctx.Const(element))};
                 indices[element] = ctx.OpLoad(ctx.U32[1], SharedWord(ctx, ctx.mesh_map, address));
+                const Id invalid{ctx.OpUGreaterThanEqual(ctx.U1, indices[element], max_vertices)};
+                out_of_bounds = ctx.OpLogicalOr(ctx.U1, out_of_bounds, invalid);
+            }
+            for (Id& index : indices) {
+                index = ctx.OpSelect(ctx.U32[1], out_of_bounds, ctx.u32_zero_value, index);
             }
             const Id output_indices{ctx.TypePointer(spv::StorageClass::Output, ctx.U32[3])};
             ctx.OpStore(ctx.OpAccessChain(output_indices, ctx.mesh_primitive_indices, primitive),
                         ctx.OpCompositeConstruct(ctx.U32[3], std::span<const Id>(indices)));
+            const Id output_bool{ctx.TypePointer(spv::StorageClass::Output, ctx.U1)};
+            ctx.OpStore(ctx.OpAccessChain(output_bool, ctx.mesh_cull_primitive, primitive),
+                        out_of_bounds);
             CopyLines(ctx, primitive, ctx.mesh_primitive_base, primitive_lines,
                       ctx.mesh_primitive_targets);
         });
@@ -239,12 +250,17 @@ void EmitIsbeWriteMapU32(EmitContext& ctx, const IR::Value& address, Id value) {
 }
 
 void EmitMeshPrologue(EmitContext& ctx) {
-    if (ctx.stage != Stage::Mesh) {
+    // No branch here: the entry block is a phi predecessor. Match the shared
+    // upstream prologue, including tasks which cull every invocation and never
+    // write the mesh workgroup count. DefineMesh has checked payload_words >= 2.
+    if (ctx.stage == Stage::Task) {
+        ctx.OpStore(ctx.OpAccessChain(ctx.mesh_payload_u32, ctx.mesh_payload, ctx.Const(1U)),
+                    ctx.u32_zero_value);
+    } else if (ctx.stage == Stage::Mesh) {
+        ctx.OpStore(ctx.mesh_primitive_count, ctx.u32_zero_value);
+    } else {
         return;
     }
-    // Every invocation stores the zero: no branch here, the entry block's label is a phi
-    // predecessor for later blocks.
-    ctx.OpStore(ctx.mesh_primitive_count, ctx.u32_zero_value);
     Barrier(ctx);
 }
 
