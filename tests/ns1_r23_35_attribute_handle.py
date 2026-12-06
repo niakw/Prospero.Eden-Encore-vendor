@@ -356,7 +356,15 @@ assert "support_attribute_texture_handle{}" in profile
 assert "max_per_stage_descriptor_samplers{}" in profile
 assert "ApplyDescriptorLimitFallback(max_per_stage_descriptor_samplers);" in profile
 assert "single_lane_geometry_subgroups{}" in profile, "lost subgroup support"
-assert "ResolveConditionalPhi(operand, block)" in shader, "lost conditional Phi shader fix"
+# The live resolver now resolves the selected scalar before any provenance
+# search. Check its actual path from MakeInst and the guarded Phi arm.
+phi=shader[shader.index("IR::Value ResolveConditionalPhi("):shader.index("IR::Value ResolveTextureHandleValue(")]
+resolver=shader[shader.index("IR::Value ResolveTextureHandleValue("):shader.index("static inline std::optional<ConstBufferAddr> TrackCached(")]
+assert "condition == other_condition" in phi and "phi->PhiBlock(0) == incoming ? 0 : 1" in phi
+assert "ResolveConditionalPhi(value, block).Resolve()" in resolver
+assert "ResolveTextureHandleValue(v, block)" in shader
+assert "ResolveTextureHandleValue(inst.Arg(0), block)" in shader
+assert "Distinct bindless handle phi arms" in shader, "unresolved Phi must not choose arbitrary arm"
 assert "MaxwellDepthClampClip(" in rast, "lost EDS3 depth clamp"
 assert "desc.cbuf_index != Shader::ATTRIBUTE_HANDLE_CBUF_INDEX" in pipeline
 assert "attribute_handle_source = desc.cbuf_offset;" in pipeline
