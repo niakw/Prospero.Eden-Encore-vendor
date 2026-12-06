@@ -17,14 +17,26 @@ def blob(path: Path) -> str:
 
 assert blob(PINNED)=="4ce1ff6c19c4937855d4460a515aec6a8a1e07e0"
 assert blob(BFS)=="fa5e7572ef99bba3db17154c63f60dddba7a87c6"
-# Preserve the exact historical pruning owner while admitting only the reviewed
-# LDG.CG delta (vendor 14c90b05). All behavioral assertions below use live C++.
+# Preserve the exact historical pruning owner while admitting the reviewed
+# LDG.CG and loaded-pointer provenance deltas. Check the live resolver below.
 historical=ACTIVE.read_bytes()
 for current, previous in (
     (b"    const IR::Value value{&*block.PrependNewInst(it, new_opcode, {storage_index, offset},\n"
      b"                                               inst.Flags<u32>())};",
      b"    const IR::Value value{&*block.PrependNewInst(it, new_opcode, {storage_index, offset})};"),
     (b"    base.requires_coherent_global_memory |= source.requires_coherent_global_memory;\n", b""),
+    (b"    // A value returned by a global memory operation can name a different\n"
+     b"    // storage buffer. Do not select the descriptor used to read that value.\n"
+     b"    // The resolver is applied to the root and every operand, before the\n"
+     b"    // shared exhausted-subgraph cache, in both bias domains.\n"
+     b"    const auto stop_at_memory = [](IR::Value operand) {\n"
+     b"        if (!operand.IsImmediate() && IsGlobalMemory(*operand.InstRecursive())) {\n"
+     b"            return IR::Value{};\n"
+     b"        }\n"
+     b"        return operand;\n"
+     b"    };\n"
+     b"    return BreadthFirstSearchPruned(value, pred, exhausted, stop_at_memory);",
+     b"    return BreadthFirstSearchPruned(value, pred, exhausted);"),
 ):
     assert historical.count(current)==1, current
     historical=historical.replace(current, previous)
@@ -39,7 +51,8 @@ for needle in (
     assert bfs.count(needle)==1, needle
 for needle in (
     "biased_tracks", "unbiased_tracks", "biased_exhausted", "unbiased_exhausted",
-    "BreadthFirstSearchPruned(value, pred, exhausted)",
+    "BreadthFirstSearchPruned(value, pred, exhausted, stop_at_memory)",
+    "if (!operand.IsImmediate() && IsGlobalMemory(*operand.InstRecursive())) {",
     "cached_track(&nvn_bias, info.biased_tracks, info.biased_exhausted)",
     "cached_track(nullptr, info.unbiased_tracks, info.unbiased_exhausted)",
 ):
