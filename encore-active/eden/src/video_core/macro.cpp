@@ -632,7 +632,15 @@ bool MacroInterpreterImpl::Step(Core::System& system, Engines::Maxwell3D& maxwel
         break;
     }
     case Macro::Operation::Read: {
-        u32 result = Read(maxwell3d, GetRegister(opcode.src_a) + opcode.immediate);
+        const u32 method = GetRegister(opcode.src_a) + opcode.immediate;
+        // The helper's register assertion is not active in release builds.
+        // Abort before indexing the Maxwell register array or publishing a
+        // fabricated result from invalid guest MME code.
+        if (method >= Engines::Maxwell3D::Regs::NUM_REGS) {
+            pc = (std::numeric_limits<u32>::max)();
+            return false;
+        }
+        u32 result = Read(maxwell3d, method);
         ProcessResult(system, maxwell3d, opcode.result_operation, opcode.dst, result);
         break;
     }
@@ -1135,13 +1143,18 @@ void MacroJITx64Impl::Compile_Read(Core::System& system, Macro::Opcode opcode) {
         }
     }
 
-    // Equivalent to Engines::Maxwell3D::GetRegisterValue:
+    // Validate the guest register index in ALL JIT configurations. The
+    // old check only ran when enable_asserts was true (normally false);
+    // the following indexed load could read beyond Maxwell's register bank.
+    cmp(RESULT, static_cast<u32>(Engines::Maxwell3D::Regs::NUM_REGS));
     if (optimizer.enable_asserts) {
         Xbyak::Label pass_range_check;
-        cmp(RESULT, static_cast<u32>(Engines::Maxwell3D::Regs::NUM_REGS));
         jb(pass_range_check);
         int3();
+        jmp(end_of_code, T_NEAR);
         L(pass_range_check);
+    } else {
+        jae(end_of_code, T_NEAR);
     }
     mov(rax, qword[STATE + offsetof(JITState, maxwell3d)]);
     mov(RESULT, dword[rax + offsetof(Engines::Maxwell3D, regs) + offsetof(Engines::Maxwell3D::Regs, reg_array) + RESULT.cvt64() * sizeof(u32)]);
