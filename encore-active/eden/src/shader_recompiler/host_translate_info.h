@@ -20,6 +20,7 @@ struct HostTranslateInfo {
     u64 min_ssbo_alignment{};            ///< Minimum alignment supported by the device for SSBOs
     u32 max_per_stage_descriptor_sampled_images{}; ///< maximum sampled descriptors per stage
     u32 max_per_stage_descriptor_samplers{};       ///< maximum combined samplers per stage
+    u32 max_per_stage_descriptor_storage_buffers{};
     u32 max_per_stage_resources{};                 ///< maximum resources per stage
     u32 max_descriptor_set_samplers{};
     u32 max_descriptor_set_uniform_buffers{};
@@ -44,12 +45,25 @@ struct HostTranslateInfo {
     bool support_attribute_texture_handle{}; ///< Vertex-attribute bindless handle support
     bool support_byte_addressed_r16{}; ///< Native compute packed R16 storage owner
 
+    [[nodiscard]] u32 StorageBufferLimit(u32 compiler_limit) const noexcept {
+        if (max_per_stage_descriptor_storage_buffers != 0 &&
+            max_per_stage_descriptor_storage_buffers < compiler_limit) {
+            compiler_limit = max_per_stage_descriptor_storage_buffers;
+        }
+        if (max_descriptor_set_storage_buffers != 0 &&
+            max_descriptor_set_storage_buffers < compiler_limit) {
+            compiler_limit = max_descriptor_set_storage_buffers;
+        }
+        return compiler_limit;
+    }
+
     void ApplyDescriptorLimitPolicy() noexcept {
         if (min_ssbo_alignment == 0) {
             min_ssbo_alignment = 1;
         }
         ApplyDescriptorLimitFallback(max_per_stage_descriptor_sampled_images);
         ApplyDescriptorLimitFallback(max_per_stage_descriptor_samplers);
+        ApplyDescriptorLimitFallback(max_per_stage_descriptor_storage_buffers);
         ApplyDescriptorLimitFallback(max_per_stage_resources);
         ApplyDescriptorLimitFallback(max_descriptor_set_samplers);
         ApplyDescriptorLimitFallback(max_descriptor_set_uniform_buffers);

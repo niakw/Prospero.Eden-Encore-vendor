@@ -1905,6 +1905,23 @@ void LimitPipelineSampledTextureArrays(std::span<IR::Program* const> programs,
                                       const HostTranslateInfo& host_info) {
     HostTranslateInfo limits{host_info};
     limits.ApplyDescriptorLimitPolicy();
+    // Reject over-budget fixed storage bindings before emitting any stage.
+    // Vertex A/B has already been merged; count flattened array elements.
+    const u32 stage_limit = limits.StorageBufferLimit(static_cast<u32>(Info::MAX_SSBOS));
+    u64 total_storage{};
+    for (const auto* program : programs) {
+        u32 stage_storage{};
+        for (const auto& desc : program->info.storage_buffers_descriptors) {
+            if (desc.count == 0 || desc.count > stage_limit - stage_storage) {
+                throw NotImplementedException("Storage descriptors exceed shader stage capacity");
+            }
+            stage_storage += desc.count;
+        }
+        total_storage += stage_storage;
+        if (total_storage > limits.max_descriptor_set_storage_buffers) {
+            throw NotImplementedException("Storage descriptors exceed shader pipeline capacity");
+        }
+    }
     // Pick the largest uniform cap that fits the final deduplicated layout.
     // Smaller arrays retain their full length; fixed resources and texel/storage arrays are untouched.
     const auto fits = [&](u32 cap) {

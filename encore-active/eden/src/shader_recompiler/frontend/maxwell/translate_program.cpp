@@ -149,8 +149,7 @@ void AddNVNStorageBuffers(IR::Program& program, const HostTranslateInfo& host_in
         throw InvalidArgument("Invalid stage {}", program.stage);
     }()};
     auto& descs{program.info.storage_buffers_descriptors};
-    const auto limit = (std::min)(Info::MAX_SSBOS,
-                                  static_cast<size_t>(host_info.max_descriptor_set_storage_buffers));
+    const size_t limit = host_info.StorageBufferLimit(static_cast<u32>(Info::MAX_SSBOS));
     size_t slots{};
     for (const auto& desc : descs) {
         if (!desc.count || slots > limit || desc.count > limit - slots) {

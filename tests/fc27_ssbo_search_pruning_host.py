@@ -19,7 +19,8 @@ assert blob(PINNED)=="4ce1ff6c19c4937855d4460a515aec6a8a1e07e0"
 assert blob(BFS)=="fa5e7572ef99bba3db17154c63f60dddba7a87c6"
 # Preserve the exact historical pruning owner while admitting the reviewed
 # LDG.CG and loaded-pointer provenance deltas. Check the live resolver below.
-historical=ACTIVE.read_bytes()
+from native_msaa_handle_receipt import restore_stage_storage_budget
+historical=restore_stage_storage_budget(ACTIVE.name, ACTIVE.read_text()).encode()
 for current, previous in (
     (b"    const IR::Value value{&*block.PrependNewInst(it, new_opcode, {storage_index, offset},\n"
      b"                                               inst.Flags<u32>())};",

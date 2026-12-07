@@ -4891,7 +4891,92 @@ def restore_dynamic_pair(name, source):
     assert blob(source.encode()) == record['before_blob'], ('dynamic pair predecessor drift', name)
     return source
 
+STAGE_STORAGE_BUDGET_RECEIPTS = {
+  "host_translate_info.h": [
+    "b29b1341908ea4ac743169885f0e3e5adb7d3c1f",
+    "78cba88270b85f6b07cd085a9724ebcf032cf3db",
+    [
+      [
+        "    [[nodiscard]] u32 StorageBufferLimit(u32 compiler_limit) const noexcept {\n        if (max_per_stage_descriptor_storage_buffers != 0 &&\n            max_per_stage_descriptor_storage_buffers < compiler_limit) {\n            compiler_limit = max_per_stage_descriptor_storage_buffers;\n        }\n        if (max_descriptor_set_storage_buffers != 0 &&\n            max_descriptor_set_storage_buffers < compiler_limit) {\n            compiler_limit = max_descriptor_set_storage_buffers;\n        }\n        return compiler_limit;\n    }\n\n    void ApplyDescriptorLimitPolicy() noexcept {",
+        "    void ApplyDescriptorLimitPolicy() noexcept {"
+      ],
+      [
+        "        ApplyDescriptorLimitFallback(max_per_stage_descriptor_samplers);\n        ApplyDescriptorLimitFallback(max_per_stage_descriptor_storage_buffers);",
+        "        ApplyDescriptorLimitFallback(max_per_stage_descriptor_samplers);"
+      ],
+      [
+        "    u32 max_per_stage_descriptor_storage_buffers{};\n    u32 max_per_stage_resources",
+        "    u32 max_per_stage_resources"
+      ]
+    ]
+  ],
+  "global_memory_to_storage_buffer_pass.cpp": [
+    "b9a189b832d81ee8264bd3619b53883bd2b8f3a5",
+    "3eaf7c97b6a21afcb3cd890f6fa7a84cef1183a4",
+    [
+      [
+        "    const size_t limit = host_info.StorageBufferLimit(static_cast<u32>(Info::MAX_SSBOS));",
+        "    size_t limit = Info::MAX_SSBOS;\n    if (host_info.max_descriptor_set_storage_buffers != 0) {\n        limit = (std::min)(limit, static_cast<size_t>(host_info.max_descriptor_set_storage_buffers));\n    }"
+      ]
+    ]
+  ],
+  "translate_program.cpp": [
+    "491ad51c72f5219f1a54cc482b6a1251edcc8f12",
+    "7dc720b30227148a0474e10a418b1915875f4030",
+    [
+      [
+        "    const size_t limit = host_info.StorageBufferLimit(static_cast<u32>(Info::MAX_SSBOS));",
+        "    const auto limit = (std::min)(Info::MAX_SSBOS,\n                                  static_cast<size_t>(host_info.max_descriptor_set_storage_buffers));"
+      ]
+    ]
+  ],
+  "texture_pass.cpp": [
+    "6a64a0c587da3789928efa1a6a3f7452487bd4e7",
+    "fdc7dff37143507eb71814e61168f0cc5b580f36",
+    [
+      [
+        "    // Reject over-budget fixed storage bindings before emitting any stage.\n    // Vertex A/B has already been merged; count flattened array elements.\n    const u32 stage_limit = limits.StorageBufferLimit(static_cast<u32>(Info::MAX_SSBOS));\n    u64 total_storage{};\n    for (const auto* program : programs) {\n        u32 stage_storage{};\n        for (const auto& desc : program->info.storage_buffers_descriptors) {\n            if (desc.count == 0 || desc.count > stage_limit - stage_storage) {\n                throw NotImplementedException(\"Storage descriptors exceed shader stage capacity\");\n            }\n            stage_storage += desc.count;\n        }\n        total_storage += stage_storage;\n        if (total_storage > limits.max_descriptor_set_storage_buffers) {\n            throw NotImplementedException(\"Storage descriptors exceed shader pipeline capacity\");\n        }\n    }\n    // Pick the largest uniform cap that fits the final deduplicated layout.",
+        "    // Pick the largest uniform cap that fits the final deduplicated layout."
+      ]
+    ]
+  ],
+  "vk_pipeline_cache.cpp": [
+    "cda81a18be6f48bc5b80916912d9a53f37ef116a",
+    "82969fb41d6e2104d2548847729ae908e93aeb23",
+    [
+      [
+        "        .max_per_stage_descriptor_samplers = device.GetMaxPerStageDescriptorSamplers(),\n        .max_per_stage_descriptor_storage_buffers = device.GetMaxPerStageDescriptorStorageBuffers(),",
+        "        .max_per_stage_descriptor_samplers = device.GetMaxPerStageDescriptorSamplers(),"
+      ]
+    ]
+  ],
+  "vk_pipeline_cache_cost.cpp": [
+    "24da5e7f7a11828c177fff959ea72f3dbe95dd6e",
+    "4f6f13318f27436a04964bcb98e8fee3b720db7e",
+    [
+      [
+        "        .max_per_stage_descriptor_samplers = device.GetMaxPerStageDescriptorSamplers(),\n        .max_per_stage_descriptor_storage_buffers = device.GetMaxPerStageDescriptorStorageBuffers(),",
+        "        .max_per_stage_descriptor_samplers = device.GetMaxPerStageDescriptorSamplers(),"
+      ]
+    ]
+  ]
+}
+
+def restore_stage_storage_budget(name, source):
+    receipt = STAGE_STORAGE_BUDGET_RECEIPTS.get(name.split('/')[-1])
+    if receipt is None:
+        return source
+    previous, current, edits = receipt
+    if blob(source.encode()) != current:
+        return source
+    for newer, older in edits:
+        assert source.count(newer) == 1, (name, newer)
+        source = source.replace(newer, older, 1)
+    assert blob(source.encode()) == previous, (name, 'stage storage budget inverse')
+    return source
+
 def restore_packed_r16(name, source):
+    source = restore_stage_storage_budget(name, source)
     source = restore_native_astc_tiling(name, source)
     if name.split('/')[-1] == 'vk_pipeline_cache_cost.cpp' and blob(source.encode()) == '24da5e7f7a11828c177fff959ea72f3dbe95dd6e':
         after = "void PipelineCache::SerializeVulkanPipelineCache(const std::filesystem::path& filename,\n                                                 const vk::PipelineCache& pipeline_cache,\n                                                 u32 cache_version) {\n    auto timer = Eden::Performance::VulkanTimer(18);\n#ifdef PS5_NATIVE\n    // A soft rejection must re-arm the existing GPU-owner quota. Only a\n    // complete, compatible and installed snapshot is a successful save.\n    struct SaveReceipt {\n        std::atomic_bool& failed;\n        bool saved{};\n        ~SaveReceipt() {\n            if (!saved) failed.store(true, std::memory_order_release);\n        }\n    } receipt{flush_worker_failed};\n    // Keep shutdown and background saves serialized, including the read.\n    static std::mutex save_mutex;\n    std::unique_lock<std::mutex> save_lock;\n    std::filesystem::path staging;\n    bool staging_started{};\n    try {\n        save_lock = std::unique_lock{save_mutex};\n        size_t cache_size = 0;\n        std::vector<char> cache_data;\n        if (!pipeline_cache || pipeline_cache.Read(&cache_size, nullptr) != VK_SUCCESS ||\n            cache_size < kNativeDriverCacheHeaderSize) {\n            throw std::runtime_error(\"Driver cache size query failed or returned a short header\");\n        }\n        if (cache_size > kNativeDriverCacheStagingLimit) {\n            throw std::runtime_error(\"Driver cache exceeds native staging budget\");\n        }\n        cache_data.resize(cache_size);\n        // Encore deliberately rejects VK_INCOMPLETE, even with usable\n        // bytes: an overtaken read must not replace the complete checkpoint.\n        if (pipeline_cache.Read(&cache_size, cache_data.data()) != VK_SUCCESS ||\n            cache_size < kNativeDriverCacheHeaderSize || cache_size > cache_data.size()) {\n            throw std::runtime_error(\"Driver cache snapshot incomplete or invalid\");\n        }\n        // Enforce the same identity contract as LoadVulkanPipelineCache,\n        // before opening the staging file or changing the last good cache.\n        std::array<unsigned char, kNativeDriverCacheHeaderSize> driver_header{};\n        std::copy_n(cache_data.begin(), driver_header.size(), driver_header.begin());\n        if (!NativeDriverCacheHeaderMatches(driver_header, device.GetPhysical().GetProperties())) {\n            throw std::runtime_error(\"Driver cache snapshot has an incompatible header\");\n        }\n        staging = filename;\n        staging += \".new\";\n        std::ofstream file;\n        file.exceptions(std::ios::failbit | std::ios::badbit);\n        staging_started = true;\n        file.open(staging, std::ios::binary | std::ios::trunc);\n        file.write(VULKAN_CACHE_MAGIC_NUMBER.data(), VULKAN_CACHE_MAGIC_NUMBER.size())\n            .write(reinterpret_cast<const char*>(&cache_version), sizeof(cache_version));\n        file.write(cache_data.data(), static_cast<std::streamsize>(cache_size));\n        file.flush();\n        file.close();\n        std::error_code rename_error;\n        std::filesystem::rename(staging, filename, rename_error);\n        if (rename_error) {\n            std::error_code cleanup_error;\n            std::filesystem::remove(staging, cleanup_error);\n            staging_started = false;\n            throw std::runtime_error(\"Driver cache rename failed\");\n        }\n        last_cache_size.store(cache_size, std::memory_order_relaxed);\n        receipt.saved = true;\n        // Preserve the launcher/services success marker. Diagnostics are\n        // not part of the save receipt and cannot invalidate a saved file.\n        try {\n            LOG_INFO(Render_Vulkan, \"Saved PS5 driver pipeline cache atomically: {}\",\n                     Common::FS::PathToUTF8String(filename));\n        } catch (...) {\n        }\n    } catch (const std::exception& error) {\n        if (staging_started) {\n            std::error_code cleanup_error;\n            std::filesystem::remove(staging, cleanup_error);\n        }\n        // Cache saving is optional, including at shutdown after allocation\n        // failure. A failed warning must not terminate the process.\n        try {\n            LOG_WARNING(Common_Filesystem, \"Retained old driver cache after failed save: {}\", error.what());\n        } catch (...) {\n        }\n    }\n#else\n    try {\n        std::ofstream file(filename, std::ios::binary);\n        file.exceptions(std::ifstream::failbit);\n        if (!file.is_open())\n            return;\n        file.write(VULKAN_CACHE_MAGIC_NUMBER.data(), VULKAN_CACHE_MAGIC_NUMBER.size())\n            .write(reinterpret_cast<const char*>(&cache_version), sizeof(cache_version));\n        size_t cache_size = 0;\n        std::vector<char> cache_data;\n        if (pipeline_cache) {\n            pipeline_cache.Read(&cache_size, nullptr);\n            cache_data.resize(cache_size);\n            pipeline_cache.Read(&cache_size, cache_data.data());\n        }\n        file.write(cache_data.data(), cache_size);\n    } catch (const std::ios_base::failure& error) {\n        LOG_ERROR(Common_Filesystem, \"{}\", error.what());\n    }\n#endif\n}\n"

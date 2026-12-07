@@ -590,10 +590,7 @@ void GlobalMemoryToStorageBufferPass(IR::Program& program, const HostTranslateIn
     }
     // Do not partially populate reflection or rewrite IR when the complete
     // storage set cannot fit the host's descriptor budget.
-    size_t limit = Info::MAX_SSBOS;
-    if (host_info.max_descriptor_set_storage_buffers != 0) {
-        limit = (std::min)(limit, static_cast<size_t>(host_info.max_descriptor_set_storage_buffers));
-    }
+    const size_t limit = host_info.StorageBufferLimit(static_cast<u32>(Info::MAX_SSBOS));
     if (info.set.size() > limit || !program.info.storage_buffers_descriptors.empty()) {
         throw NotImplementedException("Global storage reflection exceeds stage capacity or is already populated");
     }
