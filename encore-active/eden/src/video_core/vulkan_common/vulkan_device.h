@@ -743,6 +743,14 @@ FN_MAX_LIMIT_LIST
         return extensions.transform_feedback && properties.transform_feedback.transformFeedbackDraw;
     }
 
+    // vkCmdDrawIndirectByteCountEXT has separate Vulkan VUIDs for the
+    // transform-feedback feature, 4-byte vertex stride and device limit.
+    [[nodiscard]] bool CanDrawIndirectByteCount(u64 vertex_stride) const noexcept {
+        return IsTransformFeedbackDrawSupported() && vertex_stride != 0 &&
+               vertex_stride % sizeof(u32) == 0 &&
+               vertex_stride <= properties.transform_feedback.maxTransformFeedbackBufferDataStride;
+    }
+
     /// Returns true if transform feedback query types are supported.
     bool IsTransformFeedbackQueriesSupported() const {
         return extensions.transform_feedback &&

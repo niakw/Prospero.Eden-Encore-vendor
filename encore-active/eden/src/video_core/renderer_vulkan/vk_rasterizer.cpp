@@ -319,6 +319,13 @@ void RasterizerVulkan::DrawIndirect() {
         return;
     }
     const auto& params = maxwell3d->draw_manager.indirect_state;
+    // Reject invalid driver-owned indirect arguments before any guest cache
+    // acquisition or GPU submission. Preserve OpenGL's separate contract.
+    if ((params.is_byte_count && !device.CanDrawIndirectByteCount(params.stride)) ||
+        (!params.is_byte_count &&
+         params.max_draw_counts > device.GetPhysical().GetProperties().limits.maxDrawIndirectCount)) {
+        return;
+    }
     buffer_cache.SetDrawIndirect(&params);
     PrepareDraw(params.is_indexed, std::nullopt, [this, &params](GraphicsPipeline* pipeline) {
         const auto [buffer_obj, offset] = buffer_cache.GetDrawIndirectGpuBuffer();
