@@ -1726,19 +1726,33 @@ bool BufferCache<P>::BindMultiRangeStorage(const Binding& binding, bool is_writt
         if (binding.segment_count < 2) {
             return false;
         }
-        if (binding.segment_first + binding.segment_count > pool.size()) {
+        if (binding.segment_first > pool.size() ||
+            binding.segment_count > pool.size() - binding.segment_first) {
             return false;
+        }
+        const auto segments = pool.subspan(binding.segment_first, binding.segment_count);
+        for (const MultiRangeSegment& segment : segments) {
+            if (!slot_buffers.contains(segment.buffer_id)) {
+                return false;
+            }
+            const Buffer& buffer = slot_buffers[segment.buffer_id];
+            if (segment.size == 0 || segment.device_addr < buffer.CpuAddr()) {
+                return false;
+            }
+            const u64 offset = buffer.Offset64(segment.device_addr);
+            if (offset > buffer.SizeBytes() || segment.size > buffer.SizeBytes() - offset) {
+                return false;
+            }
         }
         const u64 key = (static_cast<u64>(gpu_memory->GetID()) << 48) ^ binding.gpu_addr;
         runtime.ResetMultiRange();
-        for (u32 index = 0; index < binding.segment_count; ++index) {
-            const MultiRangeSegment& segment = pool[binding.segment_first + index];
+        for (const MultiRangeSegment& segment : segments) {
             Buffer& buffer = slot_buffers[segment.buffer_id];
             TouchBuffer(buffer, segment.buffer_id);
             if (SynchronizeBuffer(buffer, segment.device_addr, segment.size)) {
                 runtime.InvalidateMultiRange(key);
             }
-            const u32 offset = buffer.Offset(segment.device_addr);
+            const u64 offset = buffer.Offset64(segment.device_addr);
             buffer.MarkUsage(offset, segment.size);
             if (is_written) {
                 MarkWrittenBuffer(segment.buffer_id, segment.device_addr, segment.size);

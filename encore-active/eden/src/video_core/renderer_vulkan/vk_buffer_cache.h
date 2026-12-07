@@ -239,7 +239,7 @@ public:
         multi_range_total = 0;
     }
 
-    void PushMultiRangeSource(const Buffer& buffer, u32 offset, u32 size) {
+    void PushMultiRangeSource(const Buffer& buffer, u64 offset, u32 size) {
         const vk::MemoryLocation location = buffer.Location();
         multi_range_sources.push_back(MultiRangeSource{
             .handle = buffer.Handle(),
