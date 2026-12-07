@@ -95,9 +95,18 @@ bool MultiRangeBufferCache::CanBindSparse(std::span<const MultiRangeSource> sour
     return use_sparse &&
            std::none_of(sources.begin(), sources.end(),
                         [block = block_size, bits = sparse_memory_type_bits](auto const& e) {
+                            constexpr VkDeviceSize max_offset =
+                                (std::numeric_limits<VkDeviceSize>::max)();
+                            // The allocation offset and the source buffer offset are
+                            // independent 64-bit values. Validate their sum before
+                            // constructing VkSparseMemoryBind::memoryOffset.
+                            if (e.memory == VK_NULL_HANDLE || e.memory_type >= 32 ||
+                                ((bits >> e.memory_type) & 1) == 0 ||
+                                e.memory_offset > max_offset - e.offset) {
+                                return true;
+                            }
                             const VkDeviceSize memory_offset = e.memory_offset + e.offset;
-                            return e.memory == VK_NULL_HANDLE || e.memory_type >= 32 ||
-                                   ((bits >> e.memory_type) & 1) == 0 ||
+                            return e.size > max_offset - memory_offset ||
                                    (memory_offset % block) != 0 || (e.size % block) != 0;
                         });
 }
