@@ -801,6 +801,76 @@ void BufferCacheRuntime::ClearBuffer(VkBuffer dest_buffer, u32 offset, size_t si
     });
 }
 
+VkBuffer BufferCacheRuntime::PrepareMultiRangeIndirectBuffer(u64 key) {
+    if (multi_range_sources.empty() || multi_range_total == 0) {
+        return VK_NULL_HANDLE;
+    }
+    const MultiRangeRef ref = multi_range_buffers.Get(device, scheduler, memory_allocator, key,
+                                                      multi_range_sources, multi_range_total);
+    if (ref.handle == VK_NULL_HANDLE) {
+        return VK_NULL_HANDLE;
+    }
+    if (ref.needs_gather) {
+        PreCopyBarrier();
+        VkDeviceSize dst_offset = 0;
+#ifdef PS5_NATIVE
+        // One command can copy multiple non-overlapping slices from the
+        // same source buffer. Group adjacent owner runs in an eight-entry
+        // stack batch, never reorder guest bytes or change the barrier pair.
+        // A different source, or a full batch, flushes in FIFO order.
+        VkBuffer grouped_source = VK_NULL_HANDLE;
+        std::array<VideoCommon::BufferCopy, 8> grouped_copies{};
+        std::size_t grouped_count = 0;
+        const auto flush_group = [&] {
+            if (grouped_count == 0) return;
+            CopyBuffer(ref.handle, grouped_source,
+                       std::span<const VideoCommon::BufferCopy>{grouped_copies.data(), grouped_count},
+                       false);
+            grouped_count = 0;
+        };
+        for (const MultiRangeSource& source : multi_range_sources) {
+            // Consecutive guest ranges that also occupy adjacent bytes in
+            // the SAME source buffer are one Vulkan region, not merely one
+            // scheduler command. Get() already checked each size and
+            // destination sum against the allocated gathered-buffer extent.
+            if (grouped_count && source.handle == grouped_source) {
+                auto& last = grouped_copies[grouped_count - 1];
+                if (last.src_offset + last.size == source.offset &&
+                    last.dst_offset + last.size == dst_offset) {
+                    last.size += size_t(source.size);
+                    dst_offset += source.size;
+                    continue;
+                }
+            }
+            if (source.handle != grouped_source || grouped_count == grouped_copies.size())
+                flush_group();
+            grouped_source = source.handle;
+            grouped_copies[grouped_count++] = VideoCommon::BufferCopy{
+                .src_offset = u64(source.offset),
+                .dst_offset = u64(dst_offset),
+                .size = size_t(source.size),
+            };
+            dst_offset += source.size;
+        }
+        flush_group();
+#else
+        for (const MultiRangeSource& source : multi_range_sources) {
+            const std::array<VideoCommon::BufferCopy, 1> copy{VideoCommon::BufferCopy{
+                .src_offset = u64(source.offset),
+                .dst_offset = u64(dst_offset),
+                .size = size_t(source.size),
+            }};
+            CopyBuffer(ref.handle, source.handle, copy, false);
+            dst_offset += source.size;
+        }
+#endif
+        PostCopyBarrier();
+        multi_range_buffers.MarkGathered(key);
+    }
+    // Indirect draws do not consume shader-descriptor queue slots.
+    return ref.handle;
+}
+
 bool BufferCacheRuntime::BindMultiRangeStorageBuffer(u64 key, bool is_written) {
     if (::Eden::DevVulkan::disable_multi_range) {
         return false;
