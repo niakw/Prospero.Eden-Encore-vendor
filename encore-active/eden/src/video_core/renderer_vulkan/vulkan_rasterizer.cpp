@@ -2581,14 +2581,11 @@ void RasterizerVulkan::DispatchCompute() {
         const auto post_op = VideoCommon::ObtainBufferOperation::DoNothing;
         const auto [buffer, offset] =
             buffer_cache.ObtainBuffer(*indirect_address, 12, sync_info, post_op);
-#ifdef PS5_NATIVE
-        // A guest indirect-command address can become unmapped after a
-        // shader/descriptor remap. Reject the missing binding before Vulkan
-        // barriers or a worker lambda captures buffer->Handle().
-        if (!buffer || buffer->Handle() == VK_NULL_HANDLE) {
+        // A fallback VkBuffer can have a handle but no guest storage.
+        if (!buffer || buffer->SizeBytes() < 12 || offset % 4 != 0 ||
+            offset > buffer->SizeBytes() - 12 || buffer->Handle() == VK_NULL_HANDLE) {
             return;
         }
-#endif
         buffer->MarkUsage(offset, 12);
         scheduler.RequestOutsideRenderPassOperationContext();
         // Lichii #1246: keep the input barrier in the dispatch command. Vulkan

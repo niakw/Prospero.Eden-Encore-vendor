@@ -424,11 +424,21 @@ void RasterizerOpenGL::DispatchCompute() {
     if (indirect_address) {
         // DispatchIndirect
         static constexpr auto sync_info = VideoCommon::ObtainBufferSynchronize::FullSynchronize;
-        const auto post_op = VideoCommon::ObtainBufferOperation::DiscardWrite;
+        const auto post_op = VideoCommon::ObtainBufferOperation::DoNothing;
         const auto [buffer, offset] =
             buffer_cache.ObtainBuffer(*indirect_address, 12, sync_info, post_op);
+        if (!buffer || buffer->SizeBytes() < 12 || offset % 4 != 0 ||
+            offset > buffer->SizeBytes() - 12 || buffer->Handle() == 0) {
+            return;
+        }
+        buffer->MarkUsage(offset, 12);
+        glMemoryBarrier(GL_COMMAND_BARRIER_BIT | GL_SHADER_STORAGE_BARRIER_BIT |
+                        GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_UNIFORM_BARRIER_BIT |
+                        GL_TEXTURE_FETCH_BARRIER_BIT);
         glBindBuffer(GL_DISPATCH_INDIRECT_BUFFER, buffer->Handle());
         glDispatchComputeIndirect(static_cast<GLintptr>(offset));
+        ++num_queued_commands;
+        has_written_global_memory |= pipeline->WritesGlobalMemory();
         return;
     }
     glDispatchCompute(qmd.grid_dim_x, qmd.grid_dim_y, qmd.grid_dim_z);
