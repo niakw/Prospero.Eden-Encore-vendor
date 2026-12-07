@@ -733,6 +733,9 @@ public:
 
     void SetObjectNameEXT(const char* name) const;
 
+    // Actual VMA-backed bytes, excluding shared block slack. Null/unbacked images return zero.
+    [[nodiscard]] VkDeviceSize AllocationSize() const noexcept;
+
     [[nodiscard]] VkImageUsageFlags UsageFlags() const noexcept {
         return usage;
     }

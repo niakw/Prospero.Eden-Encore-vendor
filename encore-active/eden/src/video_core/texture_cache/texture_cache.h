@@ -82,6 +82,28 @@ using VideoCore::Surface::PixelFormat;
 using VideoCore::Surface::SurfaceType;
 using namespace Common::Literals;
 
+// Use the actual dense Vulkan ASTC allocation rather than inferring it from
+// padded guest bytes and the current recompression setting. Keep the existing
+// estimate for other formats/backends and separately tracked scaled images.
+template <typename Image>
+[[nodiscard]] u64 UnscaledImageMemoryBytes(const Image& image) {
+    if constexpr (requires { image.OriginalAllocationSize(); }) {
+        if (IsPixelFormatASTC(image.info.format) &&
+            True(image.flags & (ImageFlagBits::AcceleratedUpload | ImageFlagBits::Converted))) {
+            if (const u64 allocated = image.OriginalAllocationSize(); allocated != 0) {
+                return allocated;
+            }
+        }
+    }
+    u64 tentative_size = (std::max)(image.guest_size_bytes, image.unswizzled_size_bytes);
+    if ((IsPixelFormatASTC(image.info.format) &&
+         True(image.flags & ImageFlagBits::AcceleratedUpload)) ||
+        True(image.flags & ImageFlagBits::Converted)) {
+        tentative_size = TranscodedAstcSize(tentative_size, image.info.format);
+    }
+    return Common::AlignUp(tentative_size, 1024);
+}
+
 template <class P>
 TextureCache<P>::TextureCache(Runtime& runtime_, Tegra::MaxwellDeviceMemoryManager& device_memory_)
     : runtime{runtime_}, device_memory{device_memory_} {
@@ -243,13 +265,7 @@ void TextureCache<P>::RunGarbageCollector() {
                 --remaining;
                 candidates.push_back(id);
                 capacity += rounded;
-                u64 reclaimed = (std::max)(image.guest_size_bytes, image.unswizzled_size_bytes);
-                if ((IsPixelFormatASTC(image.info.format) &&
-                     True(image.flags & ImageFlagBits::AcceleratedUpload)) ||
-                    True(image.flags & ImageFlagBits::Converted)) {
-                    reclaimed = TranscodedAstcSize(reclaimed, image.info.format);
-                }
-                reclaimed = Common::AlignUp(reclaimed, 1024);
+                const u64 reclaimed = UnscaledImageMemoryBytes(image);
                 projected_usage -= (std::min)(projected_usage, reclaimed);
                 return projected_usage < stop_usage;
             });
@@ -4299,13 +4315,7 @@ void TextureCache<P>::RegisterImage(ImageId image_id) {
     ASSERT_MSG(False(image.flags & ImageFlagBits::Registered),
                "Trying to register an already registered image");
     image.flags |= ImageFlagBits::Registered;
-    u64 tentative_size = (std::max)(image.guest_size_bytes, image.unswizzled_size_bytes);
-    if ((IsPixelFormatASTC(image.info.format) &&
-         True(image.flags & ImageFlagBits::AcceleratedUpload)) ||
-        True(image.flags & ImageFlagBits::Converted)) {
-        tentative_size = TranscodedAstcSize(tentative_size, image.info.format);
-    }
-    total_used_memory += Common::AlignUp(tentative_size, 1024);
+    total_used_memory += UnscaledImageMemoryBytes(slot_images[image_id]);
     image.lru_index = lru_cache.Insert(image_id, frame_tick);
 
     ForEachGPUPage(image.gpu_addr, image.guest_size_bytes, [this, image_id](u64 page) {
@@ -4513,17 +4523,11 @@ void TextureCache<P>::DeleteImage(ImageId image_id, bool immediate_delete) {
         total_used_memory -= GetScaledImageSizeBytes(image);
 #endif
     }
-    u64 tentative_size = (std::max)(image.guest_size_bytes, image.unswizzled_size_bytes);
-    if ((IsPixelFormatASTC(image.info.format) &&
-         True(image.flags & ImageFlagBits::AcceleratedUpload)) ||
-        True(image.flags & ImageFlagBits::Converted)) {
-        tentative_size = TranscodedAstcSize(tentative_size, image.info.format);
-    }
+    const u64 reclaimed_bytes = UnscaledImageMemoryBytes(slot_images[image_id]);
 #ifdef PS5_NATIVE
-    const u64 reclaimed_bytes = Common::AlignUp(tentative_size, 1024);
     total_used_memory -= (std::min)(total_used_memory, reclaimed_bytes);
 #else
-    total_used_memory -= Common::AlignUp(tentative_size, 1024);
+    total_used_memory -= reclaimed_bytes;
 #endif
     const GPUVAddr gpu_addr = image.gpu_addr;
     const auto alloc_it = image_allocs_table.find(gpu_addr);

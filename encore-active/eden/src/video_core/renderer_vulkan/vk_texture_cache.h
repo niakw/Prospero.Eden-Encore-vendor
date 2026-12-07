@@ -455,6 +455,11 @@ public:
         return (this->*current_image).UsageFlags();
     }
 
+    // The base and scaled images are accounted separately by TextureCache.
+    [[nodiscard]] u64 OriginalAllocationSize() const noexcept {
+        return original_image.AllocationSize();
+    }
+
     /// True once the initial layout transition has been accepted by the scheduler.
     [[nodiscard]] bool IsInitialized() const noexcept { return initialized; }
 

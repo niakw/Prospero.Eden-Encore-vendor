@@ -8366,6 +8366,7 @@ _ASTC_MIP_CHAIN_20261207 = {
 }
 
 def restore_astc_mip_chain_20261207(name, source):
+    source = restore_astc_allocation_bytes_20261207(name, source)
     record = _ASTC_MIP_CHAIN_20261207.get(name.split('/')[-1])
     if record is None or blob(source.encode()) != record['after_blob']:
         return source
@@ -8387,4 +8388,77 @@ def restore_astc_range_completion_20261207(name, source):
     previous = source.replace(after, before, 1)
     assert blob(previous.encode()) == record['before_blob'], name
     assert previous.count(before) == 1 and previous.replace(before, after, 1) == source, name
+    return previous
+
+
+# Exact allocation-accounting successor, only for the historical source oracles.
+_ASTC_ALLOCATION_BYTES_20261207 = {
+  "vulkan_wrapper.h": {
+    "before_blob": "05af4bc6940bc561659436e141aba8d2cc534814",
+    "after_blob": "c09b306ba488cd025a65018c739b1b43d923f043",
+    "edits": [
+      [
+        "    [[nodiscard]] VkImageUsageFlags UsageFlags() const noexcept {\n        return usage;\n    }",
+        "    // Actual VMA-backed bytes, excluding shared block slack. Null/unbacked images return zero.\n    [[nodiscard]] VkDeviceSize AllocationSize() const noexcept;\n\n    [[nodiscard]] VkImageUsageFlags UsageFlags() const noexcept {\n        return usage;\n    }"
+      ]
+    ]
+  },
+  "vulkan_wrapper.cpp": {
+    "before_blob": "90bf870381703ae080330494fe6fb7bb4f17be0d",
+    "after_blob": "1f92c793c6c1433478c1d864a00df3224550ecb4",
+    "edits": [
+      [
+        "void Image::Release() const noexcept {",
+        "VkDeviceSize Image::AllocationSize() const noexcept {\n    if (!handle || !allocator || !allocation) {\n        return 0;\n    }\n    VmaAllocationInfo info{};\n    vmaGetAllocationInfo(allocator, allocation, &info);\n    return info.size;\n}\n\nvoid Image::Release() const noexcept {"
+      ]
+    ]
+  },
+  "vk_texture_cache.h": {
+    "before_blob": "5af8bade7c12d5021569bfb3deb33867d9b24bae",
+    "after_blob": "57ae50a7d0295d6d9f98f7f8f121e1e03418a03f",
+    "edits": [
+      [
+        "    /// True once the initial layout transition has been accepted by the scheduler.",
+        "    // The base and scaled images are accounted separately by TextureCache.\n    [[nodiscard]] u64 OriginalAllocationSize() const noexcept {\n        return original_image.AllocationSize();\n    }\n\n    /// True once the initial layout transition has been accepted by the scheduler."
+      ]
+    ]
+  },
+  "texture_cache.h": {
+    "before_blob": "e90596280a3e501608389f6e6d1fb2e86c5e8a52",
+    "after_blob": "8f59ea1ab81b264c5fa88798968bedea9a88916e",
+    "edits": [
+      [
+        "using namespace Common::Literals;\n\ntemplate <class P>\nTextureCache<P>::TextureCache",
+        "using namespace Common::Literals;\n\n// Use the actual dense Vulkan ASTC allocation rather than inferring it from\n// padded guest bytes and the current recompression setting. Keep the existing\n// estimate for other formats/backends and separately tracked scaled images.\ntemplate <typename Image>\n[[nodiscard]] u64 UnscaledImageMemoryBytes(const Image& image) {\n    if constexpr (requires { image.OriginalAllocationSize(); }) {\n        if (IsPixelFormatASTC(image.info.format) &&\n            True(image.flags & (ImageFlagBits::AcceleratedUpload | ImageFlagBits::Converted))) {\n            if (const u64 allocated = image.OriginalAllocationSize(); allocated != 0) {\n                return allocated;\n            }\n        }\n    }\n    u64 tentative_size = (std::max)(image.guest_size_bytes, image.unswizzled_size_bytes);\n    if ((IsPixelFormatASTC(image.info.format) &&\n         True(image.flags & ImageFlagBits::AcceleratedUpload)) ||\n        True(image.flags & ImageFlagBits::Converted)) {\n        tentative_size = TranscodedAstcSize(tentative_size, image.info.format);\n    }\n    return Common::AlignUp(tentative_size, 1024);\n}\n\ntemplate <class P>\nTextureCache<P>::TextureCache"
+      ],
+      [
+        "                u64 reclaimed = (std::max)(image.guest_size_bytes, image.unswizzled_size_bytes);\n                if ((IsPixelFormatASTC(image.info.format) &&\n                     True(image.flags & ImageFlagBits::AcceleratedUpload)) ||\n                    True(image.flags & ImageFlagBits::Converted)) {\n                    reclaimed = TranscodedAstcSize(reclaimed, image.info.format);\n                }\n                reclaimed = Common::AlignUp(reclaimed, 1024);",
+        "                const u64 reclaimed = UnscaledImageMemoryBytes(image);"
+      ],
+      [
+        "    u64 tentative_size = (std::max)(image.guest_size_bytes, image.unswizzled_size_bytes);\n    if ((IsPixelFormatASTC(image.info.format) &&\n         True(image.flags & ImageFlagBits::AcceleratedUpload)) ||\n        True(image.flags & ImageFlagBits::Converted)) {\n        tentative_size = TranscodedAstcSize(tentative_size, image.info.format);\n    }\n    total_used_memory += Common::AlignUp(tentative_size, 1024);",
+        "    total_used_memory += UnscaledImageMemoryBytes(slot_images[image_id]);"
+      ],
+      [
+        "    u64 tentative_size = (std::max)(image.guest_size_bytes, image.unswizzled_size_bytes);\n    if ((IsPixelFormatASTC(image.info.format) &&\n         True(image.flags & ImageFlagBits::AcceleratedUpload)) ||\n        True(image.flags & ImageFlagBits::Converted)) {\n        tentative_size = TranscodedAstcSize(tentative_size, image.info.format);\n    }\n#ifdef PS5_NATIVE\n    const u64 reclaimed_bytes = Common::AlignUp(tentative_size, 1024);\n    total_used_memory -= (std::min)(total_used_memory, reclaimed_bytes);\n#else\n    total_used_memory -= Common::AlignUp(tentative_size, 1024);\n#endif",
+        "    const u64 reclaimed_bytes = UnscaledImageMemoryBytes(slot_images[image_id]);\n#ifdef PS5_NATIVE\n    total_used_memory -= (std::min)(total_used_memory, reclaimed_bytes);\n#else\n    total_used_memory -= reclaimed_bytes;\n#endif"
+      ]
+    ]
+  }
+}
+
+def restore_astc_allocation_bytes_20261207(name, source):
+    record = _ASTC_ALLOCATION_BYTES_20261207.get(name.split('/')[-1])
+    if record is None or blob(source.encode()) != record["after_blob"]:
+        return source
+    previous = source
+    for before, after in reversed(record["edits"]):
+        assert previous.count(after) == 1, name
+        previous = previous.replace(after, before, 1)
+    assert blob(previous.encode()) == record["before_blob"], name
+    forward = previous
+    for before, after in record["edits"]:
+        assert forward.count(before) == 1, name
+        forward = forward.replace(before, after, 1)
+    assert forward == source, name
     return previous
