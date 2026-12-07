@@ -5692,8 +5692,181 @@ def restore_indirect_graphics_successor(name, source):
     assert blob(source.encode()) == prior_blob, "indirect owner predecessor drift"
     return source
 
+# Exact, whole-file successor from the reviewed graphics descriptor / NVN
+# integration to the frozen literal-bits FC27 receipt. The 11 hunks are
+# authenticated against BOTH full Git blob SHAs. No live C++ is rewritten.
+_GRAPHICS_DESCRIPTOR_SUCCESSOR_HUNKS = [
+  {
+    "line": 132,
+    "before": [
+      "DescriptorLayoutBuilder MakeBuilder(const Device& device, std::span<const Shader::Info> infos) {"
+    ],
+    "after": [
+      "DescriptorLayoutBuilder MakeBuilder(const Device& device, std::span<const Shader::Info> infos,",
+      "                                    u32 color_attachments) {"
+    ]
+  },
+  {
+    "line": 143,
+    "before": [
+      "        builder.Add(infos[index], StageFlag(infos[index], stages.at(index)));"
+    ],
+    "after": [
+      "        builder.Add(infos[index], StageFlag(infos[index], stages.at(index)), color_attachments);"
+    ]
+  },
+  {
+    "line": 422,
+    "before": [
+      "    DescriptorLayoutBuilder builder{MakeBuilder(device, stage_infos)};"
+    ],
+    "after": [
+      "    DescriptorLayoutBuilder builder{MakeBuilder(",
+      "        device, stage_infos, MakeRenderPassKey(key.state, device).ColorAttachmentCount())};"
+    ]
+  },
+  {
+    "line": 683,
+    "before": [],
+    "after": [
+      "                    // Native NVN slot metadata belongs to shader reflection, not",
+      "                    // the physical slot order of the flattened descriptor list.",
+      "                    // Preserve NS1 behavior for ordinary Maxwell records.",
+      "                    const bool nvn_sized = info.nvn_buffer_used.any() &&",
+      "                        std::ranges::any_of(info.storage_buffers_descriptors,",
+      "                            [&](const auto& desc) {",
+      "                                return desc.cbuf_index == bank &&",
+      "                                       desc.cbuf_offset == offset &&",
+      "                                       Shader::IsNvnStorageBufferUsed(info, desc);",
+      "                            });"
+    ]
+  },
+  {
+    "line": 694,
+    "before": [
+      "                    buffer_cache.BindGraphicsStorageBuffer(stage, index, bank, offset, writable);"
+    ],
+    "after": [
+      "                    buffer_cache.BindGraphicsStorageBuffer(stage, index, bank, offset, writable,",
+      "                                                          nvn_sized);"
+    ]
+  },
+  {
+    "line": 701,
+    "before": [],
+    "after": [
+      "        // Every texture/image handle read indexes the Maxwell CBUF bank.",
+      "        // Shader reflection is guest-derived; ASSERT-enabled is not a",
+      "        // release-mode range check. Validate the entire active descriptor",
+      "        // set before the first handle lookup or descriptor publication.",
+      "        const auto valid_handles{[&](const auto& descriptors) {",
+      "            for (const auto& desc : descriptors) {",
+      "                if (desc.count == 0) continue;",
+      "                if (desc.cbuf_index == Shader::IMMEDIATE_HANDLE_CBUF_INDEX) {",
+      "                    if (desc.count != 1) return false;",
+      "                    continue;",
+      "                }",
+      "                if (desc.cbuf_index == Shader::ATTRIBUTE_HANDLE_CBUF_INDEX) {",
+      "                    // The native cost owner resolves the current per-draw attribute handle.",
+      "                    continue;",
+      "                }",
+      "                if (desc.cbuf_index >= cbufs.size() ||",
+      "                    !cbufs[desc.cbuf_index].enabled || desc.size_shift >= 32) {",
+      "                    return false;",
+      "                }",
+      "                if (desc.has_secondary &&",
+      "                    (desc.secondary_cbuf_index >= cbufs.size() ||",
+      "                     !cbufs[desc.secondary_cbuf_index].enabled)) {",
+      "                    return false;",
+      "                }",
+      "                // The GPU handle walker computes index << size_shift and",
+      "                // then adds the CBUF word offset as u32. Reject a wrapping",
+      "                // final array element instead of reading an earlier CBUF",
+      "                // word or pairing two unrelated texture handles.",
+      "                const u64 last_index_offset = u64{desc.count - 1} << desc.size_shift;",
+      "                if (last_index_offset > u64{~u32{0}} - desc.cbuf_offset ||",
+      "                    (desc.has_secondary && desc.secondary_is_dynamic &&",
+      "                     last_index_offset > u64{~u32{0}} - desc.secondary_cbuf_offset)) {",
+      "                    return false;",
+      "                }",
+      "            }",
+      "            return true;",
+      "        }};",
+      "        if ((Spec::has_texture_buffers &&",
+      "             !valid_handles(info.texture_buffer_descriptors)) ||",
+      "            (Spec::has_image_buffers &&",
+      "             !valid_handles(info.image_buffer_descriptors)) ||",
+      "            !valid_handles(info.texture_descriptors) ||",
+      "            (Spec::has_images && !valid_handles(info.image_descriptors))) {",
+      "            return false;",
+      "        }"
+    ]
+  },
+  {
+    "line": 759,
+    "before": [
+      "                          std::is_same_v<decltype(desc), const Shader::TextureBufferDescriptor&>) {"
+    ],
+    "after": [
+      "                          std::is_same_v<decltype(desc), const Shader::TextureBufferDescriptor&> ||",
+      "                          std::is_same_v<decltype(desc), const Shader::ImageDescriptor&> ||",
+      "                          std::is_same_v<decltype(desc), const Shader::ImageBufferDescriptor&>) {"
+    ]
+  },
+  {
+    "line": 914,
+    "before": [
+      "        buffer_cache.UpdateGraphicsBuffers(is_indexed);"
+    ],
+    "after": [
+      "        if (!buffer_cache.UpdateGraphicsBuffers(is_indexed)) {",
+      "            return false;",
+      "        }"
+    ]
+  },
+  {
+    "line": 937,
+    "before": [],
+    "after": [
+      "        if (buffer_cache.HasBufferAdmissionFailure()) return;"
+    ]
+  },
+  {
+    "line": 947,
+    "before": [],
+    "after": [
+      "        if (buffer_cache.HasBufferAdmissionFailure()) return;"
+    ]
+  },
+  {
+    "line": 987,
+    "before": [],
+    "after": [
+      "    if (buffer_cache.HasBufferAdmissionFailure()) return false;"
+    ]
+  }
+]
+
+def restore_graphics_descriptor_successor(name, source):
+    if name.split('/')[-1] != "vk_graphics_pipeline_cost.cpp":
+        return source
+    from_blob = "cc5eddac8ae4e92bba6a29a513aaa9d77cb08cf6"
+    to_blob = "1945921f49327d68735fbed3a0a7c9d5008b40d2"
+    if blob(source.encode()) != from_blob:
+        return source
+    lines = source.split('\n')
+    for hunk in reversed(_GRAPHICS_DESCRIPTOR_SUCCESSOR_HUNKS):
+        start = hunk["line"]
+        end = start + len(hunk["after"])
+        assert lines[start:end] == hunk["after"], "graphics descriptor owner drift"
+        lines[start:end] = hunk["before"]
+    result = '\n'.join(lines)
+    assert blob(result.encode()) == to_blob, "graphics historical owner drift"
+    return result
+
 def restore_literal_bits(name, source):
     source = restore_indirect_graphics_successor(name, source)
+    source = restore_graphics_descriptor_successor(name, source)
     source = restore_cbuf_handle_extent(name, source)
     source = restore_cbuf_handle_admission(name, source)
     source = restore_multirange_admission(name, source)
