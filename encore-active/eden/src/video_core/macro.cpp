@@ -1359,8 +1359,15 @@ bool MacroJITx64Impl::Compile_NextInstruction(Core::System& system) {
             mov(rax, end_of_code);
             test(BRANCH_HOLDER, BRANCH_HOLDER);
             cmove(BRANCH_HOLDER, rax);
-            // Jump to next instruction to skip delay slot check
-            je(labels[pc + 1], T_NEAR);
+            // An exit on the final guest opcode has no delay slot.
+            // Never reference an unbound labels[code.size()] during JIT
+            // linking; finish the program instead.
+            if (static_cast<size_t>(pc) + 1 < code.size() &&
+                static_cast<size_t>(pc) + 1 < labels.size()) {
+                je(labels[pc + 1], T_NEAR);
+            } else {
+                je(end_of_code, T_NEAR);
+            }
         } else {
             // TODO(ogniK): Optimize delay slot branching
             Xbyak::Label no_delay_slot{};
