@@ -668,6 +668,13 @@ template <class P>
 std::pair<typename P::Buffer*, u64> BufferCache<P>::ObtainBuffer(GPUVAddr gpu_addr, u32 size,
                                                                  ObtainBufferSynchronize sync_info,
                                                                  ObtainBufferOperation post_op) {
+    // This API exposes one physical owner. A valid first PTE is insufficient
+    // for a fragmented or partially unmapped GPU span.
+    if (!gpu_memory || size == 0 ||
+        (!gpu_memory->IsGranularRange(gpu_addr, size) &&
+         !gpu_memory->IsContinuousRange(gpu_addr, size))) {
+        return {&slot_buffers[NULL_BUFFER_ID], 0};
+    }
     const std::optional<DAddr> device_addr = gpu_memory->GpuToCpuAddress(gpu_addr);
     if (!device_addr) {
         return {&slot_buffers[NULL_BUFFER_ID], 0};
@@ -722,6 +729,11 @@ bool BufferCache<P>::MarkObtainedBufferWritten(GPUVAddr gpu_addr, u32 size,
                                                const Buffer& expected, u64 offset) {
     // Caller holds the buffer-cache lock from acquisition through submission.
     // Do not allocate a new owner or publish a rejected transfer.
+    if (!gpu_memory || size == 0 ||
+        (!gpu_memory->IsGranularRange(gpu_addr, size) &&
+         !gpu_memory->IsContinuousRange(gpu_addr, size))) {
+        return false;
+    }
     const auto device_addr = gpu_memory->GpuToCpuAddress(gpu_addr);
     if (!device_addr || *device_addr == 0 || size == 0) {
         return false;
