@@ -1732,7 +1732,7 @@ bool BufferCache<P>::BindMultiRangeStorage(const Binding& binding, bool is_writt
         }
         const auto segments = pool.subspan(binding.segment_first, binding.segment_count);
         for (const MultiRangeSegment& segment : segments) {
-            if (!slot_buffers.contains(segment.buffer_id)) {
+            if (!segment.buffer_id || !slot_buffers.contains(segment.buffer_id)) {
                 return false;
             }
             const Buffer& buffer = slot_buffers[segment.buffer_id];
@@ -1749,13 +1749,15 @@ bool BufferCache<P>::BindMultiRangeStorage(const Binding& binding, bool is_writt
         for (const MultiRangeSegment& segment : segments) {
             Buffer& buffer = slot_buffers[segment.buffer_id];
             TouchBuffer(buffer, segment.buffer_id);
-            if (SynchronizeBuffer(buffer, segment.device_addr, segment.size)) {
-                runtime.InvalidateMultiRange(key);
-            }
+            SynchronizeBuffer(buffer, segment.device_addr, segment.size);
             const u64 offset = buffer.Offset64(segment.device_addr);
             buffer.MarkUsage(offset, segment.size);
             runtime.PushMultiRangeSource(buffer, offset, segment.size);
         }
+        // A scheduler tick is not a content version: multiple GPU writes can
+        // share it, and graphics writes need not update it. Refresh gathered
+        // copies even when no CPU upload occurred; sparse aliases remain live.
+        runtime.InvalidateMultiRange(key);
         if (!runtime.BindMultiRangeStorageBuffer(key, is_written)) {
             return false;
         }
@@ -1974,8 +1976,8 @@ void BufferCache<P>::BindHostComputeTextureBuffers() {
 
 template <class P>
 void BufferCache<P>::DoUpdateGraphicsBuffers(bool is_indexed) {
-    graphics_segments.clear();
     BufferOperations([&]() {
+        graphics_segments.clear();
         if (is_indexed) {
             UpdateIndexBuffer();
         }
@@ -1994,8 +1996,8 @@ void BufferCache<P>::DoUpdateGraphicsBuffers(bool is_indexed) {
 
 template <class P>
 void BufferCache<P>::DoUpdateComputeBuffers() {
-    compute_segments.clear();
     BufferOperations([&]() {
+        compute_segments.clear();
         UpdateComputeUniformBuffers();
         UpdateComputeStorageBuffers();
         UpdateComputeTextureBuffers();
@@ -2922,6 +2924,15 @@ void BufferCache<P>::DeleteBuffer(BufferId buffer_id, bool do_not_mark) {
         channel.has_deleted_buffers = true;
     };
 
+    // Segment pools also retain slot IDs across allocations during a single
+    // update. Scrub them before an erased slot can be reused by another owner.
+    for (auto* pool : {&graphics_segments, &compute_segments}) {
+        for (auto& segment : *pool) {
+            if (segment.buffer_id == buffer_id) {
+                segment.buffer_id = BufferId{};
+            }
+        }
+    }
     scrub_channel(*channel_state);
     for (const size_t channel_id : active_channel_ids) {
         auto& channel = channel_storage[channel_id];

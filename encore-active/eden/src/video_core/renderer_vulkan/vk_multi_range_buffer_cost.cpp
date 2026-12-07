@@ -332,6 +332,11 @@ MultiRangeRef MultiRangeBufferCache::Get(const Device& device, Scheduler& schedu
 #endif
         covered += source.size;
     }
+    // The logical binding is an exact concatenation of source ranges.
+    // A trailing hole would expose uninitialized gathered bytes or unbound sparse pages.
+    if (covered != total) {
+        return MultiRangeRef{};
+    }
     if (!retired.empty()) {
         DrainRetired(scheduler);
     }
