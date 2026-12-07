@@ -391,9 +391,9 @@ public:
         current_draw_indirect = current_draw_indirect_;
     }
 
-    [[nodiscard]] std::pair<Buffer*, u32> GetDrawIndirectCount();
+    [[nodiscard]] std::pair<Buffer*, u64> GetDrawIndirectCount();
 
-    [[nodiscard]] std::pair<Buffer*, u32> GetDrawIndirectBuffer();
+    [[nodiscard]] std::pair<Buffer*, u64> GetDrawIndirectBuffer();
 
     template <typename Func>
     void BufferOperations(Func&& func) {

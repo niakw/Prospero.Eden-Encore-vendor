@@ -1496,9 +1496,14 @@ void BufferCache<P>::BindHostDrawIndirectBuffers() {
         if (binding.buffer_id == NULL_BUFFER_ID || binding.size == 0) {
             return;
         }
-        Buffer& buffer = slot_buffers[binding.buffer_id];
-        TouchBuffer(buffer, binding.buffer_id);
-        SynchronizeBuffer(buffer, binding.device_addr, binding.size);
+        const auto [buffer, offset] = LookupCPUBuffer(binding.device_addr, binding.size);
+        if (!buffer || !slot_buffers.contains(binding.buffer_id) ||
+            buffer != &slot_buffers[binding.buffer_id] || offset % sizeof(u32) != 0) {
+            return;
+        }
+        TouchBuffer(*buffer, binding.buffer_id);
+        SynchronizeBuffer(*buffer, binding.device_addr, binding.size);
+        buffer->MarkUsage(offset, binding.size);
     };
     if (current_draw_indirect->include_count) {
         bind_buffer(channel_state->count_buffer_binding);
@@ -2069,8 +2074,18 @@ void BufferCache<P>::UpdateDrawIndirect() {
             binding = NULL_BINDING;
             return;
         }
+        // The actual command stream is a read of every byte, not only
+        // the first translated page. Until a gather owner exists, do not
+        // bind unrelated physical pages as indirect commands.
+        if (gpu_addr % sizeof(u32) != 0 ||
+            size > (std::numeric_limits<GPUVAddr>::max)() - gpu_addr ||
+            (!gpu_memory->IsGranularRange(gpu_addr, size) &&
+             !gpu_memory->IsContinuousRange(gpu_addr, size))) {
+            binding = NULL_BINDING;
+            return;
+        }
         const std::optional<DAddr> device_addr = gpu_memory->GpuToCpuAddress(gpu_addr);
-        if (!device_addr) {
+        if (!device_addr || *device_addr == 0 || *device_addr % sizeof(u32) != 0) {
             binding = NULL_BINDING;
             return;
         }
@@ -2969,23 +2984,31 @@ bool BufferCache<P>::HasFastUniformBufferBound(size_t stage, u32 binding_index) 
 }
 
 template <class P>
-std::pair<typename BufferCache<P>::Buffer*, u32> BufferCache<P>::GetDrawIndirectCount() {
+std::pair<typename BufferCache<P>::Buffer*, u64> BufferCache<P>::GetDrawIndirectCount() {
     const Binding& binding = channel_state->count_buffer_binding;
     if (binding.buffer_id == NULL_BUFFER_ID || binding.size == 0) {
         return {nullptr, 0};
     }
-    auto& buffer = slot_buffers[binding.buffer_id];
-    return std::make_pair(&buffer, buffer.Offset(binding.device_addr));
+    const auto [buffer, offset] = LookupCPUBuffer(binding.device_addr, binding.size);
+    if (!buffer || !slot_buffers.contains(binding.buffer_id) ||
+        buffer != &slot_buffers[binding.buffer_id] || offset % sizeof(u32) != 0) {
+        return {nullptr, 0};
+    }
+    return {buffer, offset};
 }
 
 template <class P>
-std::pair<typename BufferCache<P>::Buffer*, u32> BufferCache<P>::GetDrawIndirectBuffer() {
+std::pair<typename BufferCache<P>::Buffer*, u64> BufferCache<P>::GetDrawIndirectBuffer() {
     const Binding& binding = channel_state->indirect_buffer_binding;
     if (binding.buffer_id == NULL_BUFFER_ID || binding.size == 0) {
         return {nullptr, 0};
     }
-    auto& buffer = slot_buffers[binding.buffer_id];
-    return std::make_pair(&buffer, buffer.Offset(binding.device_addr));
+    const auto [buffer, offset] = LookupCPUBuffer(binding.device_addr, binding.size);
+    if (!buffer || !slot_buffers.contains(binding.buffer_id) ||
+        buffer != &slot_buffers[binding.buffer_id] || offset % sizeof(u32) != 0) {
+        return {nullptr, 0};
+    }
+    return {buffer, offset};
 }
 
 } // namespace VideoCommon
