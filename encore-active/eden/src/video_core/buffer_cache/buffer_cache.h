@@ -2289,8 +2289,14 @@ void BufferCache<P>::UpdateIndexBuffer() {
     const u64 index_count =
         static_cast<u64>(index_buffer_ref.count) + index_buffer_ref.first;
     const u64 draw_size = index_count * index_buffer_ref.FormatSizeInBytes();
-    const u32 size = static_cast<u32>((std::min)(
-        (std::min)(address_size, draw_size), static_cast<u64>(~u32{0})));
+    // Indirect commands supply firstIndex and indexCount from GPU memory,
+    // not from these Maxwell draw-state registers. Cap direct draws by the
+    // register span, but expose the guest-declared index range for indirect
+    // commands; otherwise GPU-produced commands can read past the bound view.
+    const u64 requested_size = current_draw_indirect ? address_size :
+        (std::min)(address_size, draw_size);
+    const u32 size = static_cast<u32>((std::min)(requested_size,
+                                                static_cast<u64>(~u32{0})));
     if (size == 0 || !device_addr ||
         (!gpu_memory->IsGranularRange(gpu_addr_begin, size) &&
          !gpu_memory->IsContinuousRange(gpu_addr_begin, size))) {

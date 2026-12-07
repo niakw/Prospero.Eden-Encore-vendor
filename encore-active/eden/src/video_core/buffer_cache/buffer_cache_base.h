@@ -397,6 +397,14 @@ public:
 
     void SetDrawIndirect(
         const Tegra::Engines::Maxwell3D::DrawManager::IndirectParams* current_draw_indirect_) {
+        // Indirect index commands read their own first/count. Reacquire the
+        // complete guest-declared range when entering that mode, then rebuild
+        // the ordinary register-sized binding on exit. Neither mode can reuse
+        // the other's smaller cached index allocation.
+        if ((current_draw_indirect && current_draw_indirect->is_indexed) ||
+            (current_draw_indirect_ && current_draw_indirect_->is_indexed)) {
+            maxwell3d->dirty.flags[Dirty::IndexBuffer] = true;
+        }
         current_draw_indirect = current_draw_indirect_;
         prepared_indirect_gpu_valid = false;
     }
