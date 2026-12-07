@@ -1754,12 +1754,20 @@ bool BufferCache<P>::BindMultiRangeStorage(const Binding& binding, bool is_writt
             }
             const u64 offset = buffer.Offset64(segment.device_addr);
             buffer.MarkUsage(offset, segment.size);
-            if (is_written) {
-                MarkWrittenBuffer(segment.buffer_id, segment.device_addr, segment.size);
-            }
             runtime.PushMultiRangeSource(buffer, offset, segment.size);
         }
-        return runtime.BindMultiRangeStorageBuffer(key, is_written);
+        if (!runtime.BindMultiRangeStorageBuffer(key, is_written)) {
+            return false;
+        }
+        // Only a successfully bound sparse alias can publish GPU writes.
+        // Rejected gathered fallbacks must not invalidate CPU-owned data
+        // or supersede pending GPU download snapshots.
+        if (is_written) {
+            for (const MultiRangeSegment& segment : segments) {
+                MarkWrittenBuffer(segment.buffer_id, segment.device_addr, segment.size);
+            }
+        }
+        return true;
     } else {
         return false;
     }

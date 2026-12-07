@@ -293,6 +293,11 @@ MultiRangeRef MultiRangeBufferCache::Get(const Device& device, Scheduler& schedu
         entry.gathered = memory_allocator.CreateBuffer(gather_ci, MemoryUsage::DeviceLocal);
         entry.dirty = true;
     }
+    // A failed gathered allocation must not query a null buffer address
+    // or insert an invalid entry into the portable reuse cache.
+    if (!entry.sparse_handle && !entry.gathered) {
+        return MultiRangeRef{};
+    }
     if (device.IsBufferDeviceAddressSupported()) {
         VkBuffer address_handle = *entry.sparse_handle;
         if (!entry.sparse_handle) {
