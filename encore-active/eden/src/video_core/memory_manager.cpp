@@ -866,7 +866,8 @@ bool MemoryManager::IsFullyMappedRange(GPUVAddr gpu_addr, std::size_t size) cons
                     [[maybe_unused]] std::size_t copy_amount) { return false; };
     auto check_short_pages = [&](std::size_t page_index, std::size_t offset, std::size_t copy_amount) {
         GPUVAddr base = (page_index << big_page_bits) + offset;
-        MemoryOperation(base, copy_amount, false, pass, pass, fail);
+        // A sparse reservation is not mapped backing, regardless of PTE size.
+        MemoryOperation(base, copy_amount, false, pass, fail, fail);
         return !result;
     };
     MemoryOperation(gpu_addr, size, true, pass, fail, check_short_pages);
