@@ -240,7 +240,11 @@ public:
 #endif
 
     bool BindMultiRangeStorage(const Binding& binding, bool is_written,
-                               std::span<const MultiRangeSegment> pool);
+                               std::span<const MultiRangeSegment> pool, bool needs_sync = false);
+
+    [[nodiscard]] bool HasBufferAdmissionFailure() const noexcept {
+        return span_admission_failed;
+    }
 
     void ResolveMultiRangeStorage(Binding& binding, bool is_written,
                                   std::vector<MultiRangeSegment>& pool);

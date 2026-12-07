@@ -820,14 +820,18 @@ template <class P>
 void BufferCache<P>::BindHostStageBuffers(size_t stage) {
     BindHostGraphicsUniformBuffers(stage);
     BindHostGraphicsStorageBuffers(stage);
-    BindHostGraphicsTextureBuffers(stage);
+    if (!span_admission_failed) {
+        BindHostGraphicsTextureBuffers(stage);
+    }
 }
 
 template <class P>
 void BufferCache<P>::BindHostComputeBuffers() {
     BindHostComputeUniformBuffers();
     BindHostComputeStorageBuffers();
-    BindHostComputeTextureBuffers();
+    if (!span_admission_failed) {
+        BindHostComputeTextureBuffers();
+    }
     if (any_buffer_uploaded) {
         runtime.PostCopyBarrier();
         any_buffer_uploaded = false;
@@ -1687,15 +1691,27 @@ void BufferCache<P>::ResolveMultiRangeStorage(Binding& binding, bool is_written,
     binding.segment_first = 0;
     binding.segment_count = 0;
     if constexpr (requires { runtime.BindMultiRangeStorageBuffer(u64{}, bool{}); }) {
-        if (binding.gpu_addr == 0 || binding.size == 0) {
-            return;
-        }
-        if (is_written && !runtime.PrefersSparseSources()) {
+        if (binding.size == 0) {
             return;
         }
         const VirtualSegments* found =
             virtual_ranges.Query(*gpu_memory, binding.gpu_addr, binding.size);
-        if (!found || found->size() < 2) {
+        if (!found || found->empty()) {
+            span_admission_failed = true;
+            return;
+        }
+        if (found->size() == 1) {
+            // Only a proven physical interval may use the ordinary binding.
+            if (found->front().device_addr != binding.device_addr ||
+                found->front().size != binding.size) {
+                span_admission_failed = true;
+            }
+            return;
+        }
+        if (is_written && !runtime.PrefersSparseSources()) {
+            // A read-only gather has no scatter-back semantics. Do not bind
+            // unrelated physical pages or publish writes for this descriptor.
+            span_admission_failed = true;
             return;
         }
         const VirtualSegments segments = *found;
@@ -1706,6 +1722,7 @@ void BufferCache<P>::ResolveMultiRangeStorage(Binding& binding, bool is_written,
                 FindBuffer(segment.device_addr, segment.size, prefer_sparse);
             if (!buffer_id) {
                 pool.resize(first);
+                span_admission_failed = true;
                 return;
             }
             pool.push_back(MultiRangeSegment{
@@ -1721,7 +1738,7 @@ void BufferCache<P>::ResolveMultiRangeStorage(Binding& binding, bool is_written,
 
 template <class P>
 bool BufferCache<P>::BindMultiRangeStorage(const Binding& binding, bool is_written,
-                                           std::span<const MultiRangeSegment> pool) {
+                                           std::span<const MultiRangeSegment> pool, bool needs_sync) {
     if constexpr (requires { runtime.BindMultiRangeStorageBuffer(u64{}, bool{}); }) {
         if (binding.segment_count < 2) {
             return false;
@@ -1766,7 +1783,7 @@ bool BufferCache<P>::BindMultiRangeStorage(const Binding& binding, bool is_writt
         // or supersede pending GPU download snapshots.
         if (is_written) {
             for (const MultiRangeSegment& segment : segments) {
-                MarkWrittenBuffer(segment.buffer_id, segment.device_addr, segment.size);
+                MarkWrittenBuffer(segment.buffer_id, segment.device_addr, segment.size, needs_sync);
             }
         }
         return true;
@@ -1781,7 +1798,13 @@ void BufferCache<P>::BindHostGraphicsStorageBuffers(size_t stage) {
     ForEachEnabledBit(channel_state->enabled_storage_buffers[stage], [&](u32 index) {
         const Binding& binding = channel_state->storage_buffers[stage][index];
         const bool is_written = ((channel_state->written_storage_buffers[stage] >> index) & 1) != 0;
-        if (BindMultiRangeStorage(binding, is_written, graphics_segments)) {
+        if (span_admission_failed) {
+            return;
+        }
+        if (binding.segment_count != 0) {
+            if (!BindMultiRangeStorage(binding, is_written, graphics_segments)) {
+                span_admission_failed = true;
+            }
             return;
         }
         Buffer& buffer = slot_buffers[binding.buffer_id];
@@ -1921,7 +1944,13 @@ void BufferCache<P>::BindHostComputeStorageBuffers() {
         const Binding& binding = channel_state->compute_storage_buffers[index];
         const bool is_written =
             ((channel_state->written_compute_storage_buffers >> index) & 1) != 0;
-        if (BindMultiRangeStorage(binding, is_written, compute_segments)) {
+        if (span_admission_failed) {
+            return;
+        }
+        if (binding.segment_count != 0) {
+            if (!BindMultiRangeStorage(binding, is_written, compute_segments, true)) {
+                span_admission_failed = true;
+            }
             return;
         }
         Buffer& buffer = slot_buffers[binding.buffer_id];
@@ -2198,10 +2227,12 @@ void BufferCache<P>::UpdateStorageBuffers(size_t stage) {
     ForEachEnabledBit(channel_state->enabled_storage_buffers[stage], [&](u32 index) {
         // Resolve buffer
         Binding& binding = channel_state->storage_buffers[stage][index];
-        const BufferId buffer_id = FindBuffer(binding.device_addr, binding.size, false);
-        binding.buffer_id = buffer_id;
+        binding.buffer_id = NULL_BUFFER_ID;
         const bool is_written = ((channel_state->written_storage_buffers[stage] >> index) & 1) != 0;
         ResolveMultiRangeStorage(binding, is_written, graphics_segments);
+        if (binding.segment_count == 0 && !span_admission_failed) {
+            binding.buffer_id = FindBuffer(binding.device_addr, binding.size, false);
+        }
     });
 }
 
@@ -2264,10 +2295,13 @@ void BufferCache<P>::UpdateComputeStorageBuffers() {
     ForEachEnabledBit(channel_state->enabled_compute_storage_buffers, [&](u32 index) {
         // Resolve buffer
         Binding& binding = channel_state->compute_storage_buffers[index];
-        binding.buffer_id = FindBuffer(binding.device_addr, binding.size, false);
+        binding.buffer_id = NULL_BUFFER_ID;
         const bool is_written =
             ((channel_state->written_compute_storage_buffers >> index) & 1) != 0;
         ResolveMultiRangeStorage(binding, is_written, compute_segments);
+        if (binding.segment_count == 0 && !span_admission_failed) {
+            binding.buffer_id = FindBuffer(binding.device_addr, binding.size, false);
+        }
     });
 }
 
@@ -3018,16 +3052,17 @@ Binding BufferCache<P>::StorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
     }
     u64 binding_size = aligned_size;
     if (!is_written) {
-        // Page rounding must not wrap or silently truncate the physical range.
-        if (*device_addr > (std::numeric_limits<DAddr>::max)() - size -
-                               (Core::DEVICE_PAGESIZE - 1)) {
+        // The size belongs to the guest VA interval, not to the distance
+        // between two potentially unrelated physical pages.
+        if (gpu_addr > (std::numeric_limits<GPUVAddr>::max)() - size -
+                           (Core::DEVICE_PAGESIZE - 1)) {
             return NULL_BINDING;
         }
-        const DAddr cpu_end = Common::AlignUp(*device_addr + size, Core::DEVICE_PAGESIZE);
-        if (cpu_end <= *aligned_device_addr) {
+        const GPUVAddr gpu_end = Common::AlignUp(gpu_addr + size, Core::DEVICE_PAGESIZE);
+        if (gpu_end <= aligned_gpu_addr) {
             return NULL_BINDING;
         }
-        binding_size = cpu_end - *aligned_device_addr;
+        binding_size = gpu_end - aligned_gpu_addr;
     }
     if (binding_size > u64{~u32{0}}) {
         return NULL_BINDING;

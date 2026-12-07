@@ -879,6 +879,7 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
     const VideoCommon::SamplerId* samplers_it{samplers.data()};
     const VideoCommon::ImageViewInOut* views_it{views.data()};
     const auto prepare_stage{[&](size_t stage) LAMBDA_FORCEINLINE {
+        if (buffer_cache.HasBufferAdmissionFailure()) return;
         // Detailed-only 1/16 sampling: separate host buffer synchronization
         // from image descriptor push work inside the existing paired locks.
         // Skip three guaranteed-empty bitset walks under paired GPU locks.
@@ -888,6 +889,7 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
                 ::Eden::Performance::CachePhase::StageHostBuffers};
             buffer_cache.BindHostStageBuffers(stage);
         }
+        if (buffer_cache.HasBufferAdmissionFailure()) return;
         const auto& info{stage_infos[stage]};
         // No image or texture-buffer descriptors: PushImageDescriptors
         // cannot change view cursors, descriptor queue or rescale constants.
@@ -927,6 +929,7 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
         buffer_cache.runtime.PostCopyBarrier();
         buffer_cache.any_buffer_uploaded = false;
     }
+    if (buffer_cache.HasBufferAdmissionFailure()) return false;
     stage_descriptor_phase.Stop();
     { ::Eden::Performance::CachePhaseTimer cost{
         ::Eden::Performance::CachePhase::RefreshRenderTargets};
