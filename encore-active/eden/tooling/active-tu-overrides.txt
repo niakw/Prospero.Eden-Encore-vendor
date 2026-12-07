@@ -262,6 +262,7 @@ shader_recompiler/frontend/maxwell/translate/impl/floating_point_fused_multiply_
 shader_recompiler/frontend/maxwell/translate/impl/floating_point_min_max.cpp
 shader_recompiler/frontend/maxwell/translate/impl/floating_point_multi_function.cpp
 shader_recompiler/frontend/maxwell/translate/impl/floating_point_multiply.cpp
+shader_recompiler/frontend/maxwell/translate/impl/integer_floating_point_conversion.cpp
 shader_recompiler/frontend/maxwell/translate/impl/integer_shift_left.cpp
 shader_recompiler/frontend/maxwell/translate/impl/integer_shift_right.cpp
 shader_recompiler/frontend/maxwell/translate/impl/internal_stage_buffer_entry_read.cpp
