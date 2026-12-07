@@ -5594,6 +5594,7 @@ _TEXTURE_REVISION_20261207 = [
 
 
 def restore_texture_revision_20261207(name, source):
+    source = restore_astc_partial_20261207(name, source)
     if name.split('/')[-1] != 'texture_cache.h':
         return source
     for record in reversed(_TEXTURE_REVISION_20261207):
@@ -6718,6 +6719,7 @@ def restore_astc_batches_20261207(name, source):
 
 
 def restore_native_astc_tiling(name, source):
+    source = restore_astc_partial_20261207(name, source)
     source = restore_astc_batches_20261207(name, source)
     source = restore_bcn_guest_staging(name, source)
     record = _ASTC_TILING_20261206.get(name.split('/')[-1])
@@ -7667,3 +7669,128 @@ def restore_bcn_guest_staging(name, source):
         lines[start:end] = hunk["after"]
     assert "\n".join(lines) == source
     return predecessor
+
+
+# Exact production ASTC partial-cache successor; only historical receipts use this.
+_ASTC_PARTIAL_20261207 = {
+  "ns2_astc_texture_cache_bridge.inc": {
+    "before_blob": "031564b5813d535207f7f1c843c9ddecb4744e5e",
+    "after_blob": "97be692a30792308b600c29383314d4038d03235",
+    "edits": [
+      [
+        "// N60 research-only generic ASTC layer refresh methods. Included exactly once",
+        "// N60 production generic ASTC layer refresh methods. Included exactly once"
+      ],
+      [
+        "            ImageFlagBits::GpuModified | ImageFlagBits::Converted |",
+        "            ImageFlagBits::GpuModified | ImageFlagBits::BadOverlap |"
+      ],
+      [
+        "        return True(image.flags & ImageFlagBits::AcceleratedUpload) &&\n            IsPixelFormatASTC(image.info.format) && False(image.flags & unsafe) &&\n            image.info.type == ImageType::e2D &&",
+        "        // GPU ASTC decode deliberately sets Converted: it describes the host\n        // format, not a CPU conversion. AcceleratedUpload selects the decoder.\n        return True(image.flags & ImageFlagBits::AcceleratedUpload) &&\n            True(image.flags & ImageFlagBits::Tracked) &&\n            IsPixelFormatASTC(image.info.format) && False(image.flags & unsafe) &&\n            !image.HasScaled() && image.aliased_images.empty() && image.overlapping_images.empty() &&\n            image.info.type == ImageType::e2D && image.info.size.depth == 1 &&\n            image.info.num_samples == 1 &&"
+      ],
+      [
+        "            image.guest_size_bytes >= (u64{64} << 20) && image.cpu_addr != 0;",
+        "            image.guest_size_bytes >= (u64{64} << 20) && image.cpu_addr != 0 &&\n            image.guest_size_bytes == u64{image.info.layer_stride} * image.info.resources.layers &&\n            image.cpu_addr_end >= image.cpu_addr &&\n            image.cpu_addr_end - image.cpu_addr == image.guest_size_bytes;"
+      ],
+      [
+        "        std::optional<decltype(runtime.UploadStagingBuffer(size_t{}))> staging;\n        const auto result = Eden::NS2::Eglantine::UploadAstcDirtyLayerBatches(\n            *image.ns2_astc_dirty, image.gpu_addr,",
+        "        // A guest-memory read may reenter cache invalidation. Do not retain a\n        // reference into the image's optional while callbacks execute. Writes\n        // during the transaction now take the whole-image dirty fallback.\n        auto planner = std::move(image.ns2_astc_dirty);\n        image.ns2_astc_dirty.reset();\n        const auto revision = image.modification_tick;\n        const auto still_current = [&] {\n            return Ns2AstcEligible(image) && False(image.flags & ImageFlagBits::CpuModified) &&\n                   image.modification_tick == revision;\n        };\n        std::optional<decltype(runtime.UploadStagingBuffer(size_t{}))> staging;\n        const auto result = Eden::NS2::Eglantine::UploadAstcDirtyLayerBatches(\n            *planner, image.gpu_addr,"
+      ],
+      [
+        "                gpu_memory->ReadBlock(guest, staging->mapped_span.data() + offset, count,\n                                      VideoCommon::CacheType::NoTextureCache);\n                return true;",
+        "                gpu_memory->ReadBlock(guest, staging->mapped_span.data() + offset, count,\n                                      VideoCommon::CacheType::NoTextureCache);\n                return still_current();"
+      ],
+      [
+        "            [&](u32, std::span<const u32> layers) {\n                if (!staging)",
+        "            [&](u32, std::span<const u32> layers) {\n                if (!staging || !still_current())"
+      ],
+      [
+        "                staging.reset();\n                return true;",
+        "                staging.reset();\n                return still_current();"
+      ],
+      [
+        "        return result.status == Eden::NS2::Eglantine::AstcTransferStatus::Completed ||\n               result.status == Eden::NS2::Eglantine::AstcTransferStatus::NoChanges;",
+        "        if (!still_current() ||\n            (result.status != Eden::NS2::Eglantine::AstcTransferStatus::Completed &&\n             result.status != Eden::NS2::Eglantine::AstcTransferStatus::NoChanges)) {\n            return false;\n        }\n        image.ns2_astc_dirty = std::move(planner);\n        return true;"
+      ]
+    ]
+  },
+  "texture_cache.h": {
+    "before_blob": "df24abf56c0a6e0da47bf96fba42f8773da8834f",
+    "after_blob": "fc7eeb979aafb4a7ca2013a6a1312a7b15f37a73",
+    "edits": [
+      [
+        "            if (image.ns2_astc_dirty->MarkWrite(cpu_addr, size)) {",
+        "            if (Ns2AstcEligible(image) && image.ns2_astc_dirty->MarkWrite(cpu_addr, size)) {"
+      ],
+      [
+        "            if (image.ns2_astc_dirty->MarkWrite(*dest, size)) {",
+        "            if (Ns2AstcEligible(image) && image.ns2_astc_dirty->MarkWrite(*dest, size)) {"
+      ],
+      [
+        "    if (Ns2AstcEligible(image)) {\n        image.ns2_astc_dirty.emplace(\n            image.cpu_addr, image.guest_size_bytes, image.info.layer_stride,\n            static_cast<u32>(image.info.resources.layers), 0, u64{64} << 20);\n        if (!image.ns2_astc_dirty->ResetAfterFullUpload())\n            image.ns2_astc_dirty.reset();\n    }",
+        "    // A reentrant guest write during full staging leaves CpuModified set.\n    // Do not seed a clean layer history for that newer guest revision.\n    if (False(image.flags & ImageFlagBits::CpuModified) && Ns2AstcEligible(image)) {\n        try {\n            image.ns2_astc_dirty.emplace(\n                image.cpu_addr, image.guest_size_bytes, image.info.layer_stride,\n                static_cast<u32>(image.info.resources.layers), 0, u64{64} << 20);\n            if (!image.ns2_astc_dirty->ResetAfterFullUpload())\n                image.ns2_astc_dirty.reset();\n        } catch (const std::bad_alloc&) {\n            // Layer tracking is optional metadata; pixels already uploaded.\n            image.ns2_astc_dirty.reset();\n        }\n    }"
+      ],
+      [
+        "        aliased.overlapping_images.push_back(new_image_id);\n        new_image.overlapping_images.push_back(aliased_id);",
+        "        aliased.overlapping_images.push_back(new_image_id);\n        new_image.overlapping_images.push_back(aliased_id);\n#ifdef EDEN_NS2_ASTC_CACHE_BRIDGE\n        aliased.ns2_astc_dirty.reset();\n        new_image.ns2_astc_dirty.reset();\n#endif"
+      ],
+      [
+        "void TextureCache<P>::UntrackImage(ImageBase& image, ImageId image_id) {\n    ASSERT(True(image.flags & ImageFlagBits::Tracked));",
+        "void TextureCache<P>::UntrackImage(ImageBase& image, ImageId image_id) {\n#ifdef EDEN_NS2_ASTC_CACHE_BRIDGE\n    // Without page tracking, later guest writes cannot prove dirty layers.\n    image.ns2_astc_dirty.reset();\n#endif\n    ASSERT(True(image.flags & ImageFlagBits::Tracked));"
+      ],
+      [
+        "void TextureCache<P>::MarkModification(ImageBase& image) noexcept {\n    image.flags |= ImageFlagBits::GpuModified;",
+        "void TextureCache<P>::MarkModification(ImageBase& image) noexcept {\n#ifdef EDEN_NS2_ASTC_CACHE_BRIDGE\n    // GPU-owned pixels invalidate the guest-only layer history.\n    image.ns2_astc_dirty.reset();\n#endif\n    image.flags |= ImageFlagBits::GpuModified;"
+      ],
+      [
+        "    if (invalidate) {\n        image.flags &= ~(ImageFlagBits::CpuModified | ImageFlagBits::GpuModified);",
+        "    if (invalidate) {\n#ifdef EDEN_NS2_ASTC_CACHE_BRIDGE\n        image.ns2_astc_dirty.reset();\n#endif\n        image.flags &= ~(ImageFlagBits::CpuModified | ImageFlagBits::GpuModified);"
+      ]
+    ]
+  },
+  "image_base.cpp": {
+    "before_blob": "9b0f33220d5bcf6eba31f4864e037308d1e7a12e",
+    "after_blob": "41f7e219a8c2ab4f61acae4361952eff1867b815",
+    "edits": [
+      [
+        "    lhs.aliased_images.push_back(std::move(lhs_alias));\n    rhs.aliased_images.push_back(std::move(rhs_alias));",
+        "    lhs.aliased_images.push_back(std::move(lhs_alias));\n    rhs.aliased_images.push_back(std::move(rhs_alias));\n#ifdef EDEN_NS2_ASTC_CACHE_BRIDGE\n    lhs.ns2_astc_dirty.reset();\n    rhs.ns2_astc_dirty.reset();\n#endif"
+      ]
+    ]
+  },
+  "ns2_astc_assemble_layers.inc": {
+    "before_blob": "e6b708edf6d6fdbf46ca4d30a544350e6504cbe3",
+    "after_blob": "4e426a33188057c384eed1e2257c103e358e8396",
+    "edits": [
+      [
+        "// Maintained experimental N57 per-layer ASTC GPU decode owner.",
+        "// Maintained production N57 per-layer ASTC GPU decode owner."
+      ],
+      [
+        "    if (!image.IsInitializedForLayerUpload() ||",
+        "    if (!map.buffer || !image.IsInitializedForLayerUpload() || image.IsRescaled() ||"
+      ],
+      [
+        "    const std::array<u32, 2> block_dims{",
+        "    // The compact staging input contains only selected layers. Validate every\n    // descriptor offset/range and dispatch before recording any GPU work.\n    const auto limits = device.GetMaxComputeWorkGroupCount();\n    const u64 payload = stride * layers.size();\n    for (const auto& swizzle : swizzles) {\n        if (!limits[2] || !Astc::PlanLayers(map.offset, payload, map.mapped_span.size_bytes(),\n                stride, swizzle.buffer_offset, static_cast<u32>(layers.size()),\n                device.GetMaxStorageBufferRange(), device.GetStorageBufferAlignment(), 1) ||\n            !swizzle.num_tiles.width || !swizzle.num_tiles.height ||\n            (u64{swizzle.num_tiles.width} + 7) / 8 > limits[0] ||\n            (u64{swizzle.num_tiles.height} + 7) / 8 > limits[1]) {\n            throw std::runtime_error(\"NS2 ASTC partial upload exceeds Vulkan dispatch limits\");\n        }\n    }\n    const std::array<u32, 2> block_dims{"
+      ]
+    ]
+  }
+}
+
+def restore_astc_partial_20261207(name, source):
+    record = _ASTC_PARTIAL_20261207.get(name.split('/')[-1])
+    if record is None or blob(source.encode()) != record["after_blob"]:
+        return source
+    previous = source
+    for before, after in reversed(record["edits"]):
+        assert previous.count(after) == 1, ("ASTC partial inverse drift", name)
+        previous = previous.replace(after, before, 1)
+    assert blob(previous.encode()) == record["before_blob"], ("ASTC partial predecessor", name)
+    forward = previous
+    for before, after in record["edits"]:
+        assert forward.count(before) == 1, ("ASTC partial forward drift", name)
+        forward = forward.replace(before, after, 1)
+    assert forward == source
+    return previous

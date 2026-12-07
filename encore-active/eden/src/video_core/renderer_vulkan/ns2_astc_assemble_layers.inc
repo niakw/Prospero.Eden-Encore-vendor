@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Maintained experimental N57 per-layer ASTC GPU decode owner.
+// Maintained production N57 per-layer ASTC GPU decode owner.
 // Included only by the versioned PS5 Vulkan compute source, never built alone.
 // Partial uploads require N60 to hold staging until runtime.Finish retires GPU.
 void ASTCDecoderPass::AssembleLayers(
@@ -9,7 +9,7 @@ void ASTCDecoderPass::AssembleLayers(
     using namespace VideoCommon::Accelerated;
     // Partial decoding is only valid after a successful full initialization.
     // No speculative UNDEFINED -> GENERAL transition may discard other layers.
-    if (!image.IsInitializedForLayerUpload() ||
+    if (!map.buffer || !image.IsInitializedForLayerUpload() || image.IsRescaled() ||
         image.info.type != VideoCommon::ImageType::e2D ||
         image.info.resources.layers <= 1 || image.info.resources.levels <= 0) {
         throw std::runtime_error("NS2 ASTC partial decode requires initialized 2D array");
@@ -28,6 +28,20 @@ void ASTCDecoderPass::AssembleLayers(
             static_cast<u32>(image.info.resources.levels), stride,
             map.mapped_span.size_bytes(), layers, mips)) {
         throw std::runtime_error("NS2 ASTC invalid partial staging or layer selection");
+    }
+    // The compact staging input contains only selected layers. Validate every
+    // descriptor offset/range and dispatch before recording any GPU work.
+    const auto limits = device.GetMaxComputeWorkGroupCount();
+    const u64 payload = stride * layers.size();
+    for (const auto& swizzle : swizzles) {
+        if (!limits[2] || !Astc::PlanLayers(map.offset, payload, map.mapped_span.size_bytes(),
+                stride, swizzle.buffer_offset, static_cast<u32>(layers.size()),
+                device.GetMaxStorageBufferRange(), device.GetStorageBufferAlignment(), 1) ||
+            !swizzle.num_tiles.width || !swizzle.num_tiles.height ||
+            (u64{swizzle.num_tiles.width} + 7) / 8 > limits[0] ||
+            (u64{swizzle.num_tiles.height} + 7) / 8 > limits[1]) {
+            throw std::runtime_error("NS2 ASTC partial upload exceeds Vulkan dispatch limits");
+        }
     }
     const std::array<u32, 2> block_dims{
         VideoCore::Surface::DefaultBlockWidth(image.info.format),

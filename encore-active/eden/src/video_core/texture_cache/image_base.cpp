@@ -251,6 +251,10 @@ bool AddImageAlias(ImageBase& lhs, ImageBase& rhs, ImageId lhs_id, ImageId rhs_i
     }
     lhs.aliased_images.push_back(std::move(lhs_alias));
     rhs.aliased_images.push_back(std::move(rhs_alias));
+#ifdef EDEN_NS2_ASTC_CACHE_BRIDGE
+    lhs.ns2_astc_dirty.reset();
+    rhs.ns2_astc_dirty.reset();
+#endif
     lhs.flags &= ~ImageFlagBits::IsRescalable;
     rhs.flags &= ~ImageFlagBits::IsRescalable;
     return true;

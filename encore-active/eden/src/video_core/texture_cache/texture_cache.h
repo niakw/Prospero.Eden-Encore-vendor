@@ -1265,7 +1265,7 @@ void TextureCache<P>::WriteMemory(DAddr cpu_addr, size_t size) {
 #ifdef EDEN_NS2_ASTC_CACHE_BRIDGE
     ForEachImageInRegion(cpu_addr, size, [this, cpu_addr, size](ImageId image_id, Image& image) {
         if (image.ns2_astc_dirty) {
-            if (image.ns2_astc_dirty->MarkWrite(cpu_addr, size)) {
+            if (Ns2AstcEligible(image) && image.ns2_astc_dirty->MarkWrite(cpu_addr, size)) {
                 image.flags |= ImageFlagBits::CpuModified;
                 return;
             }
@@ -1357,7 +1357,7 @@ void TextureCache<P>::WriteDmaCopy(
         }
 #ifdef EDEN_NS2_ASTC_CACHE_BRIDGE
         if (image.ns2_astc_dirty) {
-            if (image.ns2_astc_dirty->MarkWrite(*dest, size)) {
+            if (Ns2AstcEligible(image) && image.ns2_astc_dirty->MarkWrite(*dest, size)) {
                 image.flags |= ImageFlagBits::CpuModified;
                 return;
             }
@@ -2692,12 +2692,19 @@ void TextureCache<P>::RefreshContents(Image& image, ImageId image_id) {
         return;
     }
 #ifdef EDEN_NS2_ASTC_CACHE_BRIDGE
-    if (Ns2AstcEligible(image)) {
-        image.ns2_astc_dirty.emplace(
-            image.cpu_addr, image.guest_size_bytes, image.info.layer_stride,
-            static_cast<u32>(image.info.resources.layers), 0, u64{64} << 20);
-        if (!image.ns2_astc_dirty->ResetAfterFullUpload())
+    // A reentrant guest write during full staging leaves CpuModified set.
+    // Do not seed a clean layer history for that newer guest revision.
+    if (False(image.flags & ImageFlagBits::CpuModified) && Ns2AstcEligible(image)) {
+        try {
+            image.ns2_astc_dirty.emplace(
+                image.cpu_addr, image.guest_size_bytes, image.info.layer_stride,
+                static_cast<u32>(image.info.resources.layers), 0, u64{64} << 20);
+            if (!image.ns2_astc_dirty->ResetAfterFullUpload())
+                image.ns2_astc_dirty.reset();
+        } catch (const std::bad_alloc&) {
+            // Layer tracking is optional metadata; pixels already uploaded.
             image.ns2_astc_dirty.reset();
+        }
     }
 #endif
     upload_completed = true;
@@ -3736,6 +3743,10 @@ ImageId TextureCache<P>::JoinImages(const ImageInfo& info, GPUVAddr gpu_addr, DA
         ImageBase& aliased = slot_images[aliased_id];
         aliased.overlapping_images.push_back(new_image_id);
         new_image.overlapping_images.push_back(aliased_id);
+#ifdef EDEN_NS2_ASTC_CACHE_BRIDGE
+        aliased.ns2_astc_dirty.reset();
+        new_image.ns2_astc_dirty.reset();
+#endif
         if (aliased.info.resources.levels == 1 && aliased.info.block.depth == 0 &&
             aliased.overlapping_images.size() > 1) {
             aliased.flags |= ImageFlagBits::BadOverlap;
@@ -4401,6 +4412,10 @@ void TextureCache<P>::TrackImage(ImageBase& image, ImageId image_id) {
 
 template <class P>
 void TextureCache<P>::UntrackImage(ImageBase& image, ImageId image_id) {
+#ifdef EDEN_NS2_ASTC_CACHE_BRIDGE
+    // Without page tracking, later guest writes cannot prove dirty layers.
+    image.ns2_astc_dirty.reset();
+#endif
     ASSERT(True(image.flags & ImageFlagBits::Tracked));
     image.flags &= ~ImageFlagBits::Tracked;
     if (False(image.flags & ImageFlagBits::Sparse)) {
@@ -4615,6 +4630,10 @@ void TextureCache<P>::RemoveFramebuffers(std::span<const ImageViewId> removed_vi
 
 template <class P>
 void TextureCache<P>::MarkModification(ImageBase& image) noexcept {
+#ifdef EDEN_NS2_ASTC_CACHE_BRIDGE
+    // GPU-owned pixels invalidate the guest-only layer history.
+    image.ns2_astc_dirty.reset();
+#endif
     image.flags |= ImageFlagBits::GpuModified;
     image.modification_tick = ++modification_tick;
 }
@@ -4696,6 +4715,9 @@ template <class P>
 void TextureCache<P>::PrepareImage(ImageId image_id, bool is_modification, bool invalidate) {
     Image& image = slot_images[image_id];
     if (invalidate) {
+#ifdef EDEN_NS2_ASTC_CACHE_BRIDGE
+        image.ns2_astc_dirty.reset();
+#endif
         image.flags &= ~(ImageFlagBits::CpuModified | ImageFlagBits::GpuModified);
         if (False(image.flags & ImageFlagBits::Tracked)) {
             TrackImage(image, image_id);
