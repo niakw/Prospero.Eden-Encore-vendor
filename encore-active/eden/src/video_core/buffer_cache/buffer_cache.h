@@ -660,7 +660,7 @@ bool BufferCache<P>::DMAClear(GPUVAddr dst_address, u64 amount, u32 value) {
 }
 
 template <class P>
-std::pair<typename P::Buffer*, u32> BufferCache<P>::ObtainBuffer(GPUVAddr gpu_addr, u32 size,
+std::pair<typename P::Buffer*, u64> BufferCache<P>::ObtainBuffer(GPUVAddr gpu_addr, u32 size,
                                                                  ObtainBufferSynchronize sync_info,
                                                                  ObtainBufferOperation post_op) {
     const std::optional<DAddr> device_addr = gpu_memory->GpuToCpuAddress(gpu_addr);
@@ -671,7 +671,7 @@ std::pair<typename P::Buffer*, u32> BufferCache<P>::ObtainBuffer(GPUVAddr gpu_ad
 }
 
 template <class P>
-std::pair<typename P::Buffer*, u32> BufferCache<P>::ObtainCPUBuffer(
+std::pair<typename P::Buffer*, u64> BufferCache<P>::ObtainCPUBuffer(
     DAddr device_addr, u32 size, ObtainBufferSynchronize sync_info, ObtainBufferOperation post_op) {
     const BufferId buffer_id = FindBuffer(device_addr, size, false);
     // Match ObtainBuffer's unmapped-address contract. A failed physical lookup
@@ -681,10 +681,9 @@ std::pair<typename P::Buffer*, u32> BufferCache<P>::ObtainCPUBuffer(
         return {&slot_buffers[NULL_BUFFER_ID], 0};
     }
     Buffer& buffer = slot_buffers[buffer_id];
-    // A cache lookup is not proof of a representable host span. Keep the
-    // public offset ABI until every consumer can carry a full-width offset.
-    if (size == 0 || !buffer.IsInBounds(device_addr, size) ||
-        device_addr - buffer.CpuAddr() > u64{~u32{0}}) {
+    // Acquisition preserves the full offset; allocation still enforces
+    // the legacy geometry binding limit in CreateBuffer.
+    if (size == 0 || !buffer.IsInBounds(device_addr, size)) {
         return {&slot_buffers[NULL_BUFFER_ID], 0};
     }
 
@@ -710,12 +709,12 @@ std::pair<typename P::Buffer*, u32> BufferCache<P>::ObtainCPUBuffer(
         break;
     }
 
-    return {&buffer, buffer.Offset(device_addr)};
+    return {&buffer, device_addr - buffer.CpuAddr()};
 }
 
 template <class P>
 bool BufferCache<P>::MarkObtainedBufferWritten(GPUVAddr gpu_addr, u32 size,
-                                               const Buffer& expected, u32 offset) {
+                                               const Buffer& expected, u64 offset) {
     // Caller holds the buffer-cache lock from acquisition through submission.
     // Do not allocate a new owner or publish a rejected transfer.
     const auto device_addr = gpu_memory->GpuToCpuAddress(gpu_addr);

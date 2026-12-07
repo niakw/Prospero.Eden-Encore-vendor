@@ -1458,7 +1458,7 @@ void QueryCacheRuntime::ResumeHostConditionalRendering() {
     impl->is_hcr_running = true;
 }
 
-void QueryCacheRuntime::HostConditionalRenderingCompareValueImpl(VideoCommon::LookupData object,
+bool QueryCacheRuntime::HostConditionalRenderingCompareValueImpl(VideoCommon::LookupData object,
                                                                  bool is_equal) {
     {
         std::scoped_lock lk(impl->buffer_cache.mutex);
@@ -1466,6 +1466,13 @@ void QueryCacheRuntime::HostConditionalRenderingCompareValueImpl(VideoCommon::Lo
         const auto post_op = VideoCommon::ObtainBufferOperation::DoNothing;
         const auto [buffer, offset] =
             impl->buffer_cache.ObtainCPUBuffer(object.address, 8, sync_info, post_op);
+        if (!buffer || buffer->IsFallback() || buffer->Handle() == VK_NULL_HANDLE ||
+            !buffer->IsInBounds(object.address, 8) || offset % sizeof(u32) != 0 ||
+            offset != object.address - buffer->CpuAddr()) {
+            EndHostConditionalRendering();
+            return false;
+        }
+        buffer->MarkUsage(offset, 8);
         impl->hcr_buffer = buffer->Handle();
         impl->hcr_offset = offset;
     }
@@ -1477,7 +1484,7 @@ void QueryCacheRuntime::HostConditionalRenderingCompareValueImpl(VideoCommon::Lo
         if (impl->hcr_setup.buffer == impl->hcr_buffer &&
             impl->hcr_setup.offset == impl->hcr_offset &&
             impl->hcr_setup.flags == flags) {
-            return;
+            return true;
         }
     }
     bool was_running = impl->is_hcr_running;
@@ -1492,12 +1499,13 @@ void QueryCacheRuntime::HostConditionalRenderingCompareValueImpl(VideoCommon::Lo
     if (was_running) {
         ResumeHostConditionalRendering();
     }
+    return true;
 }
 
-void QueryCacheRuntime::HostConditionalRenderingCompareBCImpl(DAddr address, bool is_equal,
+bool QueryCacheRuntime::HostConditionalRenderingCompareBCImpl(DAddr address, bool is_equal,
                                                               bool compare_to_zero) {
     VkBuffer to_resolve;
-    u32 to_resolve_offset;
+    VkDeviceSize to_resolve_offset;
     const u32 resolve_size = compare_to_zero ? 8 : 24;
     {
         std::scoped_lock lk(impl->buffer_cache.mutex);
@@ -1505,8 +1513,15 @@ void QueryCacheRuntime::HostConditionalRenderingCompareBCImpl(DAddr address, boo
         const auto post_op = VideoCommon::ObtainBufferOperation::DoNothing;
         const auto [buffer, offset] =
             impl->buffer_cache.ObtainCPUBuffer(address, resolve_size, sync_info, post_op);
+        if (!buffer || buffer->IsFallback() || buffer->Handle() == VK_NULL_HANDLE ||
+            !buffer->IsInBounds(address, resolve_size) || offset % sizeof(u32) != 0 ||
+            offset != address - buffer->CpuAddr()) {
+            EndHostConditionalRendering();
+            return false;
+        }
+        buffer->MarkUsage(offset, resolve_size);
         to_resolve = buffer->Handle();
-        to_resolve_offset = static_cast<u32>(offset);
+        to_resolve_offset = offset;
     }
     bool was_running = impl->is_hcr_running;
     if (was_running) {
@@ -1522,6 +1537,7 @@ void QueryCacheRuntime::HostConditionalRenderingCompareBCImpl(DAddr address, boo
     if (was_running) {
         ResumeHostConditionalRendering();
     }
+    return true;
 }
 
 namespace {
@@ -1570,8 +1586,7 @@ bool QueryCacheRuntime::HostConditionalRenderingCompareValue(VideoCommon::Lookup
         return false;
     }
     ::Eden::Performance::CountCondition(16);
-    HostConditionalRenderingCompareBCImpl(object_1.address, true, true);
-    return true;
+    return HostConditionalRenderingCompareBCImpl(object_1.address, true, true);
 }
 
 bool QueryCacheRuntime::HostConditionalRenderingCompareValues(VideoCommon::LookupData object_1,
@@ -1643,8 +1658,7 @@ bool QueryCacheRuntime::HostConditionalRenderingCompareValues(VideoCommon::Looku
         if (is_null[i]) {
             size_t j = (i + 1) % 2;
             ::Eden::Performance::CountCondition(15);
-            HostConditionalRenderingCompareValueImpl(*objects[j], equal_check);
-            return true;
+            return HostConditionalRenderingCompareValueImpl(*objects[j], equal_check);
         }
     }
 
@@ -1655,8 +1669,7 @@ bool QueryCacheRuntime::HostConditionalRenderingCompareValues(VideoCommon::Looku
         return ::Eden::DevVulkan::hcr_mode != 1;
     }
     ::Eden::Performance::CountCondition(16);
-    HostConditionalRenderingCompareBCImpl(object_1.address, equal_check);
-    return true;
+    return HostConditionalRenderingCompareBCImpl(object_1.address, equal_check);
 }
 
 QueryCacheRuntime::~QueryCacheRuntime() = default;
@@ -1795,8 +1808,15 @@ void QueryCacheRuntime::SyncValues(std::span<SyncValuesType> values, VkBuffer ba
         for (auto& pair : impl->little_cache) {
             static constexpr auto sync_info = VideoCommon::ObtainBufferSynchronize::FullSynchronize;
             const auto post_op = VideoCommon::ObtainBufferOperation::DoNothing;
+            const auto bytes = static_cast<u32>(pair.second - pair.first);
             const auto [buffer, offset] = impl->buffer_cache.ObtainCPUBuffer(
-                pair.first, static_cast<u32>(pair.second - pair.first), sync_info, post_op);
+                pair.first, bytes, sync_info, post_op);
+            if (!buffer || buffer->IsFallback() || buffer->Handle() == VK_NULL_HANDLE ||
+                !buffer->IsInBounds(pair.first, bytes) ||
+                offset != pair.first - buffer->CpuAddr()) {
+                throw std::runtime_error("Query sync destination owner rejected");
+            }
+            buffer->MarkUsage(offset, bytes);
             impl->buffers_to_upload_to.emplace_back(buffer->Handle(), offset);
         }
     });
@@ -1847,6 +1867,10 @@ void QueryCacheRuntime::SyncValues(std::span<SyncValuesType> values, VkBuffer ba
             }
         }
     });
+    // Only an accepted copy supersedes an older readback of these bytes.
+    for (const auto& value : values) {
+        impl->buffer_cache.OutdateQueryDownloads(value.address, value.size);
+    }
 }
 
 } // namespace Vulkan

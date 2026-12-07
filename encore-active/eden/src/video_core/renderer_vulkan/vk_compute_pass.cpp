@@ -391,7 +391,7 @@ ConditionalRenderingResolvePass::ConditionalRenderingResolvePass(
       scheduler{scheduler_}, compute_pass_descriptor_queue{compute_pass_descriptor_queue_} {}
 
 void ConditionalRenderingResolvePass::Resolve(VkBuffer dst_buffer, VkBuffer src_buffer,
-                                              u32 src_offset, bool compare_to_zero) {
+                                              VkDeviceSize src_offset, bool compare_to_zero) {
     if (!device.IsExtConditionalRendering()) {
         return;
     }

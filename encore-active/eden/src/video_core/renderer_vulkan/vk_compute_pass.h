@@ -97,7 +97,7 @@ public:
         const Device& device_, Scheduler& scheduler_, DescriptorPool& descriptor_pool_,
         ComputePassDescriptorQueue& compute_pass_descriptor_queue_);
 
-    void Resolve(VkBuffer dst_buffer, VkBuffer src_buffer, u32 src_offset, bool compare_to_zero);
+    void Resolve(VkBuffer dst_buffer, VkBuffer src_buffer, VkDeviceSize src_offset, bool compare_to_zero);
 
 private:
     Scheduler& scheduler;

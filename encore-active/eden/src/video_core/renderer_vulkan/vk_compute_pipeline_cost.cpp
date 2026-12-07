@@ -763,7 +763,7 @@ bool ComputePipeline::ConfigureNative(
     struct BoundBuffer {
         VkBuffer handle{};
         VkDeviceAddress address{};
-        u32 offset{};
+        VkDeviceSize offset{};
         u32 bytes{};
         u64 gpu{};
         bool is_written{};
@@ -774,9 +774,11 @@ bool ComputePipeline::ConfigureNative(
         auto [buffer, offset] = buffer_cache.ObtainBuffer(
             address, size, VideoCommon::ObtainBufferSynchronize::FullSynchronize,
             VideoCommon::ObtainBufferOperation::DoNothing);
-        if (!buffer || buffer->Handle() == VK_NULL_HANDLE ||
+        if (!buffer || buffer->IsFallback() || buffer->Handle() == VK_NULL_HANDLE ||
+            size == 0 || offset > buffer->SizeBytes() || size > buffer->SizeBytes() - offset ||
             (uses_descriptor_buffer && buffer->DeviceAddress() == 0))
             return false;
+        buffer->MarkUsage(offset, size);
         staged.push_back({buffer->Handle(), buffer->DeviceAddress(),
                           offset, size, address, written});
         return true;
@@ -841,12 +843,14 @@ bool ComputePipeline::ConfigureNative(
             texel.guest_gpu_address, texel.guest_bytes,
             VideoCommon::ObtainBufferSynchronize::FullSynchronize,
             VideoCommon::ObtainBufferOperation::DoNothing);
-        if (!buffer || buffer->Handle() == VK_NULL_HANDLE ||
+        if (!buffer || buffer->IsFallback() || buffer->Handle() == VK_NULL_HANDLE ||
+            texel.guest_bytes == 0 || offset > buffer->SizeBytes() ||
+            texel.guest_bytes > buffer->SizeBytes() - offset || offset > u64{~u32{0}} ||
             (uses_descriptor_buffer && buffer->DeviceAddress() == 0))
             return false;
         buffer->MarkUsage(offset, texel.guest_bytes);
         buffer_cache.runtime.BindTextureBuffer(
-            *buffer, offset, texel.guest_bytes, texel.format);
+            *buffer, static_cast<u32>(offset), texel.guest_bytes, texel.format);
     }
     // Match SPIR-V descriptor order: sampled then storage images after
     // CBUF/SSBO and texel buffers. Image owners survive until GPU fence.

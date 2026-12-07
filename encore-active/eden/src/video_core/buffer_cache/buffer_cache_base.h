@@ -298,17 +298,25 @@ public:
     void BindComputeTextureBuffer(size_t tbo_index, GPUVAddr gpu_addr, u32 size, PixelFormat format,
                                   bool is_written, bool is_image);
 
-    [[nodiscard]] std::pair<Buffer*, u32> ObtainBuffer(GPUVAddr gpu_addr, u32 size,
+    [[nodiscard]] std::pair<Buffer*, u64> ObtainBuffer(GPUVAddr gpu_addr, u32 size,
                                                        ObtainBufferSynchronize sync_info,
                                                        ObtainBufferOperation post_op);
 
-    [[nodiscard]] std::pair<Buffer*, u32> ObtainCPUBuffer(DAddr gpu_addr, u32 size,
+    [[nodiscard]] std::pair<Buffer*, u64> ObtainCPUBuffer(DAddr gpu_addr, u32 size,
                                                           ObtainBufferSynchronize sync_info,
                                                           ObtainBufferOperation post_op);
     // Publish a write only after the caller has validated the acquired transfer.
     // The buffer-cache mutex must remain held throughout.
     [[nodiscard]] bool MarkObtainedBufferWritten(GPUVAddr gpu_addr, u32 size,
-                                                 const Buffer& expected, u32 offset);
+                                                 const Buffer& expected, u64 offset);
+    // QueryCache separately owns delivery of the query value to guest RAM.
+    // Supersede only older in-flight readbacks of those exact bytes.
+    void OutdateQueryDownloads(DAddr address, u64 size) {
+        for (auto& pending : pending_downloads) {
+            pending.ranges.Subtract(address, size);
+        }
+    }
+
     void FlushCachedWrites();
 
     /// Return true when there are uncommitted buffers to be downloaded
