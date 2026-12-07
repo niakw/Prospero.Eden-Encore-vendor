@@ -364,17 +364,34 @@ template <u32 GOB_EXTENT>
 
 [[nodiscard]] std::optional<SubresourceExtent> ResolveOverlapRightAddress2D(
     const ImageInfo& new_info, GPUVAddr gpu_addr, const ImageBase& overlap, bool strict_size) {
+    const auto& info = overlap.info;
+    const auto levels = new_info.resources.levels;
+    const auto layers = new_info.resources.layers;
     const u64 layer_stride = new_info.layer_stride;
-    const u64 new_size = layer_stride * new_info.resources.layers;
-    const u64 diff = overlap.gpu_addr - gpu_addr;
-    if (diff > new_size) {
+    if (levels <= 0 || levels > static_cast<s32>(MAX_MIP_LEVELS) || layers <= 0 ||
+        info.resources.levels <= 0 || info.resources.levels > static_cast<s32>(MAX_MIP_LEVELS) ||
+        info.resources.layers <= 0 || (layer_stride == 0 && layers != 1) ||
+        overlap.gpu_addr <= gpu_addr) {
         return std::nullopt;
     }
-    const s32 base_layer = static_cast<s32>(diff / layer_stride);
-    const s32 mip_offset = static_cast<s32>(diff % layer_stride);
+    // A single render target may have no array stride. Use its actual
+    // payload, and treat its mip offsets as relative to layer zero.
+    const u64 new_size = layers == 1 ? CalculateGuestSizeInBytes(new_info)
+                                     : layer_stride * static_cast<u64>(layers);
+    const u64 diff = overlap.gpu_addr - gpu_addr;
+    if (diff >= new_size) {
+        return std::nullopt;
+    }
+    const u64 layer = layer_stride == 0 ? 0 : diff / layer_stride;
+    const u64 mip_offset = layer_stride == 0 ? diff : diff % layer_stride;
+    if (layer >= static_cast<u64>(layers) ||
+        info.resources.layers > (std::numeric_limits<s32>::max)() - static_cast<s32>(layer)) {
+        return std::nullopt;
+    }
+    const s32 base_layer = static_cast<s32>(layer);
     const std::array offsets = CalculateMipLevelOffsets(new_info);
-    const auto end = offsets.begin() + new_info.resources.levels;
-    const auto it = std::find(offsets.begin(), end, static_cast<u32>(mip_offset));
+    const auto end = offsets.begin() + levels;
+    const auto it = std::find(offsets.begin(), end, mip_offset);
     if (it == end) {
         // Mipmap is not aligned to any valid size
         return std::nullopt;
@@ -383,8 +400,8 @@ template <u32 GOB_EXTENT>
         .level = static_cast<s32>(std::distance(offsets.begin(), it)),
         .layer = base_layer,
     };
-    const ImageInfo& info = overlap.info;
-    if (!IsBlockLinearSizeCompatible(new_info, info, base.level, 0, strict_size)) {
+    if (info.resources.levels > static_cast<s32>(MAX_MIP_LEVELS) - base.level ||
+        !IsBlockLinearSizeCompatible(new_info, info, base.level, 0, strict_size)) {
         return std::nullopt;
     }
     if (MipBlockSize(new_info, base.level) != info.block) {
