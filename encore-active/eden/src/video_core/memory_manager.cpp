@@ -326,8 +326,10 @@ std::optional<DAddr> MemoryManager::GpuToCpuAddress(GPUVAddr gpu_addr) const {
     if (!IsWithinGPUAddressRange(gpu_addr)) [[unlikely]] {
         return std::nullopt;
     }
-    if (GetEntry(gpu_addr, true) != EntryType::Mapped) [[unlikely]] {
-        if (GetEntry(gpu_addr, false) != EntryType::Mapped)
+    const auto big_entry = GetEntry(gpu_addr, true);
+    if (big_entry != EntryType::Mapped) [[unlikely]] {
+        // Match the block walker: a reserved big PTE masks old small PTEs.
+        if (big_entry == EntryType::Reserved || GetEntry(gpu_addr, false) != EntryType::Mapped)
             return std::nullopt;
         const DAddr dev_addr_base = DAddr(page_table[PageEntryIndex(gpu_addr, false)]) << cpu_page_bits;
         return dev_addr_base + (gpu_addr & page_mask);
@@ -795,14 +797,15 @@ bool MemoryManager::IsGranularRange(GPUVAddr gpu_addr, std::size_t size) const {
     if (gpu_addr >= address_space_size || size == 0 || size > address_space_size - gpu_addr) {
         return false;
     }
-    if (GetEntry(gpu_addr, true) == EntryType::Mapped) [[likely]] {
+    const auto big_entry = GetEntry(gpu_addr, true);
+    if (big_entry == EntryType::Mapped) [[likely]] {
         size_t page_index = gpu_addr >> big_page_bits;
         if (IsBigPageContinuous(page_index)) [[likely]] {
             return size <= big_page_size - (gpu_addr & big_page_mask);
         }
                 return size <= Core::DEVICE_PAGESIZE - (gpu_addr & Core::DEVICE_PAGEMASK);
     }
-    if (GetEntry(gpu_addr, false) != EntryType::Mapped) {
+    if (big_entry == EntryType::Reserved || GetEntry(gpu_addr, false) != EntryType::Mapped) {
         return false;
     }
         return size <= Core::DEVICE_PAGESIZE - (gpu_addr & Core::DEVICE_PAGEMASK);
