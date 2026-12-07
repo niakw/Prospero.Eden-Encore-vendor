@@ -378,10 +378,22 @@ MultiRangeRef MultiRangeBufferCache::Get(const Device& device, Scheduler& schedu
 #endif
     if (it != entries.end() && it->second.geometry == geometry && it->second.size == total) {
         Entry& entry = it->second;
-        // A previous read-only gather is never a writable alias. Do not
-        // change its content/dirty bookkeeping on a rejected write attempt.
+        // An earlier read-only bind may have cached a gather when sparse
+        // creation failed temporarily. Upgrade to a real sparse alias on a
+        // later writable bind. The old gather stays live if CreateSparse
+        // fails, and is retired under the scheduler's GPU tick only AFTER
+        // the replacement has been successfully bound.
         if (require_sparse && !entry.sparse_handle) {
-            return MultiRangeRef{};
+            SparseBuffer replacement = CreateSparse(device, scheduler, sources, total);
+            if (!replacement) {
+                return MultiRangeRef{};
+            }
+            RetireEntry(scheduler, entry);
+            entry.sparse_handle = std::move(replacement);
+            entry.address = device.IsBufferDeviceAddressSupported()
+                                ? device.GetLogical().GetBufferDeviceAddress(*entry.sparse_handle)
+                                : 0;
+            entry.dirty = false;
         }
         if (entry.content != content) {
             entry.content = content;
