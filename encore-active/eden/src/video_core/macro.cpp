@@ -199,6 +199,10 @@ void HLE_DrawIndexedIndirect::Fallback(Core::System& system, Engines::Maxwell3D&
     }
 }
 void HLE_MultiLayerClear::Execute(Core::System& system, Engines::Maxwell3D& maxwell3d, std::span<const u32> parameters, [[maybe_unused]] u32 method) {
+    // An assertion alone does not protect the parameter read in release builds.
+    if (parameters.size() != 1) {
+        return;
+    }
     maxwell3d.RefreshParameters();
     ASSERT(parameters.size() == 1);
 
