@@ -3050,6 +3050,14 @@ Binding BufferCache<P>::StorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
         return (std::min)(memory_layout_size, static_cast<u32>(8_MiB));
     }();
 
+    // Both read-only and writable storage buffers describe an exact guest
+    // VA byte interval. The read-only page-rounding guard below is not
+    // enough: writable bindings also need a non-wrapping end address before
+    // GMMU translation, range-cache queries or sparse buffer publication.
+    if (size == 0 || size > (std::numeric_limits<GPUVAddr>::max)() - gpu_addr) {
+        return NULL_BINDING;
+    }
+
     // Alignment only applies to the offset of the buffer
     const u32 alignment = runtime.GetStorageBufferAlignment();
     const GPUVAddr aligned_gpu_addr = Common::AlignDown(gpu_addr, alignment);
