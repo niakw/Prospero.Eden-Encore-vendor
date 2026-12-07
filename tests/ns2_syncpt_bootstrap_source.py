@@ -306,7 +306,8 @@ vi2_capacity = cpp[vi2_begin:].split("void Limit(HLERequestContext& ctx) {",1)[1
 for check in ("const u32 command = ctx.GetCommand();",
               "p[0] == 16 + command && p[1] == 0",
               "const u32 available = command == 1 ? Vi2NotificationLimit :",
-              "command == 5 ? 7u : 1u;",
+              "command == 3 ? static_cast<u32>(m_native_events.size() - 1) :",
+              "command == 5 ? 7u : 0u;",
               "rb.Push<u32>(result.IsSuccess() ? available : 0u);"):
     assert check in vi2_capacity, check
 assert "static constexpr u32 Vi2NotificationLimit = 31;" in vi2

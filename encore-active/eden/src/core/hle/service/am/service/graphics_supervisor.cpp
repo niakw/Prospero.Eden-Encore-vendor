@@ -972,14 +972,18 @@ private:
     void Limit(HLERequestContext& ctx) {
         const auto* p=ctx.CommandBuffer();
         const u32 command = ctx.GetCommand();
-        const Result result = p[0] == 16 + command && p[1] == 0
+        const Result result = (command == 1 || command == 3 || command == 5) &&
+                              p[0] == 16 + command && p[1] == 0
             ? ResultSuccess : Kernel::ResultInvalidCombination;
         // libounce 9382b1ec reserves index zero and allocates one display
         // notification plus two layer notifications from command 1's limit.
         // A limit of one prevents that layer from being created at all.
-        // Retain the reviewed commercial SDK command 3/5 replies.
+        // libounce VI2 command 3 returns the inclusive maximum event slot,
+        // not a display count (the latter was only guessed upstream).
+        // Advertise the actual 31/32 event registry; command 5 is separate.
         const u32 available = command == 1 ? Vi2NotificationLimit :
-                              command == 5 ? 7u : 1u;
+                              command == 3 ? static_cast<u32>(m_native_events.size() - 1) :
+                              command == 5 ? 7u : 0u;
         IPC::ResponseBuilder rb{ctx, 3};
         rb.Push(result.raw);
         rb.Push<u32>(result.IsSuccess() ? available : 0u);
