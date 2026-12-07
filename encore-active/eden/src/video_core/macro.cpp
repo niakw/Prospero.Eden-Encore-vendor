@@ -217,9 +217,15 @@ void HLE_MultiDrawIndexedIndirectCount::Execute(Core::System& system, Engines::M
         const u64 stride = (u64{5} + padding) * sizeof(u32);
         const u64 draw_count = u64{end_indirect} - start_indirect;
         constexpr u64 max_indirect_bytes = (std::numeric_limits<u32>::max)();
-        if (stride > max_indirect_bytes || draw_count > max_indirect_bytes / stride) {
+        // Only the last complete command must be mapped. Padding between
+        // records is part of the span, but the final record has no trailing
+        // stride requirement (VkDrawIndexedIndirectCommand is five words).
+        constexpr u64 command_bytes = 5 * sizeof(u32);
+        if (stride > max_indirect_bytes ||
+            draw_count - 1 > (max_indirect_bytes - command_bytes) / stride) {
             return;
         }
+        const u64 buffer_size = (draw_count - 1) * stride + command_bytes;
         const u32 estimate = u32(maxwell3d.EstimateIndexBufferSize());
         maxwell3d.dirty.flags[VideoCommon::Dirty::IndexBuffer] = true;
         auto& params = maxwell3d.draw_manager.indirect_state;
@@ -228,7 +234,7 @@ void HLE_MultiDrawIndexedIndirectCount::Execute(Core::System& system, Engines::M
         params.include_count = true;
         params.count_start_address = maxwell3d.GetMacroAddress(4);
         params.indirect_start_address = maxwell3d.GetMacroAddress(5);
-        params.buffer_size = stride * draw_count;
+        params.buffer_size = buffer_size;
         params.max_draw_counts = draw_count;
         params.stride = stride;
         maxwell3d.dirty.flags[VideoCommon::Dirty::IndexBuffer] = true;
