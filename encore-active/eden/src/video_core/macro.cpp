@@ -552,8 +552,10 @@ void MacroInterpreterImpl::Execute(Core::System& system, Engines::Maxwell3D& max
         keep_executing = Step(system, maxwell3d, false);
     }
 
-    // Assert the the macro used all the input parameters
-    ASSERT(next_parameter_index == parameters.size());
+    // Well-formed macros must consume the complete argument stream. A
+    // malformed code or exhausted argument stream aborts via the PC sentinel.
+    ASSERT(pc == (std::numeric_limits<u32>::max)() ||
+           next_parameter_index == parameters.size());
 }
 
 /// Resets the execution engine state, zeroing registers, etc.
@@ -573,6 +575,12 @@ void MacroInterpreterImpl::Reset() {
 /// the interpreter should keep running.
 /// @param is_delay_slot Whether the current step is being executed due to a delay slot in a previous instruction.
 bool MacroInterpreterImpl::Step(Core::System& system, Engines::Maxwell3D& maxwell3d, bool is_delay_slot) {
+    // MME code is guest-provided. An ASSERT alone cannot prevent an opcode
+    // read outside the uploaded program on release PS5 builds.
+    if ((pc % sizeof(u32)) != 0 || static_cast<size_t>(pc / sizeof(u32)) >= code.size()) {
+        pc = (std::numeric_limits<u32>::max)();
+        return false;
+    }
     u32 base_address = pc;
 
     Macro::Opcode opcode = GetOpcode();
@@ -657,9 +665,8 @@ bool MacroInterpreterImpl::Step(Core::System& system, Engines::Maxwell3D& maxwel
         Step(system, maxwell3d, true);
         return false;
     }
-    return true;
+    return pc != (std::numeric_limits<u32>::max)();
 }
-
 /// Calculates the result of an ALU operation. src_a OP src_b;
 u32 MacroInterpreterImpl::GetALUResult(Macro::ALUOperation operation, u32 src_a, u32 src_b) {
     switch (operation) {
@@ -783,6 +790,11 @@ void MacroInterpreterImpl::SetRegister(u32 register_id, u32 value) {
 
 /// Calls a GPU Engine method with the input parameter.
 void MacroInterpreterImpl::Send(Core::System& system, Engines::Maxwell3D& maxwell3d, u32 value) {
+    // A previous FetchParameter failure must never send a fabricated zero
+    // or other partially derived value to guest GPU engine methods.
+    if (pc == (std::numeric_limits<u32>::max)()) {
+        return;
+    }
     maxwell3d.CallMethod(system, method_address.address, value, true);
     // Increment the method address by the method increment.
     method_address.address.Assign(method_address.address.Value() + method_address.increment.Value());
@@ -795,7 +807,13 @@ u32 MacroInterpreterImpl::Read(Engines::Maxwell3D& maxwell3d, u32 method) const 
 
 /// Returns the next parameter in the parameter queue.
 u32 MacroInterpreterImpl::FetchParameter() {
-    ASSERT(next_parameter_index < parameters.size());
+    // The guest may provide fewer parameters than its MME program consumes.
+    // Abort the interpreter instead of reading beyond the parameter vector.
+    // Step and Send recognize this invalid PC sentinel before the next write.
+    if (next_parameter_index >= parameters.size()) {
+        pc = (std::numeric_limits<u32>::max)();
+        return 0;
+    }
     return parameters[next_parameter_index++];
 }
 
