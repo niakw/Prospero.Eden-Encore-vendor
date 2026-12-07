@@ -2481,6 +2481,27 @@ void RasterizerVulkan::DispatchCompute() {
     }
 #endif
     gpu_memory->FlushCaching();
+    const auto& qmd{kepler_compute->launch_description};
+    auto indirect_address = kepler_compute->GetIndirectComputeAddress();
+    std::array<u32, 3> dim{qmd.grid_dim_x, qmd.grid_dim_y, qmd.grid_dim_z};
+    // An indirect command spans three guest words, not necessarily one
+    // physical allocation. Gather fragmented mappings before cache locks:
+    // ReadBlock flushes GPU owners and may acquire the same cache mutexes.
+    if (indirect_address.has_value()) {
+        const auto address = *indirect_address;
+        constexpr size_t bytes = 3 * sizeof(u32);
+        if (address % sizeof(u32) != 0) {
+            return;
+        }
+        if (!gpu_memory->IsGranularRange(address, bytes) &&
+            !gpu_memory->IsContinuousRange(address, bytes)) {
+            if (!gpu_memory->IsFullyMappedRange(address, bytes)) {
+                return;
+            }
+            gpu_memory->ReadBlock(address, dim.data(), bytes);
+            indirect_address.reset();
+        }
+    }
     ComputePipeline* pipeline{pipeline_cache.CurrentComputePipeline()};
     if (!pipeline) {
         return;
@@ -2572,8 +2593,6 @@ void RasterizerVulkan::DispatchCompute() {
     compute_configure.Stop();
 #endif
 
-    const auto& qmd{kepler_compute->launch_description};
-    auto indirect_address = kepler_compute->GetIndirectComputeAddress();
     if (indirect_address) {
         // DispatchIndirect
         static constexpr auto sync_info = VideoCommon::ObtainBufferSynchronize::FullSynchronize;
@@ -2608,7 +2627,6 @@ void RasterizerVulkan::DispatchCompute() {
         });
         return;
     }
-    const std::array<u32, 3> dim{qmd.grid_dim_x, qmd.grid_dim_y, qmd.grid_dim_z};
     const std::array<u32, 3> max_dim{device.GetMaxComputeWorkGroupCount()};
     if (dim[0] > max_dim[0] || dim[1] > max_dim[1] || dim[2] > max_dim[2]) {
         return;

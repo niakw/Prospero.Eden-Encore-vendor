@@ -410,6 +410,38 @@ void RasterizerOpenGL::DrawTexture() {
 
 void RasterizerOpenGL::DispatchCompute() {
     gpu_memory->FlushCaching();
+    const auto& qmd{kepler_compute->launch_description};
+    auto indirect_address = kepler_compute->GetIndirectComputeAddress();
+    std::array<u32, 3> dim{qmd.grid_dim_x, qmd.grid_dim_y, qmd.grid_dim_z};
+    // An indirect command spans three guest words, not necessarily one
+    // physical allocation. Gather fragmented mappings before cache locks:
+    // ReadBlock flushes GPU owners and may acquire the same cache mutexes.
+    if (indirect_address.has_value()) {
+        const auto address = *indirect_address;
+        constexpr size_t bytes = 3 * sizeof(u32);
+        if (address % sizeof(u32) != 0) {
+            return;
+        }
+        if (!gpu_memory->IsGranularRange(address, bytes) &&
+            !gpu_memory->IsContinuousRange(address, bytes)) {
+            if (!gpu_memory->IsFullyMappedRange(address, bytes)) {
+                return;
+            }
+            gpu_memory->ReadBlock(address, dim.data(), bytes);
+            indirect_address.reset();
+        }
+    }
+    // The gathered dimensions now reach glDispatchCompute as direct counts.
+    // Check the real host limits only on this exceptional readback path.
+    if (kepler_compute->GetIndirectComputeAddress() && !indirect_address) {
+        for (GLuint axis = 0; axis < dim.size(); ++axis) {
+            GLint limit = 0;
+            glGetIntegeri_v(GL_MAX_COMPUTE_WORK_GROUP_COUNT, axis, &limit);
+            if (limit <= 0 || dim[axis] > static_cast<u32>(limit)) {
+                return;
+            }
+        }
+    }
     ComputePipeline* const pipeline{shader_cache.CurrentComputePipeline()};
     if (!pipeline) {
         return;
@@ -419,8 +451,6 @@ void RasterizerOpenGL::DispatchCompute() {
     }
     pipeline->SetEngine(kepler_compute, gpu_memory);
     pipeline->Configure();
-    const auto& qmd{kepler_compute->launch_description};
-    auto indirect_address = kepler_compute->GetIndirectComputeAddress();
     if (indirect_address) {
         // DispatchIndirect
         static constexpr auto sync_info = VideoCommon::ObtainBufferSynchronize::FullSynchronize;
@@ -441,7 +471,7 @@ void RasterizerOpenGL::DispatchCompute() {
         has_written_global_memory |= pipeline->WritesGlobalMemory();
         return;
     }
-    glDispatchCompute(qmd.grid_dim_x, qmd.grid_dim_y, qmd.grid_dim_z);
+    glDispatchCompute(dim[0], dim[1], dim[2]);
     ++num_queued_commands;
     has_written_global_memory |= pipeline->WritesGlobalMemory();
 }
