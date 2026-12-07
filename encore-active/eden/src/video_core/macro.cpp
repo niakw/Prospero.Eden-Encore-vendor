@@ -362,6 +362,9 @@ void HLE_DrawIndirectByteCount::Fallback(Core::System& system, Engines::Maxwell3
     maxwell3d.draw_manager.DrawArray(maxwell3d, maxwell3d.regs.draw.topology, 0, maxwell3d.regs.draw_auto_byte_count / maxwell3d.regs.draw_auto_stride, 0, 1);
 }
 void HLE_C713C83D8F63CCF3::Execute(Core::System& system, Engines::Maxwell3D& maxwell3d, std::span<const u32> parameters, [[maybe_unused]] u32 method) {
+    if (parameters.empty()) {
+        return;
+    }
     maxwell3d.RefreshParameters();
     const u32 offset = (parameters[0] & 0x3FFFFFFF) << 2;
     const u32 address = maxwell3d.regs.shadow_scratch[24];
@@ -372,6 +375,11 @@ void HLE_C713C83D8F63CCF3::Execute(Core::System& system, Engines::Maxwell3D& max
     const_buffer.offset = offset;
 }
 void HLE_D7333D26E0A93EDE::Execute(Core::System& system, Engines::Maxwell3D& maxwell3d, std::span<const u32> parameters, [[maybe_unused]] u32 method) {
+    // Scratch entries [42..46] hold addresses, [47..51] hold sizes.
+    // Index five would read a size as an address (and 0xffffffff is OOB).
+    if (parameters.empty() || parameters[0] >= 5) {
+        return;
+    }
     maxwell3d.RefreshParameters();
     const size_t index = parameters[0];
     const u32 address = maxwell3d.regs.shadow_scratch[42 + index];
@@ -382,9 +390,20 @@ void HLE_D7333D26E0A93EDE::Execute(Core::System& system, Engines::Maxwell3D& max
     const_buffer.address_low = address << 8;
 }
 void HLE_BindShader::Execute(Core::System& system, Engines::Maxwell3D& maxwell3d, std::span<const u32> parameters, [[maybe_unused]] u32 method) {
-    maxwell3d.RefreshParameters();
+    if (parameters.size() < 5) {
+        return;
+    }
     auto& regs = maxwell3d.regs;
     const u32 index = parameters[0];
+    const size_t bind_group_id = parameters[3] & 0x7F;
+    // The guest index also selects scratch keys; the low nibble addresses
+    // only six pipeline programs. CBUF bind groups have five stages.
+    if ((index & 0xF) >= regs.pipelines.size() ||
+        index >= regs.shadow_scratch.size() - 34 ||
+        bind_group_id >= Maxwell3D::Regs::MaxShaderStage) {
+        return;
+    }
+    maxwell3d.RefreshParameters();
     if ((parameters[1] - regs.shadow_scratch[28 + index]) == 0) {
         return;
     }
@@ -400,12 +419,14 @@ void HLE_BindShader::Execute(Core::System& system, Engines::Maxwell3D& maxwell3d
     const_buffer.address_high = (address >> 24) & 0xFF;
     const_buffer.address_low = address << 8;
 
-    const size_t bind_group_id = parameters[3] & 0x7F;
     auto& bind_group = regs.bind_groups[bind_group_id];
     bind_group.raw_config = 0x11;
     maxwell3d.ProcessCBBind(bind_group_id);
 }
 void HLE_SetRasterBoundingBox::Execute(Core::System& system, Engines::Maxwell3D& maxwell3d, std::span<const u32> parameters, [[maybe_unused]] u32 method) {
+    if (parameters.empty()) {
+        return;
+    }
     maxwell3d.RefreshParameters();
     const u32 raster_mode = parameters[0];
     auto& regs = maxwell3d.regs;
@@ -416,15 +437,28 @@ void HLE_SetRasterBoundingBox::Execute(Core::System& system, Engines::Maxwell3D&
 }
 void HLE_ClearConstBuffer::Execute(Core::System& system, Engines::Maxwell3D& maxwell3d, std::span<const u32> parameters, [[maybe_unused]] u32 method) {
     static constexpr std::array<u32, 0x7000> zeroes{}; //must be bigger than either 7000 or 5F00
+    if (parameters.size() < 3) {
+        return;
+    }
+    // ProcessCBMultiData interprets amount as u32 WORDS. The macro's
+    // third parameter is a count of 16-byte blocks, not u32 words.
+    // Bound both the zero source and the actual target CBUF size.
+    const u64 clear_words = u64{parameters[2]} * 4;
+    if (clear_words > zeroes.size() || clear_words > base_size / sizeof(u32)) {
+        return;
+    }
     maxwell3d.RefreshParameters();
     auto& regs = maxwell3d.regs;
     regs.const_buffer.size = u32(base_size);
     regs.const_buffer.address_high = parameters[0];
     regs.const_buffer.address_low = parameters[1];
     regs.const_buffer.offset = 0;
-    maxwell3d.ProcessCBMultiData(zeroes.data(), parameters[2] * 4);
+    maxwell3d.ProcessCBMultiData(zeroes.data(), static_cast<u32>(clear_words));
 }
 void HLE_ClearMemory::Execute(Core::System& system, Engines::Maxwell3D& maxwell3d, std::span<const u32> parameters, [[maybe_unused]] u32 method) {
+    if (parameters.size() < 3) {
+        return;
+    }
     maxwell3d.RefreshParameters();
     const u32 needed_memory = parameters[2] / sizeof(u32);
     if (needed_memory > zero_memory.size()) {
@@ -439,6 +473,9 @@ void HLE_ClearMemory::Execute(Core::System& system, Engines::Maxwell3D& maxwell3
     maxwell3d.CallMultiMethod(system, size_t(MAXWELL3D_REG_INDEX(inline_data)), zero_memory.data(), needed_memory, needed_memory);
 }
 void HLE_TransformFeedbackSetup::Execute(Core::System& system, Engines::Maxwell3D& maxwell3d, std::span<const u32> parameters, [[maybe_unused]] u32 method) {
+    if (parameters.size() < 2) {
+        return;
+    }
     maxwell3d.RefreshParameters();
     auto& regs = maxwell3d.regs;
     regs.transform_feedback_enabled = 1;
@@ -485,6 +522,9 @@ void HLE_TransformFeedbackSetup::Execute(Core::System& system, Engines::Maxwell3
 
 void MacroInterpreterImpl::Execute(Core::System& system, Engines::Maxwell3D& maxwell3d, std::span<const u32> params, u32 method) {
     Reset();
+    if (params.empty()) {
+        return;
+    }
 
     registers[1] = params[0];
     parameters.resize(params.size());
