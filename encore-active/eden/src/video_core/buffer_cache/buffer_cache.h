@@ -67,6 +67,19 @@ static_assert(!IsValidIndirectDrawCommandSpan(16, 1, 2, false, false, false));
 static_assert(!IsValidIndirectDrawCommandSpan(16, size_t{~u32{0}} + 1ULL, 0,
                                                false, false, false));
 
+// SSBO descriptors are read as two u64 words. Prove the entire descriptor
+// address before using a guest-supplied CBUF offset for either graphics or compute.
+[[nodiscard]] constexpr bool IsValidSsboDescriptorAddress(GPUVAddr base, u32 offset) noexcept {
+    constexpr GPUVAddr max_addr = (std::numeric_limits<GPUVAddr>::max)();
+    constexpr GPUVAddr last_byte = 2 * sizeof(u64) - 1;
+    return base <= max_addr - offset && base + offset <= max_addr - last_byte;
+}
+
+static_assert(IsValidSsboDescriptorAddress(0, 0));
+static_assert(IsValidSsboDescriptorAddress((std::numeric_limits<GPUVAddr>::max)() - 15, 0));
+static_assert(!IsValidSsboDescriptorAddress((std::numeric_limits<GPUVAddr>::max)() - 14, 0));
+static_assert(!IsValidSsboDescriptorAddress((std::numeric_limits<GPUVAddr>::max)(), 16));
+
 template <class P>
 BufferCache<P>::BufferCache(Tegra::MaxwellDeviceMemoryManager& device_memory_, Runtime& runtime_)
     : runtime{runtime_}, device_memory{device_memory_}, memory_tracker{device_memory} {
@@ -978,8 +991,13 @@ bool BufferCache<P>::BindGraphicsStorageBuffer(size_t stage, size_t ssbo_index, 
         channel_state->written_storage_buffers[stage] &= ~(u64{1} << ssbo_index);
         return false;
     }
-    const GPUVAddr ssbo_addr = cbuf.address + cbuf_offset;
     auto& binding = channel_state->storage_buffers[stage][ssbo_index];
+    if (!IsValidSsboDescriptorAddress(cbuf.address, cbuf_offset)) {
+        binding = NULL_BINDING;
+        channel_state->written_storage_buffers[stage] &= ~(u64{1} << ssbo_index);
+        return false;
+    }
+    const GPUVAddr ssbo_addr = cbuf.address + cbuf_offset;
     binding = StorageBufferBinding(ssbo_addr, cbuf_index, is_written);
     if (binding.size == 0) {
         // Keep the descriptor position, but an absent resource cannot be written.
@@ -1070,8 +1088,14 @@ void BufferCache<P>::BindComputeStorageBuffer(size_t ssbo_index, u32 cbuf_index,
     ASSERT(((launch_desc.const_buffer_enable_mask >> cbuf_index) & 1) != 0);
 
     const auto& cbufs = launch_desc.const_buffer_config;
-    const GPUVAddr ssbo_addr = cbufs[cbuf_index].Address() + cbuf_offset;
     auto& binding = channel_state->compute_storage_buffers[ssbo_index];
+    const GPUVAddr cbuf_addr = cbufs[cbuf_index].Address();
+    if (!IsValidSsboDescriptorAddress(cbuf_addr, cbuf_offset)) {
+        binding = NULL_BINDING;
+        channel_state->written_compute_storage_buffers &= ~(u64{1} << ssbo_index);
+        return;
+    }
+    const GPUVAddr ssbo_addr = cbuf_addr + cbuf_offset;
     binding = StorageBufferBinding(ssbo_addr, cbuf_index, is_written);
     if (binding.size == 0) {
         // Do not publish a write tick or dirty range for a null storage binding.
