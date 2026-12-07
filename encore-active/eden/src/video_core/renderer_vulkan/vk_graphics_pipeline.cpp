@@ -691,6 +691,12 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
     if constexpr (Spec::enabled_stages[4]) {
         prepare_stage(4);
     }
+    // Buffer uploads may have changed the direct indirect-command/count owner.
+    // Keep the flag through the ordinary shader-stage upload barrier, then
+    // publish those transfer writes to DRAW_INDIRECT before committing a draw.
+    // For gathered commands the post-gather barrier owns that dependency.
+    const bool uploaded_direct_indirect =
+        buffer_cache.any_buffer_uploaded && buffer_cache.HasDirectIndirectInput();
     if (buffer_cache.any_buffer_uploaded) {
         buffer_cache.runtime.PostCopyBarrier();
         buffer_cache.any_buffer_uploaded = false;
@@ -705,6 +711,9 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
     // GPU gather uses transfer commands and ends an active render pass.
     // Prepare it before ConfigureDraw requests the guest render pass; the
     // eventual DrawIndirect callback reuses the saved GPU handle only.
+    if (uploaded_direct_indirect) {
+        buffer_cache.runtime.BarrierBeforeIndirectRead();
+    }
     if (!buffer_cache.PrepareDrawIndirectGpuBuffer()) {
         return false;
     }

@@ -417,6 +417,14 @@ public:
     [[nodiscard]] auto GetDrawIndirectGpuBuffer()
         -> std::pair<decltype(std::declval<Buffer&>().Handle()), u64>;
 
+    // CPU-uploaded command/count words are also transfer writes. The ordinary
+    // PostCopyBarrier publishes only to shader stages, not DRAW_INDIRECT.
+    // Gathered commands get their own barrier after the GPU copy instead.
+    [[nodiscard]] bool HasDirectIndirectInput() const noexcept {
+        return current_draw_indirect &&
+               channel_state->indirect_buffer_binding.segment_count < 2;
+    }
+
     // Only direct owners need a shader/transfer-write -> indirect-read barrier.
     // Fragmented command ranges are already synchronized by GPU gather copies.
     [[nodiscard]] bool HasGpuWrittenIndirectInput() {
