@@ -2297,9 +2297,16 @@ void BufferCache<P>::UpdateIndexBuffer() {
         (std::min)(address_size, draw_size);
     const u32 size = static_cast<u32>((std::min)(requested_size,
                                                 static_cast<u64>(~u32{0})));
-    if (size == 0 || !device_addr ||
-        (!gpu_memory->IsGranularRange(gpu_addr_begin, size) &&
-         !gpu_memory->IsContinuousRange(gpu_addr_begin, size))) {
+    // Indexed indirect commands use their full guest-declared index extent.
+    // Avoid a fresh PTE walk for each unchanged GPU draw: the native mapping
+    // revision invalidates MaxContinuousRange's cache on map/unmap. Direct
+    // draws retain their existing narrower and cheaper admission path.
+    const bool continuous = size != 0 &&
+        (gpu_memory->IsGranularRange(gpu_addr_begin, size) ||
+         (current_draw_indirect
+              ? gpu_memory->MaxContinuousRange(gpu_addr_begin, size) >= size
+              : gpu_memory->IsContinuousRange(gpu_addr_begin, size)));
+    if (!device_addr || !continuous) {
         channel_state->index_buffer = NULL_BINDING;
         return;
     }
