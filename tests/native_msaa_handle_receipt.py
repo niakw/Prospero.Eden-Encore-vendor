@@ -5543,7 +5543,71 @@ def restore_empty_compute(name, source):
     assert blob(previous.encode()) == record[0], name
     return previous
 
+
+# Strict inverse of the active graphics/Kepler CBUF admissions, for historical
+# FC27 and NS1 receipt reconstruction ONLY. Never normalize a changing runtime
+# source unless its complete reviewed Git blob hash matches. The old receipts
+# below retain their exact predecessor hashes and their full hunk checks.
+_CBUF_HANDLE_ADMISSION_RECEIPTS = {
+    "vk_graphics_pipeline_cost.cpp": (
+        "20a2338791b343b1c3f105d81a142f51b4078c84",
+        "c360ba4a353058c8dde782042e0233aa8842d00a",
+        "graphics",
+    ),
+    "vk_graphics_pipeline.cpp": (
+        "b8e7e23adfa5c13b1a4024bf5afbca5b98442881",
+        "de6ce013974320c4b8a1149fa69691414a380a83",
+        "graphics",
+    ),
+    "vk_compute_pipeline_cost.cpp": (
+        "e51dd189c6eaa93c722d5d0c7836ce7734893323",
+        "6a84a12c0e4a5a10c6358b0b81f99a9fc9bec42f",
+        "compute",
+    ),
+    "vk_compute_pipeline.cpp": (
+        "6c67fa58a57b9d506b3c9cd1dc88dce75c6e2fab",
+        "cd2149bde5edf239ccb353bdcad5d4b588d73aaf",
+        "compute",
+    ),
+}
+
+
+def restore_cbuf_handle_admission(name, source):
+    filename = name.split('/')[-1]
+    receipt = _CBUF_HANDLE_ADMISSION_RECEIPTS.get(filename)
+    if receipt is None:
+        return source
+    before_hash, after_hash, owner = receipt
+    if blob(source.encode()) != after_hash:
+        return source
+    if owner == "graphics":
+        marker = "        // Every texture/image handle read indexes the Maxwell CBUF bank."
+        assert source.count(marker) == 1, ("graphics CBUF admission drift", filename)
+        start = source.index(marker)
+        end = source.index("        const auto read_handle{", start)
+        source = source[:start] + source[end:]
+    else:
+        marker = "    // QMD and shader reflection both originate in guest input."
+        assert source.count(marker) == 1, ("compute CBUF admission drift", filename)
+        start = source.index(marker)
+        end = source.index(
+            "    }\n",
+            source.index("    if (!valid_handles(info.texture_buffer_descriptors)", start),
+        ) + len("    }\n")
+        source = source[:start] + source[end:]
+        anchor = "    const bool via_header_index{qmd.linked_tsc != 0};"
+        assert source.count(anchor) == 1, ("compute QMD owner drift", filename)
+        source = source.replace(
+            anchor,
+            "    const auto& qmd{kepler_compute.launch_description};\n"
+            "    const auto& cbufs{qmd.const_buffer_config};\n" + anchor,
+            1,
+        )
+    assert blob(source.encode()) == before_hash, ("CBUF predecessor drift", filename)
+    return source
+
 def restore_literal_bits(name, source):
+    source = restore_cbuf_handle_admission(name, source)
     source = restore_multirange_admission(name, source)
     source = restore_empty_compute(name, source)
     source = restore_early_compute_admission(name, source)
@@ -5806,6 +5870,7 @@ def restore_stage_storage_budget(name, source):
     return source
 
 def restore_packed_r16(name, source):
+    source = restore_cbuf_handle_admission(name, source)
     source = restore_empty_compute(name, source)
     source = restore_early_compute_admission(name, source)
     source = restore_indexed_quad_receipt(name, source)
