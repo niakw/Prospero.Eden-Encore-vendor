@@ -5544,6 +5544,56 @@ def restore_empty_compute(name, source):
     return previous
 
 
+# Exact hash-checked inverse of the additional last-element CBUF extent
+# admission. It is intentionally applied before the older owner receipt;
+# source which does NOT have the exact reviewed successor blob is untouched.
+_CBUF_HANDLE_EXTENT_RECEIPTS = {
+    "vk_graphics_pipeline_cost.cpp": (
+        "c360ba4a353058c8dde782042e0233aa8842d00a",
+        "0344dab545e85672ac3bb422d77ec3e7f7d735cf",
+        "graphics",
+    ),
+    "vk_graphics_pipeline.cpp": (
+        "de6ce013974320c4b8a1149fa69691414a380a83",
+        "52d298810e8cdddc8338cb020f8a4df92eb5db85",
+        "graphics",
+    ),
+    "vk_compute_pipeline_cost.cpp": (
+        "6a84a12c0e4a5a10c6358b0b81f99a9fc9bec42f",
+        "6550e13c4ef38ec70e4221f28c79e5aec9e2910b",
+        "compute",
+    ),
+    "vk_compute_pipeline.cpp": (
+        "cd2149bde5edf239ccb353bdcad5d4b588d73aaf",
+        "eae718a0e1d18ab2e6b6a16ca5708cb9a541e96f",
+        "compute",
+    ),
+}
+
+
+def restore_cbuf_handle_extent(name, source):
+    filename = name.split('/')[-1]
+    receipt = _CBUF_HANDLE_EXTENT_RECEIPTS.get(filename)
+    if receipt is None:
+        return source
+    before_hash, after_hash, owner = receipt
+    if blob(source.encode()) != after_hash:
+        return source
+    if owner == "graphics":
+        marker = "\n                // The GPU handle walker computes index << size_shift"
+        close = "\n                }\n"
+    else:
+        marker = "\n            // The Kepler handle walker uses a u32 index shift/CBUF sum."
+        close = "\n            }\n"
+    assert source.count(marker) == 1, ("CBUF extent owner drift", filename)
+    start = source.index(marker)
+    index_offset = source.index("const u64 last_index_offset =", start)
+    end = source.index(close, index_offset) + len(close) - 1
+    source = source[:start] + source[end:]
+    assert blob(source.encode()) == before_hash, ("CBUF extent predecessor drift", filename)
+    return source
+
+
 # Strict inverse of the active graphics/Kepler CBUF admissions, for historical
 # FC27 and NS1 receipt reconstruction ONLY. Never normalize a changing runtime
 # source unless its complete reviewed Git blob hash matches. The old receipts
@@ -5607,6 +5657,7 @@ def restore_cbuf_handle_admission(name, source):
     return source
 
 def restore_literal_bits(name, source):
+    source = restore_cbuf_handle_extent(name, source)
     source = restore_cbuf_handle_admission(name, source)
     source = restore_multirange_admission(name, source)
     source = restore_empty_compute(name, source)
@@ -5870,6 +5921,7 @@ def restore_stage_storage_budget(name, source):
     return source
 
 def restore_packed_r16(name, source):
+    source = restore_cbuf_handle_extent(name, source)
     source = restore_cbuf_handle_admission(name, source)
     source = restore_empty_compute(name, source)
     source = restore_early_compute_admission(name, source)
