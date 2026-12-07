@@ -641,6 +641,11 @@ void RasterizerVulkan::DispatchCompute() {
         }
     }
 
+    // A direct dispatch with an empty axis launches no workgroups. Do not
+    // publish storage/image writes for a command that cannot execute a shader.
+    if (!indirect_address && (dim[0] == 0 || dim[1] == 0 || dim[2] == 0)) {
+        return;
+    }
     // Reject invalid direct (including gathered) dimensions before configuring
     // descriptors or marking guest storage as GPU-written.
     if (!indirect_address) {

@@ -4995,7 +4995,34 @@ def restore_early_compute_admission(name, source):
     assert blob(previous.encode()) == record[0], name
     return previous
 
+_EMPTY_COMPUTE_RECEIPTS = {
+    "vulkan_rasterizer.cpp": [
+        "53606e55c25ab36b5dc1775667d7b43cc3bbb965",
+        "c7b37c255e2476a9e442e232f658d42901dd4a93"
+    ],
+    "vk_rasterizer.cpp": [
+        "95d6d67c0c84aa657e339a200a7178914073c9bd",
+        "912fabcb6617c1784c3c1cf38cd2ae17f435609a"
+    ],
+    "gl_rasterizer.cpp": [
+        "6b2a21bd3de27d7f70171443101e269ba9681a47",
+        "9948b53159265895227a1f9f173b09b70bfc8cd6"
+    ]
+}
+
+
+def restore_empty_compute(name, source):
+    record = _EMPTY_COMPUTE_RECEIPTS.get(name.split('/')[-1])
+    if record is None or blob(source.encode()) != record[1]:
+        return source
+    guard = "    // A direct dispatch with an empty axis launches no workgroups. Do not\n    // publish storage/image writes for a command that cannot execute a shader.\n    if (!indirect_address && (dim[0] == 0 || dim[1] == 0 || dim[2] == 0)) {\n        return;\n    }\n"
+    assert source.count(guard) == 1, name
+    previous = source.replace(guard, "")
+    assert blob(previous.encode()) == record[0], name
+    return previous
+
 def restore_literal_bits(name, source):
+    source = restore_empty_compute(name, source)
     source = restore_multirange_admission(name, source)
     source = restore_geometry_offset_receipt(name, source)
     source = restore_early_compute_admission(name, source)
