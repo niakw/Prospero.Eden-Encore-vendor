@@ -572,7 +572,7 @@ bool BufferCacheRuntime::BindMultiRangeStorageBuffer(u64 key, bool is_written) {
         return false;
     }
     const MultiRangeRef ref = multi_range_buffers.Get(device, scheduler, memory_allocator, key,
-                                                     multi_range_sources, multi_range_total);
+                                                     multi_range_sources, multi_range_total, is_written);
     if (ref.handle == VK_NULL_HANDLE) {
         return false;
     }

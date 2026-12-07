@@ -298,7 +298,7 @@ void MultiRangeBufferCache::DrainRetired(Scheduler& scheduler) {
 MultiRangeRef MultiRangeBufferCache::Get(const Device& device, Scheduler& scheduler,
                                          MemoryAllocator& memory_allocator, u64 key,
                                          std::span<const MultiRangeSource> sources,
-                                         VkDeviceSize total) {
+                                         VkDeviceSize total, bool require_sparse) {
     if (sources.empty() || total == 0) {
         return MultiRangeRef{};
     }
@@ -340,6 +340,12 @@ MultiRangeRef MultiRangeBufferCache::Get(const Device& device, Scheduler& schedu
     if (!retired.empty()) {
         DrainRetired(scheduler);
     }
+    // A writable SSBO cannot use a gathered copy: it would lose GPU
+    // writes to the original guest pages. Refuse an incompatible sparse
+    // layout before hashing, allocating or evicting cached owners.
+    if (require_sparse && !CanBindSparse(sources)) {
+        return MultiRangeRef{};
+    }
 #ifndef PS5_NATIVE
     const u64 geometry = HashSources(sources);
 #else
@@ -372,6 +378,11 @@ MultiRangeRef MultiRangeBufferCache::Get(const Device& device, Scheduler& schedu
 #endif
     if (it != entries.end() && it->second.geometry == geometry && it->second.size == total) {
         Entry& entry = it->second;
+        // A previous read-only gather is never a writable alias. Do not
+        // change its content/dirty bookkeeping on a rejected write attempt.
+        if (require_sparse && !entry.sparse_handle) {
+            return MultiRangeRef{};
+        }
         if (entry.content != content) {
             entry.content = content;
             entry.dirty = true;
@@ -415,6 +426,12 @@ MultiRangeRef MultiRangeBufferCache::Get(const Device& device, Scheduler& schedu
     }
     if (CanBindSparse(sources)) {
         entry.sparse_handle = CreateSparse(device, scheduler, sources, total);
+    }
+    // Sparse device-memory binding can fail even with compatible sources.
+    // The usual gathered fallback is read-only and MUST NOT be allocated or
+    // inserted for a writable descriptor that cannot scatter back.
+    if (require_sparse && !entry.sparse_handle) {
+        return MultiRangeRef{};
     }
     if (!entry.sparse_handle) {
 #ifdef PS5_NATIVE
