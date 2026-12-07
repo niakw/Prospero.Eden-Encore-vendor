@@ -464,6 +464,7 @@ public:
     }
 
     VkImageView StorageImageView(s32 level) noexcept;
+    VkImageView StorageImageRangeView(s32 level, u32 base_layer, u32 layer_count);
 #ifdef EDEN_NS2_ASTC_LAYER_DECODE
     VkImageView StorageImageLayerView(s32 level, u32 layer);
     [[nodiscard]] bool IsInitializedForLayerUpload() const noexcept { return initialized; }
@@ -504,6 +505,14 @@ private:
     vk::Image Image::*current_image{};
 
     std::vector<vk::ImageView> storage_image_views;
+    struct AstcStorageRangeView {
+        s32 level;
+        u32 base_layer;
+        u32 layer_count;
+        vk::ImageView view;
+    };
+    // These views refer to the original image and retire with its owner.
+    std::vector<AstcStorageRangeView> astc_storage_range_views;
 #ifdef EDEN_NS2_ASTC_LAYER_DECODE
     std::vector<vk::ImageView> storage_layer_views;
 #endif

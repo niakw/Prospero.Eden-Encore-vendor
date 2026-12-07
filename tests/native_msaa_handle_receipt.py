@@ -6186,7 +6186,517 @@ _ASTC_TILING_20261206 = {
   }
 }
 
+# Exact audit-only inverse of bounded ASTC layer groups. Keep historical oracles.
+_ASTC_BATCH_20261207 = {
+  "vk_compute_pass.cpp": {
+    "before_blob": "1d3f26d6e085c5955ccca6559109cc95ddf69dfc",
+    "after_blob": "7240742fbc92639f94da579463104d158aefffcd",
+    "hunks": [
+      {
+        "old_line": 7,
+        "new_line": 7,
+        "before": [],
+        "after": [
+          "#include <stdexcept>",
+          "#include \"video_core/renderer_vulkan/astc_layer_batches.h\""
+        ]
+      },
+      {
+        "old_line": 537,
+        "new_line": 539,
+        "before": [],
+        "after": [
+          "    // Plan every mip before accepting a layout transition. A rejected",
+          "    // descriptor range must not publish an incomplete image.",
+          "    const auto limits = device.GetMaxComputeWorkGroupCount();",
+          "    if (!map.buffer || image.info.resources.layers <= 0 ||",
+          "        image.info.resources.levels <= 0 || swizzles.empty() ||",
+          "        swizzles.size() != static_cast<size_t>(image.info.resources.levels) ||",
+          "        swizzles.size() > 16) {",
+          "        throw std::runtime_error(\"Invalid ASTC upload shape\");",
+          "    }",
+          "    std::array<Astc::LayerBatchPlan, 16> plans{};",
+          "    for (size_t i = 0; i < swizzles.size(); ++i) {",
+          "        const auto& swizzle = swizzles[i];",
+          "        const auto plan = Astc::PlanLayers(map.offset, image.guest_size_bytes,",
+          "            map.mapped_span.size_bytes(), image.info.layer_stride, swizzle.buffer_offset,",
+          "            static_cast<u32>(image.info.resources.layers), device.GetMaxStorageBufferRange(),",
+          "            device.GetStorageBufferAlignment(), limits[2]);",
+          "        const u32 dx = Common::DivCeil(swizzle.num_tiles.width, 8U);",
+          "        const u32 dy = Common::DivCeil(swizzle.num_tiles.height, 8U);",
+          "        if (!plan || swizzle.level != static_cast<s32>(i) || !dx || !dy ||",
+          "            dx > limits[0] || dy > limits[1]) {",
+          "            throw std::runtime_error(\"ASTC upload exceeds Vulkan dispatch limits\");",
+          "        }",
+          "        plans[i] = *plan;",
+          "    }",
+          "    // Like Image::UploadMemory, decode the original extent then restore scale.",
+          "    const bool was_rescaled = image.IsRescaled();",
+          "    if (was_rescaled) {",
+          "        image.ScaleDown(true);",
+          "    }"
+        ]
+      },
+      {
+        "old_line": 572,
+        "new_line": 603,
+        "before": [
+          "    for (const VideoCommon::SwizzleParameters& swizzle : swizzles) {",
+          "        const size_t input_offset = swizzle.buffer_offset + map.offset;",
+          "        const u32 num_dispatches_x = Common::DivCeil(swizzle.num_tiles.width, 8U);",
+          "        const u32 num_dispatches_y = Common::DivCeil(swizzle.num_tiles.height, 8U);",
+          "        const u32 num_dispatches_z = image.info.resources.layers;",
+          "",
+          "        compute_pass_descriptor_queue.Acquire(scheduler, 2);",
+          "        compute_pass_descriptor_queue.AddBuffer(map.buffer, input_offset,",
+          "                                                image.guest_size_bytes - swizzle.buffer_offset);",
+          "        compute_pass_descriptor_queue.AddImage(image.StorageImageView(swizzle.level));",
+          "        const void* const descriptor_data{compute_pass_descriptor_queue.UpdateData()};",
+          ""
+        ],
+        "after": [
+          "    for (size_t i = 0; i < swizzles.size(); ++i) {",
+          "        const auto& swizzle = swizzles[i];",
+          "        const auto& plan = plans[i];",
+          "        const u32 num_dispatches_x = Common::DivCeil(swizzle.num_tiles.width, 8U);",
+          "        const u32 num_dispatches_y = Common::DivCeil(swizzle.num_tiles.height, 8U);"
+        ]
+      },
+      {
+        "old_line": 589,
+        "new_line": 613,
+        "before": [
+          "        scheduler.Record([this, num_dispatches_x, num_dispatches_y, num_dispatches_z, block_dims,",
+          "                          params, native_tiling, descriptor_data](vk::CommandBuffer cmdbuf) {",
+          "            const AstcPushConstants uniforms{",
+          "                .blocks_dims = block_dims,",
+          "                .layer_stride = params.layer_stride,",
+          "                .block_size = params.block_size,",
+          "                .x_shift = params.x_shift,",
+          "                .block_height = params.block_height,",
+          "                .block_height_mask = params.block_height_mask,",
+          "                .native_tiling = native_tiling ? 1U : 0U,",
+          "            };",
+          "            const VkDescriptorSet set = descriptor_allocator.Commit();",
+          "            device.GetLogical().UpdateDescriptorSet(set, *descriptor_template, descriptor_data);",
+          "            cmdbuf.BindDescriptorSets(VK_PIPELINE_BIND_POINT_COMPUTE, *layout, 0, set, {});",
+          "            cmdbuf.PushConstants(*layout, VK_SHADER_STAGE_COMPUTE_BIT, uniforms);",
+          "            cmdbuf.Dispatch(num_dispatches_x, num_dispatches_y, num_dispatches_z);",
+          "        });"
+        ],
+        "after": [
+          "        for (u32 base = 0; base < plan.layers;) {",
+          "            const u32 num_dispatches_z = plan.Count(base);",
+          "            const VkImageView view = image.StorageImageRangeView(swizzle.level, base,",
+          "                                                                 num_dispatches_z);",
+          "            compute_pass_descriptor_queue.Acquire(scheduler, 2);",
+          "            compute_pass_descriptor_queue.AddBuffer(map.buffer, plan.Offset(base), plan.Range(base));",
+          "            compute_pass_descriptor_queue.AddImage(view);",
+          "            const void* const descriptor_data{compute_pass_descriptor_queue.UpdateData()};",
+          "            scheduler.Record([this, num_dispatches_x, num_dispatches_y, num_dispatches_z, block_dims,",
+          "                              params, native_tiling, descriptor_data](vk::CommandBuffer cmdbuf) {",
+          "                const AstcPushConstants uniforms{",
+          "                    .blocks_dims = block_dims,",
+          "                    .layer_stride = params.layer_stride,",
+          "                    .block_size = params.block_size,",
+          "                    .x_shift = params.x_shift,",
+          "                    .block_height = params.block_height,",
+          "                    .block_height_mask = params.block_height_mask,",
+          "                    .native_tiling = native_tiling ? 1U : 0U,",
+          "                };",
+          "                const VkDescriptorSet set = descriptor_allocator.Commit();",
+          "                device.GetLogical().UpdateDescriptorSet(set, *descriptor_template, descriptor_data);",
+          "                cmdbuf.BindDescriptorSets(VK_PIPELINE_BIND_POINT_COMPUTE, *layout, 0, set, {});",
+          "                cmdbuf.PushConstants(*layout, VK_SHADER_STAGE_COMPUTE_BIT, uniforms);",
+          "                cmdbuf.Dispatch(num_dispatches_x, num_dispatches_y, num_dispatches_z);",
+          "            });",
+          "            base += num_dispatches_z;",
+          "        }"
+        ]
+      },
+      {
+        "old_line": 633,
+        "new_line": 667,
+        "before": [],
+        "after": [
+          "    if (was_rescaled) {",
+          "        image.ScaleUp();",
+          "    }"
+        ]
+      }
+    ]
+  },
+  "vk_compute_pass_cost.cpp": {
+    "before_blob": "8972b0e9768dbf5148bad3f54216297ac05069dc",
+    "after_blob": "fbf4cd52ff9bc9a0e8e23f6b8bfaeec0daf5fa9a",
+    "hunks": [
+      {
+        "old_line": 8,
+        "new_line": 8,
+        "before": [],
+        "after": [
+          "#include <stdexcept>",
+          "#include \"video_core/renderer_vulkan/astc_layer_batches.h\""
+        ]
+      },
+      {
+        "old_line": 543,
+        "new_line": 545,
+        "before": [],
+        "after": [
+          "    // Plan every mip before accepting a layout transition. A rejected",
+          "    // descriptor range must not publish an incomplete image.",
+          "    const auto limits = device.GetMaxComputeWorkGroupCount();",
+          "    if (!map.buffer || image.info.resources.layers <= 0 ||",
+          "        image.info.resources.levels <= 0 || swizzles.empty() ||",
+          "        swizzles.size() != static_cast<size_t>(image.info.resources.levels) ||",
+          "        swizzles.size() > 16) {",
+          "        throw std::runtime_error(\"Invalid ASTC upload shape\");",
+          "    }",
+          "    std::array<Astc::LayerBatchPlan, 16> plans{};",
+          "    for (size_t i = 0; i < swizzles.size(); ++i) {",
+          "        const auto& swizzle = swizzles[i];",
+          "        const auto plan = Astc::PlanLayers(map.offset, image.guest_size_bytes,",
+          "            map.mapped_span.size_bytes(), image.info.layer_stride, swizzle.buffer_offset,",
+          "            static_cast<u32>(image.info.resources.layers), device.GetMaxStorageBufferRange(),",
+          "            device.GetStorageBufferAlignment(), limits[2]);",
+          "        const u32 dx = Common::DivCeil(swizzle.num_tiles.width, 8U);",
+          "        const u32 dy = Common::DivCeil(swizzle.num_tiles.height, 8U);",
+          "        if (!plan || swizzle.level != static_cast<s32>(i) || !dx || !dy ||",
+          "            dx > limits[0] || dy > limits[1]) {",
+          "            throw std::runtime_error(\"ASTC upload exceeds Vulkan dispatch limits\");",
+          "        }",
+          "        plans[i] = *plan;",
+          "    }",
+          "    // Like Image::UploadMemory, decode the original extent then restore scale.",
+          "    const bool was_rescaled = image.IsRescaled();",
+          "    if (was_rescaled) {",
+          "        image.ScaleDown(true);",
+          "    }"
+        ]
+      },
+      {
+        "old_line": 578,
+        "new_line": 609,
+        "before": [
+          "    for (const VideoCommon::SwizzleParameters& swizzle : swizzles) {",
+          "        const size_t input_offset = swizzle.buffer_offset + map.offset;",
+          "        const u32 num_dispatches_x = Common::DivCeil(swizzle.num_tiles.width, 8U);",
+          "        const u32 num_dispatches_y = Common::DivCeil(swizzle.num_tiles.height, 8U);",
+          "        const u32 num_dispatches_z = image.info.resources.layers;",
+          "",
+          "        compute_pass_descriptor_queue.Acquire(scheduler, 2);",
+          "        compute_pass_descriptor_queue.AddBuffer(map.buffer, input_offset,",
+          "                                                image.guest_size_bytes - swizzle.buffer_offset);",
+          "        compute_pass_descriptor_queue.AddImage(image.StorageImageView(swizzle.level));",
+          "        const void* const descriptor_data{compute_pass_descriptor_queue.UpdateData()};",
+          ""
+        ],
+        "after": [
+          "    for (size_t i = 0; i < swizzles.size(); ++i) {",
+          "        const auto& swizzle = swizzles[i];",
+          "        const auto& plan = plans[i];",
+          "        const u32 num_dispatches_x = Common::DivCeil(swizzle.num_tiles.width, 8U);",
+          "        const u32 num_dispatches_y = Common::DivCeil(swizzle.num_tiles.height, 8U);"
+        ]
+      },
+      {
+        "old_line": 595,
+        "new_line": 619,
+        "before": [
+          "        scheduler.Record([this, num_dispatches_x, num_dispatches_y, num_dispatches_z, block_dims,",
+          "                          params, native_tiling, descriptor_data](vk::CommandBuffer cmdbuf) {",
+          "            const AstcPushConstants uniforms{",
+          "                .blocks_dims = block_dims,",
+          "                .layer_stride = params.layer_stride,",
+          "                .block_size = params.block_size,",
+          "                .x_shift = params.x_shift,",
+          "                .block_height = params.block_height,",
+          "                .block_height_mask = params.block_height_mask,",
+          "                .native_tiling = native_tiling ? 1U : 0U,",
+          "            };",
+          "            const VkDescriptorSet set = descriptor_allocator.Commit();",
+          "            device.GetLogical().UpdateDescriptorSet(set, *descriptor_template, descriptor_data);",
+          "            cmdbuf.BindDescriptorSets(VK_PIPELINE_BIND_POINT_COMPUTE, *layout, 0, set, {});",
+          "            cmdbuf.PushConstants(*layout, VK_SHADER_STAGE_COMPUTE_BIT, uniforms);",
+          "            cmdbuf.Dispatch(num_dispatches_x, num_dispatches_y, num_dispatches_z);",
+          "        });"
+        ],
+        "after": [
+          "        for (u32 base = 0; base < plan.layers;) {",
+          "            const u32 num_dispatches_z = plan.Count(base);",
+          "            const VkImageView view = image.StorageImageRangeView(swizzle.level, base,",
+          "                                                                 num_dispatches_z);",
+          "            compute_pass_descriptor_queue.Acquire(scheduler, 2);",
+          "            compute_pass_descriptor_queue.AddBuffer(map.buffer, plan.Offset(base), plan.Range(base));",
+          "            compute_pass_descriptor_queue.AddImage(view);",
+          "            const void* const descriptor_data{compute_pass_descriptor_queue.UpdateData()};",
+          "            scheduler.Record([this, num_dispatches_x, num_dispatches_y, num_dispatches_z, block_dims,",
+          "                              params, native_tiling, descriptor_data](vk::CommandBuffer cmdbuf) {",
+          "                const AstcPushConstants uniforms{",
+          "                    .blocks_dims = block_dims,",
+          "                    .layer_stride = params.layer_stride,",
+          "                    .block_size = params.block_size,",
+          "                    .x_shift = params.x_shift,",
+          "                    .block_height = params.block_height,",
+          "                    .block_height_mask = params.block_height_mask,",
+          "                    .native_tiling = native_tiling ? 1U : 0U,",
+          "                };",
+          "                const VkDescriptorSet set = descriptor_allocator.Commit();",
+          "                device.GetLogical().UpdateDescriptorSet(set, *descriptor_template, descriptor_data);",
+          "                cmdbuf.BindDescriptorSets(VK_PIPELINE_BIND_POINT_COMPUTE, *layout, 0, set, {});",
+          "                cmdbuf.PushConstants(*layout, VK_SHADER_STAGE_COMPUTE_BIT, uniforms);",
+          "                cmdbuf.Dispatch(num_dispatches_x, num_dispatches_y, num_dispatches_z);",
+          "            });",
+          "            base += num_dispatches_z;",
+          "        }"
+        ]
+      },
+      {
+        "old_line": 639,
+        "new_line": 673,
+        "before": [],
+        "after": [
+          "    if (was_rescaled) {",
+          "        image.ScaleUp();",
+          "    }"
+        ]
+      }
+    ]
+  },
+  "vk_texture_cache.cpp": {
+    "before_blob": "8a2d9415a4cb773d0cf8ec5f09fcee50419fc4a3",
+    "after_blob": "f91ecc2667de3dbd50d91709f7043ea85847b020",
+    "hunks": [
+      {
+        "old_line": 7,
+        "new_line": 7,
+        "before": [
+          "#include <limits>"
+        ],
+        "after": [
+          "#include \"video_core/renderer_vulkan/astc_layer_batches.h\"",
+          "#include <limits>",
+          "#include <stdexcept>"
+        ]
+      },
+      {
+        "old_line": 158,
+        "new_line": 160,
+        "before": [
+          "    return Settings::values.astc_recompression.GetValue() ==",
+          "              Settings::AstcRecompression::Uncompressed &&",
+          "          info.size.depth == 1;"
+        ],
+        "after": [
+          "    if (Settings::values.astc_recompression.GetValue() !=",
+          "            Settings::AstcRecompression::Uncompressed ||",
+          "        info.size.depth != 1 || info.resources.layers <= 0 || info.resources.levels <= 0 ||",
+          "        info.resources.levels > 16) {",
+          "        return false;",
+          "    }",
+          "    // An individually unrepresentable layer uses the existing CPU conversion",
+          "    // path; a representable array uses bounded Vulkan groups, not CPU fallback.",
+          "    const auto payload = VideoCommon::CalculateGuestSizeInBytes(info);",
+          "    const auto limits = device.GetMaxComputeWorkGroupCount();",
+          "    for (const auto& swizzle : VideoCommon::FullUploadSwizzles(info)) {",
+          "        if (!Astc::PlanLayers(0, payload, payload, info.layer_stride, swizzle.buffer_offset,",
+          "                              static_cast<u32>(info.resources.layers),",
+          "                              device.GetMaxStorageBufferRange(), device.GetStorageBufferAlignment(),",
+          "                              limits[2]) ||",
+          "            !swizzle.num_tiles.width || !swizzle.num_tiles.height ||",
+          "            (u64{swizzle.num_tiles.width} + 7) / 8 > limits[0] ||",
+          "            (u64{swizzle.num_tiles.height} + 7) / 8 > limits[1]) {",
+          "            return false;",
+          "        }",
+          "    }",
+          "    return true;"
+        ]
+      },
+      {
+        "old_line": 252,
+        "new_line": 273,
+        "before": [
+          "                                            VkFormat format) {"
+        ],
+        "after": [
+          "                                            VkFormat format, u32 base_layer = 0,",
+          "                                            u32 layer_count = VK_REMAINING_ARRAY_LAYERS) {"
+        ]
+      },
+      {
+        "old_line": 275,
+        "new_line": 297,
+        "before": [
+          "            .baseArrayLayer = 0,",
+          "            .layerCount = VK_REMAINING_ARRAY_LAYERS,"
+        ],
+        "after": [
+          "            .baseArrayLayer = base_layer,",
+          "            .layerCount = layer_count,"
+        ]
+      },
+      {
+        "old_line": 2336,
+        "new_line": 2358,
+        "before": [],
+        "after": [
+          "VkImageView Image::StorageImageRangeView(s32 level, u32 base_layer, u32 layer_count) {",
+          "    if (level < 0 || static_cast<size_t>(level) >= storage_image_views.size() ||",
+          "        info.resources.layers <= 0 || !layer_count ||",
+          "        base_layer >= static_cast<u32>(info.resources.layers) ||",
+          "        layer_count > static_cast<u32>(info.resources.layers) - base_layer) {",
+          "        throw std::out_of_range(\"ASTC storage range outside image\");",
+          "    }",
+          "    if (base_layer == 0 && layer_count == static_cast<u32>(info.resources.layers)) {",
+          "        return StorageImageView(level);",
+          "    }",
+          "    for (const auto& entry : astc_storage_range_views) {",
+          "        if (entry.level == level && entry.base_layer == base_layer &&",
+          "            entry.layer_count == layer_count) {",
+          "            return *entry.view;",
+          "        }",
+          "    }",
+          "    auto view = MakeStorageView(runtime->device.GetLogical(), level, *original_image,",
+          "                                VK_FORMAT_A8B8G8R8_UNORM_PACK32, base_layer, layer_count);",
+          "    astc_storage_range_views.push_back({level, base_layer, layer_count, std::move(view)});",
+          "    return *astc_storage_range_views.back().view;",
+          "}",
+          ""
+        ]
+      }
+    ]
+  },
+  "vk_texture_cache_cost.cpp": {
+    "before_blob": "23a21a7fe518c5c3b1b352d2ca0f0b27727a8863",
+    "after_blob": "96ed9f8fa377123c82877b9864f137ca73c7b0df",
+    "hunks": [
+      {
+        "old_line": 11,
+        "new_line": 11,
+        "before": [],
+        "after": [
+          "#include \"video_core/renderer_vulkan/astc_layer_batches.h\""
+        ]
+      },
+      {
+        "old_line": 178,
+        "new_line": 179,
+        "before": [
+          "    return Settings::values.astc_recompression.GetValue() ==",
+          "              Settings::AstcRecompression::Uncompressed &&",
+          "          info.size.depth == 1;"
+        ],
+        "after": [
+          "    if (Settings::values.astc_recompression.GetValue() !=",
+          "            Settings::AstcRecompression::Uncompressed ||",
+          "        info.size.depth != 1 || info.resources.layers <= 0 || info.resources.levels <= 0 ||",
+          "        info.resources.levels > 16) {",
+          "        return false;",
+          "    }",
+          "    // An individually unrepresentable layer uses the existing CPU conversion",
+          "    // path; a representable array uses bounded Vulkan groups, not CPU fallback.",
+          "    const auto payload = VideoCommon::CalculateGuestSizeInBytes(info);",
+          "    const auto limits = device.GetMaxComputeWorkGroupCount();",
+          "    for (const auto& swizzle : VideoCommon::FullUploadSwizzles(info)) {",
+          "        if (!Astc::PlanLayers(0, payload, payload, info.layer_stride, swizzle.buffer_offset,",
+          "                              static_cast<u32>(info.resources.layers),",
+          "                              device.GetMaxStorageBufferRange(), device.GetStorageBufferAlignment(),",
+          "                              limits[2]) ||",
+          "            !swizzle.num_tiles.width || !swizzle.num_tiles.height ||",
+          "            (u64{swizzle.num_tiles.width} + 7) / 8 > limits[0] ||",
+          "            (u64{swizzle.num_tiles.height} + 7) / 8 > limits[1]) {",
+          "            return false;",
+          "        }",
+          "    }",
+          "    return true;"
+        ]
+      },
+      {
+        "old_line": 3011,
+        "new_line": 3031,
+        "before": [],
+        "after": [
+          "VkImageView Image::StorageImageRangeView(s32 level, u32 base_layer, u32 layer_count) {",
+          "    if (level < 0 || static_cast<size_t>(level) >= storage_image_views.size() ||",
+          "        info.resources.layers <= 0 || !layer_count ||",
+          "        base_layer >= static_cast<u32>(info.resources.layers) ||",
+          "        layer_count > static_cast<u32>(info.resources.layers) - base_layer) {",
+          "        throw std::out_of_range(\"ASTC storage range outside image\");",
+          "    }",
+          "    if (base_layer == 0 && layer_count == static_cast<u32>(info.resources.layers)) {",
+          "        return StorageImageView(level);",
+          "    }",
+          "    for (const auto& entry : astc_storage_range_views) {",
+          "        if (entry.level == level && entry.base_layer == base_layer &&",
+          "            entry.layer_count == layer_count) {",
+          "            return *entry.view;",
+          "        }",
+          "    }",
+          "    auto view = MakeStorageView(runtime->device.GetLogical(), level, *original_image,",
+          "                                VK_FORMAT_A8B8G8R8_UNORM_PACK32, base_layer, layer_count);",
+          "    astc_storage_range_views.push_back({level, base_layer, layer_count, std::move(view)});",
+          "    return *astc_storage_range_views.back().view;",
+          "}",
+          ""
+        ]
+      }
+    ]
+  },
+  "vk_texture_cache.h": {
+    "before_blob": "92f6374d9b0f96bcd11caffaa485e032b9db4341",
+    "after_blob": "5af8bade7c12d5021569bfb3deb33867d9b24bae",
+    "hunks": [
+      {
+        "old_line": 466,
+        "new_line": 466,
+        "before": [],
+        "after": [
+          "    VkImageView StorageImageRangeView(s32 level, u32 base_layer, u32 layer_count);"
+        ]
+      },
+      {
+        "old_line": 506,
+        "new_line": 507,
+        "before": [],
+        "after": [
+          "    struct AstcStorageRangeView {",
+          "        s32 level;",
+          "        u32 base_layer;",
+          "        u32 layer_count;",
+          "        vk::ImageView view;",
+          "    };",
+          "    // These views refer to the original image and retire with its owner.",
+          "    std::vector<AstcStorageRangeView> astc_storage_range_views;"
+        ]
+      }
+    ]
+  }
+}
+
+def restore_astc_batches_20261207(name, source):
+    record = _ASTC_BATCH_20261207.get(name.split('/')[-1])
+    if record is None or blob(source.encode()) != record["after_blob"]:
+        return source
+    lines = source.split("\n")
+    for hunk in reversed(record["hunks"]):
+        start = hunk["new_line"]
+        end = start + len(hunk["after"])
+        assert lines[start:end] == hunk["after"], ("ASTC batch inverse drift", name)
+        lines[start:end] = hunk["before"]
+    predecessor = "\n".join(lines)
+    assert blob(predecessor.encode()) == record["before_blob"], ("ASTC batch predecessor drift", name)
+    for hunk in reversed(record["hunks"]):
+        start = hunk["old_line"]
+        end = start + len(hunk["before"])
+        assert lines[start:end] == hunk["before"], ("ASTC batch forward drift", name)
+        lines[start:end] = hunk["after"]
+    assert "\n".join(lines) == source
+    return predecessor
+
+
 def restore_native_astc_tiling(name, source):
+    source = restore_astc_batches_20261207(name, source)
     source = restore_bcn_guest_staging(name, source)
     record = _ASTC_TILING_20261206.get(name.split('/')[-1])
     if record is None or blob(source.encode()) != record["after_blob"]:

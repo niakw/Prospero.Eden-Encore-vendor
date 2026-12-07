@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include <algorithm>
+#include <cstdint>
+#include <limits>
+#include <numeric>
+#include <optional>
+
+namespace Vulkan::Astc {
+struct LayerBatchPlan {
+    std::uint64_t offset;
+    std::uint64_t layer_bytes;
+    std::uint64_t mip_offset;
+    std::uint32_t layers;
+    std::uint32_t batch_layers;
+
+    [[nodiscard]] constexpr std::uint32_t Count(std::uint32_t base) const {
+        return (std::min)(batch_layers, layers - base);
+    }
+    [[nodiscard]] constexpr std::uint64_t Offset(std::uint32_t base) const {
+        return offset + layer_bytes * base + mip_offset;
+    }
+    [[nodiscard]] constexpr std::uint64_t Range(std::uint32_t base) const {
+        return layer_bytes * Count(base) - mip_offset;
+    }
+};
+
+// The existing decoder addresses bytes with uint32 and starts each dispatch at
+// layer zero of its storage view. Never widen the descriptor beyond guest data.
+[[nodiscard]] constexpr std::optional<LayerBatchPlan> PlanLayers(
+    std::uint64_t offset, std::uint64_t payload, std::uint64_t staged,
+    std::uint64_t stride, std::uint64_t mip_offset, std::uint32_t layers,
+    std::uint64_t max_range, std::uint64_t alignment, std::uint32_t max_z) {
+    constexpr auto u64_max = (std::numeric_limits<std::uint64_t>::max)();
+    constexpr auto u32_max = (std::numeric_limits<std::uint32_t>::max)();
+    if (!layers || !max_z || !alignment || !payload || payload > staged ||
+        payload > u32_max || offset > u64_max - payload) {
+        return std::nullopt;
+    }
+    const auto layer_bytes = layers == 1 ? payload : stride;
+    if (!layer_bytes || payload / layers != layer_bytes || payload % layers ||
+        mip_offset >= layer_bytes || (layer_bytes - mip_offset) % 16 ||
+        layer_bytes % 16 || mip_offset % 16 || (offset + mip_offset) % alignment) {
+        return std::nullopt;
+    }
+    max_range = (std::min)(max_range, std::uint64_t{u32_max});
+    auto count = (std::min)({std::uint64_t{layers}, std::uint64_t{max_z},
+                              (max_range + mip_offset) / layer_bytes});
+    if (count < layers) {
+        // Every subsequent batch must begin at a legal SSBO offset.
+        const auto period = alignment / std::gcd(alignment, layer_bytes);
+        count -= count % period;
+    }
+    if (!count) {
+        return std::nullopt;
+    }
+    return LayerBatchPlan{offset, layer_bytes, mip_offset, layers,
+                          static_cast<std::uint32_t>(count)};
+}
+} // namespace Vulkan::Astc

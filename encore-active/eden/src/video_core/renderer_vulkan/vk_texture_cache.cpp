@@ -5,7 +5,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <algorithm>
+#include "video_core/renderer_vulkan/astc_layer_batches.h"
 #include <limits>
+#include <stdexcept>
 #include <array>
 #include <optional>
 #include <span>
@@ -156,9 +158,28 @@ constexpr VkBorderColor ConvertBorderColor(const std::array<float, 4>& color) {
     if (Settings::values.accelerate_astc.GetValue() != Settings::AstcDecodeMode::Gpu) {
         return false;
     }
-    return Settings::values.astc_recompression.GetValue() ==
-              Settings::AstcRecompression::Uncompressed &&
-          info.size.depth == 1;
+    if (Settings::values.astc_recompression.GetValue() !=
+            Settings::AstcRecompression::Uncompressed ||
+        info.size.depth != 1 || info.resources.layers <= 0 || info.resources.levels <= 0 ||
+        info.resources.levels > 16) {
+        return false;
+    }
+    // An individually unrepresentable layer uses the existing CPU conversion
+    // path; a representable array uses bounded Vulkan groups, not CPU fallback.
+    const auto payload = VideoCommon::CalculateGuestSizeInBytes(info);
+    const auto limits = device.GetMaxComputeWorkGroupCount();
+    for (const auto& swizzle : VideoCommon::FullUploadSwizzles(info)) {
+        if (!Astc::PlanLayers(0, payload, payload, info.layer_stride, swizzle.buffer_offset,
+                              static_cast<u32>(info.resources.layers),
+                              device.GetMaxStorageBufferRange(), device.GetStorageBufferAlignment(),
+                              limits[2]) ||
+            !swizzle.num_tiles.width || !swizzle.num_tiles.height ||
+            (u64{swizzle.num_tiles.width} + 7) / 8 > limits[0] ||
+            (u64{swizzle.num_tiles.height} + 7) / 8 > limits[1]) {
+            return false;
+        }
+    }
+    return true;
 }
 
 [[nodiscard]] VkImageCreateInfo MakeImageCreateInfo(const Device& device, const ImageInfo& info,
@@ -250,7 +271,8 @@ constexpr VkBorderColor ConvertBorderColor(const std::array<float, 4>& color) {
 }
 
 [[nodiscard]] vk::ImageView MakeStorageView(const vk::Device& device, u32 level, VkImage image,
-                                            VkFormat format) {
+                                            VkFormat format, u32 base_layer = 0,
+                                            u32 layer_count = VK_REMAINING_ARRAY_LAYERS) {
     static constexpr VkImageViewUsageCreateInfo storage_image_view_usage_create_info{
         .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO,
         .pNext = nullptr,
@@ -273,8 +295,8 @@ constexpr VkBorderColor ConvertBorderColor(const std::array<float, 4>& color) {
             .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
             .baseMipLevel = level,
             .levelCount = 1,
-            .baseArrayLayer = 0,
-            .layerCount = VK_REMAINING_ARRAY_LAYERS,
+            .baseArrayLayer = base_layer,
+            .layerCount = layer_count,
         },
     });
 }
@@ -2332,6 +2354,28 @@ VkImageView Image::StorageImageView(s32 level) noexcept {
                                format_info.format);
     }
     return *view;
+}
+
+VkImageView Image::StorageImageRangeView(s32 level, u32 base_layer, u32 layer_count) {
+    if (level < 0 || static_cast<size_t>(level) >= storage_image_views.size() ||
+        info.resources.layers <= 0 || !layer_count ||
+        base_layer >= static_cast<u32>(info.resources.layers) ||
+        layer_count > static_cast<u32>(info.resources.layers) - base_layer) {
+        throw std::out_of_range("ASTC storage range outside image");
+    }
+    if (base_layer == 0 && layer_count == static_cast<u32>(info.resources.layers)) {
+        return StorageImageView(level);
+    }
+    for (const auto& entry : astc_storage_range_views) {
+        if (entry.level == level && entry.base_layer == base_layer &&
+            entry.layer_count == layer_count) {
+            return *entry.view;
+        }
+    }
+    auto view = MakeStorageView(runtime->device.GetLogical(), level, *original_image,
+                                VK_FORMAT_A8B8G8R8_UNORM_PACK32, base_layer, layer_count);
+    astc_storage_range_views.push_back({level, base_layer, layer_count, std::move(view)});
+    return *astc_storage_range_views.back().view;
 }
 
 bool Image::IsRescaled() const noexcept {

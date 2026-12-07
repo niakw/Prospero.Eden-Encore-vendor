@@ -9,6 +9,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <algorithm>
+#include "video_core/renderer_vulkan/astc_layer_batches.h"
 #include "common/scope_exit.h"
 #include <cstdio>
 #include "dev_vulkan.h"
@@ -176,9 +177,28 @@ constexpr VkBorderColor ConvertBorderColor(const std::array<float, 4>& color) {
     if (Settings::values.accelerate_astc.GetValue() != Settings::AstcDecodeMode::Gpu) {
         return false;
     }
-    return Settings::values.astc_recompression.GetValue() ==
-              Settings::AstcRecompression::Uncompressed &&
-          info.size.depth == 1;
+    if (Settings::values.astc_recompression.GetValue() !=
+            Settings::AstcRecompression::Uncompressed ||
+        info.size.depth != 1 || info.resources.layers <= 0 || info.resources.levels <= 0 ||
+        info.resources.levels > 16) {
+        return false;
+    }
+    // An individually unrepresentable layer uses the existing CPU conversion
+    // path; a representable array uses bounded Vulkan groups, not CPU fallback.
+    const auto payload = VideoCommon::CalculateGuestSizeInBytes(info);
+    const auto limits = device.GetMaxComputeWorkGroupCount();
+    for (const auto& swizzle : VideoCommon::FullUploadSwizzles(info)) {
+        if (!Astc::PlanLayers(0, payload, payload, info.layer_stride, swizzle.buffer_offset,
+                              static_cast<u32>(info.resources.layers),
+                              device.GetMaxStorageBufferRange(), device.GetStorageBufferAlignment(),
+                              limits[2]) ||
+            !swizzle.num_tiles.width || !swizzle.num_tiles.height ||
+            (u64{swizzle.num_tiles.width} + 7) / 8 > limits[0] ||
+            (u64{swizzle.num_tiles.height} + 7) / 8 > limits[1]) {
+            return false;
+        }
+    }
+    return true;
 }
 
 [[nodiscard]] VkImageCreateInfo MakeImageCreateInfo(const Device& device, const ImageInfo& info,
@@ -3007,6 +3027,28 @@ VkImageView Image::StorageImageView(s32 level) noexcept {
                                format_info.format);
     }
     return *view;
+}
+
+VkImageView Image::StorageImageRangeView(s32 level, u32 base_layer, u32 layer_count) {
+    if (level < 0 || static_cast<size_t>(level) >= storage_image_views.size() ||
+        info.resources.layers <= 0 || !layer_count ||
+        base_layer >= static_cast<u32>(info.resources.layers) ||
+        layer_count > static_cast<u32>(info.resources.layers) - base_layer) {
+        throw std::out_of_range("ASTC storage range outside image");
+    }
+    if (base_layer == 0 && layer_count == static_cast<u32>(info.resources.layers)) {
+        return StorageImageView(level);
+    }
+    for (const auto& entry : astc_storage_range_views) {
+        if (entry.level == level && entry.base_layer == base_layer &&
+            entry.layer_count == layer_count) {
+            return *entry.view;
+        }
+    }
+    auto view = MakeStorageView(runtime->device.GetLogical(), level, *original_image,
+                                VK_FORMAT_A8B8G8R8_UNORM_PACK32, base_layer, layer_count);
+    astc_storage_range_views.push_back({level, base_layer, layer_count, std::move(view)});
+    return *astc_storage_range_views.back().view;
 }
 
 #ifdef EDEN_NS2_ASTC_LAYER_DECODE
