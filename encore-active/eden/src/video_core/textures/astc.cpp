@@ -11,6 +11,7 @@
 #include <bit>
 #include <cassert>
 #include <cstring>
+#include <new>
 #include <span>
 #include <vector>
 
@@ -2001,19 +2002,33 @@ static void DecompressBlock(std::span<const u8, 16> inBuf, const u32 blockWidth,
 
 void Decompress(std::span<const uint8_t> data, uint32_t width, uint32_t height, uint32_t depth,
                 uint32_t block_width, uint32_t block_height, std::span<uint8_t> output) {
-    const u32 rows = Common::DivideUp(height, block_height);
-    const u32 cols = Common::DivideUp(width, block_width);
+    if (width == 0 || height == 0 || depth == 0) {
+        return;
+    }
+    // Validate the entire input and output before publishing any worker jobs.
+    // Divide the available capacities first, so even an oversized extent cannot
+    // overflow a product or pass a truncated staging allocation to a worker.
+    if (block_width == 0 || block_height == 0 || block_width > 12 || block_height > 12) {
+        throw std::bad_alloc{};
+    }
+    const u32 rows = height / block_height + (height % block_height != 0);
+    const u32 cols = width / block_width + (width % block_width != 0);
+    if (size_t{width} > output.size() / 4 / height / depth ||
+        size_t{cols} > data.size() / 16 / rows / depth) {
+        throw std::bad_alloc{};
+    }
 
     Common::ThreadWorker& workers{GetThreadWorkers()};
 
     for (u32 z = 0; z < depth; ++z) {
-        const u32 depth_offset = z * height * width * 4;
+        const size_t depth_offset = size_t{z} * height * width * 4;
         for (u32 y_index = 0; y_index < rows; ++y_index) {
             auto decompress_stride = [data, width, height, block_width, block_height, output, rows,
                                       cols, z, depth_offset, y_index] {
                 const u32 y = y_index * block_height;
                 for (u32 x_index = 0; x_index < cols; ++x_index) {
-                    const u32 block_index = (z * rows * cols) + (y_index * cols) + x_index;
+                    const size_t block_index = (size_t{z} * rows * cols) +
+                                               (size_t{y_index} * cols) + x_index;
                     const u32 x = x_index * block_width;
 
                     const std::span<const u8, 16> blockPtr{data.subspan(block_index * 16, 16)};
@@ -2025,9 +2040,9 @@ void Decompress(std::span<const uint8_t> data, uint32_t width, uint32_t height, 
                     u32 decompWidth = (std::min)(block_width, width - x);
                     u32 decompHeight = (std::min)(block_height, height - y);
 
-                    const std::span<u8> outRow = output.subspan(depth_offset + (y * width + x) * 4);
+                    const std::span<u8> outRow = output.subspan(depth_offset + (size_t{y} * width + x) * 4);
                     for (u32 h = 0; h < decompHeight; ++h) {
-                        std::memcpy(outRow.data() + h * width * 4,
+                        std::memcpy(outRow.data() + size_t{h} * width * 4,
                                     uncompData.data() + h * block_width, decompWidth * 4);
                     }
                 }
