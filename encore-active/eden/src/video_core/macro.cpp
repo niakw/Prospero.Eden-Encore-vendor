@@ -7,6 +7,7 @@
 
 #include <cstring>
 #include <fstream>
+#include <limits>
 #include <optional>
 #include <span>
 
@@ -198,6 +199,9 @@ void HLE_MultiLayerClear::Execute(Core::System& system, Engines::Maxwell3D& maxw
     maxwell3d.draw_manager.Clear(maxwell3d, num_layers);
 }
 void HLE_MultiDrawIndexedIndirectCount::Execute(Core::System& system, Engines::Maxwell3D& maxwell3d, std::span<const u32> parameters, [[maybe_unused]] u32 method) {
+    if (parameters.size() < 5) {
+        return;
+    }
     const auto topology = Maxwell3D::Regs::PrimitiveTopology(parameters[2]);
     if (IsTopologySafe(topology)) {
         const u32 start_indirect = parameters[0];
@@ -207,10 +211,15 @@ void HLE_MultiDrawIndexedIndirectCount::Execute(Core::System& system, Engines::M
             return;
         }
         const u32 padding = parameters[3]; // padding is in words
-        // size of each indirect segment
-        const u32 indirect_words = 5 + padding;
-        const u32 stride = indirect_words * sizeof(u32);
-        const std::size_t draw_count = end_indirect - start_indirect;
+        // Both Vulkan's stride and BufferCache's byte span have a 32-bit
+        // ABI. Widen before either addition or multiplication and reject
+        // an unrepresentable command before mutating draw state.
+        const u64 stride = (u64{5} + padding) * sizeof(u32);
+        const u64 draw_count = u64{end_indirect} - start_indirect;
+        constexpr u64 max_indirect_bytes = (std::numeric_limits<u32>::max)();
+        if (stride > max_indirect_bytes || draw_count > max_indirect_bytes / stride) {
+            return;
+        }
         const u32 estimate = u32(maxwell3d.EstimateIndexBufferSize());
         maxwell3d.dirty.flags[VideoCommon::Dirty::IndexBuffer] = true;
         auto& params = maxwell3d.draw_manager.indirect_state;
@@ -242,6 +251,9 @@ void HLE_MultiDrawIndexedIndirectCount::Fallback(Core::System& system, Engines::
         maxwell3d.replace_table.clear();
     };
     maxwell3d.RefreshParameters();
+    if (parameters.size() < 5) {
+        return;
+    }
     const u32 start_indirect = parameters[0];
     const u32 end_indirect = parameters[1];
     if (start_indirect >= end_indirect) {
@@ -251,12 +263,22 @@ void HLE_MultiDrawIndexedIndirectCount::Fallback(Core::System& system, Engines::
     const auto topology = Maxwell3D::Regs::PrimitiveTopology(parameters[2]);
     const u32 padding = parameters[3];
     const std::size_t max_draws = parameters[4];
-    const u32 indirect_words = 5 + padding;
+    const u64 indirect_words = u64{5} + padding;
     const std::size_t first_draw = start_indirect;
     const std::size_t effective_draws = end_indirect - start_indirect;
     const std::size_t last_draw = start_indirect + (std::min)(effective_draws, max_draws);
+    if (first_draw == last_draw) {
+        return;
+    }
+    // Five header words followed by five command words and optional
+    // padding. Check the last complete record without multiplying an
+    // unchecked guest index by the guest-supplied word stride.
+    if (parameters.size() < 10 ||
+        last_draw - 1 > (parameters.size() - 10) / indirect_words) {
+        return;
+    }
     for (std::size_t index = first_draw; index < last_draw; index++) {
-        const std::size_t base = index * indirect_words + 5;
+        const std::size_t base = static_cast<std::size_t>(index * indirect_words + 5);
         const u32 base_vertex = parameters[base + 3];
         const u32 base_instance = parameters[base + 4];
         maxwell3d.regs.vertex_id_base = base_vertex;
@@ -270,8 +292,14 @@ void HLE_MultiDrawIndexedIndirectCount::Fallback(Core::System& system, Engines::
     }
 }
 void HLE_DrawIndirectByteCount::Execute(Core::System& system, Engines::Maxwell3D& maxwell3d, std::span<const u32> parameters, [[maybe_unused]] u32 method) {
+    if (parameters.size() < 3) {
+        return;
+    }
     const bool force = maxwell3d.Rasterizer().HasDrawTransformFeedback();
     if (force) {
+        if (parameters[1] == 0) {
+            return;
+        }
         auto topology = Maxwell3D::Regs::PrimitiveTopology(parameters[0] & 0xFFFFU);
         auto& params = maxwell3d.draw_manager.indirect_state;
         params.is_byte_count = true;
@@ -292,6 +320,9 @@ void HLE_DrawIndirectByteCount::Execute(Core::System& system, Engines::Maxwell3D
 }
 void HLE_DrawIndirectByteCount::Fallback(Core::System& system, Engines::Maxwell3D& maxwell3d, std::span<const u32> parameters) {
     maxwell3d.RefreshParameters();
+    if (parameters.size() < 3 || parameters[1] == 0) {
+        return;
+    }
     maxwell3d.regs.draw.begin = parameters[0];
     maxwell3d.regs.draw_auto_stride = parameters[1];
     maxwell3d.regs.draw_auto_byte_count = parameters[2];
