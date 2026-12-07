@@ -258,6 +258,22 @@ public:
     // Indirect draws must not consume shader-descriptor queue slots.
     [[nodiscard]] VkBuffer PrepareMultiRangeIndirectBuffer(u64 key);
 
+    // vkCmdDraw*Indirect reads GPU-written commands at DRAW_INDIRECT, not at
+    // the graphics shader stages. This dependency must precede the render pass.
+    void BarrierBeforeIndirectRead() {
+        static constexpr VkMemoryBarrier barrier{
+            .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+            .pNext = nullptr,
+            .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT,
+        };
+        scheduler.RequestOutsideRenderPassOperationContext();
+        scheduler.Record([](vk::CommandBuffer command) {
+            command.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER,
+                                    VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, 0, barrier);
+        });
+    }
+
     void InvalidateMultiRange(u64 key) {
         multi_range_buffers.Invalidate(key);
     }

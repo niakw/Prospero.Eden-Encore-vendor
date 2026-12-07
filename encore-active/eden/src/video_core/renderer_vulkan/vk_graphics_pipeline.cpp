@@ -616,6 +616,12 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
         return false;
     }
     buffer_cache.BindHostGeometryBuffers(is_indexed);
+    // Earlier graphics/compute/transfer writes are not implicitly visible
+    // to the indirect command-fetch stage. Only insert a dependency when
+    // the guest cache tracks modified command or count bytes.
+    if (buffer_cache.HasGpuWrittenIndirectInput()) {
+        buffer_cache.runtime.BarrierBeforeIndirectRead();
+    }
 
     guest_descriptor_queue.Acquire(scheduler, num_descriptor_entries, uses_descriptor_buffer);
 

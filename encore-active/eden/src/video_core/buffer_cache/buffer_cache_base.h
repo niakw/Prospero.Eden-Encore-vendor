@@ -417,6 +417,22 @@ public:
     [[nodiscard]] auto GetDrawIndirectGpuBuffer()
         -> std::pair<decltype(std::declval<Buffer&>().Handle()), u64>;
 
+    // Only direct owners need a shader/transfer-write -> indirect-read barrier.
+    // Fragmented command ranges are already synchronized by GPU gather copies.
+    [[nodiscard]] bool HasGpuWrittenIndirectInput() {
+        if constexpr (!IS_OPENGL) {
+            if (!current_draw_indirect) return false;
+            const auto was_gpu_written = [this](const Binding& binding) {
+                return binding.buffer_id != NULL_BUFFER_ID && binding.size != 0 &&
+                       IsRegionGpuModified(binding.device_addr, binding.size);
+            };
+            return was_gpu_written(channel_state->indirect_buffer_binding) ||
+                   (current_draw_indirect->include_count &&
+                    was_gpu_written(channel_state->count_buffer_binding));
+        }
+        return false;
+    }
+
     // Run GPU copies before the graphics pipeline opens a render pass.
     // The rasterizer's draw callback reads the saved handle without copying.
     [[nodiscard]] bool PrepareDrawIndirectGpuBuffer() {
