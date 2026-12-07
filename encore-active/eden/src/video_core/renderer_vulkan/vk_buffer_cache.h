@@ -214,6 +214,10 @@ public:
 
     void BindTransformFeedbackBuffers(VideoCommon::HostBindings<Buffer>& bindings);
 
+    [[nodiscard]] bool SupportsTransformFeedback() const noexcept {
+        return device.IsExtTransformFeedbackSupported();
+    }
+
     std::span<u8> BindMappedUniformBuffer([[maybe_unused]] size_t stage,
                                           [[maybe_unused]] u32 binding_index,
                                           u32 size) {

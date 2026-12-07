@@ -2074,6 +2074,12 @@ void BufferCache<P>::BindHostTransformFeedbackBuffers() {
     if (maxwell3d->regs.transform_feedback_enabled == 0) {
         return;
     }
+    // Do not publish guest GPU writes for an unsupported Vulkan feature.
+    // The actual Vulkan binding owner would return without recording anything.
+    // OpenGL deliberately retains its existing transform-feedback behavior.
+    if constexpr (requires { runtime.SupportsTransformFeedback(); }) {
+        if (!runtime.SupportsTransformFeedback()) return;
+    }
     HostBindings<typename P::Buffer> host_bindings;
     for (u32 index = 0; index < NUM_TRANSFORM_FEEDBACK_BUFFERS; ++index) {
         const Binding& binding = channel_state->transform_feedback_buffers[index];
@@ -2565,6 +2571,15 @@ template <class P>
 void BufferCache<P>::UpdateTransformFeedbackBuffers() {
     if (maxwell3d->regs.transform_feedback_enabled == 0) {
         return;
+    }
+    if constexpr (requires { runtime.SupportsTransformFeedback(); }) {
+        if (!runtime.SupportsTransformFeedback()) {
+            // No host consumer: also avoid acquiring new guest buffer owners.
+            // Clear previous channel bindings so a later valid draw cannot
+            // inherit a stale transform-feedback allocation.
+            channel_state->transform_feedback_buffers.fill(NULL_BINDING);
+            return;
+        }
     }
     for (u32 index = 0; index < NUM_TRANSFORM_FEEDBACK_BUFFERS; ++index) {
         UpdateTransformFeedbackBuffer(index);
