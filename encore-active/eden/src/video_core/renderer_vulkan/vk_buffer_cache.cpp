@@ -473,8 +473,22 @@ void BufferCacheRuntime::CopyBuffer(VkBuffer dst_buffer, VkBuffer src_buffer,
     };
 
     // Measuring a popular game, this number never exceeds the specified size once data is warmed up
-    boost::container::small_vector<VkBufferCopy, 8> vk_copies(copies.size());
-    std::ranges::transform(copies, vk_copies.begin(), MakeBufferCopy);
+    boost::container::small_vector<VkBufferCopy, 8> vk_copies;
+    vk_copies.reserve(copies.size());
+    for (const auto& copy : copies) {
+        if (copy.size != 0) {
+            vk_copies.push_back(MakeBufferCopy(copy));
+        }
+    }
+    // Empty batches must never reach vkCmdCopyBuffer. Preserve an explicit
+    // synchronization request even when all regions were empty.
+    if (vk_copies.empty()) {
+        if (barrier) {
+            PreCopyBarrier();
+            PostCopyBarrier();
+        }
+        return;
+    }
     // Explicit transfer dependencies must stay in the ordered stream.
     if (src_buffer == staging_pool.StreamBuf() && can_reorder_upload && !barrier) {
         scheduler.RecordWithUploadBuffer([src_buffer, dst_buffer, vk_copies](
@@ -527,7 +541,7 @@ void BufferCacheRuntime::PostCopyBarrier() {
 }
 
 void BufferCacheRuntime::ClearBuffer(VkBuffer dest_buffer, u32 offset, size_t size, u32 value) {
-    if (dest_buffer == VK_NULL_HANDLE) {
+    if (dest_buffer == VK_NULL_HANDLE || size == 0) {
         return;
     }
     static constexpr VkMemoryBarrier READ_BARRIER{
