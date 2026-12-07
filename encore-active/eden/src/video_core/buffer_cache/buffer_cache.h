@@ -3343,7 +3343,10 @@ Binding BufferCache<P>::StorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
                                              bool nvn_sized) const {
     const GPUVAddr gpu_addr = gpu_memory->Read<u64>(ssbo_addr);
 
-    if (gpu_addr == 0) {
+    // The address originates from guest CBUF bytes. A nonzero pointer can
+    // still be outside this Maxwell/Ampere address space; do not query the
+    // kind/layout map until the GPU virtual address is admitted.
+    if (gpu_addr == 0 || !gpu_memory->IsWithinGPUAddressRange(gpu_addr)) {
         return NULL_BINDING;
     }
 
