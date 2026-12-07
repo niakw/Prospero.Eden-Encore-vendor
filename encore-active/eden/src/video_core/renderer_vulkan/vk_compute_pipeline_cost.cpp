@@ -649,7 +649,9 @@ bool ComputePipeline::ConfigureNative(
     Tegra::MemoryManager& gpu_memory, Scheduler& scheduler,
     BufferCache& buffer_cache,
     std::span<const NativeComputeImageBinding> images,
-    std::span<const NativeComputeTexelBinding> texels) {
+    std::span<const NativeComputeTexelBinding> texels,
+    std::vector<NativeComputeBufferBinding>& buffer_bindings) {
+    buffer_bindings.clear();
     // Exactly the shared NS1 descriptor layout: CBUF, SSBO, sampled texel,
     // storage texel, sampled image, storage image. Native QMD3 owns guest
     // addresses and the GPU fence; BufferCache owns VkBuffer/VkBufferView.
@@ -760,19 +762,13 @@ bool ComputePipeline::ConfigureNative(
             return false;
     }
 
-    struct BoundBuffer {
-        VkBuffer handle{};
-        VkDeviceAddress address{};
-        VkDeviceSize offset{};
-        u32 bytes{};
-        u64 gpu{};
-        DAddr physical{};
-    };
+    using BoundBuffer = NativeComputeBufferBinding;
     std::vector<BoundBuffer> staged;
     std::vector<BoundBuffer> staged_texels;
     staged.reserve(resources.uniform_buffers.size() + resources.storage_buffers.size());
     staged_texels.reserve(texels.size());
-    const auto resolve = [&](u64 address, u32 size, std::vector<BoundBuffer>& output) {
+    const auto resolve = [&](u64 address, u32 size, bool written,
+                             std::vector<BoundBuffer>& output) {
         const auto cpu = gpu_memory.GpuToCpuAddress(address);
         if (!cpu || !mapped(address, size)) {
             return false;
@@ -788,7 +784,7 @@ bool ComputePipeline::ConfigureNative(
         }
         buffer->MarkUsage(offset, size);
         output.push_back({buffer->Handle(), buffer->DeviceAddress(),
-                          offset, size, address, *cpu});
+                          offset, size, address, *cpu, written});
         return true;
     };
     bool ready = false;
@@ -802,10 +798,10 @@ bool ComputePipeline::ConfigureNative(
         ready = resources.StageVulkanBufferBindings(
             mapped,
             [&](u32, u32, u64 address, u32 size) {
-                return resolve(address, size, staged);
+                return resolve(address, size, false, staged);
             },
-            [&](u32, u64 address, u32 size, bool) {
-                return resolve(address, size, staged);
+            [&](u32, u64 address, u32 size, bool written) {
+                return resolve(address, size, written, staged);
             },
             [&] { staged.clear(); }, with_images);
         if (!ready) {
@@ -814,7 +810,7 @@ bool ComputePipeline::ConfigureNative(
         for (const auto& texel : texels) {
             const auto cpu = gpu_memory.GpuToCpuAddress(texel.guest_gpu_address);
             if (!cpu || *cpu != texel.guest_cpu_address ||
-                !resolve(texel.guest_gpu_address, texel.guest_bytes, staged_texels) ||
+                !resolve(texel.guest_gpu_address, texel.guest_bytes, texel.is_written, staged_texels) ||
                 staged_texels.back().offset > u64{~u32{0}}) {
                 ready = false;
                 return;
@@ -850,6 +846,11 @@ bool ComputePipeline::ConfigureNative(
     for (const auto& item : staged_texels) {
         if (!stable_owner(item)) return false;
     }
+
+    std::vector<NativeComputeBufferBinding> accepted;
+    accepted.reserve(staged.size() + staged_texels.size());
+    accepted.insert(accepted.end(), staged.begin(), staged.end());
+    accepted.insert(accepted.end(), staged_texels.begin(), staged_texels.end());
 
     VkDeviceSize descriptor_buffer_offset{};
     u32 descriptor_buffer_chunk{};
@@ -941,6 +942,7 @@ bool ComputePipeline::ConfigureNative(
                 0, descriptor_set, nullptr);
         }
     });
+    buffer_bindings = std::move(accepted);
     // Binds the pipeline/descriptors only. The caller still must order and
     // record vkCmdDispatch, QMD semaphore and GPU fence via RasterizerVulkan.
     return true;

@@ -44,6 +44,15 @@ class Scheduler;
 // Raw TIC/TSC IDs never cross the Vulkan descriptor publication boundary.
 // A 1D TIC buffer is a BufferCache allocation, not a VkImage. The renderer
 // authenticates its complete physical backing before and after staging.
+struct NativeComputeBufferBinding {
+    VkBuffer handle{};
+    VkDeviceAddress address{};
+    VkDeviceSize offset{};
+    u32 bytes{};
+    u64 gpu{};
+    DAddr physical{};
+    bool is_written{};
+};
 struct NativeComputeTexelBinding {
     u64 guest_gpu_address{};
     u64 guest_cpu_address{};
@@ -121,7 +130,8 @@ public:
         Tegra::MemoryManager& gpu_memory, Scheduler& scheduler,
         BufferCache& buffer_cache,
         std::span<const NativeComputeImageBinding> images,
-        std::span<const NativeComputeTexelBinding> texels);
+        std::span<const NativeComputeTexelBinding> texels,
+        std::vector<NativeComputeBufferBinding>& buffer_bindings);
 #endif
     bool IsBound() const noexcept {
         return static_cast<bool>(pipeline);

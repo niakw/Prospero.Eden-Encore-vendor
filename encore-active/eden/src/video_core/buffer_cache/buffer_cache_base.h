@@ -6,6 +6,8 @@
 
 #pragma once
 
+#include <stdexcept>
+
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -322,6 +324,19 @@ public:
             return {nullptr, 0};
         }
         return {&buffer, address - buffer.CpuAddr()};
+    }
+
+    // Caller holds mutex from descriptor validation through command acceptance.
+    // Publish to the physical owner actually used by the command, not a
+    // potentially remapped GPU VA. No acquisition or synchronization here.
+    void CommitRegisteredBufferWrite(DAddr address, u32 size) {
+        const auto owner = LookupCPUBuffer(address, size);
+        const auto* buffer = owner.first;
+        ASSERT(buffer != nullptr);
+        if (!buffer) {
+            throw std::logic_error("Accepted GPU write lost its registered owner");
+        }
+        MarkWrittenBuffer(page_table[address >> CACHING_PAGEBITS], address, size);
     }
 
     // Publish a write only after the caller has validated the acquired transfer.

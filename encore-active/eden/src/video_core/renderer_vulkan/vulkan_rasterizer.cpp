@@ -2194,6 +2194,7 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
             return false;
         scheduler.RequestOutsideRenderPassOperationContext();
         native_recording_started = true;
+        std::vector<NativeComputeBufferBinding> staged_native_buffers;
         {
             std::scoped_lock lock{buffer_cache.mutex};
             const std::span<const NativeComputeImageBinding> bindings =
@@ -2202,7 +2203,7 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
                     : std::span<const NativeComputeImageBinding>{};
             if (!pipeline->ConfigureNative(
                     *resources, *gpu_memory, scheduler, buffer_cache,
-                    bindings, native_texels))
+                    bindings, native_texels, staged_native_buffers))
                 return false;
         }
         // ConfigureNative may have recorded descriptor closures already.
@@ -2308,8 +2309,8 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
         if (pinned_lifetime)
             native_written_images.reserve(pinned_lifetime->images.size());
         std::unique_lock texture_commit_lock{texture_cache.mutex, std::defer_lock};
+        std::unique_lock buffer_commit_lock{buffer_cache.mutex, std::defer_lock};
         {
-            std::unique_lock buffer_commit_lock{buffer_cache.mutex, std::defer_lock};
             if (pinned_lifetime)
                 std::lock(buffer_commit_lock, texture_commit_lock);
             else
@@ -2389,44 +2390,27 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
                         [&](const auto& image) { return image.cache_view == packed_r16->cache_view; }) != 1)
                     return false;
             }
-            // Validate every writable VkBuffer BEFORE marking any guest
-            // page GPU-dirty. A null handle discovered on the Nth binding
-            // must not taint earlier buffers when no vkCmdDispatch exists.
-            for (const auto& storage : resources->storage_buffers) {
-                if (!storage.is_written) continue;
-                const auto [buffer, offset] = buffer_cache.ObtainBuffer(
-                    storage.gpu_address, storage.bytes,
-                    VideoCommon::ObtainBufferSynchronize::NoSynchronize,
-                    VideoCommon::ObtainBufferOperation::DoNothing);
-                if (!buffer || buffer->Handle() == VK_NULL_HANDLE)
+            // Compare every descriptor (including read-only CBUF/SSBO/texels)
+            // to the actual VkBuffer selected during ConfigureNative. A
+            // physically identical GMMU mapping can now have a new owner
+            // after a cache merge or eviction during the intervening reads.
+            if (staged_native_buffers.size() != resources->uniform_buffers.size() +
+                    resources->storage_buffers.size() + native_texels.size())
+                return false;
+            for (const auto& binding : staged_native_buffers) {
+                const auto cpu = gpu_memory->GpuToCpuAddress(binding.gpu);
+                if (!cpu || *cpu != binding.physical ||
+                    !Shader::Ampere::NativeQmdContiguousGpuSpan(
+                        binding.gpu, binding.bytes, [this](u64 page) {
+                            return gpu_memory->GpuToCpuAddress(page);
+                        }))
                     return false;
-                static_cast<void>(offset);
-            }
-            // Validate all writable texel views as well, before any
-            // CBUF/SSBO/image-buffer page is marked GPU-dirty.
-            for (const auto& texel : native_texels) {
-                if (!texel.is_written) continue;
-                const auto [buffer, offset] = buffer_cache.ObtainBuffer(
-                    texel.guest_gpu_address, texel.guest_bytes,
-                    VideoCommon::ObtainBufferSynchronize::NoSynchronize,
-                    VideoCommon::ObtainBufferOperation::DoNothing);
-                if (!buffer || buffer->Handle() == VK_NULL_HANDLE)
+                const auto [buffer, offset] =
+                    buffer_cache.LookupCPUBuffer(binding.physical, binding.bytes);
+                if (!buffer || buffer->IsFallback() || buffer->Handle() != binding.handle ||
+                    buffer->DeviceAddress() != binding.address || offset != binding.offset)
                     return false;
-                static_cast<void>(offset);
-            }
-            for (const auto& storage : resources->storage_buffers) {
-                if (!storage.is_written) continue;
-                static_cast<void>(buffer_cache.ObtainBuffer(
-                    storage.gpu_address, storage.bytes,
-                    VideoCommon::ObtainBufferSynchronize::NoSynchronize,
-                    VideoCommon::ObtainBufferOperation::MarkAsWritten));
-            }
-            for (const auto& texel : native_texels) {
-                if (!texel.is_written) continue;
-                static_cast<void>(buffer_cache.ObtainBuffer(
-                    texel.guest_gpu_address, texel.guest_bytes,
-                    VideoCommon::ObtainBufferSynchronize::NoSynchronize,
-                    VideoCommon::ObtainBufferOperation::MarkAsWritten));
+                buffer->MarkUsage(offset, binding.bytes);
             }
         }
 
@@ -2444,13 +2428,18 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
             cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                                    COMPUTE_CONSUMER_STAGES, 0, COMPUTE_WRITE_BARRIER);
         });
-        // Publish only after the actual dispatch closure was accepted. CPU
-        // readback/invalidation cannot observe the queue without its dirty
-        // image ownership while texture_commit_lock remains held.
+        // Publish only after the actual dispatch closure was accepted. Both
+        // cache locks remain held: rejected submission never dirties RAM,
+        // and no lookup may allocate or change the validated VkBuffer.
+        for (const auto& binding : staged_native_buffers) {
+            if (binding.is_written)
+                buffer_cache.CommitRegisteredBufferWrite(binding.physical, binding.bytes);
+        }
         for (const auto id : native_written_images)
             texture_cache.MarkModification(id);
         if (texture_commit_lock.owns_lock())
             texture_commit_lock.unlock();
+        buffer_commit_lock.unlock();
         // Scheduler::Record is deferred, and Vulkan keeps using the pipeline
         // after vkCmdDispatch. Retain ownership through the GPU fence, not
         // merely until the C++ renderer returns to the QMD scheduler.
