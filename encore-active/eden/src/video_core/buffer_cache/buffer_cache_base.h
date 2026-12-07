@@ -305,6 +305,10 @@ public:
     [[nodiscard]] std::pair<Buffer*, u32> ObtainCPUBuffer(DAddr gpu_addr, u32 size,
                                                           ObtainBufferSynchronize sync_info,
                                                           ObtainBufferOperation post_op);
+    // Publish a write only after the caller has validated the acquired transfer.
+    // The buffer-cache mutex must remain held throughout.
+    [[nodiscard]] bool MarkObtainedBufferWritten(GPUVAddr gpu_addr, u32 size,
+                                                 const Buffer& expected, u32 offset);
     void FlushCachedWrites();
 
     /// Return true when there are uncommitted buffers to be downloaded

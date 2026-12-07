@@ -1143,8 +1143,9 @@ bool AccelerateDMA::DmaBufferImageCopy(const Tegra::DMA::ImageCopy& copy_info,
         return false;
     }
     static constexpr auto sync_info = VideoCommon::ObtainBufferSynchronize::FullSynchronize;
-    const auto post_op = IS_IMAGE_UPLOAD ? VideoCommon::ObtainBufferOperation::DoNothing
-                                         : VideoCommon::ObtainBufferOperation::MarkAsWritten;
+    // Acquisition alone must not publish a GPU write: alignment and the
+    // backend handle still need to be accepted.
+    static constexpr auto post_op = VideoCommon::ObtainBufferOperation::DoNothing;
     const auto [buffer, offset] =
         buffer_cache.ObtainBuffer(buffer_operand.address, buffer_size, sync_info, post_op);
     // The fallback buffer may have a valid backend handle but no guest storage.
@@ -1161,7 +1162,10 @@ bool AccelerateDMA::DmaBufferImageCopy(const Tegra::DMA::ImageCopy& copy_info,
         texture_cache.PrepareImage(image_id, true, false);
         image->UploadMemory(buffer->Handle(), offset, copy_span);
     } else {
-        if (offset % BytesPerBlock(image->info.format)) {
+        const u32 block_bytes = BytesPerBlock(image->info.format);
+        if (block_bytes == 0 || offset % block_bytes != 0 ||
+            !buffer_cache.MarkObtainedBufferWritten(buffer_operand.address, buffer_size,
+                                                   *buffer, offset)) {
             return false;
         }
         texture_cache.DownloadImageIntoBuffer(image, buffer->Handle(), offset, copy_span,

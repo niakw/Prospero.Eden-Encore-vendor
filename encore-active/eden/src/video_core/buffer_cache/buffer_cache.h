@@ -544,8 +544,6 @@ bool BufferCache<P>::DMACopy(
         return false;
     }
 
-    ClearDownload(*cpu_dest_address, amount);
-
     BufferId buffer_a;
     BufferId buffer_b;
     do {
@@ -553,8 +551,20 @@ bool BufferCache<P>::DMACopy(
         buffer_a = FindBuffer(*cpu_src_address, static_cast<u32>(amount), false);
         buffer_b = FindBuffer(*cpu_dest_address, static_cast<u32>(amount), false);
     } while (channel_state->has_deleted_buffers);
+    if (buffer_a == NULL_BUFFER_ID || buffer_b == NULL_BUFFER_ID) {
+        return false;
+    }
     auto& src_buffer = slot_buffers[buffer_a];
     auto& dest_buffer = slot_buffers[buffer_b];
+    // Owner resolution may merge allocations. Validate the final owners
+    // and the current u32 offset ABI before retiring any destination bytes.
+    if (!src_buffer.Handle() || !dest_buffer.Handle() ||
+        !src_buffer.IsInBounds(source, amount) || !dest_buffer.IsInBounds(destination, amount) ||
+        source - src_buffer.CpuAddr() > u64{~u32{0}} ||
+        destination - dest_buffer.CpuAddr() > u64{~u32{0}}) {
+        return false;
+    }
+    ClearDownload(*cpu_dest_address, amount);
     SynchronizeBuffer(src_buffer, *cpu_src_address, static_cast<u32>(amount));
     SynchronizeBuffer(dest_buffer, *cpu_dest_address, static_cast<u32>(amount));
     std::array copies{BufferCopy{
@@ -626,11 +636,20 @@ bool BufferCache<P>::DMAClear(GPUVAddr dst_address, u64 amount, u32 value) {
         return false;
     }
 
+    const BufferId buffer = FindBuffer(*cpu_dst_address, static_cast<u32>(size), false);
+    if (buffer == NULL_BUFFER_ID) {
+        return false;
+    }
+    Buffer& dest_buffer = slot_buffers[buffer];
+    // vkCmdFillBuffer requires a word-aligned offset. GL's u32 fill
+    // has the same granularity. Preserve dirty ownership on refusal.
+    if (!dest_buffer.Handle() || !dest_buffer.IsInBounds(*cpu_dst_address, size) ||
+        *cpu_dst_address - dest_buffer.CpuAddr() > u64{~u32{0}} ||
+        dest_buffer.Offset(*cpu_dst_address) % sizeof(u32) != 0) {
+        return false;
+    }
     ClearDownload(*cpu_dst_address, size);
     gpu_modified_ranges.Subtract(*cpu_dst_address, size);
-
-    const BufferId buffer = FindBuffer(*cpu_dst_address, static_cast<u32>(size), false);
-    Buffer& dest_buffer = slot_buffers[buffer];
     // Lichii maintained DMAClear: land any pending CPU data before a
     // partial GPU fill, so its neighbouring bytes survive the next read.
     SynchronizeBuffer(dest_buffer, *cpu_dst_address, static_cast<u32>(size));
@@ -692,6 +711,29 @@ std::pair<typename P::Buffer*, u32> BufferCache<P>::ObtainCPUBuffer(
     }
 
     return {&buffer, buffer.Offset(device_addr)};
+}
+
+template <class P>
+bool BufferCache<P>::MarkObtainedBufferWritten(GPUVAddr gpu_addr, u32 size,
+                                               const Buffer& expected, u32 offset) {
+    // Caller holds the buffer-cache lock from acquisition through submission.
+    // Do not allocate a new owner or publish a rejected transfer.
+    const auto device_addr = gpu_memory->GpuToCpuAddress(gpu_addr);
+    if (!device_addr || *device_addr == 0 || size == 0) {
+        return false;
+    }
+    const u64 page = *device_addr >> CACHING_PAGEBITS;
+    if (page >= page_table.size()) {
+        return false;
+    }
+    const BufferId id = page_table[page];
+    if (id == NULL_BUFFER_ID || &slot_buffers[id] != &expected ||
+        !expected.Handle() || !expected.IsInBounds(*device_addr, size) ||
+        *device_addr - expected.CpuAddr() != offset) {
+        return false;
+    }
+    MarkWrittenBuffer(id, *device_addr, size);
+    return true;
 }
 
 template <class P>
