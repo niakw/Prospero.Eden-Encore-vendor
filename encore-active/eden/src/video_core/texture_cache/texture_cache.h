@@ -2517,7 +2517,7 @@ std::pair<typename TextureCache<P>::Image*, BufferImageCopy> TextureCache<P>::Dm
     const Tegra::DMA::ImageOperand& image_operand, ImageId image_id, bool modifies_image) {
     const auto [level, base] = PrepareDmaImage(image_id, image_operand.address, modifies_image);
     auto* image = &slot_images[image_id];
-    const u32 buffer_size = static_cast<u32>(buffer_operand.pitch * buffer_operand.height);
+    const size_t buffer_size = static_cast<size_t>(buffer_operand.SizeBytes());
     const u32 bpp = VideoCore::Surface::BytesPerBlock(image->info.format);
     const auto convert = [old_bpp = image_operand.bytes_per_pixel, bpp](u32 value) {
         return (old_bpp * value) / bpp;
