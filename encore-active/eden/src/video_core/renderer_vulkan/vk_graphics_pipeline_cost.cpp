@@ -753,6 +753,15 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
                      last_index_offset > u64{~u32{0}} - desc.secondary_cbuf_offset)) {
                     return false;
                 }
+                if (!mapped_handle_span(desc.cbuf_index, desc.cbuf_offset,
+                                        u64{desc.cbuf_offset} + last_index_offset) ||
+                    (desc.has_secondary &&
+                     !mapped_handle_span(desc.secondary_cbuf_index,
+                                         desc.secondary_cbuf_offset,
+                                         u64{desc.secondary_cbuf_offset} +
+                                             (desc.secondary_is_dynamic ? last_index_offset : 0)))) {
+                    return false;
+                }
             }
             return true;
         }};
@@ -1083,15 +1092,6 @@ bool GraphicsPipeline::ConfigureDraw(const RescalingPushConstant& rescaling,
                 ::Eden::Performance::RecordGraphicsDrawDrop(
                     ::Eden::Performance::GraphicsDrawDrop::DescriptorBufferFull);
                 LOG_DEBUG(Render_Vulkan, "Failed to reserve descriptor memory, skipping draw");
-                return false;
-            }
-            if (!mapped_handle_span(desc.cbuf_index, desc.cbuf_offset,
-                                    u64{desc.cbuf_offset} + last_index_offset) ||
-                (desc.has_secondary &&
-                 !mapped_handle_span(desc.secondary_cbuf_index,
-                                     desc.secondary_cbuf_offset,
-                                     u64{desc.secondary_cbuf_offset} +
-                                         (desc.secondary_is_dynamic ? last_index_offset : 0)))) {
                 return false;
             }
             WriteDescriptorBuffer(device, descriptor_buffer_layout, entries, alloc.host);
