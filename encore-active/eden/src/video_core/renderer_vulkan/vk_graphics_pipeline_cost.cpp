@@ -712,6 +712,16 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
                      !cbufs[desc.secondary_cbuf_index].enabled)) {
                     return false;
                 }
+                // The GPU handle walker computes index << size_shift and
+                // then adds the CBUF word offset as u32. Reject a wrapping
+                // final array element instead of reading an earlier CBUF
+                // word or pairing two unrelated texture handles.
+                const u64 last_index_offset = u64{desc.count - 1} << desc.size_shift;
+                if (last_index_offset > u64{~u32{0}} - desc.cbuf_offset ||
+                    (desc.has_secondary && desc.secondary_is_dynamic &&
+                     last_index_offset > u64{~u32{0}} - desc.secondary_cbuf_offset)) {
+                    return false;
+                }
             }
             return true;
         }};
