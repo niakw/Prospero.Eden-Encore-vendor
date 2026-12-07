@@ -709,6 +709,10 @@ LevelArray CalculateMipLevelOffsets(const ImageInfo& info) noexcept {
 }
 
 LevelArray CalculateMipLevelSizes(const ImageInfo& info) noexcept {
+    if (info.resources.levels <= 0 || info.resources.levels > static_cast<s32>(MAX_MIP_LEVELS)) {
+        LOG_ERROR(HW_GPU, "Invalid image mip level count={}", info.resources.levels);
+        return {};
+    }
     const u32 num_levels = info.resources.levels;
     const LevelInfo level_info = MakeLevelInfo(info);
     LevelArray sizes{};

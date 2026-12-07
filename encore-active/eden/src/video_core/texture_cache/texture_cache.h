@@ -2013,6 +2013,15 @@ bool TextureCache<P>::BlitImage(const Tegra::Engines::Fermi2D::Surface& dst,
     const ImageId dst_id = images.dst_id;
     const ImageId src_id = images.src_id;
 
+    // Resolve both guest addresses before marking the destination modified or
+    // creating framebuffers. A missing subresource must use the existing
+    // Fermi2D software fallback instead of throwing on the GPU worker.
+    const auto src_base = slot_images[src_id].TryFindBase(src.Address());
+    const auto dst_base = slot_images[dst_id].TryFindBase(dst.Address());
+    if (!src_base || !dst_base) {
+        return false;
+    }
+
     PrepareImage(src_id, false, false);
     PrepareImage(dst_id, true, false);
 
@@ -2055,8 +2064,7 @@ bool TextureCache<P>::BlitImage(const Tegra::Engines::Fermi2D::Surface& dst,
     };
 
     // TODO: Deduplicate
-    const std::optional src_base = src_image.TryFindBase(src.Address());
-    const SubresourceRange src_range{.base = src_base.value(), .extent = {1, 1}};
+    const SubresourceRange src_range{.base = *src_base, .extent = {1, 1}};
     const ImageViewInfo src_view_info(ImageViewType::e2D, images.src_format, src_range);
     const auto [src_framebuffer_id, src_view_id] = RenderTargetFromImage(src_id, src_view_info);
     const auto [src_samples_x, src_samples_y] = SamplesLog2(src_image.info.num_samples);
@@ -2068,8 +2076,7 @@ bool TextureCache<P>::BlitImage(const Tegra::Engines::Fermi2D::Surface& dst,
         scale_region(src_region);
     }
 
-    const std::optional dst_base = dst_image.TryFindBase(dst.Address());
-    const SubresourceRange dst_range{.base = dst_base.value(), .extent = {1, 1}};
+    const SubresourceRange dst_range{.base = *dst_base, .extent = {1, 1}};
     const ImageViewInfo dst_view_info(ImageViewType::e2D, images.dst_format, dst_range);
     const auto [dst_framebuffer_id, dst_view_id] = RenderTargetFromImage(dst_id, dst_view_info);
     const auto [dst_samples_x, dst_samples_y] = SamplesLog2(dst_image.info.num_samples);

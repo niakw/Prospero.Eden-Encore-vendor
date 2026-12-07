@@ -88,6 +88,10 @@ std::optional<SubresourceBase> ImageBase::TryFindBase(GPUVAddr other_addr) const
         // This can happen when two CPU addresses are used for different GPU addresses
         return std::nullopt;
     }
+    if (info.resources.levels <= 0 ||
+        static_cast<size_t>(info.resources.levels) > mip_level_offsets.size()) {
+        return std::nullopt;
+    }
     if (info.type != ImageType::e3D) {
         const auto [layer, mip_offset] = LayerMipOffset(diff, info.layer_stride);
         const auto end = mip_level_offsets.begin() + info.resources.levels;
@@ -106,7 +110,16 @@ std::optional<SubresourceBase> ImageBase::TryFindBase(GPUVAddr other_addr) const
         if (it == slice_offsets.cend()) {
             return std::nullopt;
         }
-        return slice_subresources[std::distance(slice_offsets.begin(), it)];
+        const auto index = static_cast<size_t>(std::distance(slice_offsets.cbegin(), it));
+        if (index >= slice_subresources.size()) {
+            return std::nullopt;
+        }
+        const auto subresource = slice_subresources[index];
+        if (subresource.level < 0 || subresource.level >= info.resources.levels ||
+            subresource.layer < 0) {
+            return std::nullopt;
+        }
+        return subresource;
     }
 }
 
