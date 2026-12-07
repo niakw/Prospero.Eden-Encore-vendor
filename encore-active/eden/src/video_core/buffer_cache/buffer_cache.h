@@ -2046,7 +2046,11 @@ void BufferCache<P>::BindHostGraphicsTextureBuffers(size_t stage) {
         const bool is_written = ((channel_state->written_texture_buffers[stage] >> index) & 1) != 0;
         // An invalid/unmapped texel resource still takes its descriptor slot,
         // but must never publish a GPU write against the null sentinel.
-        if (is_written && binding.buffer_id != NULL_BUFFER_ID && size != 0) {
+        bool real_writable_owner = binding.buffer_id != NULL_BUFFER_ID && size != 0;
+        if constexpr (requires { buffer.IsFallback(); }) {
+            real_writable_owner = real_writable_owner && !buffer.IsFallback();
+        }
+        if (is_written && real_writable_owner) {
             MarkWrittenBuffer(binding.buffer_id, binding.device_addr, size);
         }
 
@@ -2082,13 +2086,21 @@ void BufferCache<P>::BindHostTransformFeedbackBuffers() {
 
         if (has_layout && binding.buffer_id != NULL_BUFFER_ID && binding.size != 0) {
             Buffer& buffer = slot_buffers[binding.buffer_id];
-            TouchBuffer(buffer, binding.buffer_id);
-            size = binding.size;
-            SynchronizeBuffer(buffer, binding.device_addr, size);
-            MarkWrittenBuffer(binding.buffer_id, binding.device_addr, size);
-            offset = buffer.Offset64(binding.device_addr);
-            buffer.MarkUsage(offset, size);
-            host_buffer = &buffer;
+            // No guest write may be published for a placeholder allocation.
+            // Retain the null XFB slot for the native Vulkan binding instead.
+            bool real_writable_owner = true;
+            if constexpr (requires { buffer.IsFallback(); buffer.Handle(); }) {
+                real_writable_owner = !buffer.IsFallback() && static_cast<bool>(buffer.Handle());
+            }
+            if (real_writable_owner) {
+                TouchBuffer(buffer, binding.buffer_id);
+                size = binding.size;
+                SynchronizeBuffer(buffer, binding.device_addr, size);
+                MarkWrittenBuffer(binding.buffer_id, binding.device_addr, size);
+                offset = buffer.Offset64(binding.device_addr);
+                buffer.MarkUsage(offset, size);
+                host_buffer = &buffer;
+            }
         }
 
         host_bindings.buffers.push_back(host_buffer);
@@ -2198,7 +2210,11 @@ void BufferCache<P>::BindHostComputeTextureBuffers() {
         const bool is_written =
             ((channel_state->written_compute_texture_buffers >> index) & 1) != 0;
         // Keep the null descriptor position without publishing a fake write.
-        if (is_written && binding.buffer_id != NULL_BUFFER_ID && size != 0) {
+        bool real_writable_owner = binding.buffer_id != NULL_BUFFER_ID && size != 0;
+        if constexpr (requires { buffer.IsFallback(); }) {
+            real_writable_owner = real_writable_owner && !buffer.IsFallback();
+        }
+        if (is_written && real_writable_owner) {
             MarkWrittenBuffer(binding.buffer_id, binding.device_addr, size);
         }
 
