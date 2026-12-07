@@ -4931,6 +4931,7 @@ def restore_owner_span_admission(name, source):
     return source
 
 def restore_literal_bits(name, source):
+    source = restore_acquired_owner_receipt(name, source)
     source = restore_owner_span_admission(name, source)
     source = restore_fragment_attachment_successor(name, source)
     source = restore_track_depth(name, source)
@@ -5186,6 +5187,7 @@ def restore_stage_storage_budget(name, source):
     return source
 
 def restore_packed_r16(name, source):
+    source = restore_acquired_owner_receipt(name, source)
     source = restore_owner_span_admission(name, source)
     source = restore_stage_storage_budget(name, source)
     source = restore_native_astc_tiling(name, source)
@@ -7087,6 +7089,7 @@ def restore_astc_batches_20261207(name, source):
 
 
 def restore_native_astc_tiling(name, source):
+    source = restore_acquired_owner_receipt(name, source)
     source = restore_astc_partial_20261207(name, source)
     source = restore_astc_batches_20261207(name, source)
     source = restore_bcn_guest_staging(name, source)
@@ -8738,3 +8741,248 @@ def restore_astc_allocation_bytes_20261207(name, source):
         forward = forward.replace(before, after, 1)
     assert forward == source, name
     return previous
+
+
+_ACQUIRED_OWNER_RECEIPTS = {
+  "vk_compute_pipeline_cost.cpp": {
+    "before_blob": "c3f8b8653d4348454650a1e04c6b54a1cd64465f",
+    "after_blob": "ae65e337b1a755b31011cbff228a8e697c0c3fd2",
+    "start": 765,
+    "before": [
+      "        u32 offset{};",
+      "        u32 bytes{};",
+      "        u64 gpu{};",
+      "        bool is_written{};",
+      "    };",
+      "    std::vector<BoundBuffer> staged;",
+      "    staged.reserve(num_descriptor_entries);",
+      "    const auto resolve = [&](u64 address, u32 size, bool written) {",
+      "        auto [buffer, offset] = buffer_cache.ObtainBuffer(",
+      "            address, size, VideoCommon::ObtainBufferSynchronize::FullSynchronize,",
+      "            VideoCommon::ObtainBufferOperation::DoNothing);",
+      "        if (!buffer || buffer->Handle() == VK_NULL_HANDLE ||",
+      "            (uses_descriptor_buffer && buffer->DeviceAddress() == 0))",
+      "            return false;",
+      "        staged.push_back({buffer->Handle(), buffer->DeviceAddress(),",
+      "                          offset, size, address, written});",
+      "        return true;",
+      "    };",
+      "    const bool ready = resources.StageVulkanBufferBindings(",
+      "        mapped,",
+      "        [&](u32, u32, u64 address, u32 size) {",
+      "            return resolve(address, size, false);",
+      "        },",
+      "        [&](u32, u64 address, u32 size, bool written) {",
+      "            return resolve(address, size, written);",
+      "        },",
+      "        [&] { staged.clear(); }, with_images);",
+      "    // Staging covers CBUF/SSBO only. Image descriptors are independently",
+      "    // pinned and appended below, so comparing buffers to the full reflected",
+      "    // descriptor count would reject every valid native image shader.",
+      "    if (!ready || staged.size() !=",
+      "                      num_descriptor_entries - images.size() - texels.size())",
+      "        return false;",
+      "    // Recheck: an unrelated GMMU unmap between staging and descriptor",
+      "    // publication must never be mistaken for a valid compute binding.",
+      "    if (!resources.ValidateGpuBufferMappings(mapped))",
+      "        return false;",
+      "",
+      "    VkDeviceSize descriptor_buffer_offset{};",
+      "    u32 descriptor_buffer_chunk{};",
+      "    u8* descriptor_buffer_host{};",
+      "    if (uses_descriptor_buffer) {",
+      "        const DescriptorBufferRing::Allocation allocation{",
+      "            descriptor_buffer_ring.Allocate(scheduler, descriptor_buffer_layout.size)};",
+      "        if (!allocation.host)",
+      "            return false;",
+      "        descriptor_buffer_offset = allocation.offset;",
+      "        descriptor_buffer_chunk = allocation.chunk;",
+      "        descriptor_buffer_host = allocation.host;",
+      "    }",
+      "    // Match the optimized Switch 1 path: an empty native shader does not",
+      "    // acquire the legacy 1024-entry reservation or wait on a GPU worker",
+      "    // while BufferCache::mutex is held by the rasterizer.",
+      "    if (num_descriptor_entries == 0) {",
+      "        guest_descriptor_queue.AcquireKnownEmpty(uses_descriptor_buffer);",
+      "    } else {",
+      "        guest_descriptor_queue.Acquire(scheduler, num_descriptor_entries,",
+      "                                       uses_descriptor_buffer);",
+      "    }",
+      "    for (const auto& item : staged) {",
+      "        guest_descriptor_queue.AddBuffer(item.handle, item.address,",
+      "                                         item.offset, item.bytes);",
+      "    }",
+      "    // The shared BufferCache resolves/upload texel data and creates REAL",
+      "    // VkBufferView objects. Its existing GPU tick/delayed-destruction path",
+      "    // owns each view; there is no parallel Ampere texture-buffer cache.",
+      "    // The same descriptor callback supports uniform and storage texel",
+      "    // buffers; storage writes are committed by the renderer only after the",
+      "    // final guest QMD/TIC/GMMU snapshot is authenticated.",
+      "    for (const auto& texel : texels) {",
+      "        const auto cpu = gpu_memory.GpuToCpuAddress(texel.guest_gpu_address);",
+      "        if (!cpu || *cpu != texel.guest_cpu_address ||",
+      "            !mapped(texel.guest_gpu_address, texel.guest_bytes))",
+      "            return false;",
+      "        auto [buffer, offset] = buffer_cache.ObtainBuffer(",
+      "            texel.guest_gpu_address, texel.guest_bytes,",
+      "            VideoCommon::ObtainBufferSynchronize::FullSynchronize,",
+      "            VideoCommon::ObtainBufferOperation::DoNothing);",
+      "        if (!buffer || buffer->Handle() == VK_NULL_HANDLE ||",
+      "            (uses_descriptor_buffer && buffer->DeviceAddress() == 0))",
+      "            return false;",
+      "        buffer->MarkUsage(offset, texel.guest_bytes);",
+      "        buffer_cache.runtime.BindTextureBuffer(",
+      "            *buffer, offset, texel.guest_bytes, texel.format);"
+    ],
+    "after": [
+      "        VkDeviceSize offset{};",
+      "        u32 bytes{};",
+      "        u64 gpu{};",
+      "        DAddr physical{};",
+      "    };",
+      "    std::vector<BoundBuffer> staged;",
+      "    std::vector<BoundBuffer> staged_texels;",
+      "    staged.reserve(resources.uniform_buffers.size() + resources.storage_buffers.size());",
+      "    staged_texels.reserve(texels.size());",
+      "    const auto resolve = [&](u64 address, u32 size, std::vector<BoundBuffer>& output) {",
+      "        const auto cpu = gpu_memory.GpuToCpuAddress(address);",
+      "        if (!cpu || !mapped(address, size)) {",
+      "            return false;",
+      "        }",
+      "        auto [buffer, offset] = buffer_cache.ObtainBuffer(",
+      "            address, size, VideoCommon::ObtainBufferSynchronize::FullSynchronize,",
+      "            VideoCommon::ObtainBufferOperation::DoNothing);",
+      "        if (!buffer || buffer->IsFallback() || buffer->Handle() == VK_NULL_HANDLE ||",
+      "            size == 0 || !buffer->IsInBounds(*cpu, size) ||",
+      "            offset != *cpu - buffer->CpuAddr() ||",
+      "            (uses_descriptor_buffer && buffer->DeviceAddress() == 0)) {",
+      "            return false;",
+      "        }",
+      "        buffer->MarkUsage(offset, size);",
+      "        output.push_back({buffer->Handle(), buffer->DeviceAddress(),",
+      "                          offset, size, address, *cpu});",
+      "        return true;",
+      "    };",
+      "    bool ready = false;",
+      "    // A later CBUF, SSBO or TIC-backed buffer may merge the owner acquired",
+      "    // earlier in this same dispatch. Resolve ALL of them in one transaction",
+      "    // and repeat the complete plan after any cache deletion. Store handles,",
+      "    // never pointers into SlotVector (its storage may also relocate on insert).",
+      "    buffer_cache.BufferOperations([&] {",
+      "        staged.clear();",
+      "        staged_texels.clear();",
+      "        ready = resources.StageVulkanBufferBindings(",
+      "            mapped,",
+      "            [&](u32, u32, u64 address, u32 size) {",
+      "                return resolve(address, size, staged);",
+      "            },",
+      "            [&](u32, u64 address, u32 size, bool) {",
+      "                return resolve(address, size, staged);",
+      "            },",
+      "            [&] { staged.clear(); }, with_images);",
+      "        if (!ready) {",
+      "            return;",
+      "        }",
+      "        for (const auto& texel : texels) {",
+      "            const auto cpu = gpu_memory.GpuToCpuAddress(texel.guest_gpu_address);",
+      "            if (!cpu || *cpu != texel.guest_cpu_address ||",
+      "                !resolve(texel.guest_gpu_address, texel.guest_bytes, staged_texels) ||",
+      "                staged_texels.back().offset > u64{~u32{0}}) {",
+      "                ready = false;",
+      "                return;",
+      "            }",
+      "        }",
+      "    });",
+      "    if (!ready || staged.size() !=",
+      "                      num_descriptor_entries - images.size() - texels.size() ||",
+      "        staged_texels.size() != texels.size()) {",
+      "        return false;",
+      "    }",
+      "    // Reauthenticate the actual final owner, not merely GMMU continuity.",
+      "    // No new buffer acquisition or descriptor allocation can repair a stale",
+      "    // staged handle after publication. This lookup is strictly non-allocating.",
+      "    const auto stable_owner = [&](const BoundBuffer& item) -> Buffer* {",
+      "        const auto physical = gpu_memory.GpuToCpuAddress(item.gpu);",
+      "        if (!physical || *physical != item.physical || !mapped(item.gpu, item.bytes)) {",
+      "            return nullptr;",
+      "        }",
+      "        const auto [buffer, offset] = buffer_cache.LookupCPUBuffer(*physical, item.bytes);",
+      "        if (!buffer || buffer->IsFallback() || buffer->Handle() != item.handle ||",
+      "            buffer->DeviceAddress() != item.address || offset != item.offset) {",
+      "            return nullptr;",
+      "        }",
+      "        return buffer;",
+      "    };",
+      "    if (!resources.ValidateGpuBufferMappings(mapped)) {",
+      "        return false;",
+      "    }",
+      "    for (const auto& item : staged) {",
+      "        if (!stable_owner(item)) return false;",
+      "    }",
+      "    for (const auto& item : staged_texels) {",
+      "        if (!stable_owner(item)) return false;",
+      "    }",
+      "",
+      "    VkDeviceSize descriptor_buffer_offset{};",
+      "    u32 descriptor_buffer_chunk{};",
+      "    u8* descriptor_buffer_host{};",
+      "    if (uses_descriptor_buffer) {",
+      "        const DescriptorBufferRing::Allocation allocation{",
+      "            descriptor_buffer_ring.Allocate(scheduler, descriptor_buffer_layout.size)};",
+      "        if (!allocation.host)",
+      "            return false;",
+      "        descriptor_buffer_offset = allocation.offset;",
+      "        descriptor_buffer_chunk = allocation.chunk;",
+      "        descriptor_buffer_host = allocation.host;",
+      "    }",
+      "    // Match the optimized Switch 1 path: an empty native shader does not",
+      "    // acquire the legacy 1024-entry reservation or wait on a GPU worker",
+      "    // while BufferCache::mutex is held by the rasterizer.",
+      "    if (num_descriptor_entries == 0) {",
+      "        guest_descriptor_queue.AcquireKnownEmpty(uses_descriptor_buffer);",
+      "    } else {",
+      "        guest_descriptor_queue.Acquire(scheduler, num_descriptor_entries,",
+      "                                       uses_descriptor_buffer);",
+      "    }",
+      "    for (const auto& item : staged) {",
+      "        guest_descriptor_queue.AddBuffer(item.handle, item.address,",
+      "                                         item.offset, item.bytes);",
+      "    }",
+      "    // Texel views use the exact owner from the stable acquisition pass.",
+      "    // No ObtainBuffer call is permitted after CBUF/SSBO descriptor staging.",
+      "    for (size_t i = 0; i < staged_texels.size(); ++i) {",
+      "        const auto& item = staged_texels[i];",
+      "        Buffer* const buffer = stable_owner(item);",
+      "        if (!buffer) return false;",
+      "        buffer_cache.runtime.BindTextureBuffer(",
+      "            *buffer, static_cast<u32>(item.offset), item.bytes, texels[i].format);"
+    ]
+  },
+  "vk_compute_pass_cost.cpp": {
+    "before_blob": "598e1da57555501c050c50d381ecda4e36636aad",
+    "after_blob": "05591d57dde7184a250d463116d40f7b9fd44b5d",
+    "start": 399,
+    "before": [
+      "                                              u32 src_offset, bool compare_to_zero) {"
+    ],
+    "after": [
+      "                                              VkDeviceSize src_offset, bool compare_to_zero) {"
+    ]
+  }
+}
+
+def restore_acquired_owner_receipt(name, source):
+    record = _ACQUIRED_OWNER_RECEIPTS.get(name.split('/')[-1])
+    if record is None or blob(source.encode()) != record["after_blob"]:
+        return source
+    lines = source.split("\n")
+    start = record["start"]
+    after = record["after"]
+    before = record["before"]
+    assert lines[start:start+len(after)] == after, name
+    lines[start:start+len(after)] = before
+    predecessor = "\n".join(lines)
+    assert blob(predecessor.encode()) == record["before_blob"], name
+    lines[start:start+len(before)] = after
+    assert "\n".join(lines) == source, name
+    return predecessor
