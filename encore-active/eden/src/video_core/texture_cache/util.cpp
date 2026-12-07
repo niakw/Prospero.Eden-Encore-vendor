@@ -625,7 +625,7 @@ u32 CalculateConvertedSizeBytes(const ImageInfo& info) noexcept {
             const auto mip_size = AdjustMipSize(info.size, i);
             const u32 plane_dim =
                 Common::AlignUp(mip_size.width, 4U) * Common::AlignUp(mip_size.height, 4U);
-            output_size += (plane_dim * info.size.depth * info.resources.layers) / bpp_div;
+            output_size += (plane_dim / bpp_div) * mip_size.depth * info.resources.layers;
         }
         return output_size;
     }
@@ -951,7 +951,7 @@ void ConvertImage(std::span<const u8> input, const ImageInfo& info, std::span<u8
     if (copies.empty()) {
         return;
     }
-    u32 output_offset = 0;
+    size_t output_offset = 0;
     Common::ScratchBuffer<u8> decode_scratch;
 
     // One conversion must use one format policy for all its mip levels.
@@ -976,7 +976,7 @@ void ConvertImage(std::span<const u8> input, const ImageInfo& info, std::span<u8
                 copy.image_subresource.num_layers * copy.image_extent.depth, tile_size.width,
                 tile_size.height, output.subspan(output_offset));
 
-            output_offset += copy.image_extent.width * copy.image_extent.height *
+            output_offset += static_cast<size_t>(copy.image_extent.width) * copy.image_extent.height *
                              copy.image_extent.depth * copy.image_subresource.num_layers *
                              BytesPerBlock(PixelFormat::A8B8G8R8_UNORM);
         } else if (astc) {
@@ -987,19 +987,18 @@ void ConvertImage(std::span<const u8> input, const ImageInfo& info, std::span<u8
                                       : Tegra::Texture::BCN::CompressBC3;
             const auto bpp_div = recompression_setting == Settings::AstcRecompression::Bc1 ? 2 : 1;
 
-            const u32 plane_dim = copy.image_extent.width * copy.image_extent.height;
-            const u32 level_size = plane_dim * copy.image_extent.depth *
-                                   copy.image_subresource.num_layers *
-                                   BytesPerBlock(PixelFormat::A8B8G8R8_UNORM);
+            const size_t layer_scratch_bytes = static_cast<size_t>(copy.image_extent.width) *
+                                               copy.image_extent.height *
+                                               BytesPerBlock(PixelFormat::A8B8G8R8_UNORM);
             // d7f2764: decode a single ASTC array/depth layer at a time.
             // The original per-mip temporary allocation scaled to hundreds
             // of MiB on tall arrays, competing with PS5's graphics memory.
             const u32 layers = copy.image_subresource.num_layers * copy.image_extent.depth;
-            const u32 layer_input = Common::DivideUp(copy.image_extent.width, tile_size.width) *
+            const size_t layer_input = static_cast<size_t>(Common::DivideUp(copy.image_extent.width, tile_size.width)) *
                                     Common::DivideUp(copy.image_extent.height, tile_size.height) * 16;
-            const u32 layer_output = Common::AlignUp(copy.image_extent.width, 4) *
+            const size_t layer_output = static_cast<size_t>(Common::AlignUp(copy.image_extent.width, 4)) *
                                      Common::AlignUp(copy.image_extent.height, 4) / bpp_div;
-            decode_scratch.resize_destructive(level_size / (std::max)(layers, 1u));
+            decode_scratch.resize_destructive(layer_scratch_bytes);
             for (u32 layer = 0; layer < layers; ++layer) {
                 Tegra::Texture::ASTC::Decompress(
                     input_offset.subspan(layer * layer_input), copy.image_extent.width,
@@ -1008,16 +1007,11 @@ void ConvertImage(std::span<const u8> input, const ImageInfo& info, std::span<u8
                          output.subspan(output_offset + layer * layer_output));
             }
 
-            const u32 aligned_plane_dim = Common::AlignUp(copy.image_extent.width, 4) *
-                                          Common::AlignUp(copy.image_extent.height, 4);
-
-            copy.buffer_size =
-                (aligned_plane_dim * copy.image_extent.depth * copy.image_subresource.num_layers) /
-                bpp_div;
-            output_offset += static_cast<u32>(copy.buffer_size);
+            copy.buffer_size = layer_output * layers;
+            output_offset += copy.buffer_size;
         } else {
             DecompressBCn(input_offset, output.subspan(output_offset), copy, info.format);
-            output_offset += copy.image_extent.width * copy.image_extent.height *
+            output_offset += static_cast<size_t>(copy.image_extent.width) * copy.image_extent.height *
                              copy.image_extent.depth * copy.image_subresource.num_layers *
                              ConvertedBytesPerBlock(info.format);
         }
