@@ -2032,7 +2032,9 @@ void BufferCache<P>::BindHostGraphicsTextureBuffers(size_t stage) {
         SynchronizeBuffer(buffer, binding.device_addr, size);
 
         const bool is_written = ((channel_state->written_texture_buffers[stage] >> index) & 1) != 0;
-        if (is_written) {
+        // An invalid/unmapped texel resource still takes its descriptor slot,
+        // but must never publish a GPU write against the null sentinel.
+        if (is_written && binding.buffer_id != NULL_BUFFER_ID && size != 0) {
             MarkWrittenBuffer(binding.buffer_id, binding.device_addr, size);
         }
 
@@ -3382,9 +3384,16 @@ Binding BufferCache<P>::StorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
 template <class P>
 TextureBufferBinding BufferCache<P>::GetTextureBufferBinding(GPUVAddr gpu_addr, u32 size,
                                                              PixelFormat format) {
-    const std::optional<DAddr> device_addr = gpu_memory->GpuToCpuAddress(gpu_addr);
+    // A buffer texture/image is bound as one host physical allocation. A
+    // valid first PTE does not prove that the remaining guest pages belong
+    // to the same owner. Do not silently alias another guest resource.
+    const bool continuous = size != 0 &&
+        (gpu_memory->IsGranularRange(gpu_addr, size) ||
+         gpu_memory->IsContinuousRange(gpu_addr, size));
+    const std::optional<DAddr> device_addr = continuous
+        ? gpu_memory->GpuToCpuAddress(gpu_addr) : std::nullopt;
     TextureBufferBinding binding;
-    if (!device_addr || size == 0) {
+    if (!device_addr || *device_addr == 0 || size == 0) {
         binding.device_addr = 0;
         binding.size = 0;
         binding.buffer_id = NULL_BUFFER_ID;
