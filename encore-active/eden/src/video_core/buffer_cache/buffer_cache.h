@@ -24,6 +24,48 @@ namespace VideoCommon {
 
 using Core::DEVICE_PAGESIZE;
 
+// Validate the full indirect command ABI before any cache owner is acquired.
+// Multi-draw must fit both the guest byte span and Vulkan/GL's 32-bit arguments;
+// single draws legitimately use stride=0. Byte-count draws read one u32, while
+// their stride is the vertex size, not the distance between command records.
+[[nodiscard]] constexpr bool IsValidIndirectDrawCommandSpan(
+    size_t size, size_t draw_count, size_t stride, bool indexed, bool byte_count,
+    bool has_count_buffer) noexcept {
+    constexpr size_t max_abi_value = static_cast<size_t>((std::numeric_limits<u32>::max)());
+    if (size == 0 || size > max_abi_value || draw_count == 0 ||
+        draw_count > max_abi_value || stride > max_abi_value ||
+        (stride % sizeof(u32)) != 0) {
+        return false;
+    }
+    if (byte_count) {
+        return !indexed && !has_count_buffer && stride != 0 && size >= sizeof(u32);
+    }
+    const size_t command_bytes = (indexed ? 5U : 4U) * sizeof(u32);
+    if (size < command_bytes) {
+        return false;
+    }
+    if (draw_count == 1) {
+        return true;
+    }
+    // Never multiply a guest-controlled count by a stride before checking
+    // that the final complete command fits; trailing padding is not required.
+    return stride >= command_bytes &&
+           draw_count - 1 <= (size - command_bytes) / stride;
+}
+
+static_assert(IsValidIndirectDrawCommandSpan(16, 1, 0, false, false, false));
+static_assert(IsValidIndirectDrawCommandSpan(20, 1, 0, true, false, false));
+static_assert(IsValidIndirectDrawCommandSpan(44, 2, 24, true, false, true));
+static_assert(IsValidIndirectDrawCommandSpan(4, 1, 12, false, true, false));
+static_assert(!IsValidIndirectDrawCommandSpan(40, 2, 24, true, false, true));
+static_assert(!IsValidIndirectDrawCommandSpan(15, 1, 0, false, false, false));
+static_assert(!IsValidIndirectDrawCommandSpan(16, 2, 0, false, false, false));
+static_assert(!IsValidIndirectDrawCommandSpan(4, 1, 0, false, true, false));
+static_assert(!IsValidIndirectDrawCommandSpan(4, 1, 12, false, true, true));
+static_assert(!IsValidIndirectDrawCommandSpan(16, 1, 2, false, false, false));
+static_assert(!IsValidIndirectDrawCommandSpan(16, size_t{~u32{0}} + 1ULL, 0,
+                                               false, false, false));
+
 template <class P>
 BufferCache<P>::BufferCache(Tegra::MaxwellDeviceMemoryManager& device_memory_, Runtime& runtime_)
     : runtime{runtime_}, device_memory{device_memory_}, memory_tracker{device_memory} {
@@ -2206,6 +2248,14 @@ void BufferCache<P>::UpdateVertexBuffer(u32 index) {
 
 template <class P>
 void BufferCache<P>::UpdateDrawIndirect() {
+    const auto& params = *current_draw_indirect;
+    if (!IsValidIndirectDrawCommandSpan(params.buffer_size, params.max_draw_counts,
+                                        params.stride, params.is_indexed,
+                                        params.is_byte_count, params.include_count)) {
+        channel_state->indirect_buffer_binding = NULL_BINDING;
+        channel_state->count_buffer_binding = NULL_BINDING;
+        return;
+    }
     const auto update = [this](GPUVAddr gpu_addr, size_t size, Binding& binding) {
         // The binding and FindBuffer accept u32 bytes. An empty or wider
         // indirect command range must not wrap into a valid-looking buffer.
