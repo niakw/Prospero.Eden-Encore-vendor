@@ -1290,6 +1290,8 @@ _MESH_DRAW_LIMIT_RECEIPTS = {
 }
 
 def restore_mesh_draw_limits(name, source):
+    from ns1_rasterizer_post_mesh_successor import restore_native_rasterizer_post_mesh
+    source = restore_native_rasterizer_post_mesh(name, source)
     # 8cbe8f02 added the real per-stage UBO/storage-image limit getters.
     # Normalize only the exact successor before the frozen mesh receipt.
     if name.split('/')[-1] == 'vulkan_device.h' and blob(source.encode()) == '057a276d1088535ec728825dacb1df6d38189d3f':
