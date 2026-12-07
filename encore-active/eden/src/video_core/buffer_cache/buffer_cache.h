@@ -1766,6 +1766,47 @@ void BufferCache<P>::BindHostGraphicsUniformBuffer(size_t stage, u32 index, u32 
 }
 
 template <class P>
+void BufferCache<P>::RefreshMultiRangeSegments(std::vector<MultiRangeSegment>& pool) {
+    if constexpr (requires { runtime.BindMultiRangeStorageBuffer(u64{}, bool{}); }) {
+        if (pool.empty() || span_admission_failed) {
+            return;
+        }
+        // Later FindBuffer calls may merge away an earlier segment owner.
+        // DeleteBuffer scrubs the slot IDs, but a reused slot also has to
+        // cover the original physical range before it can be accepted.
+        const auto owner_valid = [this](const MultiRangeSegment& segment) {
+            if (!segment.buffer_id || !slot_buffers.contains(segment.buffer_id) ||
+                segment.size == 0) {
+                return false;
+            }
+            const Buffer& buffer = slot_buffers[segment.buffer_id];
+            if (segment.device_addr < buffer.CpuAddr()) {
+                return false;
+            }
+            const u64 offset = buffer.Offset64(segment.device_addr);
+            return offset <= buffer.SizeBytes() &&
+                   segment.size <= buffer.SizeBytes() - offset;
+        };
+        // A later resolution may invalidate an earlier one. Bound the retry;
+        // never bind stale owners or loop indefinitely on an OOM/replacement.
+        for (u32 pass = 0; pass < 16; ++pass) {
+            for (MultiRangeSegment& segment : pool) {
+                if (!owner_valid(segment)) {
+                    segment.buffer_id = FindBuffer(segment.device_addr, segment.size,
+                                                   runtime.PrefersSparseSources());
+                }
+            }
+            if (std::ranges::all_of(pool, owner_valid)) {
+                return;
+            }
+        }
+        if (!channel_state->has_deleted_buffers) {
+            span_admission_failed = true;
+        }
+    }
+}
+
+template <class P>
 void BufferCache<P>::ResolveMultiRangeStorage(Binding& binding, bool is_written,
                                               std::vector<MultiRangeSegment>& pool) {
     binding.segment_first = 0;
@@ -2100,6 +2141,7 @@ void BufferCache<P>::DoUpdateGraphicsBuffers(bool is_indexed) {
         if (current_draw_indirect) {
             UpdateDrawIndirect();
         }
+        RefreshMultiRangeSegments(graphics_segments);
     });
 }
 
@@ -2110,6 +2152,7 @@ void BufferCache<P>::DoUpdateComputeBuffers() {
         UpdateComputeUniformBuffers();
         UpdateComputeStorageBuffers();
         UpdateComputeTextureBuffers();
+        RefreshMultiRangeSegments(compute_segments);
     });
 }
 
