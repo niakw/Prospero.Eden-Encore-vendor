@@ -246,6 +246,10 @@ public:
         return span_admission_failed;
     }
 
+    // Re-resolve owners invalidated by cache joins during this update.
+    // The owning binding's segment indices remain unchanged.
+    void RefreshMultiRangeSegments(std::vector<MultiRangeSegment>& pool);
+
     void ResolveMultiRangeStorage(Binding& binding, bool is_written,
                                   std::vector<MultiRangeSegment>& pool);
 
