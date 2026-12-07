@@ -4966,9 +4966,39 @@ def restore_multirange_admission(name, source):
     assert blob(source.encode()) == previous, (name, 'multi-range admission predecessor drift')
     return source
 
+_EARLY_COMPUTE_ADMISSION_RECEIPTS = {
+    "vulkan_rasterizer.cpp": [
+        "1adc4acddd633b4415da1a7bc96af94842809c8d",
+        "53606e55c25ab36b5dc1775667d7b43cc3bbb965"
+    ],
+    "vk_rasterizer.cpp": [
+        "dc709f8662c1de74a4fef1e1d24671ae71255f7a",
+        "95d6d67c0c84aa657e339a200a7178914073c9bd"
+    ]
+}
+
+
+def restore_early_compute_admission(name, source):
+    record = _EARLY_COMPUTE_ADMISSION_RECEIPTS.get(name.split('/')[-1])
+    if record is None or blob(source.encode()) != record[1]:
+        return source
+    early = "    // Reject invalid direct (including gathered) dimensions before configuring\n    // descriptors or marking guest storage as GPU-written.\n    if (!indirect_address) {\n        const std::array<u32, 3> max_dim{device.GetMaxComputeWorkGroupCount()};\n        if (dim[0] > max_dim[0] || dim[1] > max_dim[1] || dim[2] > max_dim[2]) {\n            return;\n        }\n    }\n"
+    late = "    const std::array<u32, 3> max_dim{device.GetMaxComputeWorkGroupCount()};\n    if (dim[0] > max_dim[0] || dim[1] > max_dim[1] || dim[2] > max_dim[2]) {\n        return;\n    }\n"
+    assert source.count(early) == 1, name
+    anchor = "        });\n        return;\n    }\n    scheduler.RequestOutsideRenderPassOperationContext();"
+    begin = source.index("void RasterizerVulkan::DispatchCompute() {")
+    end = source.index("\n}\n", begin)
+    method = source[begin:end]
+    assert method.count(anchor) == 1, name
+    restored = method.replace(early, "").replace(anchor, anchor.replace("    scheduler.", late + "    scheduler."))
+    previous = source[:begin] + restored + source[end:]
+    assert blob(previous.encode()) == record[0], name
+    return previous
+
 def restore_literal_bits(name, source):
     source = restore_multirange_admission(name, source)
     source = restore_geometry_offset_receipt(name, source)
+    source = restore_early_compute_admission(name, source)
     source = restore_dispatch_owner_receipt(name, source)
     source = restore_acquired_owner_receipt(name, source)
     source = restore_owner_span_admission(name, source)
@@ -5227,6 +5257,7 @@ def restore_stage_storage_budget(name, source):
 
 def restore_packed_r16(name, source):
     source = restore_geometry_offset_receipt(name, source)
+    source = restore_early_compute_admission(name, source)
     source = restore_dispatch_owner_receipt(name, source)
     source = restore_acquired_owner_receipt(name, source)
     source = restore_owner_span_admission(name, source)
@@ -7131,6 +7162,7 @@ def restore_astc_batches_20261207(name, source):
 
 def restore_native_astc_tiling(name, source):
     source = restore_geometry_offset_receipt(name, source)
+    source = restore_early_compute_admission(name, source)
     source = restore_dispatch_owner_receipt(name, source)
     source = restore_acquired_owner_receipt(name, source)
     source = restore_astc_partial_20261207(name, source)

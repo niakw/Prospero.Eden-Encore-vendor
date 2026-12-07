@@ -2502,6 +2502,14 @@ void RasterizerVulkan::DispatchCompute() {
             indirect_address.reset();
         }
     }
+    // Reject invalid direct (including gathered) dimensions before configuring
+    // descriptors or marking guest storage as GPU-written.
+    if (!indirect_address) {
+        const std::array<u32, 3> max_dim{device.GetMaxComputeWorkGroupCount()};
+        if (dim[0] > max_dim[0] || dim[1] > max_dim[1] || dim[2] > max_dim[2]) {
+            return;
+        }
+    }
     ComputePipeline* pipeline{pipeline_cache.CurrentComputePipeline()};
     if (!pipeline) {
         return;
@@ -2625,10 +2633,6 @@ void RasterizerVulkan::DispatchCompute() {
                 cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, COMPUTE_CONSUMER_STAGES, 0,
                                        COMPUTE_WRITE_BARRIER);
         });
-        return;
-    }
-    const std::array<u32, 3> max_dim{device.GetMaxComputeWorkGroupCount()};
-    if (dim[0] > max_dim[0] || dim[1] > max_dim[1] || dim[2] > max_dim[2]) {
         return;
     }
     scheduler.RequestOutsideRenderPassOperationContext();
