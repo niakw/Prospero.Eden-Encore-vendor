@@ -5927,7 +5927,34 @@ def restore_graphics_cbuf_scope_move(name, source):
         "graphics CBUF scope predecessor drift", name)
     return source
 
+# Replay only the authenticated direct-indirect CPU upload barrier successor
+# before older FC27 graphics receipts. The runtime guards remain intact.
+_GRAPHICS_INDIRECT_UPLOAD_RECEIPTS = {
+    "vk_graphics_pipeline_cost.cpp": (
+        "a00ec5e4a350502e0419da6a1fc0d7890fb25ea7",
+        "cb794656d0874c18320fcafa8542233edb0a6faf"),
+    "vk_graphics_pipeline.cpp": (
+        "a756e2e977e84670dae0aabcda56f92027a5329c",
+        "e7ca6961b5e10bcfd04bdabc947a5a6d1a5c42cd"),
+}
+
+def restore_graphics_indirect_upload_successor(name, source):
+    receipt = _GRAPHICS_INDIRECT_UPLOAD_RECEIPTS.get(name.split('/')[-1])
+    if receipt is None or blob(source.encode()) != receipt[1]:
+        return source
+    block = "    // Buffer uploads may have changed the direct indirect-command/count owner.\n    // Keep the flag through the ordinary shader-stage upload barrier, then\n    // publish those transfer writes to DRAW_INDIRECT before committing a draw.\n    // For gathered commands the post-gather barrier owns that dependency.\n    const bool uploaded_direct_indirect =\n        buffer_cache.any_buffer_uploaded && buffer_cache.HasDirectIndirectInput();\n"
+    gate = "    if (uploaded_direct_indirect) {\n        buffer_cache.runtime.BarrierBeforeIndirectRead();\n    }\n"
+    assert source.count(block) == 1 and source.count(gate) == 1, (
+        "graphics indirect upload hunk drift", name)
+    assert source.index(block) < source.index(gate), (
+        "graphics indirect upload barrier moved", name)
+    source = source.replace(gate, '', 1).replace(block, '', 1)
+    assert blob(source.encode()) == receipt[0], (
+        "graphics indirect upload predecessor drift", name)
+    return source
+
 def restore_literal_bits(name, source):
+    source = restore_graphics_indirect_upload_successor(name, source)
     source = restore_graphics_cbuf_scope_move(name, source)
     source = restore_guest_handle_mapping_successor(name, source)
     source = restore_indirect_graphics_successor(name, source)
