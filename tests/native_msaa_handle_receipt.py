@@ -5686,6 +5686,15 @@ _TEXTURE_REVISION_20261207 = [
 
 
 def restore_texture_revision_20261207(name, source):
+    # Exact inverse of the accelerated DMA size correction (runtime owner unchanged).
+    if name.split('/')[-1] == 'texture_cache.h' and blob(source.encode()) == 'ab6c406fc2b94415ea1876a43b69a9d3522b5026':
+        after = '    const size_t buffer_size = static_cast<size_t>(buffer_operand.SizeBytes());'
+        before = '    const u32 buffer_size = static_cast<u32>(buffer_operand.pitch * buffer_operand.height);'
+        assert source.count(after) == 1, 'DMA size successor drift'
+        predecessor = source.replace(after, before, 1)
+        assert blob(predecessor.encode()) == '8f59ea1ab81b264c5fa88798968bedea9a88916e', 'DMA size predecessor drift'
+        assert predecessor.count(before) == 1 and predecessor.replace(before, after, 1) == source
+        source = predecessor
     source = restore_astc_partial_20261207(name, source)
     if name.split('/')[-1] != 'texture_cache.h':
         return source

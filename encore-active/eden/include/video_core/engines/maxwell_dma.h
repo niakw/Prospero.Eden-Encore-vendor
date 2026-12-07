@@ -71,7 +71,22 @@ struct BufferOperand {
     u32 width;
     u32 height;
     GPUVAddr address;
+
+    [[nodiscard]] constexpr u64 SizeBytes() const noexcept {
+        return u64{pitch} * height;
+    }
+
+    [[nodiscard]] constexpr bool FitsByteSize(u64 limit) const noexcept {
+        const u64 size = SizeBytes();
+        return size != 0 && size <= limit;
+    }
 };
+
+static_assert(BufferOperand{4096, 4096, 1024, 0}.SizeBytes() == 4194304);
+static_assert(BufferOperand{65536, 65536, 65536, 0}.SizeBytes() == (u64{1} << 32));
+static_assert(!BufferOperand{65536, 65536, 65536, 0}.FitsByteSize(0xffffffffULL));
+static_assert(!BufferOperand{0, 0, 1, 0}.FitsByteSize(0xffffffffULL));
+static_assert(BufferOperand{1, 1, 0xffffffffU, 0}.FitsByteSize(0xffffffffULL));
 
 } // namespace DMA
 } // namespace Tegra
