@@ -4978,6 +4978,528 @@ _EARLY_COMPUTE_ADMISSION_RECEIPTS = {
 }
 
 
+# Exact inverse of a4665194; retain the historical audited hashes.
+_INDEXED_QUAD_RECEIPTS = {
+  "vk_compute_pass.cpp": {
+    "before_blob": "a8317e50fbd9cef567aae101936e2a8a323196bf",
+    "after_blob": "2c21c98fc0722640350101100ae1652a492862b2",
+    "hunks": [
+      {
+        "start": 334,
+        "before": [
+          "QuadIndexedPass::~QuadIndexedPass() = default;",
+          "",
+          "std::pair<VkBuffer, VkDeviceSize> QuadIndexedPass::Assemble(",
+          "    Tegra::Engines::Maxwell3D::Regs::IndexFormat index_format, u32 num_vertices, u32 base_vertex,",
+          "    VkBuffer src_buffer, VkDeviceSize src_offset, bool is_strip) {",
+          "    const u32 index_shift = [index_format] {",
+          "        switch (index_format) {",
+          "        case Tegra::Engines::Maxwell3D::Regs::IndexFormat::UnsignedByte:",
+          "            return 0;",
+          "        case Tegra::Engines::Maxwell3D::Regs::IndexFormat::UnsignedShort:",
+          "            return 1;",
+          "        case Tegra::Engines::Maxwell3D::Regs::IndexFormat::UnsignedInt:",
+          "            return 2;",
+          "        }",
+          "        ASSERT(false);",
+          "        return 2;",
+          "    }();",
+          "    const u32 input_size = num_vertices << index_shift;",
+          "    const u32 num_tri_vertices = (is_strip ? (num_vertices - 2) / 2 : num_vertices / 4) * 6;",
+          "",
+          "    const std::size_t staging_size = num_tri_vertices * sizeof(u32);",
+          "    const auto staging = staging_buffer_pool.Request(staging_size, MemoryUsage::DeviceLocal);",
+          "",
+          "    compute_pass_descriptor_queue.Acquire(scheduler, 2);",
+          "    compute_pass_descriptor_queue.AddBuffer(src_buffer, src_offset, input_size);",
+          "    compute_pass_descriptor_queue.AddBuffer(staging.buffer, staging.offset, staging_size);",
+          "    const void* const descriptor_data{compute_pass_descriptor_queue.UpdateData()};",
+          "",
+          "    scheduler.RequestOutsideRenderPassOperationContext();",
+          "    scheduler.Record([this, descriptor_data, num_tri_vertices, base_vertex, index_shift,",
+          "                      is_strip](vk::CommandBuffer cmdbuf) {",
+          "        static constexpr u32 DISPATCH_SIZE = 1024;",
+          "        static constexpr VkMemoryBarrier WRITE_BARRIER{",
+          "            .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,",
+          "            .pNext = nullptr,",
+          "            .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,",
+          "            .dstAccessMask = VK_ACCESS_INDEX_READ_BIT,",
+          "        };",
+          "        const std::array<u32, 3> push_constants{base_vertex, index_shift, is_strip ? 1u : 0u};",
+          "        const VkDescriptorSet set = descriptor_allocator.Commit();",
+          "        device.GetLogical().UpdateDescriptorSet(set, *descriptor_template, descriptor_data);",
+          "        cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_COMPUTE, *pipeline);",
+          "        cmdbuf.BindDescriptorSets(VK_PIPELINE_BIND_POINT_COMPUTE, *layout, 0, set, {});",
+          "        cmdbuf.PushConstants(*layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push_constants),",
+          "                             &push_constants);",
+          "        cmdbuf.Dispatch(Common::DivCeil(num_tri_vertices, DISPATCH_SIZE), 1, 1);",
+          "        cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,",
+          "                               VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, 0, WRITE_BARRIER);",
+          "    });"
+        ],
+        "after": [
+          "QuadIndexedPass::~QuadIndexedPass() = default;",
+          "",
+          "std::pair<VkBuffer, VkDeviceSize> QuadIndexedPass::Assemble(",
+          "    const QuadIndexConversionPlan& plan, VkBuffer src_buffer, bool is_strip) {",
+          "    const auto staging = staging_buffer_pool.Request(plan.output_size, MemoryUsage::DeviceLocal);",
+          "",
+          "    compute_pass_descriptor_queue.Acquire(scheduler, 2);",
+          "    compute_pass_descriptor_queue.AddBuffer(src_buffer, plan.input_offset, plan.input_size);",
+          "    compute_pass_descriptor_queue.AddBuffer(staging.buffer, staging.offset, plan.output_size);",
+          "    const void* const descriptor_data{compute_pass_descriptor_queue.UpdateData()};",
+          "",
+          "    scheduler.RequestOutsideRenderPassOperationContext();",
+          "    scheduler.Record([this, descriptor_data, plan, is_strip](vk::CommandBuffer cmdbuf) {",
+          "        static constexpr VkMemoryBarrier WRITE_BARRIER{",
+          "            .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,",
+          "            .pNext = nullptr,",
+          "            .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,",
+          "            .dstAccessMask = VK_ACCESS_INDEX_READ_BIT,",
+          "        };",
+          "        const std::array<u32, 3> push_constants{plan.input_bias, plan.index_shift, is_strip ? 1u : 0u};",
+          "        const VkDescriptorSet set = descriptor_allocator.Commit();",
+          "        device.GetLogical().UpdateDescriptorSet(set, *descriptor_template, descriptor_data);",
+          "        cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_COMPUTE, *pipeline);",
+          "        cmdbuf.BindDescriptorSets(VK_PIPELINE_BIND_POINT_COMPUTE, *layout, 0, set, {});",
+          "        cmdbuf.PushConstants(*layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push_constants),",
+          "                             &push_constants);",
+          "        cmdbuf.Dispatch(plan.groups, 1, 1);",
+          "        cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,",
+          "                               VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, 0, WRITE_BARRIER);",
+          "    });"
+        ]
+      }
+    ]
+  },
+  "vk_compute_pass.h": {
+    "before_blob": "e028b495bb7a134d2684ac6ccaae8fea32455030",
+    "after_blob": "c546e92977103a3a218099bce2b8c1469fb08924",
+    "hunks": [
+      {
+        "start": 101,
+        "before": [
+          "    ComputePassDescriptorQueue& compute_pass_descriptor_queue;",
+          "};",
+          "",
+          "class QuadIndexedPass final : public ComputePass {",
+          "public:",
+          "    explicit QuadIndexedPass(const Device& device_, Scheduler& scheduler_,"
+        ],
+        "after": [
+          "    ComputePassDescriptorQueue& compute_pass_descriptor_queue;",
+          "};",
+          "",
+          "struct QuadIndexConversionPlan {",
+          "    VkDeviceSize input_offset{};",
+          "    VkDeviceSize input_size{};",
+          "    VkDeviceSize output_size{};",
+          "    u32 input_bias{};",
+          "    u32 index_shift{};",
+          "    u32 groups{};",
+          "};",
+          "",
+          "[[nodiscard]] inline u64 QuadTriangleIndexCount(u32 count, bool strip) {",
+          "    if (count < 4) return 0;",
+          "    return (strip ? (u64{count} - 2) / 2 : u64{count} / 4) * 6;",
+          "}",
+          "",
+          "// SSBOs read packed u32 words. Align the descriptor down, move firstIndex",
+          "// into the input element bias, and cover the last complete packed word.",
+          "[[nodiscard]] inline std::optional<QuadIndexConversionPlan> PlanQuadIndexConversion(",
+          "    Tegra::Engines::Maxwell3D::Regs::IndexFormat format, VkDeviceSize offset, u32 size,",
+          "    u32 first, u32 count, bool strip, VkDeviceSize alignment, VkDeviceSize max_range,",
+          "    u32 max_groups) {",
+          "    using Format = Tegra::Engines::Maxwell3D::Regs::IndexFormat;",
+          "    u32 shift;",
+          "    switch (format) {",
+          "    case Format::UnsignedByte: shift = 0; break;",
+          "    case Format::UnsignedShort: shift = 1; break;",
+          "    case Format::UnsignedInt: shift = 2; break;",
+          "    default: return std::nullopt;",
+          "    }",
+          "    const u64 element = u64{1} << shift;",
+          "    const u64 first_bytes = u64{first} * element;",
+          "    const u64 triangles = QuadTriangleIndexCount(count, strip);",
+          "    if (!alignment || !triangles || offset % element != 0 ||",
+          "        first_bytes > size || u64{count} * element > size - first_bytes ||",
+          "        offset > ~u64{0} - first_bytes) return std::nullopt;",
+          "    // Vulkan storage alignment is a power of two; uint[] also needs 4 bytes.",
+          "    const u64 aligned = alignment < 4 ? 4 : alignment;",
+          "    const u64 start = offset + first_bytes;",
+          "    const u64 bias = start % aligned;",
+          "    const u64 used = u64{count} * element;",
+          "    if (bias > max_range || used > max_range - bias ||",
+          "        bias > ~u64{0} - used - 3) return std::nullopt;",
+          "    const u64 input_size = (bias + used + 3) & ~u64{3};",
+          "    const u64 output_size = triangles * sizeof(u32);",
+          "    const u64 groups = (triangles / 6 + 1023) / 1024;",
+          "    if (input_size > max_range || input_size > ~u32{0} ||",
+          "        output_size > max_range || output_size > ~u32{0} || groups > max_groups ||",
+          "        start - bias > ~u64{0} - input_size) return std::nullopt;",
+          "    return QuadIndexConversionPlan{start - bias, input_size, output_size,",
+          "                                   static_cast<u32>(bias / element), shift,",
+          "                                   static_cast<u32>(groups)};",
+          "}",
+          "",
+          "class QuadIndexedPass final : public ComputePass {",
+          "public:",
+          "    explicit QuadIndexedPass(const Device& device_, Scheduler& scheduler_,"
+        ]
+      },
+      {
+        "start": 162,
+        "before": [
+          "    ~QuadIndexedPass();",
+          "",
+          "    std::pair<VkBuffer, VkDeviceSize> Assemble(",
+          "        Tegra::Engines::Maxwell3D::Regs::IndexFormat index_format, u32 num_vertices,",
+          "        u32 base_vertex, VkBuffer src_buffer, VkDeviceSize src_offset, bool is_strip);",
+          "",
+          "private:",
+          "    Scheduler& scheduler;"
+        ],
+        "after": [
+          "    ~QuadIndexedPass();",
+          "",
+          "    std::pair<VkBuffer, VkDeviceSize> Assemble(",
+          "        const QuadIndexConversionPlan& plan, VkBuffer src_buffer, bool is_strip);",
+          "",
+          "private:",
+          "    Scheduler& scheduler;"
+        ]
+      }
+    ]
+  },
+  "vk_compute_pass_cost.cpp": {
+    "before_blob": "7e6b95d8cd80c51cdbcaa8bec5ea8f30ee329c92",
+    "after_blob": "f7f3767e61135cf427f848f6090d5e6539648b06",
+    "hunks": [
+      {
+        "start": 340,
+        "before": [
+          "QuadIndexedPass::~QuadIndexedPass() = default;",
+          "",
+          "std::pair<VkBuffer, VkDeviceSize> QuadIndexedPass::Assemble(",
+          "    Tegra::Engines::Maxwell3D::Regs::IndexFormat index_format, u32 num_vertices, u32 base_vertex,",
+          "    VkBuffer src_buffer, VkDeviceSize src_offset, bool is_strip) {",
+          "    const u32 index_shift = [index_format] {",
+          "        switch (index_format) {",
+          "        case Tegra::Engines::Maxwell3D::Regs::IndexFormat::UnsignedByte:",
+          "            return 0;",
+          "        case Tegra::Engines::Maxwell3D::Regs::IndexFormat::UnsignedShort:",
+          "            return 1;",
+          "        case Tegra::Engines::Maxwell3D::Regs::IndexFormat::UnsignedInt:",
+          "            return 2;",
+          "        }",
+          "        ASSERT(false);",
+          "        return 2;",
+          "    }();",
+          "    const u32 input_size = num_vertices << index_shift;",
+          "    const u32 num_tri_vertices = (is_strip ? (num_vertices - 2) / 2 : num_vertices / 4) * 6;",
+          "",
+          "    const std::size_t staging_size = num_tri_vertices * sizeof(u32);",
+          "    const auto staging = staging_buffer_pool.Request(staging_size, MemoryUsage::DeviceLocal);",
+          "",
+          "    compute_pass_descriptor_queue.Acquire(scheduler, 2);",
+          "    compute_pass_descriptor_queue.AddBuffer(src_buffer, src_offset, input_size);",
+          "    compute_pass_descriptor_queue.AddBuffer(staging.buffer, staging.offset, staging_size);",
+          "    const void* const descriptor_data{compute_pass_descriptor_queue.UpdateData()};",
+          "",
+          "    scheduler.RequestOutsideRenderPassOperationContext();",
+          "    scheduler.Record([this, descriptor_data, num_tri_vertices, base_vertex, index_shift,",
+          "                      is_strip](vk::CommandBuffer cmdbuf) {",
+          "        static constexpr u32 DISPATCH_SIZE = 1024;",
+          "        static constexpr VkMemoryBarrier WRITE_BARRIER{",
+          "            .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,",
+          "            .pNext = nullptr,",
+          "            .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,",
+          "            .dstAccessMask = VK_ACCESS_INDEX_READ_BIT,",
+          "        };",
+          "        const std::array<u32, 3> push_constants{base_vertex, index_shift, is_strip ? 1u : 0u};",
+          "        const VkDescriptorSet set = descriptor_allocator.Commit();",
+          "        device.GetLogical().UpdateDescriptorSet(set, *descriptor_template, descriptor_data);",
+          "        cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_COMPUTE, *pipeline);",
+          "        cmdbuf.BindDescriptorSets(VK_PIPELINE_BIND_POINT_COMPUTE, *layout, 0, set, {});",
+          "        cmdbuf.PushConstants(*layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push_constants),",
+          "                             &push_constants);",
+          "        cmdbuf.Dispatch(Common::DivCeil(num_tri_vertices, DISPATCH_SIZE), 1, 1);",
+          "        cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,",
+          "                               VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, 0, WRITE_BARRIER);",
+          "    });"
+        ],
+        "after": [
+          "QuadIndexedPass::~QuadIndexedPass() = default;",
+          "",
+          "std::pair<VkBuffer, VkDeviceSize> QuadIndexedPass::Assemble(",
+          "    const QuadIndexConversionPlan& plan, VkBuffer src_buffer, bool is_strip) {",
+          "    const auto staging = staging_buffer_pool.Request(plan.output_size, MemoryUsage::DeviceLocal);",
+          "",
+          "    compute_pass_descriptor_queue.Acquire(scheduler, 2);",
+          "    compute_pass_descriptor_queue.AddBuffer(src_buffer, plan.input_offset, plan.input_size);",
+          "    compute_pass_descriptor_queue.AddBuffer(staging.buffer, staging.offset, plan.output_size);",
+          "    const void* const descriptor_data{compute_pass_descriptor_queue.UpdateData()};",
+          "",
+          "    scheduler.RequestOutsideRenderPassOperationContext();",
+          "    scheduler.Record([this, descriptor_data, plan, is_strip](vk::CommandBuffer cmdbuf) {",
+          "        static constexpr VkMemoryBarrier WRITE_BARRIER{",
+          "            .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,",
+          "            .pNext = nullptr,",
+          "            .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,",
+          "            .dstAccessMask = VK_ACCESS_INDEX_READ_BIT,",
+          "        };",
+          "        const std::array<u32, 3> push_constants{plan.input_bias, plan.index_shift, is_strip ? 1u : 0u};",
+          "        const VkDescriptorSet set = descriptor_allocator.Commit();",
+          "        device.GetLogical().UpdateDescriptorSet(set, *descriptor_template, descriptor_data);",
+          "        cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_COMPUTE, *pipeline);",
+          "        cmdbuf.BindDescriptorSets(VK_PIPELINE_BIND_POINT_COMPUTE, *layout, 0, set, {});",
+          "        cmdbuf.PushConstants(*layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push_constants),",
+          "                             &push_constants);",
+          "        cmdbuf.Dispatch(plan.groups, 1, 1);",
+          "        cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,",
+          "                               VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, 0, WRITE_BARRIER);",
+          "    });"
+        ]
+      }
+    ]
+  },
+  "vk_rasterizer.cpp": {
+    "before_blob": "4f54aba72ab4bfa1f6d1345626d0eedd879f477c",
+    "after_blob": "dc709f8662c1de74a4fef1e1d24671ae71255f7a",
+    "hunks": [
+      {
+        "start": 159,
+        "before": [
+          "        .first_index = is_indexed ? draw_state.index_buffer.first : 0,",
+          "        .is_indexed = is_indexed,",
+          "    };",
+          "    // 6 triangle vertices per quad, base vertex is part of the index",
+          "    // See BindQuadIndexBuffer for more details",
+          "    if (draw_state.topology == Maxwell::PrimitiveTopology::Quads) {",
+          "        params.num_vertices = (params.num_vertices / 4) * 6;",
+          "        params.base_vertex = 0;",
+          "        params.is_indexed = true;",
+          "    } else if (draw_state.topology == Maxwell::PrimitiveTopology::QuadStrip) {",
+          "        params.num_vertices = (params.num_vertices - 2) / 2 * 6;",
+          "        params.base_vertex = 0;",
+          "        params.is_indexed = true;",
+          "    }",
+          "    return params;"
+        ],
+        "after": [
+          "        .first_index = is_indexed ? draw_state.index_buffer.first : 0,",
+          "        .is_indexed = is_indexed,",
+          "    };",
+          "    if (draw_state.topology == Maxwell::PrimitiveTopology::Quads ||",
+          "        draw_state.topology == Maxwell::PrimitiveTopology::QuadStrip) {",
+          "        const u64 expanded = QuadTriangleIndexCount(params.num_vertices,",
+          "            draw_state.topology == Maxwell::PrimitiveTopology::QuadStrip);",
+          "        const bool array_overflow = !is_indexed &&",
+          "            u64{draw_state.vertex_buffer.first} + draw_state.vertex_buffer.count > ~u32{0};",
+          "        params.num_vertices = expanded <= ~u32{0} && !array_overflow ?",
+          "            static_cast<u32>(expanded) : 0;",
+          "        // The converted indexed stream starts at zero. Its values remain",
+          "        // guest indices; Vulkan applies the guest baseVertex exactly once.",
+          "        // Array LUTs still contain absolute vertex indices.",
+          "        params.first_index = 0;",
+          "        if (!is_indexed) params.base_vertex = 0;",
+          "        params.is_indexed = true;",
+          "    }",
+          "    return params;"
+        ]
+      },
+      {
+        "start": 310,
+        "before": [
+          "}",
+          "",
+          "void RasterizerVulkan::DrawIndirect() {",
+          "    const auto& params = maxwell3d->draw_manager.indirect_state;",
+          "    buffer_cache.SetDrawIndirect(&params);",
+          "    PrepareDraw(params.is_indexed, std::nullopt, [this, &params](GraphicsPipeline* pipeline) {"
+        ],
+        "after": [
+          "}",
+          "",
+          "void RasterizerVulkan::DrawIndirect() {",
+          "    // Indirect quads need per-command topology expansion, not a direct LUT.",
+          "    // Never submit an unconverted guest command against a triangle pipeline.",
+          "    const auto topology = maxwell3d->draw_manager.draw_state.topology;",
+          "    if (topology == Maxwell::PrimitiveTopology::Quads ||",
+          "        topology == Maxwell::PrimitiveTopology::QuadStrip) {",
+          "        return;",
+          "    }",
+          "    const auto& params = maxwell3d->draw_manager.indirect_state;",
+          "    buffer_cache.SetDrawIndirect(&params);",
+          "    PrepareDraw(params.is_indexed, std::nullopt, [this, &params](GraphicsPipeline* pipeline) {"
+        ]
+      }
+    ]
+  },
+  "vk_rasterizer_deferred.cpp": {
+    "before_blob": "ec2c5342c13aa00374f85c14b58b4778b338a76c",
+    "after_blob": "5575a4e6a5211ee52c7e623c9c09240e42f3b854",
+    "hunks": [
+      {
+        "start": 228,
+        "before": [
+          "        .first_index = is_indexed ? draw_state.index_buffer.first : 0,",
+          "        .is_indexed = is_indexed,",
+          "    };",
+          "    // 6 triangle vertices per quad, base vertex is part of the index",
+          "    // See BindQuadIndexBuffer for more details",
+          "    if (draw_state.topology == Maxwell::PrimitiveTopology::Quads) {",
+          "        params.num_vertices = (params.num_vertices / 4) * 6;",
+          "        params.base_vertex = 0;",
+          "        params.is_indexed = true;",
+          "    } else if (draw_state.topology == Maxwell::PrimitiveTopology::QuadStrip) {",
+          "        params.num_vertices = params.num_vertices >= 2 ? (params.num_vertices - 2) / 2 * 6 : 0;",
+          "        params.base_vertex = 0;",
+          "        params.is_indexed = true;",
+          "    }",
+          "    return params;"
+        ],
+        "after": [
+          "        .first_index = is_indexed ? draw_state.index_buffer.first : 0,",
+          "        .is_indexed = is_indexed,",
+          "    };",
+          "    if (draw_state.topology == Maxwell::PrimitiveTopology::Quads ||",
+          "        draw_state.topology == Maxwell::PrimitiveTopology::QuadStrip) {",
+          "        const u64 expanded = QuadTriangleIndexCount(params.num_vertices,",
+          "            draw_state.topology == Maxwell::PrimitiveTopology::QuadStrip);",
+          "        const bool array_overflow = !is_indexed &&",
+          "            u64{draw_state.vertex_buffer.first} + draw_state.vertex_buffer.count > ~u32{0};",
+          "        params.num_vertices = expanded <= ~u32{0} && !array_overflow ?",
+          "            static_cast<u32>(expanded) : 0;",
+          "        // The converted indexed stream starts at zero. Its values remain",
+          "        // guest indices; Vulkan applies the guest baseVertex exactly once.",
+          "        // Array LUTs still contain absolute vertex indices.",
+          "        params.first_index = 0;",
+          "        if (!is_indexed) params.base_vertex = 0;",
+          "        params.is_indexed = true;",
+          "    }",
+          "    return params;"
+        ]
+      },
+      {
+        "start": 536,
+        "before": [
+          "}",
+          "",
+          "void RasterizerVulkan::DrawIndirect() {",
+          "    const auto& params = maxwell3d->draw_manager.indirect_state;",
+          "    buffer_cache.SetDrawIndirect(&params);",
+          "    PrepareDraw(params.is_indexed, [this, &params] {"
+        ],
+        "after": [
+          "}",
+          "",
+          "void RasterizerVulkan::DrawIndirect() {",
+          "    // Indirect quads need per-command topology expansion, not a direct LUT.",
+          "    // Never submit an unconverted guest command against a triangle pipeline.",
+          "    const auto topology = maxwell3d->draw_manager.draw_state.topology;",
+          "    if (topology == Maxwell::PrimitiveTopology::Quads ||",
+          "        topology == Maxwell::PrimitiveTopology::QuadStrip) {",
+          "        return;",
+          "    }",
+          "    const auto& params = maxwell3d->draw_manager.indirect_state;",
+          "    buffer_cache.SetDrawIndirect(&params);",
+          "    PrepareDraw(params.is_indexed, [this, &params] {"
+        ]
+      }
+    ]
+  },
+  "vulkan_rasterizer.cpp": {
+    "before_blob": "0273b7c4299ccb257b5734ac0deaf1ca8f0caaea",
+    "after_blob": "1adc4acddd633b4415da1a7bc96af94842809c8d",
+    "hunks": [
+      {
+        "start": 228,
+        "before": [
+          "        .first_index = is_indexed ? draw_state.index_buffer.first : 0,",
+          "        .is_indexed = is_indexed,",
+          "    };",
+          "    // 6 triangle vertices per quad, base vertex is part of the index",
+          "    // See BindQuadIndexBuffer for more details",
+          "    if (draw_state.topology == Maxwell::PrimitiveTopology::Quads) {",
+          "        params.num_vertices = (params.num_vertices / 4) * 6;",
+          "        params.base_vertex = 0;",
+          "        params.is_indexed = true;",
+          "    } else if (draw_state.topology == Maxwell::PrimitiveTopology::QuadStrip) {",
+          "        params.num_vertices = params.num_vertices >= 2 ? (params.num_vertices - 2) / 2 * 6 : 0;",
+          "        params.base_vertex = 0;",
+          "        params.is_indexed = true;",
+          "    }",
+          "    return params;"
+        ],
+        "after": [
+          "        .first_index = is_indexed ? draw_state.index_buffer.first : 0,",
+          "        .is_indexed = is_indexed,",
+          "    };",
+          "    if (draw_state.topology == Maxwell::PrimitiveTopology::Quads ||",
+          "        draw_state.topology == Maxwell::PrimitiveTopology::QuadStrip) {",
+          "        const u64 expanded = QuadTriangleIndexCount(params.num_vertices,",
+          "            draw_state.topology == Maxwell::PrimitiveTopology::QuadStrip);",
+          "        const bool array_overflow = !is_indexed &&",
+          "            u64{draw_state.vertex_buffer.first} + draw_state.vertex_buffer.count > ~u32{0};",
+          "        params.num_vertices = expanded <= ~u32{0} && !array_overflow ?",
+          "            static_cast<u32>(expanded) : 0;",
+          "        // The converted indexed stream starts at zero. Its values remain",
+          "        // guest indices; Vulkan applies the guest baseVertex exactly once.",
+          "        // Array LUTs still contain absolute vertex indices.",
+          "        params.first_index = 0;",
+          "        if (!is_indexed) params.base_vertex = 0;",
+          "        params.is_indexed = true;",
+          "    }",
+          "    return params;"
+        ]
+      },
+      {
+        "start": 919,
+        "before": [
+          "}",
+          "",
+          "void RasterizerVulkan::DrawIndirect() {",
+          "    const auto& params = maxwell3d->draw_manager.indirect_state;",
+          "    buffer_cache.SetDrawIndirect(&params);",
+          "    PrepareDraw(params.is_indexed, std::nullopt, [this, &params] {"
+        ],
+        "after": [
+          "}",
+          "",
+          "void RasterizerVulkan::DrawIndirect() {",
+          "    // Indirect quads need per-command topology expansion, not a direct LUT.",
+          "    // Never submit an unconverted guest command against a triangle pipeline.",
+          "    const auto topology = maxwell3d->draw_manager.draw_state.topology;",
+          "    if (topology == Maxwell::PrimitiveTopology::Quads ||",
+          "        topology == Maxwell::PrimitiveTopology::QuadStrip) {",
+          "        return;",
+          "    }",
+          "    const auto& params = maxwell3d->draw_manager.indirect_state;",
+          "    buffer_cache.SetDrawIndirect(&params);",
+          "    PrepareDraw(params.is_indexed, std::nullopt, [this, &params] {"
+        ]
+      }
+    ]
+  }
+}
+
+
+def restore_indexed_quad_receipt(name, source):
+    record = _INDEXED_QUAD_RECEIPTS.get(name.split('/')[-1])
+    if record is None or blob(source.encode()) != record["after_blob"]:
+        return source
+    lines = source.split("\n")
+    for hunk in reversed(record["hunks"]):
+        start = hunk["start"]
+        before, after = hunk["before"], hunk["after"]
+        assert lines[start:start+len(after)] == after, name
+        lines[start:start+len(after)] = before
+    previous = "\n".join(lines)
+    assert blob(previous.encode()) == record["before_blob"], name
+    return previous
+
+
 def restore_early_compute_admission(name, source):
     record = _EARLY_COMPUTE_ADMISSION_RECEIPTS.get(name.split('/')[-1])
     if record is None or blob(source.encode()) != record[1]:
@@ -5022,10 +5544,11 @@ def restore_empty_compute(name, source):
     return previous
 
 def restore_literal_bits(name, source):
-    source = restore_empty_compute(name, source)
     source = restore_multirange_admission(name, source)
-    source = restore_geometry_offset_receipt(name, source)
+    source = restore_empty_compute(name, source)
     source = restore_early_compute_admission(name, source)
+    source = restore_indexed_quad_receipt(name, source)
+    source = restore_geometry_offset_receipt(name, source)
     source = restore_dispatch_owner_receipt(name, source)
     source = restore_acquired_owner_receipt(name, source)
     source = restore_owner_span_admission(name, source)
@@ -5283,8 +5806,10 @@ def restore_stage_storage_budget(name, source):
     return source
 
 def restore_packed_r16(name, source):
-    source = restore_geometry_offset_receipt(name, source)
+    source = restore_empty_compute(name, source)
     source = restore_early_compute_admission(name, source)
+    source = restore_indexed_quad_receipt(name, source)
+    source = restore_geometry_offset_receipt(name, source)
     source = restore_dispatch_owner_receipt(name, source)
     source = restore_acquired_owner_receipt(name, source)
     source = restore_owner_span_admission(name, source)
@@ -7188,8 +7713,10 @@ def restore_astc_batches_20261207(name, source):
 
 
 def restore_native_astc_tiling(name, source):
-    source = restore_geometry_offset_receipt(name, source)
+    source = restore_empty_compute(name, source)
     source = restore_early_compute_admission(name, source)
+    source = restore_indexed_quad_receipt(name, source)
+    source = restore_geometry_offset_receipt(name, source)
     source = restore_dispatch_owner_receipt(name, source)
     source = restore_acquired_owner_receipt(name, source)
     source = restore_astc_partial_20261207(name, source)
