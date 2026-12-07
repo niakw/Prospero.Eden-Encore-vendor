@@ -2359,7 +2359,14 @@ void BufferCache<P>::UpdateVertexBuffer(u32 index) {
         UpdateVertexBufferSlot(index, NULL_BINDING);
         return;
     }
-    if (!gpu_memory->IsWithinGPUAddressRange(gpu_addr_end) || size >= 64_MiB) {
+    // The host vertex buffer is a single physical allocation. A short
+    // guest stream can still cross remapped GMMU pages: checking only the
+    // first PTE would silently fetch vertices from the wrong guest memory.
+    // Preserve the existing large-buffer fast limit and use the cache-backed
+    // physical-contiguity probe only when the cheap granular check fails.
+    if (!gpu_memory->IsWithinGPUAddressRange(gpu_addr_end) || size >= 64_MiB ||
+        (!gpu_memory->IsGranularRange(gpu_addr_begin, size) &&
+         !gpu_memory->IsContinuousRange(gpu_addr_begin, size))) {
         size = static_cast<u32>(gpu_memory->MaxContinuousRange(gpu_addr_begin, size));
         if (size == 0) {
             // No mapped contiguous data: never create a zero-byte vertex
