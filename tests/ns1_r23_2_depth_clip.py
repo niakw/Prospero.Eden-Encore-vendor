@@ -3,6 +3,7 @@
 from pathlib import Path
 from native_msaa_handle_receipt import restore_pre_rebind, restore_integrated_rasterizer, INTEGRATED_RASTERIZER, GUEST_CACHE_LOCK_SUCCESSOR, restore_native_qmd_image_write, restore_packed_r16
 import hashlib
+import json
 import os
 import subprocess
 import tempfile
@@ -85,7 +86,36 @@ for name,expected in files.items():
         # before checking the historical source blob.
         post_teardown = "RasterizerVulkan::~RasterizerVulkan() {\n    // QueryCache has a shorter lifetime than BufferCache. BufferCache::~\n    // triggers a final scheduler.Finish() AFTER QueryCache is destroyed.\n    // Drain outstanding queries while alive, then revoke the borrowed pointer\n    // to prevent the shutdown path from reading freed QueryCache storage.\n    scheduler.WaitWorker();\n    scheduler.Finish();\n    scheduler.ClearQueryCache();\n}"
         pre_teardown = "RasterizerVulkan::~RasterizerVulkan() {\n    scheduler.WaitWorker();\n    scheduler.Finish();\n}"
-        if actual in {"71d097b9a83028dfad9370792c905bb3bfccfd5a", INTEGRATED_RASTERIZER, GUEST_CACHE_LOCK_SUCCESSOR}:
+        if actual == "2314c76ebd3c40c9c4b5184e64a013536f6e7c08":
+            # Use the same exact FC27 successor receipt as R23 #35. The
+            # historical audit copy must round-trip; verify live semantics too.
+            receipts=json.loads((root.parents[4]/"tests/fc27_dynamic_pipeline_successors.json").read_text())
+            assert receipts["schema"]==1
+            record=receipts["owners"][name]
+            assert record["current"]==actual
+            assert record["previous"]=="f79943f596b8a95cdcb05ce74a964a2141ae10ac"
+            live=v.decode("utf-8")
+            lines=live.split("\n")
+            for h in reversed(record["hunks"]):
+                i=h["current_line"]
+                assert lines[i:i+len(h["after"])]==h["after"], (name,i)
+                lines[i:i+len(h["after"])]=h["before"]
+            source="\n".join(lines)
+            data=source.encode()
+            assert hashlib.sha1(b"blob "+str(len(data)).encode()+bytes([0])+data).hexdigest()==record["previous"]
+            for h in reversed(record["hunks"]):
+                i=h["previous_line"]
+                assert lines[i:i+len(h["before"])]==h["before"], (name,i)
+                lines[i:i+len(h["before"])]=h["after"]
+            assert "\n".join(lines)==live
+            for selected in (source,live,owner(name).read_text()):
+                assert selected.count(post_teardown)==1
+                assert "MaxwellDepthClampClip(regs, device.IsExtDepthClipEnableSupported()).clamp" in selected
+                assert "buffer_cache.ClaimCpuWrites(sequences);" in selected
+                assert "buffer_cache.ClaimCpuWrites(ranges);" in selected
+                assert "deferred_cached_updates" not in selected
+                assert "GetDeviceMemoryUsage()" in selected
+        elif actual in {"71d097b9a83028dfad9370792c905bb3bfccfd5a", INTEGRATED_RASTERIZER, GUEST_CACHE_LOCK_SUCCESSOR}:
             # This byte-sealed runtime successor includes reviewed frame/CPU
             # invalidation optimizations and the anti-regression rollback of
             # deferred page protection (#194). Do not attempt to reverse it
