@@ -636,6 +636,12 @@ template <class P>
 std::pair<typename P::Buffer*, u32> BufferCache<P>::ObtainCPUBuffer(
     DAddr device_addr, u32 size, ObtainBufferSynchronize sync_info, ObtainBufferOperation post_op) {
     const BufferId buffer_id = FindBuffer(device_addr, size, false);
+    // Match ObtainBuffer's unmapped-address contract. A failed physical lookup
+    // must not synchronize the null owner, mutate dirty ranges or expose a
+    // truncated nonzero offset to the caller.
+    if (buffer_id == NULL_BUFFER_ID) {
+        return {&slot_buffers[NULL_BUFFER_ID], 0};
+    }
     Buffer& buffer = slot_buffers[buffer_id];
 
     // synchronize op

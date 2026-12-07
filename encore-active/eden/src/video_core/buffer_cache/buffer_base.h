@@ -79,7 +79,8 @@ public:
 
     /// Returns true when vaddr -> vaddr+size is fully contained in the buffer
     [[nodiscard]] bool IsInBounds(VAddr addr, u64 size) const noexcept {
-        return addr >= cpu_addr && addr + size <= cpu_addr + SizeBytes();
+        return addr >= cpu_addr && addr - cpu_addr <= SizeBytes() &&
+               size <= SizeBytes() - (addr - cpu_addr);
     }
 
     /// Returns true if the buffer has been marked as picked
