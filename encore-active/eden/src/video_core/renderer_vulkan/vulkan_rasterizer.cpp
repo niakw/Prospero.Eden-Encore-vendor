@@ -939,16 +939,14 @@ void RasterizerVulkan::DrawIndirect() {
             LOG_ERROR(Render_Vulkan, "Task/Mesh indirect draw unsupported");
             return;
         }
-        const auto indirect_buffer = buffer_cache.GetDrawIndirectBuffer();
-        const auto& buffer = indirect_buffer.first;
-        const auto& offset = indirect_buffer.second;
-        // UpdateDrawIndirect can deliberately reject an unmapped/overflowing
-        // guest command span. Never record a Vulkan draw with a null buffer.
-        if (!buffer) {
+        // Fragmented guest command pages are gathered using GPU-owned buffers;
+        // no CPU snapshot may override newer commands produced by the GPU.
+        const auto [buffer_obj, offset] = buffer_cache.GetDrawIndirectGpuBuffer();
+        if (buffer_obj == VK_NULL_HANDLE) {
             return;
         }
         if (params.is_byte_count) {
-            scheduler.Record([buffer_obj = buffer->Handle(), offset,
+            scheduler.Record([buffer_obj, offset,
                               stride = params.stride,
                               pipeline = prepared_pipeline](vk::CommandBuffer cmdbuf) {
                 if (!pipeline || !pipeline->CanExecuteRecordedDraw()) {
@@ -969,7 +967,7 @@ void RasterizerVulkan::DrawIndirect() {
                 return;
             }
             scheduler.Record([draw_buffer_obj = draw_buffer->Handle(),
-                              buffer_obj = buffer->Handle(), offset_base, offset,
+                              buffer_obj, offset_base, offset,
                               params, pipeline = prepared_pipeline](vk::CommandBuffer cmdbuf) {
                 if (!pipeline || !pipeline->CanExecuteRecordedDraw()) {
                     ::Eden::Performance::RecordGraphicsDrawDrop(
@@ -988,7 +986,7 @@ void RasterizerVulkan::DrawIndirect() {
             });
             return;
         }
-        scheduler.Record([buffer_obj = buffer->Handle(), offset, params,
+        scheduler.Record([buffer_obj, offset, params,
                           pipeline = prepared_pipeline](vk::CommandBuffer cmdbuf) {
             if (!pipeline || !pipeline->CanExecuteRecordedDraw()) {
                 ::Eden::Performance::RecordGraphicsDrawDrop(

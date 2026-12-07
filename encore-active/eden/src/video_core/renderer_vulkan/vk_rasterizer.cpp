@@ -321,14 +321,12 @@ void RasterizerVulkan::DrawIndirect() {
     const auto& params = maxwell3d->draw_manager.indirect_state;
     buffer_cache.SetDrawIndirect(&params);
     PrepareDraw(params.is_indexed, std::nullopt, [this, &params](GraphicsPipeline* pipeline) {
-        const auto indirect_buffer = buffer_cache.GetDrawIndirectBuffer();
-        const auto& buffer = indirect_buffer.first;
-        const auto& offset = indirect_buffer.second;
-        if (!buffer || buffer->Handle() == VK_NULL_HANDLE) {
+        const auto [buffer_obj, offset] = buffer_cache.GetDrawIndirectGpuBuffer();
+        if (buffer_obj == VK_NULL_HANDLE) {
             return;
         }
         if (params.is_byte_count) {
-            scheduler.Record([pipeline, buffer_obj = buffer->Handle(), offset,
+            scheduler.Record([pipeline, buffer_obj, offset,
                               stride = params.stride](vk::CommandBuffer cmdbuf) {
                 if (!pipeline->CanExecuteRecordedDraw()) return;
                 cmdbuf.DrawIndirectByteCountEXT(1, 0, buffer_obj, offset, 0,
@@ -344,7 +342,7 @@ void RasterizerVulkan::DrawIndirect() {
                 return;
             }
             scheduler.Record([pipeline, draw_buffer_obj = draw_buffer->Handle(),
-                              buffer_obj = buffer->Handle(), offset_base, offset,
+                              buffer_obj, offset_base, offset,
                               params](vk::CommandBuffer cmdbuf) {
                 if (!pipeline->CanExecuteRecordedDraw()) return;
                 if (params.is_indexed) {
@@ -359,7 +357,7 @@ void RasterizerVulkan::DrawIndirect() {
             });
             return;
         }
-        scheduler.Record([pipeline, buffer_obj = buffer->Handle(), offset, params](vk::CommandBuffer cmdbuf) {
+        scheduler.Record([pipeline, buffer_obj, offset, params](vk::CommandBuffer cmdbuf) {
             if (!pipeline->CanExecuteRecordedDraw()) return;
             if (params.is_indexed) {
                 cmdbuf.DrawIndexedIndirect(buffer_obj, offset,
