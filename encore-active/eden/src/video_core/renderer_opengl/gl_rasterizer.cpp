@@ -733,8 +733,21 @@ Tegra::Engines::AccelerateDMAInterface& RasterizerOpenGL::AccessAccelerateDMA() 
 
 void RasterizerOpenGL::AccelerateInlineToMemory(GPUVAddr address, size_t copy_size,
                                                 std::span<const u8> memory) {
+    if (copy_size == 0 || copy_size > memory.size()) {
+        return;
+    }
     auto cpu_addr = gpu_memory->GpuToCpuAddress(address);
     if (!cpu_addr) [[unlikely]] {
+        gpu_memory->WriteBlock(address, memory.data(), copy_size);
+        return;
+    }
+    // One translated physical interval is valid only for contiguous GMMU pages.
+    // The ordinary WriteBlock path invalidates every translated physical span.
+    if (!gpu_memory->IsGranularRange(address, copy_size) &&
+        !gpu_memory->IsContinuousRange(address, copy_size)) {
+        if (!gpu_memory->IsFullyMappedRange(address, copy_size)) {
+            return;
+        }
         gpu_memory->WriteBlock(address, memory.data(), copy_size);
         return;
     }

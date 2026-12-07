@@ -404,10 +404,19 @@ void BufferCache<P>::CachedWriteMemory(DAddr device_addr, u64 size) {
         return;
     }
 
+    // The inline cache owner still accepts a 32-bit byte count. Preserve
+    // sibling GPU writes through the ordinary CPU-write path instead of
+    // allocating a temporary and then narrowing a wider request.
+    if (size > u64{~u32{0}}) {
+        WriteMemory(device_addr, size);
+        return;
+    }
     tmp_buffer.resize_destructive(size);
     device_memory.ReadBlockUnsafe(device_addr, tmp_buffer.data(), size);
 
-    InlineMemoryImplementation(device_addr, size, tmp_buffer);
+    if (!InlineMemoryImplementation(device_addr, static_cast<u32>(size), tmp_buffer)) {
+        WriteMemory(device_addr, size);
+    }
 }
 
 template <class P>
@@ -2494,6 +2503,10 @@ void BufferCache<P>::MappedUploadMemory([[maybe_unused]] Buffer& buffer,
 template <class P>
 bool BufferCache<P>::InlineMemory(DAddr dest_address, size_t copy_size,
                                   std::span<const u8> inlined_buffer) {
+    if (copy_size == 0 || copy_size > u64{~u32{0}} ||
+        copy_size > inlined_buffer.size()) {
+        return false;
+    }
     const bool is_dirty = IsRegionRegistered(dest_address, copy_size);
     if (!is_dirty) {
         return false;
@@ -2504,20 +2517,28 @@ bool BufferCache<P>::InlineMemory(DAddr dest_address, size_t copy_size,
         return false;
     }
 
-    InlineMemoryImplementation(dest_address, copy_size, inlined_buffer);
-
-    return true;
+    return InlineMemoryImplementation(dest_address, static_cast<u32>(copy_size), inlined_buffer);
 }
 
 template <class P>
-void BufferCache<P>::InlineMemoryImplementation(DAddr dest_address, size_t copy_size,
+bool BufferCache<P>::InlineMemoryImplementation(DAddr dest_address, u32 copy_size,
                                                 std::span<const u8> inlined_buffer) {
+    // Resolve the real owner before retiring dirty bytes or recording a copy.
+    // The caller can preserve GPU-written siblings with WriteMemory on refusal.
+    if (copy_size == 0 || copy_size > inlined_buffer.size()) {
+        return false;
+    }
+    const BufferId buffer_id = FindBuffer(dest_address, copy_size, false);
+    if (buffer_id == NULL_BUFFER_ID) {
+        return false;
+    }
+    auto& buffer = slot_buffers[buffer_id];
+    if (!buffer.IsInBounds(dest_address, copy_size)) {
+        return false;
+    }
     ClearDownload(dest_address, copy_size);
     gpu_modified_ranges.Subtract(dest_address, copy_size);
-
-    BufferId buffer_id = FindBuffer(dest_address, static_cast<u32>(copy_size), false);
-    auto& buffer = slot_buffers[buffer_id];
-    SynchronizeBuffer(buffer, dest_address, static_cast<u32>(copy_size));
+    SynchronizeBuffer(buffer, dest_address, copy_size);
 
     if constexpr (USE_MEMORY_MAPS_FOR_UPLOADS) {
         auto upload_staging = runtime.UploadStagingBuffer(copy_size);
@@ -2541,6 +2562,7 @@ void BufferCache<P>::InlineMemoryImplementation(DAddr dest_address, size_t copy_
     } else {
         buffer.ImmediateUpload(buffer.Offset(dest_address), inlined_buffer.first(copy_size));
     }
+    return true;
 }
 
 template <class P>

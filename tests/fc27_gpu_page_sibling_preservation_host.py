@@ -153,6 +153,16 @@ assert copy_method.index("if (!valid_physical_span(source) || !valid_physical_sp
 assert "addr != 0 && addr < physical_limit && amount <= physical_limit - addr" in copy_method
 assert clear_method.index("if (!cpu_dst_address || *cpu_dst_address == 0)") < clear_method.index(
     "ClearDownload(*cpu_dst_address, size)")
+inline_method=CACHE.split("bool BufferCache<P>::InlineMemoryImplementation(",1)[1].split(
+    "void BufferCache<P>::DownloadBufferMemory(",1)[0]
+assert inline_method.index("copy_size > inlined_buffer.size()") < inline_method.index("FindBuffer(")
+assert inline_method.index("buffer_id == NULL_BUFFER_ID") < inline_method.index("ClearDownload(")
+assert inline_method.index("!buffer.IsInBounds(dest_address, copy_size)") < inline_method.index("ClearDownload(")
+assert inline_method.index("ClearDownload(") < inline_method.index("SynchronizeBuffer(")
+assert "return true;" in inline_method
+assert "bool InlineMemoryImplementation(DAddr dest_address, u32 copy_size," in BASE
+assert "return InlineMemoryImplementation(dest_address, static_cast<u32>(copy_size), inlined_buffer);" in CACHE
+assert "if (!InlineMemoryImplementation(device_addr, static_cast<u32>(size), tmp_buffer))" in CACHE
 assert "u64 enabled_compute_storage_buffers = 0;" in BASE
 assert "u64 written_compute_storage_buffers = 0;" in BASE
 assert "ssbo_index >= NUM_STORAGE_BUFFERS" in CACHE

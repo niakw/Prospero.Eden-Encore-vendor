@@ -525,7 +525,7 @@ private:
     void WriteDownloadedMemory(const Common::RangeSet<DAddr>& cpu_written,
                                DAddr device_addr, const u8* data, u64 size);
 
-    void InlineMemoryImplementation(DAddr dest_address, size_t copy_size,
+    bool InlineMemoryImplementation(DAddr dest_address, u32 copy_size,
                                     std::span<const u8> inlined_buffer);
 
     Tegra::MaxwellDeviceMemoryManager& device_memory;
