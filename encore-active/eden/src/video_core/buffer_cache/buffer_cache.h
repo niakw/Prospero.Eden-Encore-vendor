@@ -80,6 +80,21 @@ static_assert(IsValidSsboDescriptorAddress((std::numeric_limits<GPUVAddr>::max)(
 static_assert(!IsValidSsboDescriptorAddress((std::numeric_limits<GPUVAddr>::max)() - 14, 0));
 static_assert(!IsValidSsboDescriptorAddress((std::numeric_limits<GPUVAddr>::max)(), 16));
 
+// Transform feedback writes guest memory. A wrapped or scattered GMMU span
+// cannot be represented by one host buffer starting at the first page.
+[[nodiscard]] constexpr bool IsValidTransformFeedbackSpan(GPUVAddr base, u64 offset,
+                                                           u32 size) noexcept {
+    constexpr GPUVAddr max_addr = (std::numeric_limits<GPUVAddr>::max)();
+    return size != 0 && offset <= max_addr - base &&
+           size <= max_addr - (base + offset);
+}
+
+static_assert(IsValidTransformFeedbackSpan(0, 0, 16));
+static_assert(IsValidTransformFeedbackSpan(128, 16, 16));
+static_assert(!IsValidTransformFeedbackSpan(0, 0, 0));
+static_assert(!IsValidTransformFeedbackSpan((std::numeric_limits<GPUVAddr>::max)(), 1, 16));
+static_assert(!IsValidTransformFeedbackSpan((std::numeric_limits<GPUVAddr>::max)() - 3, 0, 8));
+
 template <class P>
 BufferCache<P>::BufferCache(Tegra::MaxwellDeviceMemoryManager& device_memory_, Runtime& runtime_)
     : runtime{runtime_}, device_memory{device_memory_}, memory_tracker{device_memory} {
@@ -2412,10 +2427,23 @@ void BufferCache<P>::UpdateTransformFeedbackBuffers() {
 template <class P>
 void BufferCache<P>::UpdateTransformFeedbackBuffer(u32 index) {
     const auto& binding = maxwell3d->regs.transform_feedback.buffers[index];
-    const GPUVAddr gpu_addr = binding.Address() + binding.start_offset;
+    const GPUVAddr base_addr = binding.Address();
+    const u64 start_offset = binding.start_offset;
     const u32 size = binding.size;
+    if (binding.enable == 0 || !IsValidTransformFeedbackSpan(base_addr, start_offset, size)) {
+        channel_state->transform_feedback_buffers[index] = NULL_BINDING;
+        return;
+    }
+    const GPUVAddr gpu_addr = base_addr + start_offset;
+    if (!gpu_memory->IsGranularRange(gpu_addr, size) &&
+        !gpu_memory->IsContinuousRange(gpu_addr, size)) {
+        // A single host XFB allocation cannot scatter writes across remapped
+        // physical pages. Refuse it instead of corrupting the next allocation.
+        channel_state->transform_feedback_buffers[index] = NULL_BINDING;
+        return;
+    }
     const std::optional<DAddr> device_addr = gpu_memory->GpuToCpuAddress(gpu_addr);
-    if (binding.enable == 0 || size == 0 || !device_addr) {
+    if (!device_addr || *device_addr == 0) {
         channel_state->transform_feedback_buffers[index] = NULL_BINDING;
         return;
     }
