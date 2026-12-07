@@ -667,6 +667,12 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
     if (IsBuilt() && !pipeline) {
         return false;
     }
+    // GPU gather uses transfer commands and ends an active render pass.
+    // Prepare it before ConfigureDraw requests the guest render pass; the
+    // eventual DrawIndirect callback reuses the saved GPU handle only.
+    if (!buffer_cache.PrepareDrawIndirectGpuBuffer()) {
+        return false;
+    }
     return ConfigureDraw(rescaling, render_area);
 }
 

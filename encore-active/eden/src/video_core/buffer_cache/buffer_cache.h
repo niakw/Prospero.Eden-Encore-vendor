@@ -867,6 +867,7 @@ void BufferCache<P>::DisableGraphicsUniformBuffer(size_t stage, u32 index) {
 template <class P>
 bool BufferCache<P>::UpdateGraphicsBuffers(bool is_indexed) {
     span_admission_failed = false;
+    prepared_indirect_gpu_valid = false;
     do {
         channel_state->has_deleted_buffers = false;
         DoUpdateGraphicsBuffers(is_indexed);
@@ -3421,6 +3422,9 @@ template <class P>
 auto BufferCache<P>::GetDrawIndirectGpuBuffer()
     -> std::pair<decltype(std::declval<Buffer&>().Handle()), u64> {
     using Handle = decltype(std::declval<Buffer&>().Handle());
+    if (prepared_indirect_gpu_valid) {
+        return prepared_indirect_gpu;
+    }
     const auto [direct, offset] = GetDrawIndirectBuffer();
     if (direct) {
         return {direct->Handle(), offset};
@@ -3460,7 +3464,12 @@ auto BufferCache<P>::GetDrawIndirectGpuBuffer()
         const u64 key = 0x9e3779b97f4a7c15ULL ^
                         (static_cast<u64>(gpu_memory->GetID()) << 48) ^ binding.gpu_addr;
         runtime.InvalidateMultiRange(key);
-        return {runtime.PrepareMultiRangeIndirectBuffer(key), 0};
+        const Handle handle = runtime.PrepareMultiRangeIndirectBuffer(key);
+        if (handle) {
+            prepared_indirect_gpu = {handle, 0};
+            prepared_indirect_gpu_valid = true;
+        }
+        return {handle, 0};
     }
     return {Handle{}, 0};
 }

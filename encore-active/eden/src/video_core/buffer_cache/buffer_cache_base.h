@@ -398,6 +398,7 @@ public:
     void SetDrawIndirect(
         const Tegra::Engines::Maxwell3D::DrawManager::IndirectParams* current_draw_indirect_) {
         current_draw_indirect = current_draw_indirect_;
+        prepared_indirect_gpu_valid = false;
     }
 
     [[nodiscard]] std::pair<Buffer*, u64> GetDrawIndirectCount();
@@ -407,6 +408,21 @@ public:
     // Vulkan accepts a direct cache owner or an ordered GPU-gathered stream.
     [[nodiscard]] auto GetDrawIndirectGpuBuffer()
         -> std::pair<decltype(std::declval<Buffer&>().Handle()), u64>;
+
+    // Run GPU copies before the graphics pipeline opens a render pass.
+    // The rasterizer's draw callback reads the saved handle without copying.
+    [[nodiscard]] bool PrepareDrawIndirectGpuBuffer() {
+        if constexpr (requires { runtime.PrepareMultiRangeIndirectBuffer(u64{}); }) {
+            if (current_draw_indirect &&
+                channel_state->indirect_buffer_binding.segment_count >= 2) {
+                if (!GetDrawIndirectGpuBuffer().first) {
+                    span_admission_failed = true;
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
 
     template <typename Func>
     void BufferOperations(Func&& func) {
@@ -604,6 +620,8 @@ private:
     DelayedDestructionRing<Buffer, TICKS_TO_DESTROY> delayed_destruction_ring;
 
     const Tegra::Engines::Maxwell3D::DrawManager::IndirectParams* current_draw_indirect{};
+    std::pair<decltype(std::declval<Buffer&>().Handle()), u64> prepared_indirect_gpu{};
+    bool prepared_indirect_gpu_valid{};
 
     u32 last_index_count = 0;
 
