@@ -31,6 +31,11 @@ public:
     static constexpr size_t MAX_DEFERRED = 4096;
 
     const VirtualSegments* Query(Tegra::MemoryManager& memory, GPUVAddr gpu_addr, u32 size) {
+        // Never feed an impossible guest span into the GMMU page walker.
+        // Query's cached key is not a substitute for checking its end.
+        if (size == 0 || size > std::numeric_limits<GPUVAddr>::max() - gpu_addr) {
+            return nullptr;
+        }
         if (has_deferred.load(std::memory_order_acquire)) {
             ApplyDeferred();
         }
@@ -61,7 +66,12 @@ public:
                 contiguous = false;
                 break;
             }
-            if (range_size > static_cast<size_t>((std::numeric_limits<u32>::max)())) {
+            // The page walker can return several fragments. All parts must
+            // exactly cover the requested guest interval without wrapping,
+            // and every physical source must admit its full extent.
+            if (range_size > static_cast<size_t>((std::numeric_limits<u32>::max)()) ||
+                range_size > size - (expected - gpu_addr) ||
+                range_size > std::numeric_limits<DAddr>::max() - *device_addr) {
                 contiguous = false;
                 break;
             }
@@ -83,11 +93,23 @@ public:
         if (size == 0) {
             return;
         }
+        if (size > std::numeric_limits<GPUVAddr>::max() - gpu_addr) {
+            // An unrepresentable invalidation must never leave a stale GPU
+            // VA -> physical-owner cache entry behind. Defer a full clear.
+            std::scoped_lock lock{deferred_mutex};
+            deferred.clear();
+            deferred_overflow = true;
+            has_deferred.store(true, std::memory_order_release);
+            return;
+        }
         {
             std::scoped_lock lock{deferred_mutex};
             if (!deferred.empty()) {
                 DeferredUnmap& last = deferred.back();
-                if (last.as_id == as_id && last.gpu_addr + last.size == gpu_addr) {
+                if (last.as_id == as_id &&
+                    last.size <= std::numeric_limits<GPUVAddr>::max() - last.gpu_addr &&
+                    last.gpu_addr + last.size == gpu_addr &&
+                    size <= std::numeric_limits<u64>::max() - last.size) {
                     last.size += size;
                     has_deferred.store(true, std::memory_order_release);
                     return;
@@ -144,13 +166,17 @@ private:
         }
         for (auto it = entries.begin(); it != entries.end();) {
             const Entry& entry = it->second;
-            const GPUVAddr entry_end = entry.gpu_addr + entry.size;
             bool overlaps = false;
             for (const DeferredUnmap& unmap : pending) {
                 if (unmap.as_id != entry.as_id) {
                     continue;
                 }
-                if (entry.gpu_addr < unmap.gpu_addr + unmap.size && unmap.gpu_addr < entry_end) {
+                // Half-open interval intersection using distances, not
+                // potentially wrapping endpoint addition.
+                const bool intersects = entry.gpu_addr <= unmap.gpu_addr
+                    ? unmap.gpu_addr - entry.gpu_addr < entry.size
+                    : entry.gpu_addr - unmap.gpu_addr < unmap.size;
+                if (intersects) {
                     overlaps = true;
                     break;
                 }
