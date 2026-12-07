@@ -41,6 +41,17 @@ using Maxwell3D = Engines::Maxwell3D;
 
 namespace {
 
+// Both indexed HLE macro paths pass a 32-bit index extent to DrawManager.
+// A wide guest estimate must saturate at that ABI, never wrap to a short draw.
+constexpr u32 SaturateIndexEstimate(size_t elements) noexcept {
+    constexpr size_t limit = static_cast<size_t>((std::numeric_limits<u32>::max)());
+    return static_cast<u32>(elements > limit ? limit : elements);
+}
+static_assert(SaturateIndexEstimate(size_t{0}) == 0);
+static_assert(SaturateIndexEstimate(size_t{42}) == 42);
+static_assert(SaturateIndexEstimate((std::numeric_limits<size_t>::max)()) ==
+              (std::numeric_limits<u32>::max)());
+
 bool IsTopologySafe(Maxwell3D::Regs::PrimitiveTopology topology) {
     switch (topology) {
     case Maxwell3D::Regs::PrimitiveTopology::Points:
@@ -141,7 +152,7 @@ void HLE_DrawIndexedIndirect::Execute(Core::System& system, Engines::Maxwell3D& 
         return;
     }
 
-    const u32 estimate = u32(maxwell3d.EstimateIndexBufferSize());
+    const u32 estimate = SaturateIndexEstimate(maxwell3d.EstimateIndexBufferSize());
     const u32 element_base = parameters[4];
     const u32 base_instance = parameters[5];
     maxwell3d.regs.vertex_id_base = element_base;
@@ -249,7 +260,7 @@ void HLE_MultiDrawIndexedIndirectCount::Execute(Core::System& system, Engines::M
             return;
         }
         const u64 buffer_size = (draw_count - 1) * stride + command_bytes;
-        const u32 estimate = u32(maxwell3d.EstimateIndexBufferSize());
+        const u32 estimate = SaturateIndexEstimate(maxwell3d.EstimateIndexBufferSize());
         maxwell3d.dirty.flags[VideoCommon::Dirty::IndexBuffer] = true;
         auto& params = maxwell3d.draw_manager.indirect_state;
         params.is_byte_count = false;
