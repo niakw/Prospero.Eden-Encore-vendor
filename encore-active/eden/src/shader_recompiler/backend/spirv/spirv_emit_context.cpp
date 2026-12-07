@@ -1203,8 +1203,12 @@ void EmitContext::DefineGlobalMemoryFunctions(const IR::Program& program) {
         const Id func_id{OpFunction(void_id, spv::FunctionControlMask::MaskNone, function_type)};
         const Id addr{OpFunctionParameter(U64)};
         const Id data{OpFunctionParameter(type)};
-        if (!Shader::Ampere::NativeSpirvCbufBoundsActive() && shift > 2 &&
-            profile.min_ssbo_alignment < (1U << shift)) {
+        // Mirror the wide-load owner: route once and check the full guest
+        // access before writing any U32 word through the same SSBO.
+        const bool native_word_store = Shader::Ampere::NativeSpirvCbufBoundsActive() &&
+                                       shift > 2 && profile.min_ssbo_alignment >= sizeof(u32);
+        if (((!Shader::Ampere::NativeSpirvCbufBoundsActive() && shift > 2) ||
+             native_word_store) && profile.min_ssbo_alignment < (1U << shift)) {
             const u32 count = 1U << (shift - 2);
             define_body(&StorageDefinitions::U32, addr, storage_types.U32.element, 2,
                         [&](Id, Id ssbo_id, Id word_index) {
@@ -1216,7 +1220,7 @@ void EmitContext::DefineGlobalMemoryFunctions(const IR::Program& program) {
                                     OpCompositeExtract(U32[1], data, i));
                             }
                             OpReturn();
-                        });
+                        }, shift);
             OpReturn();
             OpFunctionEnd();
             return func_id;
