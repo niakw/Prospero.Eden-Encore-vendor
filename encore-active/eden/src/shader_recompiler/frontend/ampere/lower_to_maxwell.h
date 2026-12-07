@@ -186,6 +186,13 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
             break;
         // Uniform operand B in SEL's 0xC07 form uses the same protected
         // UR→GPR bank as all other native uniform instructions.
+        case 0xd12: {
+            const u32 ur = instruction.Bits(32, 8);
+            uses_extended_uniform_bank |= extended_uniform(ur);
+            if (ur < 62) uses_extended_uniform_bank |= extended_uniform(ur + 1);
+            else if (ur == 62) uses_extended_uniform_bank |= extended_uniform(63);
+            break;
+        }
         case 0xc07: case 0xc0a: case 0xd07: case 0xd04:
             uses_extended_uniform_bank |= extended_uniform(instruction.Bits(32, 8));
             break;
@@ -211,7 +218,7 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
             break;
         default: break;
         }
-        uses_uniform_bank |= op == 0xc3e || (op == 0x987 && instruction.Bits(91, 1)) || op == 0x4a4 || op == 0x2bf || op == 0xc07 || op == 0xc0a || op == 0xd07 || op == 0xd04 || op == 0xf60 || op == 0xc13 || op == 0xc19 || op == 0xd06 || op == 0x2a5 || op == 0xd05 || op == 0xc09 || op == 0xf63 || op == 0xf66 || op == 0xd08 || (op == 0x83b && instruction.Bits(91, 1)) || op == 0x2be || op == 0x526 || op == 0x988 || (op == 0x984 && instruction.Bits(91, 1)) || op == 0xc11 || op == 0x883 || (op == 0x98e && instruction.Bits(91, 1)) || op == 0x291 || op == 0x896 || op == 0x892 || op == 0x89c || op == 0x3c4 || op == 0x2bd || op == 0xc10 || op == 0xc0b || op == 0xc0c || op == 0x986 || op == 0x981 || op == 0x9a8 || op == 0xc12 || op == 0xc17 || op == 0xe24 || op == 0xc24 || op == 0xd00 || op == 0xd09 || op == 0xd01 || op == 0x9c3 || op == 0xc45 || op == 0x2a4 || op == 0x8a4 || op == 0x891 || op == 0x890 || op == 0x290 || op == 0x28c || op == 0x88c || op == 0x287 || op == 0x887 || op == 0x958 || op == 0xab9 || op == 0xabb || op == 0x899 || op == 0xc20 || op == 0xe21 || op == 0xc23 || op == 0xe23 || op == 0xc02 || op == 0x292 || op == 0x299 || op == 0x89a ||
+        uses_uniform_bank |= op == 0xc3e || (op == 0x987 && instruction.Bits(91, 1)) || op == 0x4a4 || op == 0x2bf || op == 0xc07 || op == 0xc0a || op == 0xd07 || op == 0xd04 || op == 0xf60 || op == 0xc13 || op == 0xc19 || op == 0xd06 || op == 0xd12 || op == 0x2a5 || op == 0xd05 || op == 0xc09 || op == 0xf63 || op == 0xf66 || op == 0xd08 || (op == 0x83b && instruction.Bits(91, 1)) || op == 0x2be || op == 0x526 || op == 0x988 || (op == 0x984 && instruction.Bits(91, 1)) || op == 0xc11 || op == 0x883 || (op == 0x98e && instruction.Bits(91, 1)) || op == 0x291 || op == 0x896 || op == 0x892 || op == 0x89c || op == 0x3c4 || op == 0x2bd || op == 0xc10 || op == 0xc0b || op == 0xc0c || op == 0x986 || op == 0x981 || op == 0x9a8 || op == 0xc12 || op == 0xc17 || op == 0xe24 || op == 0xc24 || op == 0xd00 || op == 0xd09 || op == 0xd01 || op == 0x9c3 || op == 0xc45 || op == 0x2a4 || op == 0x8a4 || op == 0x891 || op == 0x890 || op == 0x290 || op == 0x28c || op == 0x88c || op == 0x287 || op == 0x887 || op == 0x958 || op == 0xab9 || op == 0xabb || op == 0x899 || op == 0xc20 || op == 0xe21 || op == 0xc23 || op == 0xe23 || op == 0xc02 || op == 0x292 || op == 0x299 || op == 0x89a ||
                              op == 0x886 || op == 0x3c2 || op == 0xc82 || op == 0x882 || op == 0xd24 || op == 0x499 || (op == 0x98e && instruction.Bits(91, 1)) || (op == 0x81c && instruction.Bits(67, 1));
     }
     const bool uses_async_copy = std::any_of(code.begin(), code.end(), [](const auto& instruction) {
@@ -3816,13 +3823,35 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
             mov_imm(static_cast<u32>(dest) + 1, 0);
             break;
         }
-        case 0x312: { // I2F.F32.U64, paired register input, RN or RP.
-            const u32 source = insn.Bits(32, 8);
-            if ((insn.words[2] != 0x00301000 && insn.words[2] != 0x00309000) ||
-                (insn.words[1] & ~0xffU) || insn.Bits(24, 8) || source >= 254 || (source & 1))
-                return fail(index, "native unsigned 64-bit integer-to-float mode");
-            emit(base(0x5cb8000000000000ULL) | (u64{2} << 8) | (u64{3} << 10) |
-                 (u64{source} << 20) | (u64{insn.words[2] == 0x00309000 ? 2U : 0U} << 39));
+        case 0x312: case 0xb12: case 0xd12: { // I2F.F32.{U,S}64 from a GPR, CBUF or UR pair.
+            const bool constant = opcode == 0xb12;
+            const bool uniform = opcode == 0xd12;
+            // Keep the 64-bit immediate and unreviewed modifiers fail-closed.
+            const u32 control = insn.words[2] & ~(uniform ? 0x08000000U : 0U);
+            if ((control & ~0x0000c400U) != 0x00301000U || insn.Bits(24, 8))
+                return fail(index, "native 64-bit integer-to-float mode");
+            u64 operand{};
+            if (constant) {
+                // Maxwell GetPackedCbuf reads the adjacent low/high words.
+                // Both words must stay in the same direct CBUF/root-table entry.
+                if (!valid_cbuf() || insn.Bits(59, 5) || (cbuf_offset() & 7U) ||
+                    cbuf_offset() > 0xfff8U)
+                    return fail(index, "native 64-bit integer-to-float constant pair");
+                operand = cbuf();
+            } else {
+                const u32 source = insn.Bits(32, 8);
+                if ((insn.words[1] & ~0xffU) || (source & 1U) ||
+                    (uniform ? source >= 63 : source >= 254))
+                    return fail(index, "native 64-bit integer-to-float register pair");
+                const u32 low = uniform ? uniform_register(source) : source;
+                const u32 high = uniform ? uniform_register(source + 1) : source + 1;
+                if (low == ~0U || high != low + 1 || (!uniform && high >= reserved_register))
+                    return fail(index, "native 64-bit integer-to-float pair crosses register bank");
+                operand = u64{low} << 20;
+            }
+            emit(base(constant ? 0x4cb8000000000000ULL : 0x5cb8000000000000ULL) |
+                 (u64{2} << 8) | (u64{3} << 10) | operand |
+                 (u64{insn.Bits(74, 1)} << 13) | (u64{insn.Bits(78, 2)} << 39));
             break;
         }
         case 0x306: case 0xd06: { // I2F.F32 from the low 8/16/32 bits of a register, sign at bit 74
