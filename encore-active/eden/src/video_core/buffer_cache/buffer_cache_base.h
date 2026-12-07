@@ -443,6 +443,14 @@ public:
                     span_admission_failed = true;
                     return false;
                 }
+                // The gather's final write is a TRANSFER, even if its guest
+                // source pages were CPU-owned. PostCopyBarrier targets shader
+                // stages, not DRAW_INDIRECT. Publish the gathered command
+                // words after the copy and before ConfigureDraw starts the
+                // render pass; the earlier direct-owner barrier cannot do it.
+                if constexpr (requires { runtime.BarrierBeforeIndirectRead(); }) {
+                    runtime.BarrierBeforeIndirectRead();
+                }
             }
         }
         return true;
