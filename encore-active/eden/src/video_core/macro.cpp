@@ -910,6 +910,11 @@ struct MacroJITx64Impl final : public Xbyak::CodeGenerator, public DynamicCached
 
 void MacroJITx64Impl::Execute(Core::System& system, Engines::Maxwell3D& maxwell3d, std::span<const u32> parameters, u32 method) {
     ASSERT_OR_EXECUTE(program != nullptr, { return; });
+    // Avoid null pointer arithmetic for an empty guest parameter packet.
+    // The JIT prologue otherwise tries to fetch its first word regardless.
+    if (parameters.empty()) {
+        return;
+    }
     JITState state{};
     state.maxwell3d = &maxwell3d;
     state.system = &system;
@@ -1184,6 +1189,14 @@ void MacroJITx64Impl::Compile_Send(Core::System& system, Xbyak::Reg32 value) {
 void MacroJITx64Impl::Compile_Branch(Macro::Opcode opcode) {
     ASSERT(!is_delay_slot && "Executing a branch in a delay slot is not valid");
     const s32 jump_address = s32(pc) + s32(opcode.GetBranchTarget() / sizeof(s32));
+    // The target may be negative or outside uploaded guest code. Point
+    // TAKEN invalid branches to the existing end-of-code label, preserving
+    // normal fall-through when the condition is false.
+    const size_t target_index =
+        jump_address < 0 ? labels.size() : static_cast<size_t>(jump_address);
+    Xbyak::Label& target_label =
+        target_index < code.size() && target_index < labels.size()
+            ? labels[target_index] : end_of_code;
 
     Xbyak::Label end;
     auto value = Compile_GetRegister(opcode.src_a, eax);
@@ -1200,7 +1213,7 @@ void MacroJITx64Impl::Compile_Branch(Macro::Opcode opcode) {
 
         if (opcode.branch_annul) {
             xor_(BRANCH_HOLDER, BRANCH_HOLDER);
-            jmp(labels[jump_address], T_NEAR);
+            jmp(target_label, T_NEAR);
         } else {
             Xbyak::Label handle_post_exit{};
             Xbyak::Label skip{};
@@ -1208,7 +1221,7 @@ void MacroJITx64Impl::Compile_Branch(Macro::Opcode opcode) {
 
             L(handle_post_exit);
             xor_(BRANCH_HOLDER, BRANCH_HOLDER);
-            jmp(labels[jump_address], T_NEAR);
+            jmp(target_label, T_NEAR);
 
             L(skip);
             mov(BRANCH_HOLDER, handle_post_exit);
@@ -1217,10 +1230,10 @@ void MacroJITx64Impl::Compile_Branch(Macro::Opcode opcode) {
     } else {
         switch (opcode.branch_condition) {
         case Macro::BranchCondition::Zero:
-            je(labels[jump_address], T_NEAR);
+            je(target_label, T_NEAR);
             break;
         case Macro::BranchCondition::NotZero:
-            jne(labels[jump_address], T_NEAR);
+            jne(target_label, T_NEAR);
             break;
         }
     }
@@ -1386,6 +1399,10 @@ Xbyak::Reg32 MacroJITx64Impl::Compile_FetchParameter() {
     mov(Common::X64::ABI_PARAM2, MAX_PARAMETER);
     Common::X64::CallFarFunction(*this, &MacroJIT_ErrorThunk);
     Common::X64::ABI_PopRegistersAndAdjustStack(*this, PersistentCallerSavedRegs(), 0);
+    // Logging is not a guard: the old path fell through and dereferenced
+    // PARAMETERS even when PARAMETERS >= MAX_PARAMETER. Leave the generated
+    // program after restoring all caller-saved registers.
+    jmp(end_of_code, T_NEAR);
     L(parameter_ok);
     mov(eax, dword[PARAMETERS]);
     add(PARAMETERS, sizeof(u32));
