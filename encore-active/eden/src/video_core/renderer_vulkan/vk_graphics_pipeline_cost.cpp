@@ -703,7 +703,27 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
         // Shader reflection is guest-derived; ASSERT-enabled is not a
         // release-mode range check. Validate the entire active descriptor
         // set before the first handle lookup or descriptor publication.
-        const auto valid_handles{[&](const auto& descriptors) {
+        // Shader reflection describes a whole handle array, not proof that its
+    // guest CBUF words are mapped. Check the exact first-through-last span
+    // before issuing any 32-bit GMMU read or publishing a descriptor.
+    const auto mapped_handle_span = [&](u32 bank, u32 first, u64 last_word) {
+        const auto& cbuf = cbufs[bank];
+        if (last_word < first ||
+            last_word > u64{~u32{0}} - (sizeof(u32) - 1) ||
+            last_word + sizeof(u32) > cbuf.size) {
+            return false;
+        }
+        const GPUVAddr base = cbuf.address;
+        if (base > (std::numeric_limits<GPUVAddr>::max)() -
+                       (last_word + sizeof(u32))) {
+            return false;
+        }
+        const GPUVAddr begin = base + first;
+        const u64 bytes = last_word + sizeof(u32) - first;
+        return gpu_memory->IsGranularRange(begin, bytes) ||
+               gpu_memory->IsFullyMappedRange(begin, bytes);
+    };
+    const auto valid_handles{[&](const auto& descriptors) {
             for (const auto& desc : descriptors) {
                 if (desc.count == 0) continue;
                 if (desc.cbuf_index == Shader::IMMEDIATE_HANDLE_CBUF_INDEX) {
@@ -1063,6 +1083,15 @@ bool GraphicsPipeline::ConfigureDraw(const RescalingPushConstant& rescaling,
                 ::Eden::Performance::RecordGraphicsDrawDrop(
                     ::Eden::Performance::GraphicsDrawDrop::DescriptorBufferFull);
                 LOG_DEBUG(Render_Vulkan, "Failed to reserve descriptor memory, skipping draw");
+                return false;
+            }
+            if (!mapped_handle_span(desc.cbuf_index, desc.cbuf_offset,
+                                    u64{desc.cbuf_offset} + last_index_offset) ||
+                (desc.has_secondary &&
+                 !mapped_handle_span(desc.secondary_cbuf_index,
+                                     desc.secondary_cbuf_offset,
+                                     u64{desc.secondary_cbuf_offset} +
+                                         (desc.secondary_is_dynamic ? last_index_offset : 0)))) {
                 return false;
             }
             WriteDescriptorBuffer(device, descriptor_buffer_layout, entries, alloc.host);

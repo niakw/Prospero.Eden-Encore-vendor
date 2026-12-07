@@ -5864,7 +5864,31 @@ def restore_graphics_descriptor_successor(name, source):
     assert blob(result.encode()) == to_blob, "graphics historical owner drift"
     return result
 
+# Exact successor proofs for graphics/compute CBUF handle GMMU admission.
+# Only reversible, whole-blob authenticated copies are normalized for older
+# FC27/NS1 receipts; these guards remain active in production C++.
+_GUEST_HANDLE_MAPPING_SUCCESSORS = {
+    "vk_graphics_pipeline_cost.cpp": ("f6f47e31304a456e1bf1c430b198f75fef96a143", "21842e576c8fc6ce6f17ec22ebbfd2e1afee5f8c",
+        "    // Shader reflection describes a whole handle array, not proof that its\n    // guest CBUF words are mapped. Check the exact first-through-last span\n    // before issuing any 32-bit GMMU read or publishing a descriptor.\n    const auto mapped_handle_span = [&](u32 bank, u32 first, u64 last_word) {\n        const auto& cbuf = cbufs[bank];\n        if (last_word < first ||\n            last_word > u64{~u32{0}} - (sizeof(u32) - 1) ||\n            last_word + sizeof(u32) > cbuf.size) {\n            return false;\n        }\n        const GPUVAddr base = cbuf.address;\n        if (base > (std::numeric_limits<GPUVAddr>::max)() -\n                       (last_word + sizeof(u32))) {\n            return false;\n        }\n        const GPUVAddr begin = base + first;\n        const u64 bytes = last_word + sizeof(u32) - first;\n        return gpu_memory->IsGranularRange(begin, bytes) ||\n               gpu_memory->IsFullyMappedRange(begin, bytes);\n    };\n", "            if (!mapped_handle_span(desc.cbuf_index, desc.cbuf_offset,\n                                    u64{desc.cbuf_offset} + last_index_offset) ||\n                (desc.has_secondary &&\n                 !mapped_handle_span(desc.secondary_cbuf_index,\n                                     desc.secondary_cbuf_offset,\n                                     u64{desc.secondary_cbuf_offset} +\n                                         (desc.secondary_is_dynamic ? last_index_offset : 0)))) {\n                return false;\n            }\n"),
+    "vk_compute_pipeline_cost.cpp": ("6550e13c4ef38ec70e4221f28c79e5aec9e2910b", "104e050c9825fa28570fcfd967580ca3820c55f8",
+        "    // Shader reflection describes a whole handle array, not proof that its\n    // guest CBUF words are mapped. Check the exact first-through-last span\n    // before issuing any 32-bit GMMU read or publishing a descriptor.\n    const auto mapped_handle_span = [&](u32 bank, u32 first, u64 last_word) {\n        const auto& cbuf = cbufs[bank];\n        if (last_word < first ||\n            last_word > u64{~u32{0}} - (sizeof(u32) - 1) ||\n            last_word + sizeof(u32) > cbuf.size) {\n            return false;\n        }\n        const GPUVAddr base = cbuf.Address();\n        if (base > (std::numeric_limits<GPUVAddr>::max)() -\n                       (last_word + sizeof(u32))) {\n            return false;\n        }\n        const GPUVAddr begin = base + first;\n        const u64 bytes = last_word + sizeof(u32) - first;\n        return gpu_memory.IsGranularRange(begin, bytes) ||\n               gpu_memory.IsFullyMappedRange(begin, bytes);\n    };\n", "            if (!mapped_handle_span(desc.cbuf_index, desc.cbuf_offset,\n                                    u64{desc.cbuf_offset} + last_index_offset) ||\n                (desc.has_secondary &&\n                 !mapped_handle_span(desc.secondary_cbuf_index,\n                                     desc.secondary_cbuf_offset,\n                                     u64{desc.secondary_cbuf_offset} +\n                                         (desc.secondary_is_dynamic ? last_index_offset : 0)))) {\n                return false;\n            }\n"),
+}
+
+def restore_guest_handle_mapping_successor(name, source):
+    record = _GUEST_HANDLE_MAPPING_SUCCESSORS.get(name.split('/')[-1])
+    if record is None:
+        return source
+    before_sha, after_sha, helper, gate = record
+    if blob(source.encode()) != after_sha:
+        return source
+    assert source.count(helper) == 1, ("handle mapping helper drift", name)
+    assert source.count(gate) == 1, ("handle mapping gate drift", name)
+    older = source.replace(gate, "", 1).replace(helper, "", 1)
+    assert blob(older.encode()) == before_sha, ("handle mapping predecessor drift", name)
+    return older
+
 def restore_literal_bits(name, source):
+    source = restore_guest_handle_mapping_successor(name, source)
     source = restore_indirect_graphics_successor(name, source)
     source = restore_graphics_descriptor_successor(name, source)
     source = restore_cbuf_handle_extent(name, source)

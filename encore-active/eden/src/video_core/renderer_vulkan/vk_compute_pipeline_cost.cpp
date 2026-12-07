@@ -308,6 +308,26 @@ bool ComputePipeline::Configure(Tegra::Engines::KeplerCompute& kepler_compute,
     // BEFORE reserving queue slots or binding any writable guest resources.
     const auto& qmd{kepler_compute.launch_description};
     const auto& cbufs{qmd.const_buffer_config};
+    // Shader reflection describes a whole handle array, not proof that its
+    // guest CBUF words are mapped. Check the exact first-through-last span
+    // before issuing any 32-bit GMMU read or publishing a descriptor.
+    const auto mapped_handle_span = [&](u32 bank, u32 first, u64 last_word) {
+        const auto& cbuf = cbufs[bank];
+        if (last_word < first ||
+            last_word > u64{~u32{0}} - (sizeof(u32) - 1) ||
+            last_word + sizeof(u32) > cbuf.size) {
+            return false;
+        }
+        const GPUVAddr base = cbuf.Address();
+        if (base > (std::numeric_limits<GPUVAddr>::max)() -
+                       (last_word + sizeof(u32))) {
+            return false;
+        }
+        const GPUVAddr begin = base + first;
+        const u64 bytes = last_word + sizeof(u32) - first;
+        return gpu_memory.IsGranularRange(begin, bytes) ||
+               gpu_memory.IsFullyMappedRange(begin, bytes);
+    };
     const auto valid_handles{[&](const auto& descriptors) {
         for (const auto& desc : descriptors) {
             if (desc.count == 0) continue;
@@ -333,6 +353,15 @@ bool ComputePipeline::Configure(Tegra::Engines::KeplerCompute& kepler_compute,
             if (last_index_offset > u64{~u32{0}} - desc.cbuf_offset ||
                 (desc.has_secondary && desc.secondary_is_dynamic &&
                  last_index_offset > u64{~u32{0}} - desc.secondary_cbuf_offset)) {
+                return false;
+            }
+            if (!mapped_handle_span(desc.cbuf_index, desc.cbuf_offset,
+                                    u64{desc.cbuf_offset} + last_index_offset) ||
+                (desc.has_secondary &&
+                 !mapped_handle_span(desc.secondary_cbuf_index,
+                                     desc.secondary_cbuf_offset,
+                                     u64{desc.secondary_cbuf_offset} +
+                                         (desc.secondary_is_dynamic ? last_index_offset : 0)))) {
                 return false;
             }
         }
