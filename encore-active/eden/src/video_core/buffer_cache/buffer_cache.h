@@ -3069,6 +3069,16 @@ Binding BufferCache<P>::StorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
                   cbuf_index);
         return NULL_BINDING;
     }
+    // A Vulkan descriptor starts at aligned_device_addr, with the original
+    // SSBO pointer represented as a byte offset. Both GMMU translations
+    // must describe those SAME physical bytes. A remap (or physical address
+    // overflow) inside the alignment prefix cannot be used as one buffer:
+    // it would read/write another guest allocation.
+    const u64 prefix_bytes = gpu_addr - aligned_gpu_addr;
+    if (*aligned_device_addr > (std::numeric_limits<DAddr>::max)() - prefix_bytes ||
+        *device_addr != *aligned_device_addr + prefix_bytes) {
+        return NULL_BINDING;
+    }
     u64 binding_size = aligned_size;
     if (!is_written) {
         // The size belongs to the guest VA interval, not to the distance
