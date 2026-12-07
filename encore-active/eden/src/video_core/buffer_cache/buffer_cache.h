@@ -662,6 +662,12 @@ std::pair<typename P::Buffer*, u32> BufferCache<P>::ObtainCPUBuffer(
         return {&slot_buffers[NULL_BUFFER_ID], 0};
     }
     Buffer& buffer = slot_buffers[buffer_id];
+    // A cache lookup is not proof of a representable host span. Keep the
+    // public offset ABI until every consumer can carry a full-width offset.
+    if (size == 0 || !buffer.IsInBounds(device_addr, size) ||
+        device_addr - buffer.CpuAddr() > u64{~u32{0}}) {
+        return {&slot_buffers[NULL_BUFFER_ID], 0};
+    }
 
     // synchronize op
     switch (sync_info) {

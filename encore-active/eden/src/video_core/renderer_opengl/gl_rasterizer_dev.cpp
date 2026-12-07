@@ -1472,6 +1472,11 @@ bool AccelerateDMA::DmaBufferImageCopy(const Tegra::DMA::ImageCopy& copy_info,
                                          : VideoCommon::ObtainBufferOperation::MarkAsWritten;
     const auto [buffer, offset] =
         buffer_cache.ObtainBuffer(buffer_operand.address, buffer_size, sync_info, post_op);
+    // The fallback buffer may have a valid backend handle but no guest storage.
+    if (!buffer || buffer_size == 0 || buffer->SizeBytes() < buffer_size ||
+        offset > buffer->SizeBytes() - buffer_size || buffer->Handle() == 0) {
+        return false;
+    }
 
     const auto [image, copy] = texture_cache.DmaBufferImageCopy(
         copy_info, buffer_operand, image_operand, image_id, IS_IMAGE_UPLOAD);

@@ -313,6 +313,9 @@ void RasterizerVulkan::DrawIndirect() {
         const auto indirect_buffer = buffer_cache.GetDrawIndirectBuffer();
         const auto& buffer = indirect_buffer.first;
         const auto& offset = indirect_buffer.second;
+        if (!buffer || buffer->Handle() == VK_NULL_HANDLE) {
+            return;
+        }
         if (params.is_byte_count) {
             scheduler.Record([pipeline, buffer_obj = buffer->Handle(), offset,
                               stride = params.stride](vk::CommandBuffer cmdbuf) {
@@ -326,6 +329,9 @@ void RasterizerVulkan::DrawIndirect() {
             const auto count = buffer_cache.GetDrawIndirectCount();
             const auto& draw_buffer = count.first;
             const auto& offset_base = count.second;
+            if (!draw_buffer || draw_buffer->Handle() == VK_NULL_HANDLE) {
+                return;
+            }
             scheduler.Record([pipeline, draw_buffer_obj = draw_buffer->Handle(),
                               buffer_obj = buffer->Handle(), offset_base, offset,
                               params](vk::CommandBuffer cmdbuf) {
@@ -1127,6 +1133,11 @@ bool AccelerateDMA::DmaBufferImageCopy(const Tegra::DMA::ImageCopy& copy_info,
     }
     const u32 buffer_size = static_cast<u32>(buffer_operand.SizeBytes());
     std::scoped_lock lock{buffer_cache.mutex, texture_cache.mutex};
+    if (!gpu_memory ||
+        (!gpu_memory->IsGranularRange(buffer_operand.address, buffer_size) &&
+         !gpu_memory->IsContinuousRange(buffer_operand.address, buffer_size))) {
+        return false;
+    }
     const auto image_id = texture_cache.DmaImageId(image_operand, IS_IMAGE_UPLOAD);
     if (image_id == VideoCommon::NULL_IMAGE_ID) {
         return false;
@@ -1136,6 +1147,11 @@ bool AccelerateDMA::DmaBufferImageCopy(const Tegra::DMA::ImageCopy& copy_info,
                                          : VideoCommon::ObtainBufferOperation::MarkAsWritten;
     const auto [buffer, offset] =
         buffer_cache.ObtainBuffer(buffer_operand.address, buffer_size, sync_info, post_op);
+    // The fallback buffer may have a valid backend handle but no guest storage.
+    if (!buffer || buffer_size == 0 || buffer->SizeBytes() < buffer_size ||
+        offset > buffer->SizeBytes() - buffer_size || buffer->Handle() == VK_NULL_HANDLE) {
+        return false;
+    }
 
     const auto [image, copy] = texture_cache.DmaBufferImageCopy(
         copy_info, buffer_operand, image_operand, image_id, IS_IMAGE_UPLOAD);
