@@ -7780,6 +7780,7 @@ _ASTC_PARTIAL_20261207 = {
 }
 
 def restore_astc_partial_20261207(name, source):
+    source = restore_astc_bounded_upload_20261207(name, source)
     record = _ASTC_PARTIAL_20261207.get(name.split('/')[-1])
     if record is None or blob(source.encode()) != record["after_blob"]:
         return source
@@ -7794,3 +7795,416 @@ def restore_astc_partial_20261207(name, source):
         forward = forward.replace(before, after, 1)
     assert forward == source
     return previous
+
+
+# Exact source receipt for bounded ASTC staging; validate both directions.
+ASTC_BOUNDED_UPLOAD_20261207 = {
+  "astc_layer_batches.h": {
+    "before_blob": "0e9aba78b88937c7250430bfe53608b8fe250a05",
+    "after_blob": "89d0ae39f50ff44f63caebe104ec503780f0ee20",
+    "hunks": [
+      {
+        "old_index": 7,
+        "new_index": 7,
+        "before": [
+          "#include <optional>",
+          "",
+          "namespace Vulkan::Astc {",
+          "struct LayerBatchPlan {",
+          "    std::uint64_t offset;",
+          "    std::uint64_t layer_bytes;"
+        ],
+        "after": [
+          "#include <optional>",
+          "",
+          "namespace Vulkan::Astc {",
+          "struct UploadLayerRange {",
+          "    std::uint32_t first;",
+          "    std::uint32_t count;",
+          "    std::uint64_t bytes;",
+          "};",
+          "",
+          "// A zero count is the legacy whole-image call. Explicit ranges are only",
+          "// representable for complete, equally sized guest array layers.",
+          "[[nodiscard]] constexpr std::optional<UploadLayerRange> PlanUploadRange(",
+          "    std::uint32_t total, std::uint64_t stride, std::uint64_t guest_bytes,",
+          "    std::uint32_t first, std::uint32_t count) {",
+          "    if (!total || !guest_bytes || first >= total || (!count && first)) {",
+          "        return std::nullopt;",
+          "    }",
+          "    if (!count) count = total;",
+          "    if (count > total - first) return std::nullopt;",
+          "    if (first == 0 && count == total) return UploadLayerRange{first, count, guest_bytes};",
+          "    if (!stride || stride != guest_bytes / total || guest_bytes % total) {",
+          "        return std::nullopt;",
+          "    }",
+          "    return UploadLayerRange{first, count, stride * count};",
+          "}",
+          "",
+          "struct LayerBatchPlan {",
+          "    std::uint64_t offset;",
+          "    std::uint64_t layer_bytes;"
+        ]
+      }
+    ]
+  },
+  "vk_compute_pass.cpp": {
+    "before_blob": "7240742fbc92639f94da579463104d158aefffcd",
+    "after_blob": "0bdd8d8e475989e7d90b0f7fe5b0c1db185c6c2b",
+    "hunks": [
+      {
+        "old_index": 530,
+        "new_index": 530,
+        "before": [
+          "",
+          "void ASTCDecoderPass::Assemble(Image& image, const StagingBufferRef& map,",
+          "                               std::span<const VideoCommon::SwizzleParameters> swizzles,",
+          "                               bool native_tiling) {",
+          "    using namespace VideoCommon::Accelerated;",
+          "    const std::array<u32, 2> block_dims{",
+          "        VideoCore::Surface::DefaultBlockWidth(image.info.format),"
+        ],
+        "after": [
+          "",
+          "void ASTCDecoderPass::Assemble(Image& image, const StagingBufferRef& map,",
+          "                               std::span<const VideoCommon::SwizzleParameters> swizzles,",
+          "                               bool native_tiling, u32 first_layer, u32 layer_count) {",
+          "    using namespace VideoCommon::Accelerated;",
+          "    const std::array<u32, 2> block_dims{",
+          "        VideoCore::Surface::DefaultBlockWidth(image.info.format),"
+        ]
+      },
+      {
+        "old_index": 545,
+        "new_index": 545,
+        "before": [
+          "        swizzles.size() > 16) {",
+          "        throw std::runtime_error(\"Invalid ASTC upload shape\");",
+          "    }",
+          "    std::array<Astc::LayerBatchPlan, 16> plans{};",
+          "    for (size_t i = 0; i < swizzles.size(); ++i) {",
+          "        const auto& swizzle = swizzles[i];",
+          "        const auto plan = Astc::PlanLayers(map.offset, image.guest_size_bytes,",
+          "            map.mapped_span.size_bytes(), image.info.layer_stride, swizzle.buffer_offset,",
+          "            static_cast<u32>(image.info.resources.layers), device.GetMaxStorageBufferRange(),",
+          "            device.GetStorageBufferAlignment(), limits[2]);",
+          "        const u32 dx = Common::DivCeil(swizzle.num_tiles.width, 8U);",
+          "        const u32 dy = Common::DivCeil(swizzle.num_tiles.height, 8U);"
+        ],
+        "after": [
+          "        swizzles.size() > 16) {",
+          "        throw std::runtime_error(\"Invalid ASTC upload shape\");",
+          "    }",
+          "    const auto range = Astc::PlanUploadRange(static_cast<u32>(image.info.resources.layers),",
+          "        image.info.layer_stride, image.guest_size_bytes, first_layer, layer_count);",
+          "    if (!range || (range->count != static_cast<u32>(image.info.resources.layers) &&",
+          "                   (image.info.type != VideoCommon::ImageType::e2D || image.IsRescaled()))) {",
+          "        throw std::runtime_error(\"Invalid ASTC upload layer range\");",
+          "    }",
+          "    std::array<Astc::LayerBatchPlan, 16> plans{};",
+          "    for (size_t i = 0; i < swizzles.size(); ++i) {",
+          "        const auto& swizzle = swizzles[i];",
+          "        const auto plan = Astc::PlanLayers(map.offset, range->bytes,",
+          "            map.mapped_span.size_bytes(), image.info.layer_stride, swizzle.buffer_offset,",
+          "            range->count, device.GetMaxStorageBufferRange(),",
+          "            device.GetStorageBufferAlignment(), limits[2]);",
+          "        const u32 dx = Common::DivCeil(swizzle.num_tiles.width, 8U);",
+          "        const u32 dy = Common::DivCeil(swizzle.num_tiles.height, 8U);"
+        ]
+      },
+      {
+        "old_index": 612,
+        "new_index": 618,
+        "before": [
+          "        ASSERT(params.bytes_per_block_log2 == 4);",
+          "        for (u32 base = 0; base < plan.layers;) {",
+          "            const u32 num_dispatches_z = plan.Count(base);",
+          "            const VkImageView view = image.StorageImageRangeView(swizzle.level, base,",
+          "                                                                 num_dispatches_z);",
+          "            compute_pass_descriptor_queue.Acquire(scheduler, 2);",
+          "            compute_pass_descriptor_queue.AddBuffer(map.buffer, plan.Offset(base), plan.Range(base));"
+        ],
+        "after": [
+          "        ASSERT(params.bytes_per_block_log2 == 4);",
+          "        for (u32 base = 0; base < plan.layers;) {",
+          "            const u32 num_dispatches_z = plan.Count(base);",
+          "            const VkImageView view = image.StorageImageRangeView(swizzle.level, range->first + base,",
+          "                                                                 num_dispatches_z);",
+          "            compute_pass_descriptor_queue.Acquire(scheduler, 2);",
+          "            compute_pass_descriptor_queue.AddBuffer(map.buffer, plan.Offset(base), plan.Range(base));"
+        ]
+      }
+    ]
+  },
+  "vk_compute_pass.h": {
+    "before_blob": "40979dc33e66a0f39f9f279c7db50edf01c32d7c",
+    "after_blob": "492de0d470f9457990e5f477f833e83b06d32313",
+    "hunks": [
+      {
+        "old_index": 127,
+        "new_index": 127,
+        "before": [
+          "    ~ASTCDecoderPass();",
+          "",
+          "    void Assemble(Image& image, const StagingBufferRef& map,",
+          "                  std::span<const VideoCommon::SwizzleParameters> swizzles, bool native_tiling);",
+          "#ifdef EDEN_NS2_ASTC_LAYER_DECODE",
+          "    void AssembleLayers(Image& image, const StagingBufferRef& map,",
+          "                        std::span<const VideoCommon::SwizzleParameters> swizzles,"
+        ],
+        "after": [
+          "    ~ASTCDecoderPass();",
+          "",
+          "    void Assemble(Image& image, const StagingBufferRef& map,",
+          "                  std::span<const VideoCommon::SwizzleParameters> swizzles, bool native_tiling,",
+          "                  u32 first_layer = 0, u32 layer_count = 0);",
+          "#ifdef EDEN_NS2_ASTC_LAYER_DECODE",
+          "    void AssembleLayers(Image& image, const StagingBufferRef& map,",
+          "                        std::span<const VideoCommon::SwizzleParameters> swizzles,"
+        ]
+      }
+    ]
+  },
+  "vk_compute_pass_cost.cpp": {
+    "before_blob": "fbf4cd52ff9bc9a0e8e23f6b8bfaeec0daf5fa9a",
+    "after_blob": "69d96862aef19764802742d67b46a2dcab8c155b",
+    "hunks": [
+      {
+        "old_index": 536,
+        "new_index": 536,
+        "before": [
+          "",
+          "void ASTCDecoderPass::Assemble(Image& image, const StagingBufferRef& map,",
+          "                               std::span<const VideoCommon::SwizzleParameters> swizzles,",
+          "                               bool native_tiling) {",
+          "    using namespace VideoCommon::Accelerated;",
+          "    const std::array<u32, 2> block_dims{",
+          "        VideoCore::Surface::DefaultBlockWidth(image.info.format),"
+        ],
+        "after": [
+          "",
+          "void ASTCDecoderPass::Assemble(Image& image, const StagingBufferRef& map,",
+          "                               std::span<const VideoCommon::SwizzleParameters> swizzles,",
+          "                               bool native_tiling, u32 first_layer, u32 layer_count) {",
+          "    using namespace VideoCommon::Accelerated;",
+          "    const std::array<u32, 2> block_dims{",
+          "        VideoCore::Surface::DefaultBlockWidth(image.info.format),"
+        ]
+      },
+      {
+        "old_index": 551,
+        "new_index": 551,
+        "before": [
+          "        swizzles.size() > 16) {",
+          "        throw std::runtime_error(\"Invalid ASTC upload shape\");",
+          "    }",
+          "    std::array<Astc::LayerBatchPlan, 16> plans{};",
+          "    for (size_t i = 0; i < swizzles.size(); ++i) {",
+          "        const auto& swizzle = swizzles[i];",
+          "        const auto plan = Astc::PlanLayers(map.offset, image.guest_size_bytes,",
+          "            map.mapped_span.size_bytes(), image.info.layer_stride, swizzle.buffer_offset,",
+          "            static_cast<u32>(image.info.resources.layers), device.GetMaxStorageBufferRange(),",
+          "            device.GetStorageBufferAlignment(), limits[2]);",
+          "        const u32 dx = Common::DivCeil(swizzle.num_tiles.width, 8U);",
+          "        const u32 dy = Common::DivCeil(swizzle.num_tiles.height, 8U);"
+        ],
+        "after": [
+          "        swizzles.size() > 16) {",
+          "        throw std::runtime_error(\"Invalid ASTC upload shape\");",
+          "    }",
+          "    const auto range = Astc::PlanUploadRange(static_cast<u32>(image.info.resources.layers),",
+          "        image.info.layer_stride, image.guest_size_bytes, first_layer, layer_count);",
+          "    if (!range || (range->count != static_cast<u32>(image.info.resources.layers) &&",
+          "                   (image.info.type != VideoCommon::ImageType::e2D || image.IsRescaled()))) {",
+          "        throw std::runtime_error(\"Invalid ASTC upload layer range\");",
+          "    }",
+          "    std::array<Astc::LayerBatchPlan, 16> plans{};",
+          "    for (size_t i = 0; i < swizzles.size(); ++i) {",
+          "        const auto& swizzle = swizzles[i];",
+          "        const auto plan = Astc::PlanLayers(map.offset, range->bytes,",
+          "            map.mapped_span.size_bytes(), image.info.layer_stride, swizzle.buffer_offset,",
+          "            range->count, device.GetMaxStorageBufferRange(),",
+          "            device.GetStorageBufferAlignment(), limits[2]);",
+          "        const u32 dx = Common::DivCeil(swizzle.num_tiles.width, 8U);",
+          "        const u32 dy = Common::DivCeil(swizzle.num_tiles.height, 8U);"
+        ]
+      },
+      {
+        "old_index": 618,
+        "new_index": 624,
+        "before": [
+          "        ASSERT(params.bytes_per_block_log2 == 4);",
+          "        for (u32 base = 0; base < plan.layers;) {",
+          "            const u32 num_dispatches_z = plan.Count(base);",
+          "            const VkImageView view = image.StorageImageRangeView(swizzle.level, base,",
+          "                                                                 num_dispatches_z);",
+          "            compute_pass_descriptor_queue.Acquire(scheduler, 2);",
+          "            compute_pass_descriptor_queue.AddBuffer(map.buffer, plan.Offset(base), plan.Range(base));"
+        ],
+        "after": [
+          "        ASSERT(params.bytes_per_block_log2 == 4);",
+          "        for (u32 base = 0; base < plan.layers;) {",
+          "            const u32 num_dispatches_z = plan.Count(base);",
+          "            const VkImageView view = image.StorageImageRangeView(swizzle.level, range->first + base,",
+          "                                                                 num_dispatches_z);",
+          "            compute_pass_descriptor_queue.Acquire(scheduler, 2);",
+          "            compute_pass_descriptor_queue.AddBuffer(map.buffer, plan.Offset(base), plan.Range(base));"
+        ]
+      }
+    ]
+  },
+  "vk_texture_cache.cpp": {
+    "before_blob": "f91ecc2667de3dbd50d91709f7043ea85847b020",
+    "after_blob": "7cc0306619f1f3c423ae31eb6112e835c4e4040e",
+    "hunks": [
+      {
+        "old_index": 3210,
+        "new_index": 3210,
+        "before": [
+          "    u32 z_start, u32 z_count, bool native_tiling) {",
+          "",
+          "    if (IsPixelFormatASTC(image.info.format)) {",
+          "        return astc_decoder_pass->Assemble(image, map, swizzles, native_tiling);",
+          "    }",
+          "",
+          "    if (!Settings::values.gpu_unswizzle_enabled.GetValue() || !bl3d_unswizzle_pass) {"
+        ],
+        "after": [
+          "    u32 z_start, u32 z_count, bool native_tiling) {",
+          "",
+          "    if (IsPixelFormatASTC(image.info.format)) {",
+          "        return astc_decoder_pass->Assemble(image, map, swizzles, native_tiling, z_start, z_count);",
+          "    }",
+          "",
+          "    if (!Settings::values.gpu_unswizzle_enabled.GetValue() || !bl3d_unswizzle_pass) {"
+        ]
+      }
+    ]
+  },
+  "vk_texture_cache_cost.cpp": {
+    "before_blob": "96ed9f8fa377123c82877b9864f137ca73c7b0df",
+    "after_blob": "6957118270eafbb2472d3e5b6de2b887e79eb692",
+    "hunks": [
+      {
+        "old_index": 4013,
+        "new_index": 4013,
+        "before": [
+          "    u32 z_start, u32 z_count, bool native_tiling) {",
+          "",
+          "    if (IsPixelFormatASTC(image.info.format)) {",
+          "        return astc_decoder_pass->Assemble(image, map, swizzles, native_tiling);",
+          "    }",
+          "",
+          "    if (!Settings::values.gpu_unswizzle_enabled.GetValue() || !bl3d_unswizzle_pass) {"
+        ],
+        "after": [
+          "    u32 z_start, u32 z_count, bool native_tiling) {",
+          "",
+          "    if (IsPixelFormatASTC(image.info.format)) {",
+          "        return astc_decoder_pass->Assemble(image, map, swizzles, native_tiling, z_start, z_count);",
+          "    }",
+          "",
+          "    if (!Settings::values.gpu_unswizzle_enabled.GetValue() || !bl3d_unswizzle_pass) {"
+        ]
+      }
+    ]
+  },
+  "texture_cache.h": {
+    "before_blob": "fc7eeb979aafb4a7ca2013a6a1312a7b15f37a73",
+    "after_blob": "e90596280a3e501608389f6e6d1fb2e86c5e8a52",
+    "hunks": [
+      {
+        "old_index": 2679,
+        "new_index": 2679,
+        "before": [
+          "        return;",
+          "    }",
+          "    try {",
+          "        const size_t upload_size = MapSizeBytes(image);",
+          "        auto staging = runtime.UploadStagingBuffer(upload_size);",
+          "        if (!staging.buffer || staging.mapped_span.size_bytes() < upload_size) {",
+          "            return; // Dirty state and tracking restored by the scope guard.",
+          "        }",
+          "        UploadImageContents(image, staging);",
+          "        runtime.InsertUploadMemoryBarrier();",
+          "    } catch (const std::bad_alloc&) {",
+          "        // Transient memory pressure is retryable; never advertise stale pixels."
+        ],
+        "after": [
+          "        return;",
+          "    }",
+          "    try {",
+          "#ifdef EDEN_NS2_ASTC_CACHE_BRIDGE",
+          "        bool bounded_astc_upload = false;",
+          "        if constexpr (requires { &Runtime::AccelerateImageUploadLayers; }) {",
+          "            // Large dense ASTC arrays already use the native grouped decoder.",
+          "            // Bound the *allocation* as well as dispatches, without dropping mips.",
+          "            constexpr u64 batch_budget = u64{64} << 20;",
+          "            if (Ns2AstcEligible(image) && image.guest_size_bytes > batch_budget &&",
+          "                image.gpu_addr <= (std::numeric_limits<u64>::max)() - image.guest_size_bytes) {",
+          "                const u32 layers = static_cast<u32>(image.info.resources.layers);",
+          "                const u64 stride = image.info.layer_stride;",
+          "                const u32 per_batch = static_cast<u32>(batch_budget / stride);",
+          "                const auto swizzles = FullUploadSwizzles(image.info);",
+          "                const auto revision = image.modification_tick;",
+          "                const auto still_current = [&] {",
+          "                    return Ns2AstcEligible(image) && False(image.flags & ImageFlagBits::CpuModified) &&",
+          "                           image.modification_tick == revision;",
+          "                };",
+          "                for (u32 first = 0; first < layers;) {",
+          "                    const u32 count = (std::min)(per_batch, layers - first);",
+          "                    const size_t bytes = static_cast<size_t>(stride * count);",
+          "                    auto staging = runtime.UploadStagingBuffer(bytes);",
+          "                    if (!staging.buffer || staging.mapped_span.size_bytes() < bytes || !still_current()) {",
+          "                        return;",
+          "                    }",
+          "                    gpu_memory->ReadBlock(image.gpu_addr + stride * first, staging.mapped_span.data(),",
+          "                                          bytes, VideoCommon::CacheType::NoTextureCache);",
+          "                    if (!still_current()) return;",
+          "                    runtime.AccelerateImageUpload(image, staging, FixSmallVectorADL(swizzles), first,",
+          "                                                  count, gpu_memory->UsesNativeTiling());",
+          "                    // A submitted batch still owns its staging bytes. Retire it",
+          "                    // before allocating the next one, including the final batch.",
+          "                    runtime.Finish();",
+          "                    if (!still_current()) return;",
+          "                    first += count;",
+          "                }",
+          "                bounded_astc_upload = true;",
+          "            }",
+          "        }",
+          "        if (!bounded_astc_upload)",
+          "#endif",
+          "        {",
+          "        const size_t upload_size = MapSizeBytes(image);",
+          "        auto staging = runtime.UploadStagingBuffer(upload_size);",
+          "        if (!staging.buffer || staging.mapped_span.size_bytes() < upload_size) {",
+          "            return; // Dirty state and tracking restored by the scope guard.",
+          "        }",
+          "        UploadImageContents(image, staging);",
+          "        }",
+          "        runtime.InsertUploadMemoryBarrier();",
+          "    } catch (const std::bad_alloc&) {",
+          "        // Transient memory pressure is retryable; never advertise stale pixels."
+        ]
+      }
+    ]
+  }
+}
+
+def restore_astc_bounded_upload_20261207(name, source):
+    record = ASTC_BOUNDED_UPLOAD_20261207.get(name)
+    if record is None or blob(source.encode()) != record["after_blob"]:
+        return source
+    lines = source.split("\n")
+    for h in reversed(record["hunks"]):
+        i = h["new_index"]
+        assert lines[i:i+len(h["after"])] == h["after"], name
+        lines[i:i+len(h["after"])] = h["before"]
+    restored = "\n".join(lines)
+    assert blob(restored.encode()) == record["before_blob"], name
+    for h in reversed(record["hunks"]):
+        i = h["old_index"]
+        assert lines[i:i+len(h["before"])] == h["before"], name
+        lines[i:i+len(h["before"])] = h["after"]
+    assert "\n".join(lines) == source, name
+    return restored
