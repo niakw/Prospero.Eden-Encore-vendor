@@ -18,6 +18,7 @@
 #include <optional>
 #include <span>
 #include <vector>
+#include <utility>
 
 #include "common/container/unordered_map.h"
 #include <boost/container/static_vector.hpp>
@@ -402,6 +403,10 @@ public:
     [[nodiscard]] std::pair<Buffer*, u64> GetDrawIndirectCount();
 
     [[nodiscard]] std::pair<Buffer*, u64> GetDrawIndirectBuffer();
+
+    // Vulkan accepts a direct cache owner or an ordered GPU-gathered stream.
+    [[nodiscard]] auto GetDrawIndirectGpuBuffer()
+        -> std::pair<decltype(std::declval<Buffer&>().Handle()), u64>;
 
     template <typename Func>
     void BufferOperations(Func&& func) {

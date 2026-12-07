@@ -876,10 +876,15 @@ bool BufferCache<P>::UpdateGraphicsBuffers(bool is_indexed) {
     }
     // Validate the final command/count owners after allocation retries, before
     // geometry or descriptor binding can publish writes for a rejected draw.
-    if (current_draw_indirect &&
-        (!GetDrawIndirectBuffer().first ||
-         (current_draw_indirect->include_count && !GetDrawIndirectCount().first))) {
-        span_admission_failed = true;
+    if (current_draw_indirect) {
+        const Binding& indirect = channel_state->indirect_buffer_binding;
+        const bool has_gather = indirect.segment_count >= 2 &&
+            indirect.segment_first <= graphics_segments.size() &&
+            indirect.segment_count <= graphics_segments.size() - indirect.segment_first;
+        if ((!has_gather && !GetDrawIndirectBuffer().first) ||
+            (current_draw_indirect->include_count && !GetDrawIndirectCount().first)) {
+            span_admission_failed = true;
+        }
     }
     if (span_admission_failed) {
         // Update may have consumed geometry dirty bits. The rejected draw
@@ -2381,13 +2386,52 @@ void BufferCache<P>::UpdateDrawIndirect() {
             binding = NULL_BINDING;
             return;
         }
-        // The actual command stream is a read of every byte, not only
-        // the first translated page. Until a gather owner exists, do not
-        // bind unrelated physical pages as indirect commands.
         if (gpu_addr % sizeof(u32) != 0 ||
-            size > (std::numeric_limits<GPUVAddr>::max)() - gpu_addr ||
-            (!gpu_memory->IsGranularRange(gpu_addr, size) &&
-             !gpu_memory->IsContinuousRange(gpu_addr, size))) {
+            size > (std::numeric_limits<GPUVAddr>::max)() - gpu_addr) {
+            binding = NULL_BINDING;
+            return;
+        }
+        if (!gpu_memory->IsGranularRange(gpu_addr, size) &&
+            !gpu_memory->IsContinuousRange(gpu_addr, size)) {
+            if constexpr (requires { runtime.PrepareMultiRangeIndirectBuffer(u64{}); }) {
+                // GPU-produced command words may be newer than guest CPU memory.
+                // Gather the exact GMMU segments using their live GPU owners.
+                const VirtualSegments* found = virtual_ranges.Query(
+                    *gpu_memory, gpu_addr, static_cast<u32>(size));
+                if (!found || found->size() < 2 ||
+                    found->size() > (std::numeric_limits<u32>::max)()) {
+                    binding = NULL_BINDING;
+                    return;
+                }
+                const size_t first = graphics_segments.size();
+                if (first > (std::numeric_limits<u32>::max)() - found->size()) {
+                    binding = NULL_BINDING;
+                    return;
+                }
+                for (const VirtualSegment& segment : *found) {
+                    const BufferId owner = FindBuffer(segment.device_addr, segment.size,
+                                                      runtime.PrefersSparseSources());
+                    if (!owner) {
+                        graphics_segments.resize(first);
+                        binding = NULL_BINDING;
+                        return;
+                    }
+                    graphics_segments.push_back(MultiRangeSegment{
+                        .buffer_id = owner,
+                        .device_addr = segment.device_addr,
+                        .size = segment.size,
+                    });
+                }
+                binding = Binding{
+                    .device_addr = found->front().device_addr,
+                    .gpu_addr = gpu_addr,
+                    .size = static_cast<u32>(size),
+                    .buffer_id = NULL_BUFFER_ID,
+                    .segment_first = static_cast<u32>(first),
+                    .segment_count = static_cast<u32>(found->size()),
+                };
+                return;
+            }
             binding = NULL_BINDING;
             return;
         }
@@ -3363,6 +3407,54 @@ std::span<u8> BufferCache<P>::ImmediateBuffer(size_t wanted_capacity) {
 template <class P>
 bool BufferCache<P>::HasFastUniformBufferBound(size_t stage, u32 binding_index) const noexcept {
     return ((channel_state->fast_bound_uniform_buffers[stage] >> binding_index) & 1u) != 0;
+}
+
+template <class P>
+auto BufferCache<P>::GetDrawIndirectGpuBuffer()
+    -> std::pair<decltype(std::declval<Buffer&>().Handle()), u64> {
+    using Handle = decltype(std::declval<Buffer&>().Handle());
+    const auto [direct, offset] = GetDrawIndirectBuffer();
+    if (direct) {
+        return {direct->Handle(), offset};
+    }
+    if constexpr (requires { runtime.PrepareMultiRangeIndirectBuffer(u64{}); }) {
+        const Binding& binding = channel_state->indirect_buffer_binding;
+        if (span_admission_failed || binding.segment_count < 2 ||
+            binding.segment_first > graphics_segments.size() ||
+            binding.segment_count > graphics_segments.size() - binding.segment_first) {
+            return {Handle{}, 0};
+        }
+        const auto segments = std::span<const MultiRangeSegment>(graphics_segments).subspan(
+            binding.segment_first, binding.segment_count);
+        for (const MultiRangeSegment& segment : segments) {
+            if (!segment.buffer_id || !slot_buffers.contains(segment.buffer_id) ||
+                segment.size == 0) {
+                return {Handle{}, 0};
+            }
+            const Buffer& owner = slot_buffers[segment.buffer_id];
+            if (!owner.Handle() || owner.IsFallback() || segment.device_addr < owner.CpuAddr()) {
+                return {Handle{}, 0};
+            }
+            const u64 rel = owner.Offset64(segment.device_addr);
+            if (rel > owner.SizeBytes() || segment.size > owner.SizeBytes() - rel) {
+                return {Handle{}, 0};
+            }
+        }
+        runtime.ResetMultiRange();
+        for (const MultiRangeSegment& segment : segments) {
+            Buffer& owner = slot_buffers[segment.buffer_id];
+            TouchBuffer(owner, segment.buffer_id);
+            SynchronizeBuffer(owner, segment.device_addr, segment.size);
+            const u64 rel = owner.Offset64(segment.device_addr);
+            owner.MarkUsage(rel, segment.size);
+            runtime.PushMultiRangeSource(owner, rel, segment.size);
+        }
+        const u64 key = 0x9e3779b97f4a7c15ULL ^
+                        (static_cast<u64>(gpu_memory->GetID()) << 48) ^ binding.gpu_addr;
+        runtime.InvalidateMultiRange(key);
+        return {runtime.PrepareMultiRangeIndirectBuffer(key), 0};
+    }
+    return {Handle{}, 0};
 }
 
 template <class P>

@@ -255,6 +255,9 @@ public:
 
     bool BindMultiRangeStorageBuffer(u64 key, bool is_written);
 
+    // Indirect draws must not consume shader-descriptor queue slots.
+    [[nodiscard]] VkBuffer PrepareMultiRangeIndirectBuffer(u64 key);
+
     void InvalidateMultiRange(u64 key) {
         multi_range_buffers.Invalidate(key);
     }
