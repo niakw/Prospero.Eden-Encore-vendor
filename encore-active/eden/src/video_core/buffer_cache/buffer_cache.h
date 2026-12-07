@@ -34,7 +34,7 @@ using Core::DEVICE_PAGESIZE;
     constexpr size_t max_abi_value = static_cast<size_t>((std::numeric_limits<u32>::max)());
     if (size == 0 || size > max_abi_value || draw_count == 0 ||
         draw_count > max_abi_value || stride > max_abi_value ||
-        (stride % sizeof(u32)) != 0) {
+        (!byte_count && (stride % sizeof(u32)) != 0)) {
         return false;
     }
     if (byte_count) {
@@ -57,6 +57,7 @@ static_assert(IsValidIndirectDrawCommandSpan(16, 1, 0, false, false, false));
 static_assert(IsValidIndirectDrawCommandSpan(20, 1, 0, true, false, false));
 static_assert(IsValidIndirectDrawCommandSpan(44, 2, 24, true, false, true));
 static_assert(IsValidIndirectDrawCommandSpan(4, 1, 12, false, true, false));
+static_assert(IsValidIndirectDrawCommandSpan(4, 1, 3, false, true, false));
 static_assert(!IsValidIndirectDrawCommandSpan(40, 2, 24, true, false, true));
 static_assert(!IsValidIndirectDrawCommandSpan(15, 1, 0, false, false, false));
 static_assert(!IsValidIndirectDrawCommandSpan(16, 2, 0, false, false, false));
