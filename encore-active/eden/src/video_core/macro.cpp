@@ -67,6 +67,9 @@ bool IsTopologySafe(Maxwell3D::Regs::PrimitiveTopology topology) {
 } // Anonymous namespace
 
 void HLE_DrawArraysIndirect::Execute(Core::System& system, Engines::Maxwell3D& maxwell3d, std::span<const u32> parameters, [[maybe_unused]] u32 method) {
+    if (parameters.size() < 5) {
+        return;
+    }
     auto topology = static_cast<Maxwell3D::Regs::PrimitiveTopology>(parameters[0]);
     if (!maxwell3d.AnyParametersDirty() || !IsTopologySafe(topology)) {
         Fallback(system, maxwell3d, parameters);
@@ -96,6 +99,9 @@ void HLE_DrawArraysIndirect::Execute(Core::System& system, Engines::Maxwell3D& m
     }
 }
 void HLE_DrawArraysIndirect::Fallback(Core::System& system, Engines::Maxwell3D& maxwell3d, std::span<const u32> parameters) {
+    if (parameters.size() < 5) {
+        return;
+    }
     SCOPE_EXIT {
         if (extended) {
             maxwell3d.engine_state = Maxwell3D::EngineHint::None;
@@ -126,6 +132,9 @@ void HLE_DrawArraysIndirect::Fallback(Core::System& system, Engines::Maxwell3D& 
 }
 
 void HLE_DrawIndexedIndirect::Execute(Core::System& system, Engines::Maxwell3D& maxwell3d, std::span<const u32> parameters, [[maybe_unused]] u32 method) {
+    if (parameters.size() < 6) {
+        return;
+    }
     auto topology = static_cast<Maxwell3D::Regs::PrimitiveTopology>(parameters[0]);
     if (!maxwell3d.AnyParametersDirty() || !IsTopologySafe(topology)) {
         Fallback(system, maxwell3d, parameters);
@@ -164,6 +173,9 @@ void HLE_DrawIndexedIndirect::Execute(Core::System& system, Engines::Maxwell3D& 
     }
 }
 void HLE_DrawIndexedIndirect::Fallback(Core::System& system, Engines::Maxwell3D& maxwell3d, std::span<const u32> parameters) {
+    if (parameters.size() < 6) {
+        return;
+    }
     maxwell3d.RefreshParameters();
     const u32 instance_count = (maxwell3d.GetRegisterValue(0xD1B) & parameters[2]);
     const u32 element_base = parameters[4];
@@ -208,6 +220,13 @@ void HLE_MultiDrawIndexedIndirectCount::Execute(Core::System& system, Engines::M
         const u32 end_indirect = parameters[1];
         if (start_indirect >= end_indirect) {
             // Nothing to do.
+            return;
+        }
+        // The indirect backend starts DrawID at zero and consumes the first
+        // command address. Nonzero starts require the existing indexed
+        // fallback, which preserves the absolute command index and DrawID.
+        if (start_indirect != 0) {
+            Fallback(system, maxwell3d, parameters);
             return;
         }
         const u32 padding = parameters[3]; // padding is in words
