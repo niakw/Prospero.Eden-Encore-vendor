@@ -326,6 +326,14 @@ void HLE_DrawIndirectByteCount::Execute(Core::System& system, Engines::Maxwell3D
             return;
         }
         auto topology = Maxwell3D::Regs::PrimitiveTopology(parameters[0] & 0xFFFFU);
+        // Byte-count indirect execution bypasses the index expansion required
+        // by Quads/QuadStrip (and other non-native topologies). Reuse the
+        // existing direct-draw fallback instead of silently dropping them in
+        // the Vulkan rasterizer, before publishing any indirect draw state.
+        if (!IsTopologySafe(topology)) {
+            Fallback(system, maxwell3d, parameters);
+            return;
+        }
         auto& params = maxwell3d.draw_manager.indirect_state;
         params.is_byte_count = true;
         params.is_indexed = false;
