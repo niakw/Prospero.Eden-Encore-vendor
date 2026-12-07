@@ -1600,7 +1600,10 @@ void MacroEngine::Execute(Core::System& system, Engines::Maxwell3D& maxwell3d, u
 
 AnyCachedMacro MacroEngine::Compile(Core::System& system, Engines::Maxwell3D& maxwell3d, std::span<const u32> code) {
 #ifdef ARCHITECTURE_x86_64
-    if (!is_interpreted)
+    // Native x64 uses fixed-capacity labels/delay slots. Oversized guest
+    // programs must use the existing interpreter, not index beyond the JIT
+    // arrays while emitting code.
+    if (!is_interpreted && code.size() <= MAX_CODE_SIZE)
         return std::make_unique<MacroJITx64Impl>(system, code);
 #endif
     return MacroInterpreterImpl(code);
