@@ -972,7 +972,8 @@ void BufferCache<P>::UnbindGraphicsStorageBuffers(size_t stage) {
 
 template <class P>
 bool BufferCache<P>::BindGraphicsStorageBuffer(size_t stage, size_t ssbo_index, u32 cbuf_index,
-                                               u32 cbuf_offset, bool is_written) {
+                                               u32 cbuf_offset, bool is_written,
+                                               bool nvn_sized) {
     // Reject excess shader slots before shifting a u64 mask or indexing the
     // per-stage storage array. Compute bindings already enforce this limit.
     if (stage >= NUM_STAGES || ssbo_index >= NUM_STORAGE_BUFFERS ||
@@ -1023,7 +1024,8 @@ bool BufferCache<P>::BindGraphicsStorageBuffer(size_t stage, size_t ssbo_index, 
         return false;
     }
     const GPUVAddr ssbo_addr = cbuf.address + cbuf_offset;
-    binding = StorageBufferBinding(ssbo_addr, cbuf_index, is_written, has_size_word);
+    binding = StorageBufferBinding(ssbo_addr, cbuf_index, is_written, has_size_word,
+                                   nvn_sized);
     if (binding.size == 0) {
         // Keep the descriptor position, but an absent resource cannot be written.
         channel_state->written_storage_buffers[stage] &= ~(u64{1} << ssbo_index);
@@ -3207,7 +3209,8 @@ void BufferCache<P>::DeleteBuffer(BufferId buffer_id, bool do_not_mark) {
 
 template <class P>
 Binding BufferCache<P>::StorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
-                                             bool is_written, bool has_size_word) const {
+                                             bool is_written, bool has_size_word,
+                                             bool nvn_sized) const {
     const GPUVAddr gpu_addr = gpu_memory->Read<u64>(ssbo_addr);
 
     if (gpu_addr == 0) {
@@ -3225,10 +3228,17 @@ Binding BufferCache<P>::StorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
         const bool next_qword_is_size = static_cast<u32>(next_qword >> 32) == 0 &&
                                         packed_size != 0 &&
                                         packed_size <= memory_layout_size;
+        const u32 bare_size = (std::min)(memory_layout_size, static_cast<u32>(8_MiB));
+        if (nvn_sized) {
+            // NVN native records may have a neighboring word that resembles
+            // a small size. Never shrink a bare pointer below its safe
+            // mapping extent; only the declared larger extent is meaningful.
+            return next_qword_is_size && packed_size > bare_size ? packed_size : bare_size;
+        }
         if (next_qword_is_size) {
             return packed_size;
         }
-        return (std::min)(memory_layout_size, static_cast<u32>(8_MiB));
+        return bare_size;
     }();
 
     // Both read-only and writable storage buffers describe an exact guest

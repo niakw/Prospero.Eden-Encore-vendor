@@ -394,8 +394,19 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
                 [&](u32 index, u32 bank, u32 offset, bool writable) {
                     if (bank >= maxwell3d->state.shader_stages[stage].const_buffers.size())
                         return false;
+                    // Native NVN slot metadata belongs to shader reflection, not
+                    // the physical slot order of the flattened descriptor list.
+                    // Preserve NS1 behavior for ordinary Maxwell records.
+                    const bool nvn_sized = info.nvn_buffer_used.any() &&
+                        std::ranges::any_of(info.storage_buffers_descriptors,
+                            [&](const auto& desc) {
+                                return desc.cbuf_index == bank &&
+                                       desc.cbuf_offset == offset &&
+                                       Shader::IsNvnStorageBufferUsed(info, desc);
+                            });
                     // A null resource still owns its logical descriptor slot.
-                    buffer_cache.BindGraphicsStorageBuffer(stage, index, bank, offset, writable);
+                    buffer_cache.BindGraphicsStorageBuffer(stage, index, bank, offset, writable,
+                                                          nvn_sized);
                     return true;
                 });
             if (!valid_storage_layout) return false;
