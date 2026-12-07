@@ -773,6 +773,13 @@ bool BufferCache<P>::UpdateGraphicsBuffers(bool is_indexed) {
     if (is_indexed && !ValidateIndexBinding()) {
         span_admission_failed = true;
     }
+    // Validate the final command/count owners after allocation retries, before
+    // geometry or descriptor binding can publish writes for a rejected draw.
+    if (current_draw_indirect &&
+        (!GetDrawIndirectBuffer().first ||
+         (current_draw_indirect->include_count && !GetDrawIndirectCount().first))) {
+        span_admission_failed = true;
+    }
     if (span_admission_failed) {
         // Update may have consumed geometry dirty bits. The rejected draw
         // must not leave the next draw using an incomplete host binding.
