@@ -1292,6 +1292,13 @@ _MESH_DRAW_LIMIT_RECEIPTS = {
 def restore_mesh_draw_limits(name, source):
     from ns1_rasterizer_post_mesh_successor import restore_native_rasterizer_post_mesh
     source = restore_native_rasterizer_post_mesh(name, source)
+    # Reverse the enabled indirect-device feature admission before the
+    # already authenticated historical mesh and descriptor-limit receipts.
+    if name.split('/')[-1] == 'vulkan_device.h' and blob(source.encode()) == '4e5e92011b87296075ee9caeead8ab686bb1501a':
+        addition = "    // vkCmdDrawIndirectByteCountEXT has separate Vulkan VUIDs for the\n    // transform-feedback feature, 4-byte vertex stride and device limit.\n    // Vulkan core VUID 02718: the non-count draw commands require this\n    // *enabled* device feature when drawCount is greater than one.\n    // The enabled KHR extension is the authenticated Count route. Vulkan\n    // 1.2's optional drawIndirectCount bit is not part of this device's\n    // enabled core-feature chain; do not infer it from apiVersion alone.\n    [[nodiscard]] bool CanDrawIndirectCount() const noexcept {\n        return extensions.draw_indirect_count;\n    }\n\n    [[nodiscard]] bool CanDrawIndirectMulti(u64 draw_count) const noexcept {\n        return draw_count <= 1 || features.features.multiDrawIndirect == VK_TRUE;\n    }\n\n    [[nodiscard]] bool CanDrawIndirectByteCount(u64 vertex_stride) const noexcept {\n        return IsTransformFeedbackDrawSupported() && vertex_stride != 0 &&\n               vertex_stride % sizeof(u32) == 0 &&\n               vertex_stride <= properties.transform_feedback.maxTransformFeedbackBufferDataStride;\n    }\n\n"
+        assert source.count(addition) == 1, ('device indirect admission inverse drift', name)
+        source = source.replace(addition, '', 1)
+        assert blob(source.encode()) == '057a276d1088535ec728825dacb1df6d38189d3f', ('device admission predecessor drift', name)
     # 8cbe8f02 added the real per-stage UBO/storage-image limit getters.
     # Normalize only the exact successor before the frozen mesh receipt.
     if name.split('/')[-1] == 'vulkan_device.h' and blob(source.encode()) == '057a276d1088535ec728825dacb1df6d38189d3f':
