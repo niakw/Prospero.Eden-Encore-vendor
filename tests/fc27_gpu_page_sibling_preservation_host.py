@@ -148,6 +148,11 @@ assert clear_method.index("!gpu_memory->IsContinuousRange(dst_address, size)") <
     "ClearDownload(*cpu_dst_address, size)")
 assert clear_method.index("SynchronizeBuffer(dest_buffer") < clear_method.index(
     "runtime.ClearBuffer(dest_buffer")
+assert copy_method.index("if (!valid_physical_span(source) || !valid_physical_span(destination))") < copy_method.index(
+    "ClearDownload(*cpu_dest_address, amount)")
+assert "addr != 0 && addr < physical_limit && amount <= physical_limit - addr" in copy_method
+assert clear_method.index("if (!cpu_dst_address || *cpu_dst_address == 0)") < clear_method.index(
+    "ClearDownload(*cpu_dst_address, size)")
 assert "u64 enabled_compute_storage_buffers = 0;" in BASE
 assert "u64 written_compute_storage_buffers = 0;" in BASE
 assert "ssbo_index >= NUM_STORAGE_BUFFERS" in CACHE

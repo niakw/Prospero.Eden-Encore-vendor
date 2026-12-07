@@ -515,6 +515,16 @@ bool BufferCache<P>::DMACopy(
     // Compare distances rather than forming a potentially overflowing end.
     const DAddr source = *cpu_src_address;
     const DAddr destination = *cpu_dest_address;
+    // Both endpoints must be admissible independently. A registered
+    // destination does not make an invalid source safe (or vice versa).
+    // FindBuffer returns the null owner for such physical intervals.
+    const u64 physical_limit = u64{page_table.size()} << CACHING_PAGEBITS;
+    const auto valid_physical_span = [physical_limit, amount](DAddr addr) {
+        return addr != 0 && addr < physical_limit && amount <= physical_limit - addr;
+    };
+    if (!valid_physical_span(source) || !valid_physical_span(destination)) {
+        return false;
+    }
     if ((source <= destination && destination - source < amount) ||
         (destination < source && source - destination < amount)) {
         return false;
@@ -599,7 +609,7 @@ bool BufferCache<P>::DMAClear(GPUVAddr dst_address, u64 amount, u32 value) {
         return false;
     }
     const std::optional<DAddr> cpu_dst_address = gpu_memory->GpuToCpuAddress(dst_address);
-    if (!cpu_dst_address) {
+    if (!cpu_dst_address || *cpu_dst_address == 0) {
         return false;
     }
     const bool dest_dirty = IsRegionRegistered(*cpu_dst_address, size);
