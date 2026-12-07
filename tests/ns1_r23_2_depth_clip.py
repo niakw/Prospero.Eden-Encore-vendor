@@ -32,6 +32,17 @@ for name,expected in files.items():
     if name == 'vulkan_rasterizer.cpp':
         v=restore_native_qmd_image_write(name, v.decode()).encode()
     actual=hashlib.sha1(b"blob "+str(len(v)).encode()+bytes([0])+v).hexdigest()
+    if name == "vulkan_device.cpp" and actual == "910493e6289b8816d445a9e5d23abae5a233a07e":
+        # 683ada50: reverse only the exact AMD hardware classification on the
+        # historical audit copy, after the shared Task/Mesh receipt has run.
+        text = v.decode()
+        classification = "    // Classify the hardware before driver-specific shader FP16 workarounds.\n    // EglantinePS5 preserves sampler min/max on newer AMD GPUs this way.\n    const bool amd_gcn4_or_older = is_amd && !features.shader_float16_int8.shaderFloat16;\n"
+        condition = "if (amd_gcn4_or_older)"
+        previous_condition = "if (!features.shader_float16_int8.shaderFloat16)"
+        assert text.count(classification) == 1 and text.count(condition) == 2
+        v = text.replace(classification, "", 1).replace(condition, previous_condition).encode()
+        actual = hashlib.sha1(b"blob "+str(len(v)).encode()+bytes([0])+v).hexdigest()
+        assert actual == "c1126bd34a026ccc5c46acea49c9b4a3deeb5d26", (name, actual)
     if name=="include/video_core/vulkan_common/vulkan_device.h":
         text=v.decode()
         assert "IsExtDepthClipEnableSupported()" in text and "GetMaxSubgroupSize() const" in text,(name,"lost EDS3/subgroup API")
