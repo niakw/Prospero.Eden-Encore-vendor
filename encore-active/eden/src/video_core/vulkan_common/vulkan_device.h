@@ -745,6 +745,12 @@ FN_MAX_LIMIT_LIST
 
     // vkCmdDrawIndirectByteCountEXT has separate Vulkan VUIDs for the
     // transform-feedback feature, 4-byte vertex stride and device limit.
+    // Vulkan core VUID 02718: the non-count draw commands require this
+    // *enabled* device feature when drawCount is greater than one.
+    [[nodiscard]] bool CanDrawIndirectMulti(u64 draw_count) const noexcept {
+        return draw_count <= 1 || features.features.multiDrawIndirect == VK_TRUE;
+    }
+
     [[nodiscard]] bool CanDrawIndirectByteCount(u64 vertex_stride) const noexcept {
         return IsTransformFeedbackDrawSupported() && vertex_stride != 0 &&
                vertex_stride % sizeof(u32) == 0 &&
