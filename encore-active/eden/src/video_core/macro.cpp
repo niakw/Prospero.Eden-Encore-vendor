@@ -463,8 +463,20 @@ void HLE_ClearMemory::Execute(Core::System& system, Engines::Maxwell3D& maxwell3
     if (parameters.size() < 3) {
         return;
     }
+    // EngineUpload::State::ProcessExec rejects empty uploads and any transfer
+    // above its 64 MiB staging limit. Enforce that same contract BEFORE
+    // allocating the macro's zero source (otherwise malformed guest sizes
+    // could reserve ~1 GiB for an upload the engine will discard).
+    constexpr u32 MaxInlineUploadBytes = 64U << 20;
+    const u32 upload_bytes = parameters[2];
+    if (upload_bytes == 0 || upload_bytes > MaxInlineUploadBytes) {
+        return;
+    }
+    // ProcessData consumes full u32 words but clips the final packet to the
+    // requested byte length. Round UP so a 1..3-byte tail is also zeroed.
+    const u32 needed_memory =
+        (upload_bytes / sizeof(u32)) + u32{upload_bytes % sizeof(u32) != 0};
     maxwell3d.RefreshParameters();
-    const u32 needed_memory = parameters[2] / sizeof(u32);
     if (needed_memory > zero_memory.size()) {
         zero_memory.resize(needed_memory, 0);
     }
