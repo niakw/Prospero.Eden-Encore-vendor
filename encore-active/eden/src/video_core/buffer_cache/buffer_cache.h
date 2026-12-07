@@ -1570,8 +1570,12 @@ void BufferCache<P>::BindHostDrawIndirectBuffers() {
         }
         const auto [buffer, offset] = LookupCPUBuffer(binding.device_addr, binding.size);
         if (!buffer || !slot_buffers.contains(binding.buffer_id) ||
-            buffer != &slot_buffers[binding.buffer_id] || offset % sizeof(u32) != 0) {
+            buffer != &slot_buffers[binding.buffer_id] || offset % sizeof(u32) != 0 ||
+            !buffer->Handle()) {
             return;
+        }
+        if constexpr (requires { buffer->IsFallback(); }) {
+            if (buffer->IsFallback()) return;
         }
         TouchBuffer(*buffer, binding.buffer_id);
         SynchronizeBuffer(*buffer, binding.device_addr, binding.size);
@@ -3163,9 +3167,15 @@ std::pair<typename BufferCache<P>::Buffer*, u64> BufferCache<P>::GetDrawIndirect
         return {nullptr, 0};
     }
     const auto [buffer, offset] = LookupCPUBuffer(binding.device_addr, binding.size);
+    // A non-null C++ cache owner is not necessarily a live GPU allocation:
+    // fallback and failed allocations cannot be passed to indirect Vulkan/GL.
     if (!buffer || !slot_buffers.contains(binding.buffer_id) ||
-        buffer != &slot_buffers[binding.buffer_id] || offset % sizeof(u32) != 0) {
+        buffer != &slot_buffers[binding.buffer_id] || offset % sizeof(u32) != 0 ||
+        !buffer->Handle()) {
         return {nullptr, 0};
+    }
+    if constexpr (requires { buffer->IsFallback(); }) {
+        if (buffer->IsFallback()) return {nullptr, 0};
     }
     return {buffer, offset};
 }
@@ -3177,9 +3187,15 @@ std::pair<typename BufferCache<P>::Buffer*, u64> BufferCache<P>::GetDrawIndirect
         return {nullptr, 0};
     }
     const auto [buffer, offset] = LookupCPUBuffer(binding.device_addr, binding.size);
+    // A non-null C++ cache owner is not necessarily a live GPU allocation:
+    // fallback and failed allocations cannot be passed to indirect Vulkan/GL.
     if (!buffer || !slot_buffers.contains(binding.buffer_id) ||
-        buffer != &slot_buffers[binding.buffer_id] || offset % sizeof(u32) != 0) {
+        buffer != &slot_buffers[binding.buffer_id] || offset % sizeof(u32) != 0 ||
+        !buffer->Handle()) {
         return {nullptr, 0};
+    }
+    if constexpr (requires { buffer->IsFallback(); }) {
+        if (buffer->IsFallback()) return {nullptr, 0};
     }
     return {buffer, offset};
 }
