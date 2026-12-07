@@ -49,7 +49,7 @@ struct JoinedTextureDescriptors {
 };
 [[nodiscard]] JoinedTextureDescriptors JoinTextureInfo(Info& base, Info& source);
 void RemapTextureDescriptors(IR::Program& program, const JoinedTextureDescriptors& descriptors);
-[[nodiscard]] std::vector<u32> JoinStorageInfo(Info& base, Info& source);
+[[nodiscard]] std::vector<u32> JoinStorageInfo(Info& base, Info& source, u32 limit);
 void RemapStorageBindings(IR::Program& program, std::span<const u32> bindings);
 
 } // namespace Shader::Optimization

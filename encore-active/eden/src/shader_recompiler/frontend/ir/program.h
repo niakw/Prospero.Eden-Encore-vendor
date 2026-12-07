@@ -28,6 +28,8 @@ struct Program {
     u32 shared_memory_size{};
     bool is_geometry_passthrough{};
     MeshInfo mesh{};
+    // Host limit belongs to this translated IR, not to serialized shader reflection.
+    u32 storage_buffer_limit{static_cast<u32>(Info::MAX_SSBOS)};
 };
 
 [[nodiscard]] std::string DumpProgram(const Program& program);

@@ -4969,7 +4969,88 @@ STAGE_STORAGE_BUDGET_RECEIPTS = {
   ]
 }
 
+# Exact inverse for the shared dual-vertex stage capacity owner. Historical
+# receipts are checked against the unchanged predecessor, not live input.
+DUAL_VERTEX_STORAGE_BUDGET_RECEIPTS = {
+  "program.h": [
+    "fee5cee721b47cbda7145acd32387077248b331f",
+    "417dc178812c8604bd205650f6893ff990aeaf78",
+    [
+      [
+        "    MeshInfo mesh{};\n    // Host limit belongs to this translated IR, not to serialized shader reflection.\n    u32 storage_buffer_limit{static_cast<u32>(Info::MAX_SSBOS)};\n",
+        "    MeshInfo mesh{};\n"
+      ]
+    ]
+  ],
+  "translate_program.cpp": [
+    "7dc720b30227148a0474e10a418b1915875f4030",
+    "6ba6f4f0e77d637741ce6a9e05649fa87993bf2e",
+    [
+      [
+        "    // Both vertex programs become one hardware stage, including on Ampere.\n    result.storage_buffer_limit =\n        (std::min)(vertex_a.storage_buffer_limit, vertex_b.storage_buffer_limit);\n    const auto storage_bindings = Optimization::JoinStorageInfo(\n        result.info, vertex_b.info, result.storage_buffer_limit);",
+        "    const auto storage_bindings = Optimization::JoinStorageInfo(result.info, vertex_b.info);"
+      ],
+      [
+        "    IR::Program program;\n    program.storage_buffer_limit =\n        normalized_host_info.StorageBufferLimit(static_cast<u32>(Info::MAX_SSBOS));\n    program.syntax_list = BuildASL",
+        "    IR::Program program;\n    program.syntax_list = BuildASL"
+      ]
+    ]
+  ],
+  "passes.h": [
+    "18dc999b174c92a000917b5b9d4493b8c38b4d3a",
+    "98cd9dc3e2a8a64e6448daa99e5f53b3e229fc0f",
+    [
+      [
+        "JoinStorageInfo(Info& base, Info& source, u32 limit);",
+        "JoinStorageInfo(Info& base, Info& source);"
+      ]
+    ]
+  ],
+  "global_memory_to_storage_buffer_pass.cpp": [
+    "3eaf7c97b6a21afcb3cd890f6fa7a84cef1183a4",
+    "7c711e49399d2193ebab7e123a1026d057ade259",
+    [
+      [
+        "    base.storage_buffers_descriptors = std::move(descriptors);\n    base.requires_coherent_global_memory |= source.requires_coherent_global_memory;\n    return bindings;\n}\n\nvoid RemapStorageBindings",
+        "    return bindings;\n}\n\nvoid RemapStorageBindings"
+      ],
+      [
+        "desc.count > limit - count",
+        "desc.count > Info::MAX_SSBOS - count"
+      ],
+      [
+        "descriptor.count > limit - count",
+        "descriptor.count > Info::MAX_SSBOS - count"
+      ],
+      [
+        "std::vector<u32> JoinStorageInfo(Info& base, Info& source, u32 limit) {\n    limit = (std::min)(limit, static_cast<u32>(Info::MAX_SSBOS));\n    // Validate the complete merged layout before publishing any reflection.\n    auto descriptors = base.storage_buffers_descriptors;\n    const auto checked_count = [limit](const auto& list) {",
+        "std::vector<u32> JoinStorageInfo(Info& base, Info& source) {\n    base.requires_coherent_global_memory |= source.requires_coherent_global_memory;\n    auto& descriptors = base.storage_buffers_descriptors;\n    const auto checked_count = [](const auto& list) {"
+      ]
+    ]
+  ]
+}
+
+def restore_dual_vertex_storage_budget(name, source):
+    receipt = DUAL_VERTEX_STORAGE_BUDGET_RECEIPTS.get(name.split('/')[-1])
+    if receipt is None:
+        return source
+    previous, current, edits = receipt
+    if blob(source.encode()) != current:
+        return source
+    original = source
+    for newer, older in edits:
+        assert source.count(newer) == 1, (name, newer)
+        source = source.replace(newer, older, 1)
+    assert blob(source.encode()) == previous, (name, 'dual vertex storage budget inverse')
+    forward = source
+    for newer, older in reversed(edits):
+        assert forward.count(older) == 1, (name, older)
+        forward = forward.replace(older, newer, 1)
+    assert forward == original, name
+    return source
+
 def restore_stage_storage_budget(name, source):
+    source = restore_dual_vertex_storage_budget(name, source)
     receipt = STAGE_STORAGE_BUDGET_RECEIPTS.get(name.split('/')[-1])
     if receipt is None:
         return source

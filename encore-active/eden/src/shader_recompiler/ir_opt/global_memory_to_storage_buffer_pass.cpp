@@ -614,13 +614,14 @@ void GlobalMemoryToStorageBufferPass(IR::Program& program, const HostTranslateIn
     }
 }
 
-std::vector<u32> JoinStorageInfo(Info& base, Info& source) {
-    base.requires_coherent_global_memory |= source.requires_coherent_global_memory;
-    auto& descriptors = base.storage_buffers_descriptors;
-    const auto checked_count = [](const auto& list) {
+std::vector<u32> JoinStorageInfo(Info& base, Info& source, u32 limit) {
+    limit = (std::min)(limit, static_cast<u32>(Info::MAX_SSBOS));
+    // Validate the complete merged layout before publishing any reflection.
+    auto descriptors = base.storage_buffers_descriptors;
+    const auto checked_count = [limit](const auto& list) {
         u32 count{};
         for (const auto& descriptor : list) {
-            if (!descriptor.count || descriptor.count > Info::MAX_SSBOS - count) {
+            if (!descriptor.count || descriptor.count > limit - count) {
                 throw NotImplementedException("Invalid dual vertex SSBO layout");
             }
             count += descriptor.count;
@@ -642,7 +643,7 @@ std::vector<u32> JoinStorageInfo(Info& base, Info& source) {
             }
             it->is_written |= desc.is_written;
         } else {
-            if (desc.count > Info::MAX_SSBOS - count) {
+            if (desc.count > limit - count) {
                 throw NotImplementedException("Dual vertex SSBO layout exceeds stage capacity");
             }
             first = count;
@@ -653,6 +654,8 @@ std::vector<u32> JoinStorageInfo(Info& base, Info& source) {
             bindings.push_back(first + element);
         }
     }
+    base.storage_buffers_descriptors = std::move(descriptors);
+    base.requires_coherent_global_memory |= source.requires_coherent_global_memory;
     return bindings;
 }
 

@@ -408,6 +408,8 @@ IR::Program TranslateProgram(ObjectPool<IR::Inst>& inst_pool, ObjectPool<IR::Blo
     normalized_host_info.ApplyDescriptorLimitPolicy();
 
     IR::Program program;
+    program.storage_buffer_limit =
+        normalized_host_info.StorageBufferLimit(static_cast<u32>(Info::MAX_SSBOS));
     program.syntax_list = BuildASL(inst_pool, block_pool, env, cfg, normalized_host_info);
     program.blocks = GenerateBlocks(program.syntax_list);
     program.post_order_blocks = PostOrder(program.syntax_list.front());
@@ -558,7 +560,11 @@ IR::Program MergeDualVertexPrograms(IR::Program& vertex_a, IR::Program& vertex_b
 
     // Vertex A retains its original indices. Vertex B's local descriptor
     // indices must follow deduplication/appending in the combined stage.
-    const auto storage_bindings = Optimization::JoinStorageInfo(result.info, vertex_b.info);
+    // Both vertex programs become one hardware stage, including on Ampere.
+    result.storage_buffer_limit =
+        (std::min)(vertex_a.storage_buffer_limit, vertex_b.storage_buffer_limit);
+    const auto storage_bindings = Optimization::JoinStorageInfo(
+        result.info, vertex_b.info, result.storage_buffer_limit);
     const auto texture_bindings = Optimization::JoinTextureInfo(result.info, vertex_b.info);
     Optimization::RemapStorageBindings(vertex_b, storage_bindings);
     Optimization::RemapTextureDescriptors(vertex_b, texture_bindings);
