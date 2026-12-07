@@ -305,6 +305,25 @@ public:
     [[nodiscard]] std::pair<Buffer*, u64> ObtainCPUBuffer(DAddr gpu_addr, u32 size,
                                                           ObtainBufferSynchronize sync_info,
                                                           ObtainBufferOperation post_op);
+    // Inspect the final registered owner without allocating, uploading or
+    // changing dirty state. Caller holds the same cache mutex as acquisition.
+    [[nodiscard]] std::pair<Buffer*, u64> LookupCPUBuffer(DAddr address, u32 size) {
+        const u64 page = address >> CACHING_PAGEBITS;
+        if (address == 0 || size == 0 || page >= page_table.size() ||
+            size > (u64{page_table.size()} << CACHING_PAGEBITS) - address) {
+            return {nullptr, 0};
+        }
+        const BufferId id = page_table[page];
+        if (id == NULL_BUFFER_ID || !slot_buffers.contains(id)) {
+            return {nullptr, 0};
+        }
+        Buffer& buffer = slot_buffers[id];
+        if (!buffer.IsInBounds(address, size) || !buffer.Handle()) {
+            return {nullptr, 0};
+        }
+        return {&buffer, address - buffer.CpuAddr()};
+    }
+
     // Publish a write only after the caller has validated the acquired transfer.
     // The buffer-cache mutex must remain held throughout.
     [[nodiscard]] bool MarkObtainedBufferWritten(GPUVAddr gpu_addr, u32 size,
