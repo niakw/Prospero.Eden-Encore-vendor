@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <array>
+#include <limits>
 #include <numeric>
 #include <optional>
 #include <span>
@@ -335,7 +336,9 @@ template <u32 GOB_EXTENT>
 [[nodiscard]] std::optional<SubresourceExtent> ResolveOverlapRightAddress3D(
     const ImageInfo& new_info, GPUVAddr gpu_addr, const ImageBase& overlap, bool strict_size) {
     const auto slice_offsets = CalculateSliceOffsets(new_info);
-    const u32 diff = static_cast<u32>(overlap.gpu_addr - gpu_addr);
+    // CPU backing can alias distinct GPU virtual addresses. Compare the full
+    // distance, not its low 32 bits, before claiming a matching volume slice.
+    const u64 diff = overlap.gpu_addr - gpu_addr;
     const auto it = std::ranges::find(slice_offsets, diff);
     if (it == slice_offsets.end()) {
         return std::nullopt;
@@ -414,6 +417,21 @@ template <u32 GOB_EXTENT>
     };
 }
 
+[[nodiscard]] constexpr std::optional<s32> MergedLayerCount(s32 existing_layers,
+                                                               s32 incoming_layers,
+                                                               s32 base_layer) noexcept {
+    if (existing_layers <= 0 || incoming_layers <= 0 || base_layer < 0 ||
+        incoming_layers > (std::numeric_limits<s32>::max)() - base_layer) {
+        return std::nullopt;
+    }
+    return (std::max)(existing_layers, incoming_layers + base_layer);
+}
+
+static_assert(MergedLayerCount(8, 2, 4) == 8);
+static_assert(MergedLayerCount(2, 8, 1) == 9);
+static_assert(MergedLayerCount(8, 4, 4) == 8);
+static_assert(!MergedLayerCount(8, (std::numeric_limits<s32>::max)(), 1));
+
 [[nodiscard]] std::optional<OverlapResult> ResolveOverlapLeftAddress(const ImageInfo& new_info,
                                                                      GPUVAddr gpu_addr,
                                                                      VAddr cpu_addr,
@@ -439,7 +457,14 @@ template <u32 GOB_EXTENT>
         }
         layers = 1;
     } else {
-        layers = (std::max)(resources.layers, info.resources.layers + base->layer);
+        // base is relative to the existing (left) image. Only the incoming
+        // image's layer count is displaced by it.
+        const auto merged_layers = MergedLayerCount(info.resources.layers, resources.layers,
+                                                    base->layer);
+        if (!merged_layers) {
+            return std::nullopt;
+        }
+        layers = *merged_layers;
     }
     return OverlapResult{
         .gpu_addr = overlap.gpu_addr,
