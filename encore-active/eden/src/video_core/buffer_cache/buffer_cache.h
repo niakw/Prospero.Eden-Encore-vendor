@@ -1952,7 +1952,11 @@ bool BufferCache<P>::BindMultiRangeStorage(const Binding& binding, bool is_writt
                 return false;
             }
             const Buffer& buffer = slot_buffers[segment.buffer_id];
-            if (segment.size == 0 || segment.device_addr < buffer.CpuAddr()) {
+            // Writable sparse aliases and read-only gathers both require live
+            // VkBuffer sources. A fallback or failed GPU allocation must not
+            // become a sparse-memory binding or a copy source.
+            if (!buffer.Handle() || buffer.IsFallback() || segment.size == 0 ||
+                segment.device_addr < buffer.CpuAddr()) {
                 return false;
             }
             const u64 offset = buffer.Offset64(segment.device_addr);
@@ -2014,7 +2018,11 @@ void BufferCache<P>::BindHostGraphicsStorageBuffers(size_t stage) {
         const u32 offset = buffer.Offset(binding.device_addr);
         buffer.MarkUsage(offset, size);
 
-        if (is_written) {
+        bool real_writable_owner = binding.buffer_id != NULL_BUFFER_ID && size != 0;
+        if constexpr (requires { buffer.IsFallback(); }) {
+            real_writable_owner = real_writable_owner && !buffer.IsFallback();
+        }
+        if (is_written && real_writable_owner) {
             MarkWrittenBuffer(binding.buffer_id, binding.device_addr, size);
         }
 
@@ -2162,7 +2170,11 @@ void BufferCache<P>::BindHostComputeStorageBuffers() {
         const u32 offset = buffer.Offset(binding.device_addr);
         buffer.MarkUsage(offset, size);
 
-        if (is_written) {
+        bool real_writable_owner = binding.buffer_id != NULL_BUFFER_ID && size != 0;
+        if constexpr (requires { buffer.IsFallback(); }) {
+            real_writable_owner = real_writable_owner && !buffer.IsFallback();
+        }
+        if (is_written && real_writable_owner) {
             MarkWrittenBuffer(binding.buffer_id, binding.device_addr, size, true);
         }
 
