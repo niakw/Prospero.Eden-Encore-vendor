@@ -5887,7 +5887,39 @@ def restore_guest_handle_mapping_successor(name, source):
     assert blob(older.encode()) == before_sha, ("handle mapping predecessor drift", name)
     return older
 
+# Reversible provenance receipt for the active graphics CBUF scope repair.
+# The historical mapping successor must see its exact predecessor blob.
+# This inverse is SHA-guarded: no fixture, owner check, or expected hash is relaxed.
+_GRAPHICS_CBUF_SCOPE_MOVES = {
+    "vk_graphics_pipeline_cost.cpp": (
+        "21842e576c8fc6ce6f17ec22ebbfd2e1afee5f8c",
+        "a00ec5e4a350502e0419da6a1fc0d7890fb25ea7"),
+    "vk_graphics_pipeline.cpp": (
+        "685e2265963332172476839fbe1bcdf51d044b38",
+        "a756e2e977e84670dae0aabcda56f92027a5329c"),
+}
+_GRAPHICS_CBUF_SCOPE_OLD_GATE = "            if (!mapped_handle_span(desc.cbuf_index, desc.cbuf_offset,\n                                    u64{desc.cbuf_offset} + last_index_offset) ||\n                (desc.has_secondary &&\n                 !mapped_handle_span(desc.secondary_cbuf_index,\n                                     desc.secondary_cbuf_offset,\n                                     u64{desc.secondary_cbuf_offset} +\n                                         (desc.secondary_is_dynamic ? last_index_offset : 0)))) {\n                return false;\n            }\n"
+
+def restore_graphics_cbuf_scope_move(name, source):
+    receipt = _GRAPHICS_CBUF_SCOPE_MOVES.get(name.split('/')[-1])
+    if receipt is None or blob(source.encode()) != receipt[1]:
+        return source
+    gate = ''.join('    ' + line
+                   for line in _GRAPHICS_CBUF_SCOPE_OLD_GATE.splitlines(keepends=True))
+    draw = source.index("bool GraphicsPipeline::ConfigureDraw(")
+    assert source.count(gate) == 1 and source.index(gate) < draw, (
+        "graphics CBUF early gate drift", name)
+    source = source.replace(gate, "", 1)
+    anchor = "            WriteDescriptorBuffer("
+    assert source.count(anchor) == 1 and source.index(anchor) >= draw, (
+        "graphics CBUF descriptor write drift", name)
+    source = source.replace(anchor, _GRAPHICS_CBUF_SCOPE_OLD_GATE + anchor, 1)
+    assert blob(source.encode()) == receipt[0], (
+        "graphics CBUF scope predecessor drift", name)
+    return source
+
 def restore_literal_bits(name, source):
+    source = restore_graphics_cbuf_scope_move(name, source)
     source = restore_guest_handle_mapping_successor(name, source)
     source = restore_indirect_graphics_successor(name, source)
     source = restore_graphics_descriptor_successor(name, source)
