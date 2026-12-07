@@ -2592,12 +2592,12 @@ void RasterizerVulkan::DispatchCompute() {
         // ordering is unchanged, but one scheduler/worker command disappears.
         scheduler.Record([pipeline, indirect_buffer = buffer->Handle(),
                           indirect_offset = offset](vk::CommandBuffer cmdbuf) {
-            if (::Eden::DevVulkan::compute_barriers) {
-                cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER,
-                                       VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
-                                           VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
-                                       0, COMPUTE_INPUT_BARRIER);
-            }
+            // Indirect arguments are an API read dependency, not an optional
+            // development compute-write barrier.
+            cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER,
+                                   VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
+                                       VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
+                                   0, COMPUTE_INPUT_BARRIER);
             if (!pipeline->IsBound()) {
                 return;
             }
