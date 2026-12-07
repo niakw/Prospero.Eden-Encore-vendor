@@ -685,7 +685,7 @@ void RasterizerVulkan::DispatchCompute() {
         const auto post_op = VideoCommon::ObtainBufferOperation::DoNothing;
         const auto [buffer, offset] =
             buffer_cache.ObtainBuffer(*indirect_address, 12, sync_info, post_op);
-        if (!buffer || buffer->SizeBytes() < 12 || offset % 4 != 0 ||
+        if (!buffer || buffer->IsFallback() || buffer->SizeBytes() < 12 || offset % 4 != 0 ||
             offset > buffer->SizeBytes() - 12 || buffer->Handle() == VK_NULL_HANDLE) {
             return;
         }

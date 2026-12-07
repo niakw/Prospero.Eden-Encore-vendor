@@ -2629,7 +2629,7 @@ void RasterizerVulkan::DispatchCompute() {
         const auto [buffer, offset] =
             buffer_cache.ObtainBuffer(*indirect_address, 12, sync_info, post_op);
         // A fallback VkBuffer can have a handle but no guest storage.
-        if (!buffer || buffer->SizeBytes() < 12 || offset % 4 != 0 ||
+        if (!buffer || buffer->IsFallback() || buffer->SizeBytes() < 12 || offset % 4 != 0 ||
             offset > buffer->SizeBytes() - 12 || buffer->Handle() == VK_NULL_HANDLE) {
             return;
         }
