@@ -1372,7 +1372,21 @@ bool BufferCache<P>::ValidateIndexBinding() {
     }
     const Binding& binding = channel_state->index_buffer;
     const u64 element_bytes = index.FormatSizeInBytes();
-    const u64 required = (u64{index.first} + index.count) * element_bytes;
+    u64 required_count = index.count;
+    if constexpr (!HAS_FULL_INDEX_AND_PRIMITIVE_SUPPORT) {
+        // Vulkan's quad conversion emits only complete primitives. A
+        // trailing guest index that cannot make a quad must not reject an
+        // otherwise valid index buffer before the conversion planner runs.
+        // Leave direct GL semantics and indirect commands unchanged.
+        if (!current_draw_indirect && index.count >= 4) {
+            if (draw_state.topology == Maxwell::PrimitiveTopology::Quads) {
+                required_count = (u64{index.count} / 4) * 4;
+            } else if (draw_state.topology == Maxwell::PrimitiveTopology::QuadStrip) {
+                required_count = ((u64{index.count} - 2) / 2) * 2 + 2;
+            }
+        }
+    }
+    const u64 required = (u64{index.first} + required_count) * element_bytes;
     if (!element_bytes || binding.buffer_id == NULL_BUFFER_ID || !binding.size ||
         (!current_draw_indirect && required > binding.size) ||
         !slot_buffers.contains(binding.buffer_id)) {
