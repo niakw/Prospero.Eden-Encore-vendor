@@ -5766,7 +5766,70 @@ _TEXTURE_REVISION_20261207 = [
 ]
 
 
+# Exact bidirectional inverse for the reviewed subresource and blit changes.
+_SUBRESOURCE_ADMISSION_20261207 = {
+    "image_base.cpp": {
+        "before_blob": "6644c05a3e0b2feeadbbbea8600ebacfcbf604e9",
+        "after_blob": "26753b026e185c59ec4305551137eebd41cb481d",
+        "edits": [
+            [
+                "        // This can happen when two CPU addresses are used for different GPU addresses\n        return std::nullopt;\n    }\n    if (info.type != ImageType::e3D) {\n        const auto [layer, mip_offset] = LayerMipOffset(diff, info.layer_stride);\n        const auto end = mip_level_offsets.begin() + info.resources.levels;",
+                "        // This can happen when two CPU addresses are used for different GPU addresses\n        return std::nullopt;\n    }\n    if (info.resources.levels <= 0 ||\n        static_cast<size_t>(info.resources.levels) > mip_level_offsets.size()) {\n        return std::nullopt;\n    }\n    if (info.type != ImageType::e3D) {\n        const auto [layer, mip_offset] = LayerMipOffset(diff, info.layer_stride);\n        const auto end = mip_level_offsets.begin() + info.resources.levels;"
+            ],
+            [
+                "        if (it == slice_offsets.cend()) {\n            return std::nullopt;\n        }\n        return slice_subresources[std::distance(slice_offsets.begin(), it)];\n    }\n}\n",
+                "        if (it == slice_offsets.cend()) {\n            return std::nullopt;\n        }\n        const auto index = static_cast<size_t>(std::distance(slice_offsets.cbegin(), it));\n        if (index >= slice_subresources.size()) {\n            return std::nullopt;\n        }\n        const auto subresource = slice_subresources[index];\n        if (subresource.level < 0 || subresource.level >= info.resources.levels ||\n            subresource.layer < 0) {\n            return std::nullopt;\n        }\n        return subresource;\n    }\n}\n"
+            ]
+        ]
+    },
+    "texture_cache.h": {
+        "before_blob": "ab6c406fc2b94415ea1876a43b69a9d3522b5026",
+        "after_blob": "82027e77091d3b85e607f9472e67cffb8d2c96ca",
+        "edits": [
+            [
+                "    const ImageId dst_id = images.dst_id;\n    const ImageId src_id = images.src_id;\n\n    PrepareImage(src_id, false, false);\n    PrepareImage(dst_id, true, false);\n",
+                "    const ImageId dst_id = images.dst_id;\n    const ImageId src_id = images.src_id;\n\n    // Resolve both guest addresses before marking the destination modified or\n    // creating framebuffers. A missing subresource must use the existing\n    // Fermi2D software fallback instead of throwing on the GPU worker.\n    const auto src_base = slot_images[src_id].TryFindBase(src.Address());\n    const auto dst_base = slot_images[dst_id].TryFindBase(dst.Address());\n    if (!src_base || !dst_base) {\n        return false;\n    }\n\n    PrepareImage(src_id, false, false);\n    PrepareImage(dst_id, true, false);\n"
+            ],
+            [
+                "    };\n\n    // TODO: Deduplicate\n    const std::optional src_base = src_image.TryFindBase(src.Address());\n    const SubresourceRange src_range{.base = src_base.value(), .extent = {1, 1}};\n    const ImageViewInfo src_view_info(ImageViewType::e2D, images.src_format, src_range);\n    const auto [src_framebuffer_id, src_view_id] = RenderTargetFromImage(src_id, src_view_info);\n    const auto [src_samples_x, src_samples_y] = SamplesLog2(src_image.info.num_samples);",
+                "    };\n\n    // TODO: Deduplicate\n    const SubresourceRange src_range{.base = *src_base, .extent = {1, 1}};\n    const ImageViewInfo src_view_info(ImageViewType::e2D, images.src_format, src_range);\n    const auto [src_framebuffer_id, src_view_id] = RenderTargetFromImage(src_id, src_view_info);\n    const auto [src_samples_x, src_samples_y] = SamplesLog2(src_image.info.num_samples);"
+            ],
+            [
+                "        scale_region(src_region);\n    }\n\n    const std::optional dst_base = dst_image.TryFindBase(dst.Address());\n    const SubresourceRange dst_range{.base = dst_base.value(), .extent = {1, 1}};\n    const ImageViewInfo dst_view_info(ImageViewType::e2D, images.dst_format, dst_range);\n    const auto [dst_framebuffer_id, dst_view_id] = RenderTargetFromImage(dst_id, dst_view_info);\n    const auto [dst_samples_x, dst_samples_y] = SamplesLog2(dst_image.info.num_samples);",
+                "        scale_region(src_region);\n    }\n\n    const SubresourceRange dst_range{.base = *dst_base, .extent = {1, 1}};\n    const ImageViewInfo dst_view_info(ImageViewType::e2D, images.dst_format, dst_range);\n    const auto [dst_framebuffer_id, dst_view_id] = RenderTargetFromImage(dst_id, dst_view_info);\n    const auto [dst_samples_x, dst_samples_y] = SamplesLog2(dst_image.info.num_samples);"
+            ]
+        ]
+    },
+    "util.cpp": {
+        "before_blob": "5c5f85539b0c21d34087f49af070c13b5da8756b",
+        "after_blob": "dfbea5c8c246753c02d6c9d1cea65e7a24004e2b",
+        "edits": [
+            [
+                "}\n\nLevelArray CalculateMipLevelSizes(const ImageInfo& info) noexcept {\n    const u32 num_levels = info.resources.levels;\n    const LevelInfo level_info = MakeLevelInfo(info);\n    LevelArray sizes{};",
+                "}\n\nLevelArray CalculateMipLevelSizes(const ImageInfo& info) noexcept {\n    if (info.resources.levels <= 0 || info.resources.levels > static_cast<s32>(MAX_MIP_LEVELS)) {\n        LOG_ERROR(HW_GPU, \"Invalid image mip level count={}\", info.resources.levels);\n        return {};\n    }\n    const u32 num_levels = info.resources.levels;\n    const LevelInfo level_info = MakeLevelInfo(info);\n    LevelArray sizes{};"
+            ]
+        ]
+    }
+}
+
+def restore_subresource_admission_20261207(name, source):
+    record = _SUBRESOURCE_ADMISSION_20261207.get(name.split('/')[-1])
+    if record is None or blob(source.encode()) != record["after_blob"]:
+        return source
+    previous = source
+    for before, after in reversed(record["edits"]):
+        assert previous.count(after) == 1, (name, "subresource inverse drift")
+        previous = previous.replace(after, before, 1)
+    assert blob(previous.encode()) == record["before_blob"], name
+    forward = previous
+    for before, after in record["edits"]:
+        assert forward.count(before) == 1, (name, "subresource forward drift")
+        forward = forward.replace(before, after, 1)
+    assert forward == source, name
+    return previous
+
 def restore_texture_revision_20261207(name, source):
+    source = restore_subresource_admission_20261207(name, source)
     # Exact inverse of the accelerated DMA size correction (runtime owner unchanged).
     if name.split('/')[-1] == 'texture_cache.h' and blob(source.encode()) == 'ab6c406fc2b94415ea1876a43b69a9d3522b5026':
         after = '    const size_t buffer_size = static_cast<size_t>(buffer_operand.SizeBytes());'
