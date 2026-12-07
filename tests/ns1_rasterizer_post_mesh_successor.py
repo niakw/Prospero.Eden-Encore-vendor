@@ -425,6 +425,15 @@ def restore_native_rasterizer_post_mesh(name: str, source: str) -> str:
     if name.split("/")[-1] != "vulkan_rasterizer.cpp":
         return source
     digest = _git_blob(source)
+    # Later P0 fix: never submit synthetic null VkBuffers as indirect
+    # compute commands. Reverse only its exact changed production blob.
+    if digest == "5491588f7299f4b15df75983ddd0872a721c2158":
+        after = "if (!buffer || buffer->IsFallback() || buffer->SizeBytes() < 12 || offset % 4 != 0 ||"
+        before = "if (!buffer || buffer->SizeBytes() < 12 || offset % 4 != 0 ||"
+        assert source.count(after) == 1, ("compute fallback owner drift", name)
+        source = source.replace(after, before, 1)
+        assert _git_blob(source) == SUCCESSOR, ("compute fallback predecessor drift", name)
+        digest = SUCCESSOR
     if digest == PREDECESSOR or digest != SUCCESSOR:
         return source
     lines = source.split("\n")
