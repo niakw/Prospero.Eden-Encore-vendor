@@ -133,14 +133,20 @@ struct QuadIndexConversionPlan {
     const u64 element = u64{1} << shift;
     const u64 first_bytes = u64{first} * element;
     const u64 triangles = QuadTriangleIndexCount(count, strip);
+    // Incomplete trailing vertices do not form quads and the conversion
+    // shader never reads them. Use its exact last consumed index, not the
+    // guest's unrounded count, when admitting the source byte range.
+    const u64 complete_primitives = triangles / 6;
+    const u64 consumed_indexes = strip ? complete_primitives * 2 + 2
+                                       : complete_primitives * 4;
+    const u64 used = consumed_indexes * element;
     if (!alignment || !triangles || offset % element != 0 ||
-        first_bytes > size || u64{count} * element > size - first_bytes ||
+        first_bytes > size || used > size - first_bytes ||
         offset > ~u64{0} - first_bytes) return std::nullopt;
     // Vulkan storage alignment is a power of two; uint[] also needs 4 bytes.
     const u64 aligned = alignment < 4 ? 4 : alignment;
     const u64 start = offset + first_bytes;
     const u64 bias = start % aligned;
-    const u64 used = u64{count} * element;
     if (bias > max_range || used > max_range - bias ||
         bias > ~u64{0} - used - 3) return std::nullopt;
     const u64 input_size = (bias + used + 3) & ~u64{3};
