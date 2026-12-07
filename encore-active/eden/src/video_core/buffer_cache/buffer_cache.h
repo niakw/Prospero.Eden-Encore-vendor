@@ -2450,7 +2450,15 @@ void BufferCache<P>::UpdateDrawIndirect() {
         update(current_draw_indirect->count_start_address, sizeof(u32),
                channel_state->count_buffer_binding);
     }
-    update(current_draw_indirect->indirect_start_address, current_draw_indirect->buffer_size,
+    // The guest may reserve a much larger buffer than the commands consume.
+    // Only the final command's last byte must be mapped and cache-owned;
+    // byte-count draws consume one u32, not their vertex stride in bytes.
+    // IsValidIndirectDrawCommandSpan above proves the arithmetic fits.
+    const size_t command_bytes = params.is_byte_count ? sizeof(u32) :
+        (params.is_indexed ? 5U : 4U) * sizeof(u32);
+    const size_t consumed_bytes = params.is_byte_count ? command_bytes :
+        command_bytes + (params.max_draw_counts - 1) * params.stride;
+    update(params.indirect_start_address, consumed_bytes,
            channel_state->indirect_buffer_binding);
 }
 
