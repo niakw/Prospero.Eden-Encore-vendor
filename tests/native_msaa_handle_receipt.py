@@ -4781,7 +4781,29 @@ def restore_track_depth(name, source):
     assert blob(source.encode()) == record['before_blob'], ('tracking predecessor drift', name)
     return source
 
+def restore_fragment_attachment_successor(name, source):
+    if name.split('/')[-1] != 'vk_graphics_pipeline_cost.cpp' or blob(source.encode()) != 'f44c2c08fe03d8922bbbc18da9a754666411b7fb':
+        return source
+    edits = (
+        ("DescriptorLayoutBuilder MakeBuilder(const Device& device, std::span<const Shader::Info> infos,\n                                    u32 color_attachments) {", "DescriptorLayoutBuilder MakeBuilder(const Device& device, std::span<const Shader::Info> infos) {"),
+        ("builder.Add(infos[index], StageFlag(infos[index], stages.at(index)), color_attachments);", "builder.Add(infos[index], StageFlag(infos[index], stages.at(index)));"),
+        ("DescriptorLayoutBuilder builder{MakeBuilder(\n        device, stage_infos, MakeRenderPassKey(key.state, device).ColorAttachmentCount())};", "DescriptorLayoutBuilder builder{MakeBuilder(device, stage_infos)};"),
+        ("                          std::is_same_v<decltype(desc), const Shader::TextureBufferDescriptor&> ||\n                          std::is_same_v<decltype(desc), const Shader::ImageDescriptor&> ||\n                          std::is_same_v<decltype(desc), const Shader::ImageBufferDescriptor&>) {", "                          std::is_same_v<decltype(desc), const Shader::TextureBufferDescriptor&>) {"),
+    )
+    original = source
+    for after, before in edits:
+        assert source.count(after) == 1, 'fragment attachment successor drift'
+        source = source.replace(after, before, 1)
+    assert blob(source.encode()) == '1945921f49327d68735fbed3a0a7c9d5008b40d2', 'fragment attachment predecessor drift'
+    forward = source
+    for after, before in reversed(edits):
+        assert forward.count(before) == 1, 'fragment attachment forward drift'
+        forward = forward.replace(before, after, 1)
+    assert forward == original
+    return source
+
 def restore_literal_bits(name, source):
+    source = restore_fragment_attachment_successor(name, source)
     source = restore_track_depth(name, source)
     name = name.split('/')[-1]
     record = _LITERAL_BITS_RECEIPTS.get(name)

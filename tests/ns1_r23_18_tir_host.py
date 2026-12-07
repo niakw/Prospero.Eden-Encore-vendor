@@ -2,7 +2,7 @@
 """NS1 #18 coherent four-owner TIR mixed-sample scratch/resolve source contract."""
 from pathlib import Path
 import hashlib
-from native_msaa_handle_receipt import restore_integrated_vk_texture_except_blit, restore_native_qmd_image_write, restore_texture_sync_20261206, restore_bcn_guest_staging
+from native_msaa_handle_receipt import restore_integrated_vk_texture_except_blit, restore_native_qmd_image_write, restore_texture_sync_20261206, restore_bcn_guest_staging, restore_texture_revision_20261207
 import os
 import subprocess
 import tempfile
@@ -351,7 +351,7 @@ for name,expected in files.items():
                    "const u32 complete_slices = is_final_batch",
                    "z_start, z_count, task.native_tiling);"):
      assert marker in active_bcn, ("live BCn staging contract missing", marker)
-    assert selected_method(text)==selected_method(restore_bcn_guest_staging("texture_cache.h",shadow)), "selected BCn 3D protection parity lost"
+    assert selected_method(text)==selected_method(restore_bcn_guest_staging("texture_cache.h",restore_texture_revision_20261207("texture_cache.h",shadow))), "selected BCn 3D protection parity lost"
    if sha in {"c7cb95ecaf388b925fc29582499bbd4b54a77f75", "9384f3f5534717762dea82796086617b41f1eb53", "f4fc069bee00c6794907b54a9b29ccc52203c880"}:
     assert "Common::ScratchBuffer<u8> local_unswizzle_data_buffer;" in text
     assert "local_unswizzle_data_buffer.resize_destructive(image.unswizzled_size_bytes);" in text
