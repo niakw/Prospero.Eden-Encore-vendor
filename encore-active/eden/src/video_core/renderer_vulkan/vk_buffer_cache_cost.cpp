@@ -882,9 +882,29 @@ bool BufferCacheRuntime::BindMultiRangeStorageBuffer(u64 key, bool is_written) {
     return true;
 }
 
+bool BufferCacheRuntime::CanBindIndexBuffer(PrimitiveTopology topology, IndexFormat format,
+                                           u64 offset, u32 size, [[maybe_unused]] u32 first,
+                                           [[maybe_unused]] u32 count) const {
+    const bool quads = topology == PrimitiveTopology::Quads ||
+                       topology == PrimitiveTopology::QuadStrip;
+    const bool widen = format == IndexFormat::UnsignedByte &&
+                       !device.IsExtIndexTypeUint8Supported();
+    if (quads || !widen) return true;
+    // Host compute descriptors are storage-buffer ranges. A conversion
+    // must not wrap a size, exceed the device range or dispatch limit.
+    const u64 max_range = device.GetMaxStorageBufferRange();
+    const u64 max_groups = device.GetMaxComputeWorkGroupCount()[0];
+    if (offset % device.GetStorageBufferAlignment() != 0 || size == 0) {
+        return false;
+    }
+    const u64 output_bytes = u64{size} * sizeof(u16);
+    return uint8_pass && u64{size} <= max_range && output_bytes <= max_range &&
+           (u64{size} + 1023) / 1024 <= max_groups;
+}
+
 void BufferCacheRuntime::BindIndexBuffer(PrimitiveTopology topology, IndexFormat index_format,
                                          u32 base_vertex, u32 num_indices, VkBuffer buffer,
-                                         u64 offset, [[maybe_unused]] u32 size) {
+                                         u64 offset, u32 size) {
     VkIndexType vk_index_type = MaxwellToVK::IndexFormat(index_format);
     VkDeviceSize vk_offset = offset;
     VkBuffer vk_buffer = buffer;
@@ -896,7 +916,7 @@ void BufferCacheRuntime::BindIndexBuffer(PrimitiveTopology topology, IndexFormat
     } else if (vk_index_type == VK_INDEX_TYPE_UINT8_EXT && !device.IsExtIndexTypeUint8Supported()) {
         vk_index_type = VK_INDEX_TYPE_UINT16;
         if (uint8_pass) {
-            std::tie(vk_buffer, vk_offset) = uint8_pass->Assemble(num_indices, buffer, offset);
+            std::tie(vk_buffer, vk_offset) = uint8_pass->Assemble(size, buffer, offset);
         } else if (device.GetDriverID() == VK_DRIVER_ID_QUALCOMM_PROPRIETARY) {
             ReserveNullBuffer();
             vk_buffer = *null_buffer;

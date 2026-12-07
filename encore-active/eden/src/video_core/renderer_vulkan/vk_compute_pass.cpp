@@ -291,7 +291,7 @@ Uint8Pass::~Uint8Pass() = default;
 
 std::pair<VkBuffer, VkDeviceSize> Uint8Pass::Assemble(u32 num_vertices, VkBuffer src_buffer,
                                                       VkDeviceSize src_offset) {
-    const u32 staging_size = static_cast<u32>(num_vertices * sizeof(u16));
+    const u64 staging_size = u64{num_vertices} * sizeof(u16);
     const auto staging = staging_buffer_pool.Request(staging_size, MemoryUsage::DeviceLocal);
 
     compute_pass_descriptor_queue.Acquire(scheduler, 2);

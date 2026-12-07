@@ -770,6 +770,9 @@ bool BufferCache<P>::UpdateGraphicsBuffers(bool is_indexed) {
         channel_state->has_deleted_buffers = false;
         DoUpdateGraphicsBuffers(is_indexed);
     } while (channel_state->has_deleted_buffers);
+    if (is_indexed && !ValidateIndexBinding()) {
+        span_admission_failed = true;
+    }
     if (span_admission_failed) {
         // Update may have consumed geometry dirty bits. The rejected draw
         // must not leave the next draw using an incomplete host binding.
@@ -1335,6 +1338,40 @@ bool BufferCache<P>::IsRegionRegistered(DAddr addr, size_t size) {
 template <class P>
 bool BufferCache<P>::IsRegionCpuModified(DAddr addr, size_t size) {
     return memory_tracker.IsRegionCpuModified(addr, size);
+}
+
+template <class P>
+bool BufferCache<P>::ValidateIndexBinding() {
+    const auto& draw_state = maxwell3d->draw_manager.draw_state;
+    const auto& index = draw_state.index_buffer;
+    if (!current_draw_indirect && index.count == 0) {
+        return true;
+    }
+    const Binding& binding = channel_state->index_buffer;
+    const u64 element_bytes = index.FormatSizeInBytes();
+    const u64 required = (u64{index.first} + index.count) * element_bytes;
+    if (!element_bytes || binding.buffer_id == NULL_BUFFER_ID || !binding.size ||
+        (!current_draw_indirect && required > binding.size) ||
+        !slot_buffers.contains(binding.buffer_id)) {
+        return false;
+    }
+    Buffer& buffer = slot_buffers[binding.buffer_id];
+    if (!buffer.Handle() || !buffer.IsInBounds(binding.device_addr, binding.size)) {
+        return false;
+    }
+    if constexpr (requires { buffer.IsFallback(); }) {
+        if (buffer.IsFallback()) return false;
+    }
+    const u64 offset = buffer.Offset64(binding.device_addr);
+    if (offset % element_bytes != 0) return false;
+    if constexpr (requires {
+        runtime.CanBindIndexBuffer(draw_state.topology, index.format, offset,
+                                   binding.size, index.first, index.count);
+    }) {
+        return runtime.CanBindIndexBuffer(draw_state.topology, index.format, offset,
+                                          binding.size, index.first, index.count);
+    }
+    return true;
 }
 
 template <class P>
@@ -2001,7 +2038,9 @@ void BufferCache<P>::UpdateIndexBuffer() {
     const u64 draw_size = index_count * index_buffer_ref.FormatSizeInBytes();
     const u32 size = static_cast<u32>((std::min)(
         (std::min)(address_size, draw_size), static_cast<u64>(~u32{0})));
-    if (size == 0 || !device_addr) {
+    if (size == 0 || !device_addr ||
+        (!gpu_memory->IsGranularRange(gpu_addr_begin, size) &&
+         !gpu_memory->IsContinuousRange(gpu_addr_begin, size))) {
         channel_state->index_buffer = NULL_BINDING;
         return;
     }
@@ -2497,6 +2536,16 @@ BufferId BufferCache<P>::CreateBuffer(DAddr device_addr, u64 wanted_size,
 }
 
 template <class P>
+void BufferCache<P>::Register(BufferId buffer_id) {
+    ChangeRegister<true>(buffer_id);
+}
+
+template <class P>
+void BufferCache<P>::Unregister(BufferId buffer_id) {
+    ChangeRegister<false>(buffer_id);
+}
+
+template <class P>
 void BufferCache<P>::CreateInlineBuffer(u64 size) {
     // The slot participates in LRU, memory accounting and GPU retirement,
     // but must never become the owner of physical guest pages at address 0.
@@ -2505,16 +2554,6 @@ void BufferCache<P>::CreateInlineBuffer(u64 size) {
     runtime.ClearBuffer(buffer, 0, buffer.SizeBytes(), 0);
     buffer.MarkUsage(0, buffer.SizeBytes());
     Register(inline_buffer_id);
-}
-
-template <class P>
-void BufferCache<P>::Register(BufferId buffer_id) {
-    ChangeRegister<true>(buffer_id);
-}
-
-template <class P>
-void BufferCache<P>::Unregister(BufferId buffer_id) {
-    ChangeRegister<false>(buffer_id);
 }
 
 template <class P>

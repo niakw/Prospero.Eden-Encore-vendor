@@ -454,6 +454,7 @@ private:
 
     void RunGarbageCollector();
 
+    [[nodiscard]] bool ValidateIndexBinding();
     void BindHostIndexBuffer();
 
     void BindHostVertexBuffers();
