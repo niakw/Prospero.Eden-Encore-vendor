@@ -2019,8 +2019,11 @@ void BufferCache<P>::BindHostGraphicsStorageBuffers(size_t stage) {
         buffer.MarkUsage(offset, size);
 
         bool real_writable_owner = binding.buffer_id != NULL_BUFFER_ID && size != 0;
-        if constexpr (requires { buffer.IsFallback(); }) {
-            real_writable_owner = real_writable_owner && !buffer.IsFallback();
+        if constexpr (requires { buffer.IsFallback(); buffer.Handle(); }) {
+            // A GPU allocation may be absent without being the explicit null
+            // substitute. Neither can publish guest GPU-written ranges.
+            real_writable_owner = real_writable_owner && !buffer.IsFallback() &&
+                                  static_cast<bool>(buffer.Handle());
         }
         if (is_written && real_writable_owner) {
             MarkWrittenBuffer(binding.buffer_id, binding.device_addr, size);
@@ -2047,8 +2050,11 @@ void BufferCache<P>::BindHostGraphicsTextureBuffers(size_t stage) {
         // An invalid/unmapped texel resource still takes its descriptor slot,
         // but must never publish a GPU write against the null sentinel.
         bool real_writable_owner = binding.buffer_id != NULL_BUFFER_ID && size != 0;
-        if constexpr (requires { buffer.IsFallback(); }) {
-            real_writable_owner = real_writable_owner && !buffer.IsFallback();
+        if constexpr (requires { buffer.IsFallback(); buffer.Handle(); }) {
+            // A GPU allocation may be absent without being the explicit null
+            // substitute. Neither can publish guest GPU-written ranges.
+            real_writable_owner = real_writable_owner && !buffer.IsFallback() &&
+                                  static_cast<bool>(buffer.Handle());
         }
         if (is_written && real_writable_owner) {
             MarkWrittenBuffer(binding.buffer_id, binding.device_addr, size);
@@ -2189,8 +2195,11 @@ void BufferCache<P>::BindHostComputeStorageBuffers() {
         buffer.MarkUsage(offset, size);
 
         bool real_writable_owner = binding.buffer_id != NULL_BUFFER_ID && size != 0;
-        if constexpr (requires { buffer.IsFallback(); }) {
-            real_writable_owner = real_writable_owner && !buffer.IsFallback();
+        if constexpr (requires { buffer.IsFallback(); buffer.Handle(); }) {
+            // A GPU allocation may be absent without being the explicit null
+            // substitute. Neither can publish guest GPU-written ranges.
+            real_writable_owner = real_writable_owner && !buffer.IsFallback() &&
+                                  static_cast<bool>(buffer.Handle());
         }
         if (is_written && real_writable_owner) {
             MarkWrittenBuffer(binding.buffer_id, binding.device_addr, size, true);
@@ -2217,8 +2226,11 @@ void BufferCache<P>::BindHostComputeTextureBuffers() {
             ((channel_state->written_compute_texture_buffers >> index) & 1) != 0;
         // Keep the null descriptor position without publishing a fake write.
         bool real_writable_owner = binding.buffer_id != NULL_BUFFER_ID && size != 0;
-        if constexpr (requires { buffer.IsFallback(); }) {
-            real_writable_owner = real_writable_owner && !buffer.IsFallback();
+        if constexpr (requires { buffer.IsFallback(); buffer.Handle(); }) {
+            // A GPU allocation may be absent without being the explicit null
+            // substitute. Neither can publish guest GPU-written ranges.
+            real_writable_owner = real_writable_owner && !buffer.IsFallback() &&
+                                  static_cast<bool>(buffer.Handle());
         }
         if (is_written && real_writable_owner) {
             MarkWrittenBuffer(binding.buffer_id, binding.device_addr, size);
