@@ -69,16 +69,22 @@ static_assert(!IsValidIndirectDrawCommandSpan(16, size_t{~u32{0}} + 1ULL, 0,
 
 // SSBO descriptors are read as two u64 words. Prove the entire descriptor
 // address before using a guest-supplied CBUF offset for either graphics or compute.
-[[nodiscard]] constexpr bool IsValidSsboDescriptorAddress(GPUVAddr base, u32 offset) noexcept {
+[[nodiscard]] constexpr bool IsValidSsboDescriptorAddress(GPUVAddr base, u32 offset,
+                                                           u32 descriptor_bytes = 16) noexcept {
     constexpr GPUVAddr max_addr = (std::numeric_limits<GPUVAddr>::max)();
-    constexpr GPUVAddr last_byte = 2 * sizeof(u64) - 1;
-    return base <= max_addr - offset && base + offset <= max_addr - last_byte;
+    if (descriptor_bytes != sizeof(u64) && descriptor_bytes != 2 * sizeof(u64)) {
+        return false;
+    }
+    return base <= max_addr - offset &&
+           base + offset <= max_addr - (descriptor_bytes - 1);
 }
 
 static_assert(IsValidSsboDescriptorAddress(0, 0));
 static_assert(IsValidSsboDescriptorAddress((std::numeric_limits<GPUVAddr>::max)() - 15, 0));
 static_assert(!IsValidSsboDescriptorAddress((std::numeric_limits<GPUVAddr>::max)() - 14, 0));
 static_assert(!IsValidSsboDescriptorAddress((std::numeric_limits<GPUVAddr>::max)(), 16));
+static_assert(IsValidSsboDescriptorAddress((std::numeric_limits<GPUVAddr>::max)() - 7, 0, 8));
+static_assert(!IsValidSsboDescriptorAddress((std::numeric_limits<GPUVAddr>::max)() - 7, 0, 16));
 
 // Transform feedback writes guest memory. A wrapped or scattered GMMU span
 // cannot be represented by one host buffer starting at the first page.
@@ -1007,13 +1013,17 @@ bool BufferCache<P>::BindGraphicsStorageBuffer(size_t stage, size_t ssbo_index, 
         return false;
     }
     auto& binding = channel_state->storage_buffers[stage][ssbo_index];
-    if (!IsValidSsboDescriptorAddress(cbuf.address, cbuf_offset)) {
+    const u32 available = cbuf_offset <= cbuf.size ? cbuf.size - cbuf_offset : 0;
+    const bool has_size_word = available >= 2 * sizeof(u64);
+    if (available < sizeof(u64) ||
+        !IsValidSsboDescriptorAddress(cbuf.address, cbuf_offset,
+                                      has_size_word ? 16 : 8)) {
         binding = NULL_BINDING;
         channel_state->written_storage_buffers[stage] &= ~(u64{1} << ssbo_index);
         return false;
     }
     const GPUVAddr ssbo_addr = cbuf.address + cbuf_offset;
-    binding = StorageBufferBinding(ssbo_addr, cbuf_index, is_written);
+    binding = StorageBufferBinding(ssbo_addr, cbuf_index, is_written, has_size_word);
     if (binding.size == 0) {
         // Keep the descriptor position, but an absent resource cannot be written.
         channel_state->written_storage_buffers[stage] &= ~(u64{1} << ssbo_index);
@@ -1104,14 +1114,19 @@ void BufferCache<P>::BindComputeStorageBuffer(size_t ssbo_index, u32 cbuf_index,
 
     const auto& cbufs = launch_desc.const_buffer_config;
     auto& binding = channel_state->compute_storage_buffers[ssbo_index];
-    const GPUVAddr cbuf_addr = cbufs[cbuf_index].Address();
-    if (!IsValidSsboDescriptorAddress(cbuf_addr, cbuf_offset)) {
+    const auto& cbuf = cbufs[cbuf_index];
+    const GPUVAddr cbuf_addr = cbuf.Address();
+    const u32 available = cbuf_offset <= cbuf.size ? cbuf.size - cbuf_offset : 0;
+    const bool has_size_word = available >= 2 * sizeof(u64);
+    if (available < sizeof(u64) ||
+        !IsValidSsboDescriptorAddress(cbuf_addr, cbuf_offset,
+                                      has_size_word ? 16 : 8)) {
         binding = NULL_BINDING;
         channel_state->written_compute_storage_buffers &= ~(u64{1} << ssbo_index);
         return;
     }
     const GPUVAddr ssbo_addr = cbuf_addr + cbuf_offset;
-    binding = StorageBufferBinding(ssbo_addr, cbuf_index, is_written);
+    binding = StorageBufferBinding(ssbo_addr, cbuf_index, is_written, has_size_word);
     if (binding.size == 0) {
         // Do not publish a write tick or dirty range for a null storage binding.
         channel_state->written_compute_storage_buffers &= ~(u64{1} << ssbo_index);
@@ -3192,7 +3207,7 @@ void BufferCache<P>::DeleteBuffer(BufferId buffer_id, bool do_not_mark) {
 
 template <class P>
 Binding BufferCache<P>::StorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
-                                             bool is_written) const {
+                                             bool is_written, bool has_size_word) const {
     const GPUVAddr gpu_addr = gpu_memory->Read<u64>(ssbo_addr);
 
     if (gpu_addr == 0) {
@@ -3203,7 +3218,9 @@ Binding BufferCache<P>::StorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
         // Preserve the full mapping extent before narrowing the binding size.
         const u32 memory_layout_size = static_cast<u32>((std::min)(
             u64{gpu_memory->GetMemoryLayoutSize(gpu_addr)}, u64{~u32{0}}));
-        const u64 next_qword = gpu_memory->Read<u64>(ssbo_addr + 8);
+        // Native bare-pointer records may end after the first u64. Never
+        // interpret the next CBUF's word as this descriptor's size.
+        const u64 next_qword = has_size_word ? gpu_memory->Read<u64>(ssbo_addr + 8) : 0;
         const u32 packed_size = static_cast<u32>(next_qword);
         const bool next_qword_is_size = static_cast<u32>(next_qword >> 32) == 0 &&
                                         packed_size != 0 &&
