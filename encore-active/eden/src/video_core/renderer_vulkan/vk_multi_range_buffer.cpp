@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <algorithm>
+#include <limits>
 #include <mutex>
 #include <utility>
 
@@ -72,6 +73,9 @@ u64 MultiRangeBufferCache::HashSources(std::span<const MultiRangeSource> sources
     };
     for (const MultiRangeSource& source : sources) {
         mix(u64(source.handle));
+        mix(u64(source.memory));
+        mix(u64(source.memory_offset));
+        mix(u64(source.memory_type));
         mix(u64(source.offset));
         mix(u64(source.size));
     }
@@ -213,6 +217,16 @@ MultiRangeRef MultiRangeBufferCache::Get(const Device& device, Scheduler& schedu
     if (sources.empty() || total == 0) {
         return MultiRangeRef{};
     }
+    // Reject invalid sources before allocating or recording a gathered copy.
+    VkDeviceSize covered = 0;
+    for (const MultiRangeSource& source : sources) {
+        if (source.handle == VK_NULL_HANDLE || source.size == 0 ||
+            source.size > total - covered ||
+            source.offset > (std::numeric_limits<VkDeviceSize>::max)() - source.size) {
+            return MultiRangeRef{};
+        }
+        covered += source.size;
+    }
     if (!retired.empty()) {
         DrainRetired(scheduler);
     }
@@ -248,14 +262,16 @@ MultiRangeRef MultiRangeBufferCache::Get(const Device& device, Scheduler& schedu
     entry.geometry = geometry;
     entry.content = content;
     entry.size = total;
+    // Both sparse aliases and gathered copies must be invalidated when
+    // a source owner is deleted. Otherwise a recycled handle can reuse stale data.
+    entry.owners.reserve(sources.size());
+    for (const MultiRangeSource& source : sources) {
+        if (entry.owners.empty() || entry.owners.back() != source.handle) {
+            entry.owners.push_back(source.handle);
+        }
+    }
     if (CanBindSparse(sources)) {
         entry.sparse_handle = CreateSparse(device, scheduler, sources, total);
-        if (entry.sparse_handle) {
-            entry.owners.reserve(sources.size());
-            for (const MultiRangeSource& source : sources) {
-                entry.owners.push_back(source.handle);
-            }
-        }
     }
     if (!entry.sparse_handle) {
         VkBufferUsageFlags flags = VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
