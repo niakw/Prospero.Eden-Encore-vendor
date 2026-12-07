@@ -1290,6 +1290,13 @@ _MESH_DRAW_LIMIT_RECEIPTS = {
 }
 
 def restore_mesh_draw_limits(name, source):
+    # 8cbe8f02 added the real per-stage UBO/storage-image limit getters.
+    # Normalize only the exact successor before the frozen mesh receipt.
+    if name.split('/')[-1] == 'vulkan_device.h' and blob(source.encode()) == '057a276d1088535ec728825dacb1df6d38189d3f':
+        additions = "    FN_MAX_LIMIT_ELEM(PerStageDescriptorUniformBuffers) \\\n    FN_MAX_LIMIT_ELEM(PerStageDescriptorStorageImages) \\\n"
+        assert source.count(additions) == 1, ('descriptor limit getter inverse', name)
+        source = source.replace(additions, '', 1)
+        assert blob(source.encode()) == 'd821b4786ac9ca737d1fe6eafc98d81284bbcfee', ('descriptor limit getter predecessor', name)
     record = _MESH_DRAW_LIMIT_RECEIPTS.get(name.split('/')[-1])
     if record is None:
         return source
