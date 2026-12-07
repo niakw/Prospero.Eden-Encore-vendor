@@ -321,7 +321,14 @@ void RasterizerVulkan::DrawIndirect() {
     const auto& params = maxwell3d->draw_manager.indirect_state;
     // Reject invalid driver-owned indirect arguments before any guest cache
     // acquisition or GPU submission. Preserve OpenGL's separate contract.
+    // Unlike vkCmdDrawIndirect with drawCount <= 1, the Count variants
+    // always require a complete, aligned command stride (Vulkan 03110/03142).
+    // Do not change the separate OpenGL convention for a zero stride.
+    const size_t count_stride_min = params.is_indexed ?
+        sizeof(VkDrawIndexedIndirectCommand) : sizeof(VkDrawIndirectCommand);
     if ((params.is_byte_count && !device.CanDrawIndirectByteCount(params.stride)) ||
+        (params.include_count &&
+         (params.stride < count_stride_min || (params.stride % sizeof(u32)) != 0)) ||
         (!params.is_byte_count &&
          params.max_draw_counts > device.GetPhysical().GetProperties().limits.maxDrawIndirectCount)) {
         return;
