@@ -171,6 +171,39 @@ bool ComputePipeline::Configure(Tegra::Engines::KeplerCompute& kepler_compute,
         max_storage_slots,
         [](u32, u32, u32, bool) { return true; });
     if (!valid_storage_layout) return false;
+    // QMD and shader reflection both originate in guest input. A release
+    // ASSERT does not protect the const-buffer array or a variable bit shift
+    // in the actual texture/image handle reader. Validate each descriptor
+    // BEFORE reserving queue slots or binding any writable guest resources.
+    const auto& qmd{kepler_compute.launch_description};
+    const auto& cbufs{qmd.const_buffer_config};
+    const auto valid_handles{[&](const auto& descriptors) {
+        for (const auto& desc : descriptors) {
+            if (desc.count == 0) continue;
+            if (desc.cbuf_index == Shader::IMMEDIATE_HANDLE_CBUF_INDEX) {
+                if (desc.count != 1) return false;
+                continue;
+            }
+            // Native Ampere QMD3 uses ConfigureNative with its own owner;
+            // this Kepler path has no graphics attribute-handle register.
+            if (desc.cbuf_index >= cbufs.size() || desc.size_shift >= 32 ||
+                ((qmd.const_buffer_enable_mask >> desc.cbuf_index) & 1U) == 0) {
+                return false;
+            }
+            if (desc.has_secondary &&
+                (desc.secondary_cbuf_index >= cbufs.size() ||
+                 ((qmd.const_buffer_enable_mask >> desc.secondary_cbuf_index) & 1U) == 0)) {
+                return false;
+            }
+        }
+        return true;
+    }};
+    if (!valid_handles(info.texture_buffer_descriptors) ||
+        !valid_handles(info.image_buffer_descriptors) ||
+        !valid_handles(info.texture_descriptors) ||
+        !valid_handles(info.image_descriptors)) {
+        return false;
+    }
     guest_descriptor_queue.Acquire(scheduler, num_descriptor_entries, uses_descriptor_buffer);
 
     buffer_cache.SetComputeUniformBufferState(info.constant_buffer_mask, &uniform_buffer_sizes);
@@ -192,8 +225,6 @@ bool ComputePipeline::Configure(Tegra::Engines::KeplerCompute& kepler_compute,
     boost::container::small_vector<VideoCommon::ImageViewInOut, 64> views;
     boost::container::small_vector<VideoCommon::SamplerId, 64> samplers;
 
-    const auto& qmd{kepler_compute.launch_description};
-    const auto& cbufs{qmd.const_buffer_config};
     const bool via_header_index{qmd.linked_tsc != 0};
     const auto read_handle{[&](const auto& desc, u32 index) {
         if (desc.cbuf_index == Shader::IMMEDIATE_HANDLE_CBUF_INDEX) {
