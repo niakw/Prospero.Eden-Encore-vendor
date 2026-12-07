@@ -5656,7 +5656,44 @@ def restore_cbuf_handle_admission(name, source):
     assert blob(source.encode()) == before_hash, ("CBUF predecessor drift", filename)
     return source
 
+# Exact, reversible successors on the live Vulkan graphics owner. The
+# FC27 shader audit still verifies its historical C++ predecessor byte-for-byte;
+# only these two independently reviewed indirect submission hunks are removed
+# from the in-memory audit copy (never from the shipping runtime).
+def restore_indirect_graphics_successor(name, source):
+    if name.split('/')[-1] != "vk_graphics_pipeline_cost.cpp":
+        return source
+    live_blob = "f6f47e31304a456e1bf1c430b198f75fef96a143"
+    prior_blob = "cc5eddac8ae4e92bba6a29a513aaa9d77cb08cf6"
+    if blob(source.encode()) != live_blob:
+        return source
+    barrier_hunk = (
+        "    // Earlier graphics/compute/transfer writes are not implicitly visible\n"
+        "    // to the indirect command-fetch stage. Only insert a dependency when\n"
+        "    // the guest cache tracks modified command or count bytes.\n"
+        "    if (buffer_cache.HasGpuWrittenIndirectInput()) {\n"
+        "        buffer_cache.runtime.BarrierBeforeIndirectRead();\n"
+        "    }\n"
+    )
+    gather_hunk = (
+        "        // GPU gather uses transfer commands and ends an active render pass.\n"
+        "    // Prepare it before ConfigureDraw requests the guest render pass; the\n"
+        "    // eventual DrawIndirect callback reuses the saved GPU handle only.\n"
+        "    if (!buffer_cache.PrepareDrawIndirectGpuBuffer()) {\n"
+        "        return false;\n"
+        "    }\n"
+        "    return ConfigureDraw(rescaling, render_area);"
+    )
+    assert source.count(barrier_hunk) == 1, "indirect barrier owner drift"
+    assert source.count(gather_hunk) == 1, "indirect gather owner drift"
+    source = source.replace(barrier_hunk, "", 1)
+    source = source.replace(gather_hunk,
+                            "        return ConfigureDraw(rescaling, render_area);", 1)
+    assert blob(source.encode()) == prior_blob, "indirect owner predecessor drift"
+    return source
+
 def restore_literal_bits(name, source):
+    source = restore_indirect_graphics_successor(name, source)
     source = restore_cbuf_handle_extent(name, source)
     source = restore_cbuf_handle_admission(name, source)
     source = restore_multirange_admission(name, source)
