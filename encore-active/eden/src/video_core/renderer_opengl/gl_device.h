@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <string>
 
@@ -49,6 +50,14 @@ public:
 
     u32 GetMaxUserClipDistances() const {
         return max_user_clip_distances;
+    }
+
+    u32 GetMaxStorageBuffers(Shader::Stage stage) const noexcept {
+        return max_storage_buffers[static_cast<size_t>(stage)];
+    }
+
+    u32 GetMaxCombinedStorageBuffers() const noexcept {
+        return max_combined_storage_buffers;
     }
 
     u32 GetMaxGLASMStorageBufferBlocks() const {
@@ -200,6 +209,8 @@ private:
     static bool TestPreciseBug();
 
     std::array<u32, Shader::MaxStageTypes> max_uniform_buffers{};
+    std::array<u32, Shader::MaxStageTypes> max_storage_buffers{};
+    u32 max_combined_storage_buffers{};
     size_t uniform_buffer_alignment{};
     size_t shader_storage_alignment{};
     u32 max_vertex_attributes{};
