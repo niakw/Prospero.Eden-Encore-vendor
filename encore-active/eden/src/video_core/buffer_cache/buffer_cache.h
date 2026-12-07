@@ -1036,7 +1036,9 @@ bool BufferCache<P>::BindGraphicsStorageBuffer(size_t stage, size_t ssbo_index, 
     const bool has_size_word = available >= 2 * sizeof(u64);
     if (available < sizeof(u64) ||
         !IsValidSsboDescriptorAddress(cbuf.address, cbuf_offset,
-                                      has_size_word ? 16 : 8)) {
+                                      has_size_word ? 16 : 8) ||
+        !gpu_memory->IsFullyMappedRange(cbuf.address + cbuf_offset,
+                                        has_size_word ? 16 : 8)) {
         binding = NULL_BINDING;
         channel_state->written_storage_buffers[stage] &= ~(u64{1} << ssbo_index);
         return false;
@@ -1140,7 +1142,9 @@ void BufferCache<P>::BindComputeStorageBuffer(size_t ssbo_index, u32 cbuf_index,
     const bool has_size_word = available >= 2 * sizeof(u64);
     if (available < sizeof(u64) ||
         !IsValidSsboDescriptorAddress(cbuf_addr, cbuf_offset,
-                                      has_size_word ? 16 : 8)) {
+                                      has_size_word ? 16 : 8) ||
+        !gpu_memory->IsFullyMappedRange(cbuf_addr + cbuf_offset,
+                                        has_size_word ? 16 : 8)) {
         binding = NULL_BINDING;
         channel_state->written_compute_storage_buffers &= ~(u64{1} << ssbo_index);
         return;
