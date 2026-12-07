@@ -321,6 +321,7 @@ video_core/renderer_vulkan/vk_compute_pass.cpp
 video_core/renderer_vulkan/vk_compute_pipeline.cpp
 video_core/renderer_vulkan/vk_graphics_pipeline.cpp
 video_core/renderer_vulkan/vk_master_semaphore.cpp
+video_core/renderer_vulkan/vk_multi_range_buffer.cpp
 video_core/renderer_vulkan/vk_pipeline_cache.cpp
 video_core/renderer_vulkan/vk_present_manager.cpp
 video_core/renderer_vulkan/vk_query_cache.cpp

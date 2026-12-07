@@ -4930,7 +4930,44 @@ def restore_owner_span_admission(name, source):
     assert forward == original
     return source
 
+_MULTIRANGE_ADMISSION_RECEIPTS = {
+    "vk_graphics_pipeline.cpp": [
+        "3ae467086c3b9edb3b7cd4be0dcb585a63c72adf",
+        "b8e7e23adfa5c13b1a4024bf5afbca5b98442881",
+        3
+    ],
+    "vk_graphics_pipeline_cost.cpp": [
+        "46feafcd8634ad575d97fd4438e3016bf6f48f8b",
+        "20a2338791b343b1c3f105d81a142f51b4078c84",
+        3
+    ],
+    "vk_compute_pipeline.cpp": [
+        "ae71556cb463478ce2d0da8aabf3b704a65055f6",
+        "6c67fa58a57b9d506b3c9cd1dc88dce75c6e2fab",
+        1
+    ],
+    "vk_compute_pipeline_cost.cpp": [
+        "9ec4059a344ab176fddf757b740c78af00014736",
+        "e51dd189c6eaa93c722d5d0c7836ce7734893323",
+        1
+    ]
+}
+
+def restore_multirange_admission(name, source):
+    import re
+    receipt = _MULTIRANGE_ADMISSION_RECEIPTS.get(name.split('/')[-1])
+    if receipt is None:
+        return source
+    previous, current, expected_count = receipt
+    if blob(source.encode()) != current:
+        return source
+    source, count = re.subn(r'^[ \t]*if \(buffer_cache\.HasBufferAdmissionFailure\(\)\) return(?: false)?;\n', '', source, flags=re.M)
+    assert count == expected_count, (name, 'multi-range admission receipt count')
+    assert blob(source.encode()) == previous, (name, 'multi-range admission predecessor drift')
+    return source
+
 def restore_literal_bits(name, source):
+    source = restore_multirange_admission(name, source)
     source = restore_geometry_offset_receipt(name, source)
     source = restore_dispatch_owner_receipt(name, source)
     source = restore_acquired_owner_receipt(name, source)
