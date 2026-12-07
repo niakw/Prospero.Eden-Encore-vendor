@@ -180,8 +180,8 @@ public:
         index_type = IndexTypeFromNumElements(device, num_indices);
 
         const u32 num_quads = GetQuadsNum(num_indices);
-        const u32 num_triangle_indices = num_quads * 6;
-        const u32 num_first_offset_copies = 4;
+        const u64 num_triangle_indices = u64{num_quads} * 6;
+        const u32 num_first_offset_copies = VerticesPerStep();
         const size_t bytes_per_index = BytesPerIndex(index_type);
         const size_t size_bytes = num_triangle_indices * bytes_per_index * num_first_offset_copies;
         const VkBufferCreateInfo buffer_ci = {
@@ -248,15 +248,16 @@ public:
 
     void BindBuffer(u32 first) {
         const VkIndexType index_type_ = index_type;
-        const size_t sub_first_offset = static_cast<size_t>(first % 4) * GetQuadsNum(num_indices);
+        const size_t sub_first_offset = static_cast<size_t>(first % VerticesPerStep()) * GetQuadsNum(num_indices);
         const size_t offset =
-            (sub_first_offset + GetQuadsNum(first)) * 6ULL * BytesPerIndex(index_type);
+            (sub_first_offset + first / VerticesPerStep()) * 6ULL * BytesPerIndex(index_type);
         scheduler.Record([buffer_ = *buffer, index_type_, offset](vk::CommandBuffer cmdbuf) {
             cmdbuf.BindIndexBuffer(buffer_, offset, index_type_);
         });
     }
 
 protected:
+    virtual u32 VerticesPerStep() const = 0;
     virtual u32 GetQuadsNum(u32 num_indices) const = 0;
 
     virtual void MakeAndUpdateIndices(u8* staging_data, size_t quad_size, u32 quad, u32 first) = 0;
@@ -281,6 +282,7 @@ public:
     ~QuadArrayIndexBuffer() = default;
 
 private:
+    u32 VerticesPerStep() const override { return 4; }
     u32 GetQuadsNum(u32 num_indices_) const override {
         return num_indices_ / 4;
     }
@@ -321,6 +323,7 @@ public:
     ~QuadStripIndexBuffer() = default;
 
 private:
+    u32 VerticesPerStep() const override { return 2; }
     u32 GetQuadsNum(u32 num_indices_) const override {
         return num_indices_ >= 4 ? (num_indices_ - 2) / 2 : 0;
     }
