@@ -470,7 +470,7 @@ private:
 
     void BindHostTransformFeedbackBuffers();
 
-    void BindHostVertexBuffer(u32 index, Buffer& buffer, u32 offset, u32 size, u32 stride);
+    void BindHostVertexBuffer(u32 index, Buffer& buffer, u64 offset, u32 size, u32 stride);
 
     void BindHostComputeUniformBuffers();
 
@@ -523,6 +523,8 @@ private:
 
     [[nodiscard]] BufferId CreateBuffer(DAddr device_addr, u64 wanted_size,
                                         bool sparse_compatible);
+
+    void CreateInlineBuffer(u64 size);
 
     void Register(BufferId buffer_id);
 

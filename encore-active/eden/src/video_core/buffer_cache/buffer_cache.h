@@ -142,6 +142,7 @@ void BufferCache<P>::RunGarbageCollector() {
                     });
             };
             for (const BufferId id : ids) {
+                if (id == inline_buffer_id) continue;
                 const auto& buffer = slot_buffers[id];
                 plan(id, buffer.CpuAddr(), buffer.SizeBytes());
                 if (oversized) break;
@@ -226,8 +227,10 @@ void BufferCache<P>::RunGarbageCollector() {
                 return;
             }
             for (const BufferId id : ids) {
-                auto& buffer = slot_buffers[id];
-                publish(buffer.CpuAddr(), buffer.SizeBytes());
+                if (id != inline_buffer_id) {
+                    auto& buffer = slot_buffers[id];
+                    publish(buffer.CpuAddr(), buffer.SizeBytes());
+                }
                 DeleteBuffer(id);
             }
         };
@@ -255,8 +258,10 @@ void BufferCache<P>::RunGarbageCollector() {
             return true;
         }
         --num_iterations;
-        auto& buffer = slot_buffers[buffer_id];
-        DownloadBufferMemory(buffer);
+        if (buffer_id != inline_buffer_id) {
+            auto& buffer = slot_buffers[buffer_id];
+            DownloadBufferMemory(buffer);
+        }
         DeleteBuffer(buffer_id);
         return false;
     };
@@ -1336,7 +1341,8 @@ template <class P>
 void BufferCache<P>::BindHostIndexBuffer() {
     Buffer& buffer = slot_buffers[channel_state->index_buffer.buffer_id];
     TouchBuffer(buffer, channel_state->index_buffer.buffer_id);
-    const u32 offset = buffer.Offset(channel_state->index_buffer.device_addr);
+    const u64 offset = channel_state->index_buffer.buffer_id != NULL_BUFFER_ID
+                           ? buffer.Offset64(channel_state->index_buffer.device_addr) : 0;
     const u32 size = channel_state->index_buffer.size;
     const auto& draw_state = maxwell3d->draw_manager.draw_state;
     if (draw_state.inline_index_draw_indexes.empty()) {
@@ -1352,8 +1358,14 @@ void BufferCache<P>::BindHostIndexBuffer() {
         }
     }
     if constexpr (HAS_FULL_INDEX_AND_PRIMITIVE_SUPPORT) {
-        const u32 new_offset = offset + draw_state.index_buffer.first * u32(draw_state.index_buffer.FormatSizeInBytes());
-        runtime.BindIndexBuffer(buffer, new_offset, size);
+        // OpenGL direct draws consume first via the bound byte offset.
+        // Indirect draws carry their own firstIndex in the command stream.
+        const u64 first_bytes = current_draw_indirect ? 0 :
+            u64{draw_state.index_buffer.first} * draw_state.index_buffer.FormatSizeInBytes();
+        const u64 new_offset = offset + first_bytes;
+        buffer.MarkUsage(offset, size);
+        runtime.BindIndexBuffer(buffer, new_offset, first_bytes <= size ?
+            static_cast<u32>(size - first_bytes) : 0);
     } else {
         buffer.MarkUsage(offset, size);
         runtime.BindIndexBuffer(draw_state.topology, draw_state.index_buffer.format, draw_state.index_buffer.first, draw_state.index_buffer.count, buffer, offset, size);
@@ -1361,7 +1373,7 @@ void BufferCache<P>::BindHostIndexBuffer() {
 }
 
 template <class P>
-void BufferCache<P>::BindHostVertexBuffer(u32 index, Buffer& buffer, u32 offset, u32 size,
+void BufferCache<P>::BindHostVertexBuffer(u32 index, Buffer& buffer, u64 offset, u32 size,
                                           u32 stride) {
     if constexpr (IS_OPENGL) {
         runtime.BindVertexBuffer(index, buffer, offset, size, stride);
@@ -1432,7 +1444,7 @@ void BufferCache<P>::BindHostVertexBuffers() {
             }
             flags[Dirty::VertexBuffer0 + index] = false;
             const u32 stride = maxwell3d->regs.vertex_streams[index].stride;
-            const u32 offset = buffer.Offset(binding.device_addr);
+            const u64 offset = binding.buffer_id != NULL_BUFFER_ID ? buffer.Offset64(binding.device_addr) : 0;
             buffer.MarkUsage(offset, binding.size);
             if (!bindings.buffers.empty() && index != last_index + 1) {
                 flush_bindings();
@@ -1475,7 +1487,7 @@ void BufferCache<P>::BindHostVertexBuffers() {
                 Buffer& buffer = slot_buffers[binding.buffer_id];
 
                 const u32 stride = maxwell3d->regs.vertex_streams[index].stride;
-                const u32 offset = buffer.Offset(binding.device_addr);
+                const u64 offset = binding.buffer_id != NULL_BUFFER_ID ? buffer.Offset64(binding.device_addr) : 0;
                 buffer.MarkUsage(offset, binding.size);
 
                 host_bindings.buffers.push_back(&buffer);
@@ -1772,7 +1784,7 @@ void BufferCache<P>::BindHostTransformFeedbackBuffers() {
         const bool has_layout = control.varying_count != 0 || control.stride != 0;
 
         Buffer* host_buffer = &slot_buffers[NULL_BUFFER_ID];
-        u32 offset = 0;
+        u64 offset = 0;
         u32 size = 0;
 
         if (has_layout && binding.buffer_id != NULL_BUFFER_ID && binding.size != 0) {
@@ -1781,7 +1793,7 @@ void BufferCache<P>::BindHostTransformFeedbackBuffers() {
             size = binding.size;
             SynchronizeBuffer(buffer, binding.device_addr, size);
             MarkWrittenBuffer(binding.buffer_id, binding.device_addr, size);
-            offset = buffer.Offset(binding.device_addr);
+            offset = buffer.Offset64(binding.device_addr);
             buffer.MarkUsage(offset, size);
             host_buffer = &buffer;
         }
@@ -1956,16 +1968,14 @@ void BufferCache<P>::UpdateIndexBuffer() {
             return;
         }
         const u32 inline_index_size = static_cast<u32>(inline_size);
+        if (inline_buffer_id != NULL_BUFFER_ID &&
+            slot_buffers[inline_buffer_id].SizeBytes() < buffer_size) [[unlikely]] {
+            // Inline indices have no guest physical address. Retire the
+            // previous allocation normally, including all channel references.
+            DeleteBuffer(inline_buffer_id);
+        }
         if (inline_buffer_id == NULL_BUFFER_ID) [[unlikely]] {
-            inline_buffer_id = CreateBuffer(0, buffer_size, false);
-        }
-        if (inline_buffer_id == NULL_BUFFER_ID) {
-            channel_state->index_buffer = NULL_BINDING;
-            return;
-        }
-        if (slot_buffers[inline_buffer_id].SizeBytes() < buffer_size) [[unlikely]] {
-            slot_buffers.erase(inline_buffer_id);
-            inline_buffer_id = CreateBuffer(0, buffer_size, false);
+            CreateInlineBuffer(buffer_size);
         }
         if (inline_buffer_id == NULL_BUFFER_ID) {
             channel_state->index_buffer = NULL_BINDING;
@@ -2487,6 +2497,17 @@ BufferId BufferCache<P>::CreateBuffer(DAddr device_addr, u64 wanted_size,
 }
 
 template <class P>
+void BufferCache<P>::CreateInlineBuffer(u64 size) {
+    // The slot participates in LRU, memory accounting and GPU retirement,
+    // but must never become the owner of physical guest pages at address 0.
+    inline_buffer_id = slot_buffers.insert(runtime, DAddr{0}, size, false);
+    auto& buffer = slot_buffers[inline_buffer_id];
+    runtime.ClearBuffer(buffer, 0, buffer.SizeBytes(), 0);
+    buffer.MarkUsage(0, buffer.SizeBytes());
+    Register(inline_buffer_id);
+}
+
+template <class P>
 void BufferCache<P>::Register(BufferId buffer_id) {
     ChangeRegister<true>(buffer_id);
 }
@@ -2502,7 +2523,9 @@ void BufferCache<P>::ChangeRegister(BufferId buffer_id) {
     Buffer& buffer = slot_buffers[buffer_id];
     const auto size = buffer.SizeBytes();
     if (insert) {
-        ::Eden::BufferPages::Mark(buffer.CpuAddr(), size);
+        if (buffer_id != inline_buffer_id) {
+            ::Eden::BufferPages::Mark(buffer.CpuAddr(), size);
+        }
         total_used_memory += Common::AlignUp(size, 1024);
         buffer.setLRUID(lru_cache.Insert(buffer_id, frame_tick));
     } else {
@@ -2517,6 +2540,9 @@ void BufferCache<P>::ChangeRegister(BufferId buffer_id) {
         total_used_memory -= Common::AlignUp(size, 1024);
 #endif
         lru_cache.Free(buffer.getLRUID());
+    }
+    if (buffer_id == inline_buffer_id) {
+        return;
     }
     const DAddr device_addr_begin = buffer.CpuAddr();
     const DAddr device_addr_end = device_addr_begin + size;
@@ -2844,7 +2870,7 @@ void BufferCache<P>::DeleteBuffer(BufferId buffer_id, bool do_not_mark) {
     }
 
     // Mark the whole buffer as CPU written to stop tracking CPU writes
-    if (!do_not_mark) {
+    if (!do_not_mark && buffer_id != inline_buffer_id) {
         Buffer& buffer = slot_buffers[buffer_id];
         memory_tracker.MarkRegionAsCpuModified(buffer.CpuAddr(), buffer.SizeBytes());
     }
@@ -2870,6 +2896,9 @@ void BufferCache<P>::DeleteBuffer(BufferId buffer_id, bool do_not_mark) {
 #endif
 
     slot_buffers.erase(buffer_id);
+    if (buffer_id == inline_buffer_id) {
+        inline_buffer_id = NULL_BUFFER_ID;
+    }
 }
 
 template <class P>

@@ -215,18 +215,18 @@ void BufferCacheRuntime::ClearBuffer(Buffer& dest_buffer, u32 offset, size_t siz
                               static_cast<GLsizeiptr>(size), GL_RED_INTEGER, GL_UNSIGNED_INT, &value);
 }
 
-void BufferCacheRuntime::BindIndexBuffer(Buffer& buffer, u32 offset, u32 size) {
+void BufferCacheRuntime::BindIndexBuffer(Buffer& buffer, u64 offset, u32 size) {
     if (has_unified_vertex_buffers) {
         buffer.MakeResident(GL_READ_ONLY);
         glBufferAddressRangeNV(GL_ELEMENT_ARRAY_ADDRESS_NV, 0, buffer.HostGpuAddr() + offset,
-                               static_cast<GLsizeiptr>(Common::AlignUp(size, 4)));
+                               static_cast<GLsizeiptr>(Common::AlignUp(u64{size}, u64{4})));
     } else {
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, buffer.Handle());
         index_buffer_offset = offset;
     }
 }
 
-void BufferCacheRuntime::BindVertexBuffer(u32 index, Buffer& buffer, u32 offset, u32 size,
+void BufferCacheRuntime::BindVertexBuffer(u32 index, Buffer& buffer, u64 offset, u32 size,
                                           u32 stride) {
     if (index >= max_attributes) {
         return;
@@ -243,15 +243,22 @@ void BufferCacheRuntime::BindVertexBuffer(u32 index, Buffer& buffer, u32 offset,
 }
 
 void BufferCacheRuntime::BindVertexBuffers(VideoCommon::HostBindings<Buffer>& bindings) {
-    // TODO: Should HostBindings provide the correct runtime types to avoid these transforms?
+    // Clamp before subtraction or probing any host handle.
+    if (bindings.min_index >= max_attributes || bindings.buffers.empty()) {
+        return;
+    }
+    const u32 count = (std::min)(static_cast<u32>(bindings.buffers.size()),
+                                 max_attributes - bindings.min_index);
+    if (bindings.offsets.size() < count || bindings.sizes.size() < count ||
+        bindings.strides.size() < count || count > 32) {
+        return;
+    }
     std::array<GLuint, 32> buffer_handles;
     std::array<GLsizei, 32> buffer_strides;
-    std::ranges::transform(bindings.buffers, buffer_handles.begin(),
-                           [](const Buffer* const buffer) { return buffer->Handle(); });
-    std::ranges::transform(bindings.strides, buffer_strides.begin(),
-                           [](u64 stride) { return static_cast<GLsizei>(stride); });
-    const u32 count =
-        (std::min)(static_cast<u32>(bindings.buffers.size()), max_attributes - bindings.min_index);
+    for (u32 index = 0; index < count; ++index) {
+        buffer_handles[index] = bindings.buffers[index]->Handle();
+        buffer_strides[index] = static_cast<GLsizei>(bindings.strides[index]);
+    }
     if (has_unified_vertex_buffers) {
         for (u32 index = 0; index < count; ++index) {
             Buffer& buffer = *bindings.buffers[index];
@@ -353,7 +360,7 @@ void BufferCacheRuntime::BindComputeStorageBuffer(u32 binding_index, Buffer& buf
     }
 }
 
-void BufferCacheRuntime::BindTransformFeedbackBuffer(u32 index, Buffer& buffer, u32 offset,
+void BufferCacheRuntime::BindTransformFeedbackBuffer(u32 index, Buffer& buffer, u64 offset,
                                                      u32 size) {
     glBindBufferRange(GL_TRANSFORM_FEEDBACK_BUFFER, index, buffer.Handle(),
                       static_cast<GLintptr>(offset), static_cast<GLsizeiptr>(size));
