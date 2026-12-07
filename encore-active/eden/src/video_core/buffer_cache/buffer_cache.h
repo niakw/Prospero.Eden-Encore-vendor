@@ -760,19 +760,34 @@ void BufferCache<P>::DisableGraphicsUniformBuffer(size_t stage, u32 index) {
 }
 
 template <class P>
-void BufferCache<P>::UpdateGraphicsBuffers(bool is_indexed) {
+bool BufferCache<P>::UpdateGraphicsBuffers(bool is_indexed) {
+    span_admission_failed = false;
     do {
         channel_state->has_deleted_buffers = false;
         DoUpdateGraphicsBuffers(is_indexed);
     } while (channel_state->has_deleted_buffers);
+    if (span_admission_failed) {
+        // Update may have consumed geometry dirty bits. The rejected draw
+        // must not leave the next draw using an incomplete host binding.
+        auto& flags = maxwell3d->dirty.flags;
+        flags[Dirty::IndexBuffer] = true;
+        flags[Dirty::VertexBuffers] = true;
+        for (u32 index = 0; index < NUM_VERTEX_BUFFERS; ++index) {
+            flags[Dirty::VertexBuffer0 + index] = true;
+        }
+        return false;
+    }
+    return true;
 }
 
 template <class P>
-void BufferCache<P>::UpdateComputeBuffers() {
+bool BufferCache<P>::UpdateComputeBuffers() {
+    span_admission_failed = false;
     do {
         channel_state->has_deleted_buffers = false;
         DoUpdateComputeBuffers();
     } while (channel_state->has_deleted_buffers);
+    return !span_admission_failed;
 }
 
 template <class P>
@@ -1924,14 +1939,33 @@ void BufferCache<P>::UpdateIndexBuffer() {
     }
     flags[Dirty::IndexBuffer] = false;
     if (!draw_state.inline_index_draw_indexes.empty()) [[unlikely]] {
-        auto inline_index_size = static_cast<u32>(draw_state.inline_index_draw_indexes.size());
-        u32 buffer_size = Common::AlignUp(inline_index_size, CACHING_PAGESIZE);
+        const u64 inline_size = draw_state.inline_index_draw_indexes.size();
+        if (inline_size > u64{~u32{0}}) {
+            span_admission_failed = true;
+            channel_state->index_buffer = NULL_BINDING;
+            return;
+        }
+        const u64 buffer_size = Common::AlignUp(inline_size, u64{CACHING_PAGESIZE});
+        if (buffer_size > u64{~u32{0}}) {
+            span_admission_failed = true;
+            channel_state->index_buffer = NULL_BINDING;
+            return;
+        }
+        const u32 inline_index_size = static_cast<u32>(inline_size);
         if (inline_buffer_id == NULL_BUFFER_ID) [[unlikely]] {
             inline_buffer_id = CreateBuffer(0, buffer_size, false);
+        }
+        if (inline_buffer_id == NULL_BUFFER_ID) {
+            channel_state->index_buffer = NULL_BINDING;
+            return;
         }
         if (slot_buffers[inline_buffer_id].SizeBytes() < buffer_size) [[unlikely]] {
             slot_buffers.erase(inline_buffer_id);
             inline_buffer_id = CreateBuffer(0, buffer_size, false);
+        }
+        if (inline_buffer_id == NULL_BUFFER_ID) {
+            channel_state->index_buffer = NULL_BINDING;
+            return;
         }
         channel_state->index_buffer = Binding{
             .device_addr = 0,
@@ -2221,7 +2255,8 @@ void BufferCache<P>::SynchronizeBufferWrites(Buffer& buffer) {
 
 template <class P>
 typename BufferCache<P>::OverlapResult BufferCache<P>::ResolveOverlaps(DAddr device_addr,
-                                                                       u32 wanted_size) {
+                                                                       u64 wanted_size,
+                                                                       bool allow_stream_leap) {
     static constexpr int STREAM_LEAP_THRESHOLD = 16;
     boost::container::small_vector<BufferId, 16> overlap_ids;
     boost::container::small_vector<BufferId, 2> cut_ids;
@@ -2319,7 +2354,7 @@ typename BufferCache<P>::OverlapResult BufferCache<P>::ResolveOverlaps(DAddr dev
             end = overlap_end;
         }
         stream_score += overlap.StreamScore();
-        if (stream_score > STREAM_LEAP_THRESHOLD && !has_stream_leap) {
+        if (allow_stream_leap && stream_score > STREAM_LEAP_THRESHOLD && !has_stream_leap) {
             // When this memory region has been joined a bunch of times, we assume it's being used
             // as a stream buffer. Increase the size to skip constantly recreating buffers.
             has_stream_leap = true;
@@ -2365,18 +2400,58 @@ void BufferCache<P>::JoinOverlap(BufferId new_buffer_id, BufferId overlap_id,
 }
 
 template <class P>
-BufferId BufferCache<P>::CreateBuffer(DAddr device_addr, u32 wanted_size,
+BufferId BufferCache<P>::CreateBuffer(DAddr device_addr, u64 wanted_size,
                                       bool sparse_compatible) {
-    DAddr device_addr_end = Common::AlignUp(device_addr + wanted_size, CACHING_PAGESIZE);
+    // Preserve the full interval through page alignment and overlap resolution.
+    // The remaining binding/offset ABI is u32: never publish a wider owner
+    // until ALL of its consumers can address it without narrowing.
+    constexpr u64 max_owner_size = u64{~u32{0}};
+    const u64 table_limit = u64{page_table.size()} << CACHING_PAGEBITS;
+    if (wanted_size == 0 || device_addr >= table_limit ||
+        wanted_size > table_limit - device_addr) {
+        span_admission_failed = true;
+        return NULL_BUFFER_ID;
+    }
+    const DAddr device_addr_end = Common::AlignUp(device_addr + wanted_size, CACHING_PAGESIZE);
     device_addr = Common::AlignDown(device_addr, CACHING_PAGESIZE);
-    wanted_size = static_cast<u32>(device_addr_end - device_addr);
-    const OverlapResult overlap = ResolveOverlaps(device_addr, wanted_size);
+    wanted_size = device_addr_end - device_addr;
+    if (wanted_size > max_owner_size) {
+        span_admission_failed = true;
+        return NULL_BUFFER_ID;
+    }
+    auto overlap = ResolveOverlaps(device_addr, wanted_size);
+    // Picked is a traversal marker, not a reservation. Clear every marker
+    // before retrying or returning, including owners selected for clean cut.
+    const auto unpick = [&](const OverlapResult& result) {
+        for (const BufferId id : result.ids) {
+            slot_buffers[id].Unpick();
+        }
+        for (const BufferId id : result.cut) {
+            slot_buffers[id].Unpick();
+        }
+    };
+    const auto fits = [&](const OverlapResult& result) {
+        return result.begin <= device_addr && result.end >= device_addr_end &&
+               result.end <= table_limit && result.end > result.begin &&
+               result.end - result.begin <= max_owner_size;
+    };
+    unpick(overlap);
+    if (!fits(overlap) && overlap.has_stream_leap) {
+        // Speculative stream growth must not make an otherwise representable
+        // draw fail. Re-resolve the exact required interval without the leap.
+        overlap = ResolveOverlaps(device_addr, wanted_size, false);
+        unpick(overlap);
+    }
+    if (!fits(overlap)) {
+        span_admission_failed = true;
+        return NULL_BUFFER_ID;
+    }
     // Cut only clean, previously used owners. Normal deletion marks the
     // guest range CPU-dirty for future uploads and retains in-flight storage.
     for (const BufferId cut_id : overlap.cut) {
         DeleteBuffer(cut_id);
     }
-    const u32 size = static_cast<u32>(overlap.end - overlap.begin);
+    const u64 size = overlap.end - overlap.begin;
     const BufferId new_buffer_id =
         slot_buffers.insert(runtime, overlap.begin, size, sparse_compatible);
     auto& new_buffer = slot_buffers[new_buffer_id];

@@ -556,7 +556,9 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
         maxwell3d->dirty.flags[Dirty::VertexInput] = true;
     }
 
-    buffer_cache.UpdateGraphicsBuffers(is_indexed);
+    if (!buffer_cache.UpdateGraphicsBuffers(is_indexed)) {
+        return false;
+    }
     buffer_cache.BindHostGeometryBuffers(is_indexed);
 
     guest_descriptor_queue.Acquire(scheduler, num_descriptor_entries, uses_descriptor_buffer);

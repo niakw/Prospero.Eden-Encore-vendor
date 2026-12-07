@@ -454,7 +454,9 @@ void RasterizerOpenGL::DispatchCompute() {
         program_manager.LocalMemoryWarmup();
     }
     pipeline->SetEngine(kepler_compute, gpu_memory);
-    pipeline->Configure();
+    if (!pipeline->Configure()) {
+        return;
+    }
     if (indirect_address) {
         // DispatchIndirect
         static constexpr auto sync_info = VideoCommon::ObtainBufferSynchronize::FullSynchronize;

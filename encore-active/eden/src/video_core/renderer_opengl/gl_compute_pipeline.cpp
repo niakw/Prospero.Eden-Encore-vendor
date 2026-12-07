@@ -80,7 +80,7 @@ ComputePipeline::ComputePipeline(const Device& device, TextureCache& texture_cac
     }
 }
 
-void ComputePipeline::Configure() {
+bool ComputePipeline::Configure() {
     buffer_cache.SetComputeUniformBufferState(info.constant_buffer_mask, &uniform_buffer_sizes);
     buffer_cache.UnbindComputeStorageBuffers();
     size_t ssbo_index{};
@@ -192,7 +192,9 @@ void ComputePipeline::Configure() {
     std::ranges::for_each(info.texture_buffer_descriptors, add_buffer);
     std::ranges::for_each(info.image_buffer_descriptors, add_buffer);
 
-    buffer_cache.UpdateComputeBuffers();
+    if (!buffer_cache.UpdateComputeBuffers()) {
+        return false;
+    }
 
     buffer_cache.runtime.SetEnableStorageBuffers(use_storage_buffers);
     buffer_cache.runtime.SetImagePointers(textures.data(), images.data());
@@ -264,6 +266,7 @@ void ComputePipeline::Configure() {
     if (image_binding != 0) {
         glBindImageTextures(0, image_binding, images.data());
     }
+    return true;
 }
 
 void ComputePipeline::WaitForBuild() {

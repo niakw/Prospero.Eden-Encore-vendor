@@ -263,9 +263,9 @@ public:
 
     void DisableGraphicsUniformBuffer(size_t stage, u32 index);
 
-    void UpdateGraphicsBuffers(bool is_indexed);
+    [[nodiscard]] bool UpdateGraphicsBuffers(bool is_indexed);
 
-    void UpdateComputeBuffers();
+    [[nodiscard]] bool UpdateComputeBuffers();
 
     void BindHostGeometryBuffers(bool is_indexed);
 
@@ -376,6 +376,7 @@ public:
     bool any_buffer_uploaded = false;
 
 private:
+    bool span_admission_failed = false;
     template <typename Mask, typename Func>
     static void ForEachEnabledBit(Mask enabled_mask, Func&& func) {
         // Iterate occupied binding slots directly; preserve the original
@@ -473,11 +474,12 @@ private:
     // Same fence-wait member as the maintained R437 BufferCache body.
     void SynchronizeBufferWrites(Buffer& buffer);
 
-    [[nodiscard]] OverlapResult ResolveOverlaps(DAddr device_addr, u32 wanted_size);
+    [[nodiscard]] OverlapResult ResolveOverlaps(DAddr device_addr, u64 wanted_size,
+                                                bool allow_stream_leap = true);
 
     void JoinOverlap(BufferId new_buffer_id, BufferId overlap_id, bool accumulate_stream_score);
 
-    [[nodiscard]] BufferId CreateBuffer(DAddr device_addr, u32 wanted_size,
+    [[nodiscard]] BufferId CreateBuffer(DAddr device_addr, u64 wanted_size,
                                         bool sparse_compatible);
 
     void Register(BufferId buffer_id);

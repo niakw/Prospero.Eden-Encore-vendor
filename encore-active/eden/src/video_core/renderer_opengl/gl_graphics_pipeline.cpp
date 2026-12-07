@@ -443,7 +443,9 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
     if constexpr (Spec::enabled_stages[4]) {
         bind_stage_info(4);
     }
-    buffer_cache.UpdateGraphicsBuffers(is_indexed);
+    if (!buffer_cache.UpdateGraphicsBuffers(is_indexed)) {
+        return false;
+    }
     buffer_cache.BindHostGeometryBuffers(is_indexed);
 
     if (!IsBuilt()) {

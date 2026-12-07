@@ -53,7 +53,7 @@ public:
                              const Shader::Info& info_, std::string code, std::vector<u32> code_v,
                              bool force_context_flush = false);
 
-    void Configure();
+    [[nodiscard]] bool Configure();
 
     [[nodiscard]] bool WritesGlobalMemory() const noexcept {
         return writes_global_memory;

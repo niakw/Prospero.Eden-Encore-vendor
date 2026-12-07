@@ -856,7 +856,9 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
     }
 
     { ::Eden::Performance::CachePhaseTimer cost{::Eden::Performance::CachePhase::GraphicsBufferUpdate};
-        buffer_cache.UpdateGraphicsBuffers(is_indexed);
+        if (!buffer_cache.UpdateGraphicsBuffers(is_indexed)) {
+            return false;
+        }
     }
     buffer_cache.BindHostGeometryBuffers(is_indexed);
 
