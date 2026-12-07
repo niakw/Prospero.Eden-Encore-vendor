@@ -4809,7 +4809,129 @@ def restore_fragment_attachment_successor(name, source):
     assert forward == original
     return source
 
+# Exact owner-span admission successor; reverse only historical audit copies.
+_OWNER_SPAN_ADMISSION_RECEIPTS = {
+  "vk_graphics_pipeline.cpp": [
+    "89996fc74906a82bd45d008ba408f794247177b0",
+    "3ae467086c3b9edb3b7cd4be0dcb585a63c72adf",
+    [
+      [
+        "    if (!buffer_cache.UpdateGraphicsBuffers(is_indexed)) {\n        return false;\n    }",
+        "    buffer_cache.UpdateGraphicsBuffers(is_indexed);"
+      ]
+    ]
+  ],
+  "vk_graphics_pipeline_cost.cpp": [
+    "f44c2c08fe03d8922bbbc18da9a754666411b7fb",
+    "46feafcd8634ad575d97fd4438e3016bf6f48f8b",
+    [
+      [
+        "        if (!buffer_cache.UpdateGraphicsBuffers(is_indexed)) {\n            return false;\n        }",
+        "        buffer_cache.UpdateGraphicsBuffers(is_indexed);"
+      ]
+    ]
+  ],
+  "vk_compute_pipeline.cpp": [
+    "cd784dae0b2f5623b39d7ed9f3a56e309d1f17bb",
+    "ae71556cb463478ce2d0da8aabf3b704a65055f6",
+    [
+      [
+        "    if (!buffer_cache.UpdateComputeBuffers()) {\n        return false;\n    }",
+        "    buffer_cache.UpdateComputeBuffers();"
+      ]
+    ]
+  ],
+  "vk_compute_pipeline_cost.cpp": [
+    "5d760da00e0b3f563b8354ef3c048c71a98d07fe",
+    "c3f8b8653d4348454650a1e04c6b54a1cd64465f",
+    [
+      [
+        "    if (!buffer_cache.UpdateComputeBuffers()) {\n        return false;\n    }",
+        "    buffer_cache.UpdateComputeBuffers();"
+      ]
+    ]
+  ],
+  "gl_graphics_pipeline.cpp": [
+    "6bf8477dc7bf8df6cc9b70d0e9851099dec92bcf",
+    "579edebc98f787acdf6a5824ec4b5be90862a01c",
+    [
+      [
+        "    if (!buffer_cache.UpdateGraphicsBuffers(is_indexed)) {\n        return false;\n    }",
+        "    buffer_cache.UpdateGraphicsBuffers(is_indexed);"
+      ]
+    ]
+  ],
+  "gl_compute_pipeline.cpp": [
+    "f932ce61e21d05998fb67de8831e72db5ed574cb",
+    "a73ce66b8a5ede6d98ffc410bc3ceef235b9f2dd",
+    [
+      [
+        "    if (!buffer_cache.UpdateComputeBuffers()) {\n        return false;\n    }",
+        "    buffer_cache.UpdateComputeBuffers();"
+      ],
+      [
+        "bool ComputePipeline::Configure() {",
+        "void ComputePipeline::Configure() {"
+      ],
+      [
+        "    }\n    return true;\n}\n\nvoid ComputePipeline::WaitForBuild()",
+        "    }\n}\n\nvoid ComputePipeline::WaitForBuild()"
+      ]
+    ]
+  ],
+  "gl_compute_pipeline.h": [
+    "c26b4fa5e2c326a8b535c8df2d50d6275c8fe2f7",
+    "33ec052a5185d5b5db8a1a772ff9ccad5febc81c",
+    [
+      [
+        "    [[nodiscard]] bool Configure();",
+        "    void Configure();"
+      ]
+    ]
+  ],
+  "gl_rasterizer.cpp": [
+    "763c73800690b5f221b343072166d1b58b1c2247",
+    "6b2a21bd3de27d7f70171443101e269ba9681a47",
+    [
+      [
+        "    if (!pipeline->Configure()) {\n        return;\n    }",
+        "    pipeline->Configure();"
+      ]
+    ]
+  ],
+  "gl_rasterizer_dev.cpp": [
+    "f1936ead53f6368767d5bfe3899e8f3280025ea0",
+    "484ca908808e90a30e28412dcceb03178b134ce2",
+    [
+      [
+        "    if (!pipeline->Configure()) {\n        return;\n    }",
+        "    pipeline->Configure();"
+      ]
+    ]
+  ]
+}
+
+def restore_owner_span_admission(name, source):
+    receipt = _OWNER_SPAN_ADMISSION_RECEIPTS.get(name.split('/')[-1])
+    if receipt is None:
+        return source
+    previous, current, edits = receipt
+    if blob(source.encode()) != current:
+        return source
+    original = source
+    for newer, older in edits:
+        assert source.count(newer) == 1, (name, 'owner admission reverse drift')
+        source = source.replace(newer, older, 1)
+    assert blob(source.encode()) == previous, (name, 'owner admission predecessor drift')
+    forward = source
+    for newer, older in reversed(edits):
+        assert forward.count(older) == 1, (name, 'owner admission forward drift')
+        forward = forward.replace(older, newer, 1)
+    assert forward == original
+    return source
+
 def restore_literal_bits(name, source):
+    source = restore_owner_span_admission(name, source)
     source = restore_fragment_attachment_successor(name, source)
     source = restore_track_depth(name, source)
     name = name.split('/')[-1]
@@ -5064,6 +5186,7 @@ def restore_stage_storage_budget(name, source):
     return source
 
 def restore_packed_r16(name, source):
+    source = restore_owner_span_admission(name, source)
     source = restore_stage_storage_budget(name, source)
     source = restore_native_astc_tiling(name, source)
     if name.split('/')[-1] == 'vk_pipeline_cache_cost.cpp' and blob(source.encode()) == '24da5e7f7a11828c177fff959ea72f3dbe95dd6e':

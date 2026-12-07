@@ -2215,8 +2215,14 @@ BufferId BufferCache<P>::FindBuffer(DAddr device_addr, u32 size, bool sparse_com
     // An unmapped/invalid guest-physical address must never index outside
     // the fixed 16 GiB page table. Keep this guard before any buffer lookup.
     const u64 page = device_addr >> CACHING_PAGEBITS;
-    if (device_addr == 0 || page >= page_table.size() ||
+    // Empty and explicitly unbound slots retain the ordinary null binding.
+    if (device_addr == 0 || size == 0) {
+        return NULL_BUFFER_ID;
+    }
+    if (page >= page_table.size() ||
         size > (u64{page_table.size()} << CACHING_PAGEBITS) - device_addr) {
+        // A nonempty physical request is not an unbound descriptor.
+        span_admission_failed = true;
         return NULL_BUFFER_ID;
     }
     const BufferId buffer_id = page_table[page];
