@@ -4931,6 +4931,7 @@ def restore_owner_span_admission(name, source):
     return source
 
 def restore_literal_bits(name, source):
+    source = restore_geometry_offset_receipt(name, source)
     source = restore_dispatch_owner_receipt(name, source)
     source = restore_acquired_owner_receipt(name, source)
     source = restore_owner_span_admission(name, source)
@@ -5188,6 +5189,7 @@ def restore_stage_storage_budget(name, source):
     return source
 
 def restore_packed_r16(name, source):
+    source = restore_geometry_offset_receipt(name, source)
     source = restore_dispatch_owner_receipt(name, source)
     source = restore_acquired_owner_receipt(name, source)
     source = restore_owner_span_admission(name, source)
@@ -7091,6 +7093,7 @@ def restore_astc_batches_20261207(name, source):
 
 
 def restore_native_astc_tiling(name, source):
+    source = restore_geometry_offset_receipt(name, source)
     source = restore_dispatch_owner_receipt(name, source)
     source = restore_acquired_owner_receipt(name, source)
     source = restore_astc_partial_20261207(name, source)
@@ -10695,3 +10698,166 @@ def restore_dispatch_owner_receipt(name, source):
         assert "\n".join(lines) == source, name
         source = previous
     return source
+
+
+_GEOMETRY_OFFSET_RECEIPTS = {
+  "vk_compute_pass_cost.cpp": {
+    "before_blob": "05591d57dde7184a250d463116d40f7b9fd44b5d",
+    "after_blob": "8cc80b15e4ff5729ee707286df96b79c1ce47541",
+    "start": 298,
+    "before": [
+      "                                                      u32 src_offset) {",
+      "    const u32 staging_size = static_cast<u32>(num_vertices * sizeof(u16));",
+      "    const auto staging = staging_buffer_pool.Request(staging_size, MemoryUsage::DeviceLocal);",
+      "",
+      "    compute_pass_descriptor_queue.Acquire(scheduler, 2);",
+      "    compute_pass_descriptor_queue.AddBuffer(src_buffer, src_offset, num_vertices);",
+      "    compute_pass_descriptor_queue.AddBuffer(staging.buffer, staging.offset, staging_size);",
+      "    const void* const descriptor_data{compute_pass_descriptor_queue.UpdateData()};",
+      "",
+      "    scheduler.RequestOutsideRenderPassOperationContext();",
+      "    scheduler.Record([this, descriptor_data, num_vertices](vk::CommandBuffer cmdbuf) {",
+      "        static constexpr u32 DISPATCH_SIZE = 1024;",
+      "        static constexpr VkMemoryBarrier WRITE_BARRIER{",
+      "            .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,",
+      "            .pNext = nullptr,",
+      "            .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,",
+      "            .dstAccessMask = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT,",
+      "        };",
+      "        const VkDescriptorSet set = descriptor_allocator.Commit();",
+      "        device.GetLogical().UpdateDescriptorSet(set, *descriptor_template, descriptor_data);",
+      "        cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_COMPUTE, *pipeline);",
+      "        cmdbuf.BindDescriptorSets(VK_PIPELINE_BIND_POINT_COMPUTE, *layout, 0, set, {});",
+      "        cmdbuf.Dispatch(Common::DivCeil(num_vertices, DISPATCH_SIZE), 1, 1);",
+      "        cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,",
+      "                               VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, 0, WRITE_BARRIER);",
+      "    });",
+      "    return {staging.buffer, staging.offset};",
+      "}",
+      "",
+      "QuadIndexedPass::QuadIndexedPass(const Device& device_, Scheduler& scheduler_,",
+      "                                 DescriptorPool& descriptor_pool_,",
+      "                                 StagingBufferPool& staging_buffer_pool_,",
+      "                                 ComputePassDescriptorQueue& compute_pass_descriptor_queue_)",
+      "    : ComputePass(device_, scheduler_, descriptor_pool_, INPUT_OUTPUT_DESCRIPTOR_SET_BINDINGS,",
+      "                  INPUT_OUTPUT_DESCRIPTOR_UPDATE_TEMPLATE, INPUT_OUTPUT_BANK_INFO,",
+      "                  COMPUTE_PUSH_CONSTANT_RANGE<sizeof(u32) * 3>, VULKAN_QUAD_INDEXED_COMP_SPV),",
+      "      scheduler{scheduler_}, staging_buffer_pool{staging_buffer_pool_},",
+      "      compute_pass_descriptor_queue{compute_pass_descriptor_queue_} {}",
+      "",
+      "QuadIndexedPass::~QuadIndexedPass() = default;",
+      "",
+      "std::pair<VkBuffer, VkDeviceSize> QuadIndexedPass::Assemble(",
+      "    Tegra::Engines::Maxwell3D::Regs::IndexFormat index_format, u32 num_vertices, u32 base_vertex,",
+      "    VkBuffer src_buffer, u32 src_offset, bool is_strip) {"
+    ],
+    "after": [
+      "                                                      VkDeviceSize src_offset) {",
+      "    const u64 staging_size = u64{num_vertices} * sizeof(u16);",
+      "    const auto staging = staging_buffer_pool.Request(staging_size, MemoryUsage::DeviceLocal);",
+      "",
+      "    compute_pass_descriptor_queue.Acquire(scheduler, 2);",
+      "    compute_pass_descriptor_queue.AddBuffer(src_buffer, src_offset, num_vertices);",
+      "    compute_pass_descriptor_queue.AddBuffer(staging.buffer, staging.offset, staging_size);",
+      "    const void* const descriptor_data{compute_pass_descriptor_queue.UpdateData()};",
+      "",
+      "    scheduler.RequestOutsideRenderPassOperationContext();",
+      "    scheduler.Record([this, descriptor_data, num_vertices](vk::CommandBuffer cmdbuf) {",
+      "        static constexpr u32 DISPATCH_SIZE = 1024;",
+      "        static constexpr VkMemoryBarrier WRITE_BARRIER{",
+      "            .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,",
+      "            .pNext = nullptr,",
+      "            .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,",
+      "            .dstAccessMask = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT,",
+      "        };",
+      "        const VkDescriptorSet set = descriptor_allocator.Commit();",
+      "        device.GetLogical().UpdateDescriptorSet(set, *descriptor_template, descriptor_data);",
+      "        cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_COMPUTE, *pipeline);",
+      "        cmdbuf.BindDescriptorSets(VK_PIPELINE_BIND_POINT_COMPUTE, *layout, 0, set, {});",
+      "        cmdbuf.Dispatch(Common::DivCeil(num_vertices, DISPATCH_SIZE), 1, 1);",
+      "        cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,",
+      "                               VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, 0, WRITE_BARRIER);",
+      "    });",
+      "    return {staging.buffer, staging.offset};",
+      "}",
+      "",
+      "QuadIndexedPass::QuadIndexedPass(const Device& device_, Scheduler& scheduler_,",
+      "                                 DescriptorPool& descriptor_pool_,",
+      "                                 StagingBufferPool& staging_buffer_pool_,",
+      "                                 ComputePassDescriptorQueue& compute_pass_descriptor_queue_)",
+      "    : ComputePass(device_, scheduler_, descriptor_pool_, INPUT_OUTPUT_DESCRIPTOR_SET_BINDINGS,",
+      "                  INPUT_OUTPUT_DESCRIPTOR_UPDATE_TEMPLATE, INPUT_OUTPUT_BANK_INFO,",
+      "                  COMPUTE_PUSH_CONSTANT_RANGE<sizeof(u32) * 3>, VULKAN_QUAD_INDEXED_COMP_SPV),",
+      "      scheduler{scheduler_}, staging_buffer_pool{staging_buffer_pool_},",
+      "      compute_pass_descriptor_queue{compute_pass_descriptor_queue_} {}",
+      "",
+      "QuadIndexedPass::~QuadIndexedPass() = default;",
+      "",
+      "std::pair<VkBuffer, VkDeviceSize> QuadIndexedPass::Assemble(",
+      "    Tegra::Engines::Maxwell3D::Regs::IndexFormat index_format, u32 num_vertices, u32 base_vertex,",
+      "    VkBuffer src_buffer, VkDeviceSize src_offset, bool is_strip) {"
+    ]
+  },
+  "vk_compute_pass.h": {
+    "before_blob": "31f439183cf23d92e14950ef1e28c313f06852f5",
+    "after_blob": "6a36e2190acb186625dbb42a23e9ab38ff1298a7",
+    "start": 67,
+    "before": [
+      "                                               u32 src_offset);",
+      "",
+      "private:",
+      "    Scheduler& scheduler;",
+      "    StagingBufferPool& staging_buffer_pool;",
+      "    ComputePassDescriptorQueue& compute_pass_descriptor_queue;",
+      "};",
+      "",
+      "class QuadIndexedPass final : public ComputePass {",
+      "public:",
+      "    explicit QuadIndexedPass(const Device& device_, Scheduler& scheduler_,",
+      "                             DescriptorPool& descriptor_pool_,",
+      "                             StagingBufferPool& staging_buffer_pool_,",
+      "                             ComputePassDescriptorQueue& compute_pass_descriptor_queue_);",
+      "    ~QuadIndexedPass();",
+      "",
+      "    std::pair<VkBuffer, VkDeviceSize> Assemble(",
+      "        Tegra::Engines::Maxwell3D::Regs::IndexFormat index_format, u32 num_vertices,",
+      "        u32 base_vertex, VkBuffer src_buffer, u32 src_offset, bool is_strip);"
+    ],
+    "after": [
+      "                                               VkDeviceSize src_offset);",
+      "",
+      "private:",
+      "    Scheduler& scheduler;",
+      "    StagingBufferPool& staging_buffer_pool;",
+      "    ComputePassDescriptorQueue& compute_pass_descriptor_queue;",
+      "};",
+      "",
+      "class QuadIndexedPass final : public ComputePass {",
+      "public:",
+      "    explicit QuadIndexedPass(const Device& device_, Scheduler& scheduler_,",
+      "                             DescriptorPool& descriptor_pool_,",
+      "                             StagingBufferPool& staging_buffer_pool_,",
+      "                             ComputePassDescriptorQueue& compute_pass_descriptor_queue_);",
+      "    ~QuadIndexedPass();",
+      "",
+      "    std::pair<VkBuffer, VkDeviceSize> Assemble(",
+      "        Tegra::Engines::Maxwell3D::Regs::IndexFormat index_format, u32 num_vertices,",
+      "        u32 base_vertex, VkBuffer src_buffer, VkDeviceSize src_offset, bool is_strip);"
+    ]
+  }
+}
+
+def restore_geometry_offset_receipt(name, source):
+    record = _GEOMETRY_OFFSET_RECEIPTS.get(name.split('/')[-1])
+    if record is None or blob(source.encode()) != record["after_blob"]:
+        return source
+    start = record["start"]
+    before, after = record["before"], record["after"]
+    lines = source.split("\n")
+    assert lines[start:start+len(after)] == after, name
+    lines[start:start+len(after)] = before
+    previous = "\n".join(lines)
+    assert blob(previous.encode()) == record["before_blob"], name
+    lines[start:start+len(before)] = after
+    assert "\n".join(lines) == source, name
+    return previous
