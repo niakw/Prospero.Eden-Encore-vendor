@@ -401,6 +401,41 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
             if (!valid_storage_layout) return false;
         }
         const auto& cbufs{maxwell3d->state.shader_stages[stage].const_buffers};
+        // Every texture/image handle read indexes the Maxwell CBUF bank.
+        // Shader reflection is guest-derived; ASSERT-enabled is not a
+        // release-mode range check. Validate the entire active descriptor
+        // set before the first handle lookup or descriptor publication.
+        const auto valid_handles{[&](const auto& descriptors) {
+            for (const auto& desc : descriptors) {
+                if (desc.count == 0) continue;
+                if (desc.cbuf_index == Shader::IMMEDIATE_HANDLE_CBUF_INDEX) {
+                    if (desc.count != 1) return false;
+                    continue;
+                }
+                if (desc.cbuf_index == Shader::ATTRIBUTE_HANDLE_CBUF_INDEX) {
+                    // The portable owner has no attribute-handle consumer.
+                    return false;
+                }
+                if (desc.cbuf_index >= cbufs.size() ||
+                    !cbufs[desc.cbuf_index].enabled || desc.size_shift >= 32) {
+                    return false;
+                }
+                if (desc.has_secondary &&
+                    (desc.secondary_cbuf_index >= cbufs.size() ||
+                     !cbufs[desc.secondary_cbuf_index].enabled)) {
+                    return false;
+                }
+            }
+            return true;
+        }};
+        if ((Spec::has_texture_buffers &&
+             !valid_handles(info.texture_buffer_descriptors)) ||
+            (Spec::has_image_buffers &&
+             !valid_handles(info.image_buffer_descriptors)) ||
+            !valid_handles(info.texture_descriptors) ||
+            (Spec::has_images && !valid_handles(info.image_descriptors))) {
+            return false;
+        }
         const auto read_handle{[&](const auto& desc, u32 index) {
             if (desc.cbuf_index == Shader::IMMEDIATE_HANDLE_CBUF_INDEX) {
                 ASSERT(desc.count == 1);
