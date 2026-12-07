@@ -2409,7 +2409,11 @@ void BufferCache<P>::UpdateDrawIndirect() {
                     binding = NULL_BINDING;
                     return;
                 }
-                for (const VirtualSegment& segment : *found) {
+                // FindBuffer may merge owners and invalidate cached virtual
+                // ranges. Snapshot their mapping before the first allocation;
+                // later iterations must not dereference an evicted Query entry.
+                const VirtualSegments segments = *found;
+                for (const VirtualSegment& segment : segments) {
                     const BufferId owner = FindBuffer(segment.device_addr, segment.size,
                                                       runtime.PrefersSparseSources());
                     if (!owner) {
@@ -2424,12 +2428,12 @@ void BufferCache<P>::UpdateDrawIndirect() {
                     });
                 }
                 binding = Binding{
-                    .device_addr = found->front().device_addr,
+                    .device_addr = segments.front().device_addr,
                     .gpu_addr = gpu_addr,
                     .size = static_cast<u32>(size),
                     .buffer_id = NULL_BUFFER_ID,
                     .segment_first = static_cast<u32>(first),
-                    .segment_count = static_cast<u32>(found->size()),
+                    .segment_count = static_cast<u32>(segments.size()),
                 };
                 return;
             }
