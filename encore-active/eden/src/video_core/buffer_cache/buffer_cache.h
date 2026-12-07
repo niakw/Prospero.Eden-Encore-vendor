@@ -101,6 +101,18 @@ static_assert(!IsValidTransformFeedbackSpan(0, 0, 0));
 static_assert(!IsValidTransformFeedbackSpan((std::numeric_limits<GPUVAddr>::max)(), 1, 16));
 static_assert(!IsValidTransformFeedbackSpan((std::numeric_limits<GPUVAddr>::max)() - 3, 0, 8));
 
+// Native vertex-stream extents are 64-bit before reduction to the host
+// cache's u32 length. Refuse an overflowed guest endpoint instead of
+// accepting the wrapped low address as another GPU allocation.
+[[nodiscard]] constexpr bool IsValidVertexStreamEnd(GPUVAddr begin, u64 size) noexcept {
+    return size != 0 && size <= (std::numeric_limits<GPUVAddr>::max)() - begin;
+}
+
+static_assert(IsValidVertexStreamEnd(0, 1));
+static_assert(IsValidVertexStreamEnd((std::numeric_limits<GPUVAddr>::max)() - 1, 1));
+static_assert(!IsValidVertexStreamEnd((std::numeric_limits<GPUVAddr>::max)(), 1));
+static_assert(!IsValidVertexStreamEnd(0, 0));
+
 template <class P>
 BufferCache<P>::BufferCache(Tegra::MaxwellDeviceMemoryManager& device_memory_, Runtime& runtime_)
     : runtime{runtime_}, device_memory{device_memory_}, memory_tracker{device_memory} {
@@ -2318,6 +2330,12 @@ void BufferCache<P>::UpdateVertexBuffer(u32 index) {
     // Decode the actual class-specific byte range before reducing it to
     // the host cache's u32 binding size. NS2 does not program a Maxwell limit.
     const u64 address_size = array.enable ? maxwell3d->GetVertexStreamByteSize(index) : 0;
+    if (!IsValidVertexStreamEnd(gpu_addr_begin, address_size) ||
+        !gpu_memory->IsWithinGPUAddressRange(gpu_addr_begin)) {
+        channel_state->vertex_buffers[index] = NULL_BINDING;
+        UpdateVertexBufferSlot(index, NULL_BINDING);
+        return;
+    }
     const GPUVAddr gpu_addr_end = gpu_addr_begin + address_size;
     const std::optional<DAddr> device_addr = gpu_memory->GpuToCpuAddress(gpu_addr_begin);
     u32 size = static_cast<u32>((std::min)(address_size, static_cast<u64>(~u32{0})));
