@@ -2181,7 +2181,8 @@ void BufferCache<P>::BindHostComputeTextureBuffers() {
 
         const bool is_written =
             ((channel_state->written_compute_texture_buffers >> index) & 1) != 0;
-        if (is_written) {
+        // Keep the null descriptor position without publishing a fake write.
+        if (is_written && binding.buffer_id != NULL_BUFFER_ID && size != 0) {
             MarkWrittenBuffer(binding.buffer_id, binding.device_addr, size);
         }
 
