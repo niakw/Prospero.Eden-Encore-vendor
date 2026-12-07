@@ -590,14 +590,9 @@ bool BufferCacheRuntime::CanBindIndexBuffer(PrimitiveTopology topology, IndexFor
     if (quads || !widen) return true;
     // Host compute descriptors are storage-buffer ranges. A conversion
     // must not wrap a size, exceed the device range or dispatch limit.
-    const u64 max_range = device.GetMaxStorageBufferRange();
-    const u64 max_groups = device.GetMaxComputeWorkGroupCount()[0];
-    if (offset % device.GetStorageBufferAlignment() != 0 || size == 0) {
-        return false;
-    }
-    const u64 output_bytes = u64{size} * sizeof(u16);
-    return uint8_pass && u64{size} <= max_range && output_bytes <= max_range &&
-           (u64{size} + 1023) / 1024 <= max_groups;
+    return uint8_pass && PlanUint8IndexConversion(
+        offset, size, device.GetStorageBufferAlignment(),
+        device.GetMaxStorageBufferRange(), device.GetMaxComputeWorkGroupCount()[0]).has_value();
 }
 
 void BufferCacheRuntime::BindIndexBuffer(PrimitiveTopology topology, IndexFormat index_format,

@@ -55,6 +55,35 @@ private:
     vk::ShaderModule module;
 };
 
+// One admission contract for the index bind and its actual compute pass.
+// The SSBO must start at an aligned address. Widen any leading bytes too,
+// then bind past those converted bytes so guest firstIndex is unchanged.
+struct Uint8IndexConversionPlan {
+    VkDeviceSize input_offset{};
+    u32 input_count{};
+    VkDeviceSize output_size{};
+    VkDeviceSize output_bias{};
+};
+
+[[nodiscard]] inline std::optional<Uint8IndexConversionPlan> PlanUint8IndexConversion(
+    VkDeviceSize source_offset, u32 count, VkDeviceSize alignment,
+    VkDeviceSize max_range, u32 max_groups) {
+    if (count == 0 || alignment == 0) return std::nullopt;
+    const VkDeviceSize bias = source_offset % alignment;
+    if (bias > max_range || count > max_range - bias) return std::nullopt;
+    const VkDeviceSize converted = bias + count;
+    if (converted > u64{~u32{0}} || converted > max_range / sizeof(u16) ||
+        (converted + 1023) / 1024 > max_groups) {
+        return std::nullopt;
+    }
+    return Uint8IndexConversionPlan{
+        .input_offset = source_offset - bias,
+        .input_count = static_cast<u32>(converted),
+        .output_size = converted * sizeof(u16),
+        .output_bias = bias * sizeof(u16),
+    };
+}
+
 class Uint8Pass final : public ComputePass {
 public:
     explicit Uint8Pass(const Device& device_, Scheduler& scheduler_,
