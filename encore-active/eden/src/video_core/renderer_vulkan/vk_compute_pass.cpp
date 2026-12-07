@@ -674,7 +674,10 @@ void ASTCDecoderPass::Assemble(Image& image, const StagingBufferRef& map,
     if (was_rescaled) {
         image.ScaleUp();
     }
-    scheduler.Finish();
+    // Explicit layer batches are retired by the staging owner before reuse.
+    if (layer_count == 0) {
+        scheduler.Finish();
+    }
 }
 
 constexpr u32 BL3D_BINDING_INPUT_BUFFER  = 0;

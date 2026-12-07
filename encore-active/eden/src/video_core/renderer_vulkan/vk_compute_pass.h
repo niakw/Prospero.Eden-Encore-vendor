@@ -127,6 +127,8 @@ public:
                              MemoryAllocator& memory_allocator_);
     ~ASTCDecoderPass();
 
+    // Explicit layer ranges record commands only; the staging owner must Finish
+    // before releasing or reusing their input. A zero count retains legacy submission.
     void Assemble(Image& image, const StagingBufferRef& map,
                   std::span<const VideoCommon::SwizzleParameters> swizzles, bool native_tiling,
                   u32 first_layer = 0, u32 layer_count = 0);

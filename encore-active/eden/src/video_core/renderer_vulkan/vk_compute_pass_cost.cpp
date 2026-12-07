@@ -680,7 +680,11 @@ void ASTCDecoderPass::Assemble(Image& image, const StagingBufferRef& map,
     if (was_rescaled) {
         image.ScaleUp();
     }
-    { auto timer = Eden::Performance::VulkanTimer(12); scheduler.Flush(); }
+    // Explicit layer batches are submitted and retired by the staging owner.
+    if (layer_count == 0) {
+        auto timer = Eden::Performance::VulkanTimer(12);
+        scheduler.Flush();
+    }
 }
 
 #ifdef EDEN_NS2_ASTC_LAYER_DECODE

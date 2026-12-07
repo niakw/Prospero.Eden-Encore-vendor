@@ -8192,6 +8192,7 @@ ASTC_BOUNDED_UPLOAD_20261207 = {
 }
 
 def restore_astc_bounded_upload_20261207(name, source):
+    source = restore_astc_range_completion_20261207(name, source)
     record = ASTC_BOUNDED_UPLOAD_20261207.get(name)
     if record is None or blob(source.encode()) != record["after_blob"]:
         return source
@@ -8208,3 +8209,37 @@ def restore_astc_bounded_upload_20261207(name, source):
         lines[i:i+len(h["before"])] = h["after"]
     assert "\n".join(lines) == source, name
     return restored
+
+
+# Exact bounded ASTC completion owner successor, checked in both directions.
+ASTC_RANGE_COMPLETION_20261207 = {
+  "vk_compute_pass.cpp": {
+    "before_blob": "0bdd8d8e475989e7d90b0f7fe5b0c1db185c6c2b",
+    "after_blob": "7c8db6c9da8d41d60a4a73f20dc8f7ae82ecfa52",
+    "before": "    if (was_rescaled) {\n        image.ScaleUp();\n    }\n    scheduler.Finish();\n}",
+    "after": "    if (was_rescaled) {\n        image.ScaleUp();\n    }\n    // Explicit layer batches are retired by the staging owner before reuse.\n    if (layer_count == 0) {\n        scheduler.Finish();\n    }\n}"
+  },
+  "vk_compute_pass_cost.cpp": {
+    "before_blob": "69d96862aef19764802742d67b46a2dcab8c155b",
+    "after_blob": "307ed9f174a726799e406f808f16ed0598147b04",
+    "before": "    if (was_rescaled) {\n        image.ScaleUp();\n    }\n    { auto timer = Eden::Performance::VulkanTimer(12); scheduler.Flush(); }\n}",
+    "after": "    if (was_rescaled) {\n        image.ScaleUp();\n    }\n    // Explicit layer batches are submitted and retired by the staging owner.\n    if (layer_count == 0) {\n        auto timer = Eden::Performance::VulkanTimer(12);\n        scheduler.Flush();\n    }\n}"
+  },
+  "vk_compute_pass.h": {
+    "before_blob": "492de0d470f9457990e5f477f833e83b06d32313",
+    "after_blob": "890c23c0056b2b2df4a8b0097d272e6128605a71",
+    "before": "    void Assemble(Image& image, const StagingBufferRef& map,\n                  std::span<const VideoCommon::SwizzleParameters> swizzles, bool native_tiling,\n                  u32 first_layer = 0, u32 layer_count = 0);",
+    "after": "    // Explicit layer ranges record commands only; the staging owner must Finish\n    // before releasing or reusing their input. A zero count retains legacy submission.\n    void Assemble(Image& image, const StagingBufferRef& map,\n                  std::span<const VideoCommon::SwizzleParameters> swizzles, bool native_tiling,\n                  u32 first_layer = 0, u32 layer_count = 0);"
+  }
+}
+
+def restore_astc_range_completion_20261207(name, source):
+    record = ASTC_RANGE_COMPLETION_20261207.get(name.split('/')[-1])
+    if record is None or blob(source.encode()) != record['after_blob']:
+        return source
+    before, after = record['before'], record['after']
+    assert source.count(after) == 1, name
+    previous = source.replace(after, before, 1)
+    assert blob(previous.encode()) == record['before_blob'], name
+    assert previous.count(before) == 1 and previous.replace(before, after, 1) == source, name
+    return previous
