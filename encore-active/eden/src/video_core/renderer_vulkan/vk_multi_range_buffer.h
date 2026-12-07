@@ -54,7 +54,8 @@ public:
     [[nodiscard]] MultiRangeRef Get(const Device& device, Scheduler& scheduler,
                                     MemoryAllocator& memory_allocator, u64 key,
                                     std::span<const MultiRangeSource> sources,
-                                    VkDeviceSize total, bool require_sparse = false);
+                                    VkDeviceSize total, bool require_sparse = false,
+                                    bool force_gather = false);
 
     void MarkGathered(u64 key);
 
@@ -83,6 +84,7 @@ private:
         VkDeviceSize size{};
         u64 geometry{};
         u64 content{};
+        bool indirect_usage{};
         bool dirty{true};
     };
 

@@ -572,7 +572,7 @@ VkBuffer BufferCacheRuntime::PrepareMultiRangeIndirectBuffer(u64 key) {
         return VK_NULL_HANDLE;
     }
     const MultiRangeRef ref = multi_range_buffers.Get(device, scheduler, memory_allocator, key,
-                                                      multi_range_sources, multi_range_total);
+                                                      multi_range_sources, multi_range_total, false, true);
     if (ref.handle == VK_NULL_HANDLE) {
         return VK_NULL_HANDLE;
     }
