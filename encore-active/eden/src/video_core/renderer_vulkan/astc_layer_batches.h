@@ -8,6 +8,29 @@
 #include <optional>
 
 namespace Vulkan::Astc {
+struct UploadLayerRange {
+    std::uint32_t first;
+    std::uint32_t count;
+    std::uint64_t bytes;
+};
+
+// A zero count is the legacy whole-image call. Explicit ranges are only
+// representable for complete, equally sized guest array layers.
+[[nodiscard]] constexpr std::optional<UploadLayerRange> PlanUploadRange(
+    std::uint32_t total, std::uint64_t stride, std::uint64_t guest_bytes,
+    std::uint32_t first, std::uint32_t count) {
+    if (!total || !guest_bytes || first >= total || (!count && first)) {
+        return std::nullopt;
+    }
+    if (!count) count = total;
+    if (count > total - first) return std::nullopt;
+    if (first == 0 && count == total) return UploadLayerRange{first, count, guest_bytes};
+    if (!stride || stride != guest_bytes / total || guest_bytes % total) {
+        return std::nullopt;
+    }
+    return UploadLayerRange{first, count, stride * count};
+}
+
 struct LayerBatchPlan {
     std::uint64_t offset;
     std::uint64_t layer_bytes;

@@ -537,7 +537,7 @@ ASTCDecoderPass::~ASTCDecoderPass() = default;
 
 void ASTCDecoderPass::Assemble(Image& image, const StagingBufferRef& map,
                                std::span<const VideoCommon::SwizzleParameters> swizzles,
-                               bool native_tiling) {
+                               bool native_tiling, u32 first_layer, u32 layer_count) {
     using namespace VideoCommon::Accelerated;
     const std::array<u32, 2> block_dims{
         VideoCore::Surface::DefaultBlockWidth(image.info.format),
@@ -552,12 +552,18 @@ void ASTCDecoderPass::Assemble(Image& image, const StagingBufferRef& map,
         swizzles.size() > 16) {
         throw std::runtime_error("Invalid ASTC upload shape");
     }
+    const auto range = Astc::PlanUploadRange(static_cast<u32>(image.info.resources.layers),
+        image.info.layer_stride, image.guest_size_bytes, first_layer, layer_count);
+    if (!range || (range->count != static_cast<u32>(image.info.resources.layers) &&
+                   (image.info.type != VideoCommon::ImageType::e2D || image.IsRescaled()))) {
+        throw std::runtime_error("Invalid ASTC upload layer range");
+    }
     std::array<Astc::LayerBatchPlan, 16> plans{};
     for (size_t i = 0; i < swizzles.size(); ++i) {
         const auto& swizzle = swizzles[i];
-        const auto plan = Astc::PlanLayers(map.offset, image.guest_size_bytes,
+        const auto plan = Astc::PlanLayers(map.offset, range->bytes,
             map.mapped_span.size_bytes(), image.info.layer_stride, swizzle.buffer_offset,
-            static_cast<u32>(image.info.resources.layers), device.GetMaxStorageBufferRange(),
+            range->count, device.GetMaxStorageBufferRange(),
             device.GetStorageBufferAlignment(), limits[2]);
         const u32 dx = Common::DivCeil(swizzle.num_tiles.width, 8U);
         const u32 dy = Common::DivCeil(swizzle.num_tiles.height, 8U);
@@ -619,7 +625,7 @@ void ASTCDecoderPass::Assemble(Image& image, const StagingBufferRef& map,
         ASSERT(params.bytes_per_block_log2 == 4);
         for (u32 base = 0; base < plan.layers;) {
             const u32 num_dispatches_z = plan.Count(base);
-            const VkImageView view = image.StorageImageRangeView(swizzle.level, base,
+            const VkImageView view = image.StorageImageRangeView(swizzle.level, range->first + base,
                                                                  num_dispatches_z);
             compute_pass_descriptor_queue.Acquire(scheduler, 2);
             compute_pass_descriptor_queue.AddBuffer(map.buffer, plan.Offset(base), plan.Range(base));

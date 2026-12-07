@@ -3211,7 +3211,7 @@ void TextureCacheRuntime::AccelerateImageUpload(
     u32 z_start, u32 z_count, bool native_tiling) {
 
     if (IsPixelFormatASTC(image.info.format)) {
-        return astc_decoder_pass->Assemble(image, map, swizzles, native_tiling);
+        return astc_decoder_pass->Assemble(image, map, swizzles, native_tiling, z_start, z_count);
     }
 
     if (!Settings::values.gpu_unswizzle_enabled.GetValue() || !bl3d_unswizzle_pass) {

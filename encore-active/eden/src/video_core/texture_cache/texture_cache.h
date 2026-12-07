@@ -2680,12 +2680,54 @@ void TextureCache<P>::RefreshContents(Image& image, ImageId image_id) {
         return;
     }
     try {
+#ifdef EDEN_NS2_ASTC_CACHE_BRIDGE
+        bool bounded_astc_upload = false;
+        if constexpr (requires { &Runtime::AccelerateImageUploadLayers; }) {
+            // Large dense ASTC arrays already use the native grouped decoder.
+            // Bound the *allocation* as well as dispatches, without dropping mips.
+            constexpr u64 batch_budget = u64{64} << 20;
+            if (Ns2AstcEligible(image) && image.guest_size_bytes > batch_budget &&
+                image.gpu_addr <= (std::numeric_limits<u64>::max)() - image.guest_size_bytes) {
+                const u32 layers = static_cast<u32>(image.info.resources.layers);
+                const u64 stride = image.info.layer_stride;
+                const u32 per_batch = static_cast<u32>(batch_budget / stride);
+                const auto swizzles = FullUploadSwizzles(image.info);
+                const auto revision = image.modification_tick;
+                const auto still_current = [&] {
+                    return Ns2AstcEligible(image) && False(image.flags & ImageFlagBits::CpuModified) &&
+                           image.modification_tick == revision;
+                };
+                for (u32 first = 0; first < layers;) {
+                    const u32 count = (std::min)(per_batch, layers - first);
+                    const size_t bytes = static_cast<size_t>(stride * count);
+                    auto staging = runtime.UploadStagingBuffer(bytes);
+                    if (!staging.buffer || staging.mapped_span.size_bytes() < bytes || !still_current()) {
+                        return;
+                    }
+                    gpu_memory->ReadBlock(image.gpu_addr + stride * first, staging.mapped_span.data(),
+                                          bytes, VideoCommon::CacheType::NoTextureCache);
+                    if (!still_current()) return;
+                    runtime.AccelerateImageUpload(image, staging, FixSmallVectorADL(swizzles), first,
+                                                  count, gpu_memory->UsesNativeTiling());
+                    // A submitted batch still owns its staging bytes. Retire it
+                    // before allocating the next one, including the final batch.
+                    runtime.Finish();
+                    if (!still_current()) return;
+                    first += count;
+                }
+                bounded_astc_upload = true;
+            }
+        }
+        if (!bounded_astc_upload)
+#endif
+        {
         const size_t upload_size = MapSizeBytes(image);
         auto staging = runtime.UploadStagingBuffer(upload_size);
         if (!staging.buffer || staging.mapped_span.size_bytes() < upload_size) {
             return; // Dirty state and tracking restored by the scope guard.
         }
         UploadImageContents(image, staging);
+        }
         runtime.InsertUploadMemoryBarrier();
     } catch (const std::bad_alloc&) {
         // Transient memory pressure is retryable; never advertise stale pixels.
