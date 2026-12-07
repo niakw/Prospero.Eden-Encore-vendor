@@ -326,7 +326,8 @@ void RasterizerVulkan::DrawIndirect() {
     // Do not change the separate OpenGL convention for a zero stride.
     const size_t count_stride_min = params.is_indexed ?
         sizeof(VkDrawIndexedIndirectCommand) : sizeof(VkDrawIndirectCommand);
-    if ((!params.is_byte_count && !params.include_count &&
+    if ((params.include_count && !device.CanDrawIndirectCount()) ||
+        (!params.is_byte_count && !params.include_count &&
          !device.CanDrawIndirectMulti(params.max_draw_counts)) ||
         (params.is_byte_count && !device.CanDrawIndirectByteCount(params.stride)) ||
         (params.include_count &&

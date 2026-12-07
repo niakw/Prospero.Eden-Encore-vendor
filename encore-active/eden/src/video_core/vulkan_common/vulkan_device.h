@@ -747,6 +747,13 @@ FN_MAX_LIMIT_LIST
     // transform-feedback feature, 4-byte vertex stride and device limit.
     // Vulkan core VUID 02718: the non-count draw commands require this
     // *enabled* device feature when drawCount is greater than one.
+    // The enabled KHR extension is the authenticated Count route. Vulkan
+    // 1.2's optional drawIndirectCount bit is not part of this device's
+    // enabled core-feature chain; do not infer it from apiVersion alone.
+    [[nodiscard]] bool CanDrawIndirectCount() const noexcept {
+        return extensions.draw_indirect_count;
+    }
+
     [[nodiscard]] bool CanDrawIndirectMulti(u64 draw_count) const noexcept {
         return draw_count <= 1 || features.features.multiDrawIndirect == VK_TRUE;
     }
