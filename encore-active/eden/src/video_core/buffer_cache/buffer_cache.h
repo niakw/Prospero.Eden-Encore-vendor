@@ -1366,10 +1366,10 @@ bool BufferCache<P>::ValidateIndexBinding() {
     if (offset % element_bytes != 0) return false;
     if constexpr (requires {
         runtime.CanBindIndexBuffer(draw_state.topology, index.format, offset,
-                                   binding.size, index.first, index.count);
+                                   binding.size, index.first, index.count, buffer.SizeBytes());
     }) {
         return runtime.CanBindIndexBuffer(draw_state.topology, index.format, offset,
-                                          binding.size, index.first, index.count);
+                                          binding.size, index.first, index.count, buffer.SizeBytes());
     }
     return true;
 }

@@ -199,7 +199,7 @@ public:
     void ClearBuffer(VkBuffer dest_buffer, u32 offset, size_t size, u32 value);
 
     [[nodiscard]] bool CanBindIndexBuffer(PrimitiveTopology topology, IndexFormat format,
-                                          u64 offset, u32 size, u32 first, u32 count) const;
+                                          u64 offset, u32 size, u32 first, u32 count, u64 backing_size) const;
 
     void BindIndexBuffer(PrimitiveTopology topology, IndexFormat index_format, u32 first,
                          u32 count, VkBuffer buffer, u64 offset, u32 size);

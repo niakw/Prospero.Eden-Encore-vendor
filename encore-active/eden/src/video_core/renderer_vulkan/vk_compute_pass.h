@@ -102,6 +102,58 @@ private:
     ComputePassDescriptorQueue& compute_pass_descriptor_queue;
 };
 
+struct QuadIndexConversionPlan {
+    VkDeviceSize input_offset{};
+    VkDeviceSize input_size{};
+    VkDeviceSize output_size{};
+    u32 input_bias{};
+    u32 index_shift{};
+    u32 groups{};
+};
+
+[[nodiscard]] inline u64 QuadTriangleIndexCount(u32 count, bool strip) {
+    if (count < 4) return 0;
+    return (strip ? (u64{count} - 2) / 2 : u64{count} / 4) * 6;
+}
+
+// SSBOs read packed u32 words. Align the descriptor down, move firstIndex
+// into the input element bias, and cover the last complete packed word.
+[[nodiscard]] inline std::optional<QuadIndexConversionPlan> PlanQuadIndexConversion(
+    Tegra::Engines::Maxwell3D::Regs::IndexFormat format, VkDeviceSize offset, u32 size,
+    u32 first, u32 count, bool strip, VkDeviceSize alignment, VkDeviceSize max_range,
+    u32 max_groups) {
+    using Format = Tegra::Engines::Maxwell3D::Regs::IndexFormat;
+    u32 shift;
+    switch (format) {
+    case Format::UnsignedByte: shift = 0; break;
+    case Format::UnsignedShort: shift = 1; break;
+    case Format::UnsignedInt: shift = 2; break;
+    default: return std::nullopt;
+    }
+    const u64 element = u64{1} << shift;
+    const u64 first_bytes = u64{first} * element;
+    const u64 triangles = QuadTriangleIndexCount(count, strip);
+    if (!alignment || !triangles || offset % element != 0 ||
+        first_bytes > size || u64{count} * element > size - first_bytes ||
+        offset > ~u64{0} - first_bytes) return std::nullopt;
+    // Vulkan storage alignment is a power of two; uint[] also needs 4 bytes.
+    const u64 aligned = alignment < 4 ? 4 : alignment;
+    const u64 start = offset + first_bytes;
+    const u64 bias = start % aligned;
+    const u64 used = u64{count} * element;
+    if (bias > max_range || used > max_range - bias ||
+        bias > ~u64{0} - used - 3) return std::nullopt;
+    const u64 input_size = (bias + used + 3) & ~u64{3};
+    const u64 output_size = triangles * sizeof(u32);
+    const u64 groups = (triangles / 6 + 1023) / 1024;
+    if (input_size > max_range || input_size > ~u32{0} ||
+        output_size > max_range || output_size > ~u32{0} || groups > max_groups ||
+        start - bias > ~u64{0} - input_size) return std::nullopt;
+    return QuadIndexConversionPlan{start - bias, input_size, output_size,
+                                   static_cast<u32>(bias / element), shift,
+                                   static_cast<u32>(groups)};
+}
+
 class QuadIndexedPass final : public ComputePass {
 public:
     explicit QuadIndexedPass(const Device& device_, Scheduler& scheduler_,
@@ -111,8 +163,7 @@ public:
     ~QuadIndexedPass();
 
     std::pair<VkBuffer, VkDeviceSize> Assemble(
-        Tegra::Engines::Maxwell3D::Regs::IndexFormat index_format, u32 num_vertices,
-        u32 base_vertex, VkBuffer src_buffer, VkDeviceSize src_offset, bool is_strip);
+        const QuadIndexConversionPlan& plan, VkBuffer src_buffer, bool is_strip);
 
 private:
     Scheduler& scheduler;

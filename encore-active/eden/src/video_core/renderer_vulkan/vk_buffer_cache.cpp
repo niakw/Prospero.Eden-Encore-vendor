@@ -584,13 +584,21 @@ bool BufferCacheRuntime::BindMultiRangeStorageBuffer(u64 key, bool is_written) {
 }
 
 bool BufferCacheRuntime::CanBindIndexBuffer(PrimitiveTopology topology, IndexFormat format,
-                                           u64 offset, u32 size, [[maybe_unused]] u32 first,
-                                           [[maybe_unused]] u32 count) const {
+                                           u64 offset, u32 size, u32 first,
+                                           u32 count, u64 backing_size) const {
     const bool quads = topology == PrimitiveTopology::Quads ||
                        topology == PrimitiveTopology::QuadStrip;
     const bool widen = format == IndexFormat::UnsignedByte &&
                        !device.IsExtIndexTypeUint8Supported();
-    if (quads || !widen) return true;
+    if (quads) {
+        if (count < 4) return true;
+        const auto plan = PlanQuadIndexConversion(format, offset, size, first, count,
+            topology == PrimitiveTopology::QuadStrip, device.GetStorageBufferAlignment(),
+            device.GetMaxStorageBufferRange(), device.GetMaxComputeWorkGroupCount()[0]);
+        return plan && plan->input_offset <= backing_size &&
+               plan->input_size <= backing_size - plan->input_offset;
+    }
+    if (!widen) return true;
     // Host compute descriptors are storage-buffer ranges. A conversion
     // must not wrap a size, exceed the device range or dispatch limit.
     return uint8_pass && PlanUint8IndexConversion(
@@ -599,16 +607,25 @@ bool BufferCacheRuntime::CanBindIndexBuffer(PrimitiveTopology topology, IndexFor
 }
 
 void BufferCacheRuntime::BindIndexBuffer(PrimitiveTopology topology, IndexFormat index_format,
-                                         u32 base_vertex, u32 num_indices, VkBuffer buffer,
+                                         u32 first, u32 num_indices, VkBuffer buffer,
                                          u64 offset, u32 size) {
     VkIndexType vk_index_type = MaxwellToVK::IndexFormat(index_format);
     VkDeviceSize vk_offset = offset;
     VkBuffer vk_buffer = buffer;
     if (topology == PrimitiveTopology::Quads || topology == PrimitiveTopology::QuadStrip) {
         vk_index_type = VK_INDEX_TYPE_UINT32;
-        std::tie(vk_buffer, vk_offset) =
-            quad_index_pass.Assemble(index_format, num_indices, base_vertex, buffer, offset,
-                                     topology == PrimitiveTopology::QuadStrip);
+        const bool strip = topology == PrimitiveTopology::QuadStrip;
+        const auto plan = PlanQuadIndexConversion(index_format, offset, size, first, num_indices,
+            strip, device.GetStorageBufferAlignment(), device.GetMaxStorageBufferRange(),
+            device.GetMaxComputeWorkGroupCount()[0]);
+        if (plan) {
+            std::tie(vk_buffer, vk_offset) = quad_index_pass.Assemble(*plan, buffer, strip);
+        } else {
+            // Incomplete primitive: no conversion and no stale index binding.
+            ReserveNullBuffer();
+            vk_buffer = *null_buffer;
+            vk_offset = 0;
+        }
     } else if (vk_index_type == VK_INDEX_TYPE_UINT8_EXT && !device.IsExtIndexTypeUint8Supported()) {
         vk_index_type = VK_INDEX_TYPE_UINT16;
         if (uint8_pass) {
@@ -630,7 +647,8 @@ void BufferCacheRuntime::BindIndexBuffer(PrimitiveTopology topology, IndexFormat
 }
 
 void BufferCacheRuntime::BindQuadIndexBuffer(PrimitiveTopology topology, u32 first, u32 count) {
-    if (count == 0) {
+    if (count < 4 || u64{first} + count > ~u32{0} ||
+        QuadTriangleIndexCount(count, topology == PrimitiveTopology::QuadStrip) > ~u32{0}) {
         ReserveNullBuffer();
         scheduler.Record([this](vk::CommandBuffer cmdbuf) {
             cmdbuf.BindIndexBuffer(*null_buffer, 0, VK_INDEX_TYPE_UINT32);

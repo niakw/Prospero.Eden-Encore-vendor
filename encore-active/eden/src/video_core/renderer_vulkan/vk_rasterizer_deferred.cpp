@@ -229,15 +229,19 @@ DrawParams MakeDrawParams(const Tegra::Engines::Maxwell3D::DrawManager::State& d
         .first_index = is_indexed ? draw_state.index_buffer.first : 0,
         .is_indexed = is_indexed,
     };
-    // 6 triangle vertices per quad, base vertex is part of the index
-    // See BindQuadIndexBuffer for more details
-    if (draw_state.topology == Maxwell::PrimitiveTopology::Quads) {
-        params.num_vertices = (params.num_vertices / 4) * 6;
-        params.base_vertex = 0;
-        params.is_indexed = true;
-    } else if (draw_state.topology == Maxwell::PrimitiveTopology::QuadStrip) {
-        params.num_vertices = params.num_vertices >= 2 ? (params.num_vertices - 2) / 2 * 6 : 0;
-        params.base_vertex = 0;
+    if (draw_state.topology == Maxwell::PrimitiveTopology::Quads ||
+        draw_state.topology == Maxwell::PrimitiveTopology::QuadStrip) {
+        const u64 expanded = QuadTriangleIndexCount(params.num_vertices,
+            draw_state.topology == Maxwell::PrimitiveTopology::QuadStrip);
+        const bool array_overflow = !is_indexed &&
+            u64{draw_state.vertex_buffer.first} + draw_state.vertex_buffer.count > ~u32{0};
+        params.num_vertices = expanded <= ~u32{0} && !array_overflow ?
+            static_cast<u32>(expanded) : 0;
+        // The converted indexed stream starts at zero. Its values remain
+        // guest indices; Vulkan applies the guest baseVertex exactly once.
+        // Array LUTs still contain absolute vertex indices.
+        params.first_index = 0;
+        if (!is_indexed) params.base_vertex = 0;
         params.is_indexed = true;
     }
     return params;
@@ -533,6 +537,13 @@ void RasterizerVulkan::Draw(bool is_indexed, u32 instance_count) {
 }
 
 void RasterizerVulkan::DrawIndirect() {
+    // Indirect quads need per-command topology expansion, not a direct LUT.
+    // Never submit an unconverted guest command against a triangle pipeline.
+    const auto topology = maxwell3d->draw_manager.draw_state.topology;
+    if (topology == Maxwell::PrimitiveTopology::Quads ||
+        topology == Maxwell::PrimitiveTopology::QuadStrip) {
+        return;
+    }
     const auto& params = maxwell3d->draw_manager.indirect_state;
     buffer_cache.SetDrawIndirect(&params);
     PrepareDraw(params.is_indexed, [this, &params] {
