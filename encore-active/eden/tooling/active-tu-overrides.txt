@@ -334,6 +334,7 @@ video_core/surface.cpp
 video_core/texture_cache/format_lookup_table.cpp
 video_core/texture_cache/image_base.cpp
 video_core/texture_cache/util.cpp
+video_core/textures/astc.cpp
 video_core/textures/decoders.cpp
 video_core/vulkan_common/vulkan_device.cpp
 video_core/vulkan_common/vulkan_instance.cpp
