@@ -8,6 +8,15 @@ import subprocess
 import tempfile
 
 root=Path(__file__).resolve().parents[1]/"encore-active/eden/src/video_core/renderer_vulkan"
+# Preserve historical receipt keys while reading the canonical active owners.
+owner_paths = {
+    "include/video_core/renderer_vulkan/fixed_pipeline_state.h": root / "fixed_pipeline_state.h",
+    "include/video_core/vulkan_common/vulkan_device.h": root.parent / "vulkan_common/vulkan_device.h",
+    "vulkan_device.cpp": root.parent / "vulkan_common/vulkan_device.cpp",
+}
+def owner(name):
+    return owner_paths.get(name, root / name)
+
 files={
 "fixed_pipeline_state.cpp":"fe9189f92163455127adf5f74a4a181f320a01f4",
 "include/video_core/renderer_vulkan/fixed_pipeline_state.h":"21d47b3ab5472e514e28b8ab28233f6d60b8aa59",
@@ -18,7 +27,7 @@ files={
 "vk_pipeline_cache_cost.cpp":"9d963a5f5c48b9b7f673f72a18552408a9a38807",
 }
 for name,expected in files.items():
-    v=restore_packed_r16(name, (root/name).read_text()).encode()
+    v=restore_packed_r16(name, owner(name).read_text()).encode()
     if name == 'vulkan_rasterizer.cpp':
         v=restore_native_qmd_image_write(name, v.decode()).encode()
     actual=hashlib.sha1(b"blob "+str(len(v)).encode()+bytes([0])+v).hexdigest()
@@ -102,11 +111,11 @@ start="DepthClampClip MaxwellDepthClampClip(const Maxwell& regs, bool has_depth_
 end="\nvoid FixedPipelineState::DynamicState::Refresh3("
 assert source.count(start)==1
 method=start+source.split(start,1)[1].split(end,1)[0]
-header=(root/"include/video_core/renderer_vulkan/fixed_pipeline_state.h").read_text()
+header=owner("include/video_core/renderer_vulkan/fixed_pipeline_state.h").read_text()
 assert "BitField<13, 1, u32> depth_clip_disabled;" in header
 assert "bool has_depth_clip_enable;" in header
-assert "IsExtDepthClipEnableSupported()" in (root/"include/video_core/vulkan_common/vulkan_device.h").read_text()
-assert "features.depth_clip_enable.depthClipEnable" in (root/"vulkan_device.cpp").read_text()
+assert "IsExtDepthClipEnableSupported()" in owner("include/video_core/vulkan_common/vulkan_device.h").read_text()
+assert "features.depth_clip_enable.depthClipEnable" in owner("vulkan_device.cpp").read_text()
 assert "VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_DEPTH_CLIP_STATE_CREATE_INFO_EXT" in (root/"vk_graphics_pipeline_cost.cpp").read_text()
 assert "dynamic_features.has_depth_clip_enable = device.IsExtDepthClipEnableSupported();" in (root/"vk_pipeline_cache_cost.cpp").read_text()
 assert "return pipeline;" in (root/"vk_pipeline_cache_cost.cpp").read_text() # native PS5 never skips incomplete async side-effect draw
