@@ -168,7 +168,11 @@ constexpr VkBorderColor ConvertBorderColor(const std::array<float, 4>& color) {
     // path; a representable array uses bounded Vulkan groups, not CPU fallback.
     const auto payload = VideoCommon::CalculateGuestSizeInBytes(info);
     const auto limits = device.GetMaxComputeWorkGroupCount();
-    for (const auto& swizzle : VideoCommon::FullUploadSwizzles(info)) {
+    const auto swizzles = VideoCommon::FullUploadSwizzles(info);
+    if (!Astc::ValidMipSequence(swizzles, static_cast<u32>(info.resources.levels))) {
+        return false;
+    }
+    for (const auto& swizzle : swizzles) {
         if (!Astc::PlanLayers(0, payload, payload, info.layer_stride, swizzle.buffer_offset,
                               static_cast<u32>(info.resources.layers),
                               device.GetMaxStorageBufferRange(), device.GetStorageBufferAlignment(),

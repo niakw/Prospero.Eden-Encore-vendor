@@ -5,6 +5,7 @@
 #include <limits>
 #include <span>
 #include <vector>
+#include "video_core/renderer_vulkan/astc_layer_batches.h"
 namespace Eden::NS2::Eglantine {
 struct AstcMipSlice {
     std::uint64_t buffer_offset{};
@@ -17,9 +18,8 @@ struct AstcMipSlice {
     std::span<const AstcMipSlice> mips) {
     // The pinned PS5 owner does not expose host_level_offset. Reject
     // skipped-mip staging until a full trimmed-mip owner exists.
-    if (mips.empty() || mips.front().level != 0 || mips.front().buffer_offset != 0 ||
-        image_layers <= 1 || image_layers > 4096 || host_levels == 0 ||
-        host_levels > 16 || mips.size() != host_levels || layers.empty() ||
+    if (!Vulkan::Astc::ValidMipSequence(mips, host_levels) ||
+        image_layers <= 1 || image_layers > 4096 || layers.empty() ||
         layer_stride == 0 || layer_stride > (std::numeric_limits<std::uint32_t>::max)() ||
         layers.size() > image_layers || layer_stride > staged_bytes / layers.size())
         return false;
@@ -33,9 +33,7 @@ struct AstcMipSlice {
     // a missing, repeated, wrapped or unaligned offset must not be recorded.
     for (std::size_t i = 0; i < mips.size(); ++i) {
         const auto offset = mips[i].buffer_offset;
-        if (mips[i].level != i || offset >= layer_stride ||
-            offset % 16 != 0 || layer_stride - offset < 16 ||
-            (i != 0 && offset <= mips[i - 1].buffer_offset))
+        if (offset >= layer_stride || layer_stride - offset < 16)
             return false;
     }
     return true;

@@ -8325,7 +8325,60 @@ ASTC_RANGE_COMPLETION_20261207 = {
   }
 }
 
+# Exact shared ASTC mip-chain admission successor, historical witnesses only.
+_ASTC_MIP_CHAIN_20261207 = {
+  "astc_layer_batches.h": {
+    "before_blob": "89d0ae39f50ff44f63caebe104ec503780f0ee20",
+    "after_blob": "729bb3baffbe6ff792ccb91a89b7d427968bee59",
+    "before": "#include <algorithm>\n#include <cstdint>\n#include <limits>\n#include <numeric>\n#include <optional>\n\nnamespace Vulkan::Astc {\nstruct UploadLayerRange {",
+    "after": "#include <algorithm>\n#include <cstddef>\n#include <cstdint>\n#include <limits>\n#include <numeric>\n#include <optional>\n\nnamespace Vulkan::Astc {\n// A complete upload must start at mip zero and contain each mip exactly once.\n// Use the same admission contract for dense and compact staging.\ntemplate <typename Mips>\n[[nodiscard]] constexpr bool ValidMipSequence(const Mips& mips, std::uint32_t expected) {\n    if (!expected || expected > 16 || mips.size() != expected ||\n        mips.front().buffer_offset != 0) {\n        return false;\n    }\n    for (std::size_t i = 0; i < mips.size(); ++i) {\n        if (mips[i].level != static_cast<decltype(mips[i].level)>(i) ||\n            mips[i].buffer_offset % 16 != 0 ||\n            (i != 0 && mips[i].buffer_offset <= mips[i - 1].buffer_offset)) {\n            return false;\n        }\n    }\n    return true;\n}\n\nstruct UploadLayerRange {"
+  },
+  "ns2_astc_decode_preflight.h": {
+    "before_blob": "11a02168085fd21ade7fa965fe36adf546cfedc6",
+    "after_blob": "30ee1f1ed8090abde66950d2b33e773847224cd9",
+    "before": "#include <vector>\nnamespace Eden::NS2::Eglantine {\nstruct AstcMipSlice {\n    std::uint64_t buffer_offset{};\n    std::uint32_t level{};\n};\n[[nodiscard]] inline bool PreflightAstcLayerDecode(\n    std::uint32_t image_layers, std::uint32_t host_levels,\n    std::uint64_t layer_stride, std::uint64_t staged_bytes,\n    std::span<const std::uint32_t> layers,\n    std::span<const AstcMipSlice> mips) {\n    // The pinned PS5 owner does not expose host_level_offset. Reject\n    // skipped-mip staging until a full trimmed-mip owner exists.\n    if (mips.empty() || mips.front().level != 0 || mips.front().buffer_offset != 0 ||\n        image_layers <= 1 || image_layers > 4096 || host_levels == 0 ||\n        host_levels > 16 || mips.size() != host_levels || layers.empty() ||\n        layer_stride == 0 || layer_stride > (std::numeric_limits<std::uint32_t>::max)() ||\n        layers.size() > image_layers || layer_stride > staged_bytes / layers.size())\n        return false;\n    for (std::size_t i = 0; i < layers.size(); ++i) {\n        if (layers[i] >= image_layers) return false;\n        for (std::size_t j = 0; j < i; ++j)\n            if (layers[i] == layers[j]) return false;\n    }\n    // A dirty layer is published as complete only after every guest mip\n    // has been decoded. FullUploadSwizzles supplies ordered level offsets;\n    // a missing, repeated, wrapped or unaligned offset must not be recorded.\n    for (std::size_t i = 0; i < mips.size(); ++i) {\n        const auto offset = mips[i].buffer_offset;\n        if (mips[i].level != i || offset >= layer_stride ||\n            offset % 16 != 0 || layer_stride - offset < 16 ||\n            (i != 0 && offset <= mips[i - 1].buffer_offset))\n            return false;",
+    "after": "#include <vector>\n#include \"video_core/renderer_vulkan/astc_layer_batches.h\"\nnamespace Eden::NS2::Eglantine {\nstruct AstcMipSlice {\n    std::uint64_t buffer_offset{};\n    std::uint32_t level{};\n};\n[[nodiscard]] inline bool PreflightAstcLayerDecode(\n    std::uint32_t image_layers, std::uint32_t host_levels,\n    std::uint64_t layer_stride, std::uint64_t staged_bytes,\n    std::span<const std::uint32_t> layers,\n    std::span<const AstcMipSlice> mips) {\n    // The pinned PS5 owner does not expose host_level_offset. Reject\n    // skipped-mip staging until a full trimmed-mip owner exists.\n    if (!Vulkan::Astc::ValidMipSequence(mips, host_levels) ||\n        image_layers <= 1 || image_layers > 4096 || layers.empty() ||\n        layer_stride == 0 || layer_stride > (std::numeric_limits<std::uint32_t>::max)() ||\n        layers.size() > image_layers || layer_stride > staged_bytes / layers.size())\n        return false;\n    for (std::size_t i = 0; i < layers.size(); ++i) {\n        if (layers[i] >= image_layers) return false;\n        for (std::size_t j = 0; j < i; ++j)\n            if (layers[i] == layers[j]) return false;\n    }\n    // A dirty layer is published as complete only after every guest mip\n    // has been decoded. FullUploadSwizzles supplies ordered level offsets;\n    // a missing, repeated, wrapped or unaligned offset must not be recorded.\n    for (std::size_t i = 0; i < mips.size(); ++i) {\n        const auto offset = mips[i].buffer_offset;\n        if (offset >= layer_stride || layer_stride - offset < 16)\n            return false;"
+  },
+  "vk_texture_cache.cpp": {
+    "before_blob": "7cc0306619f1f3c423ae31eb6112e835c4e4040e",
+    "after_blob": "a3aa4f1a8828b6800b70011c1b67dbb1b0acb5bf",
+    "before": "    const auto limits = device.GetMaxComputeWorkGroupCount();\n    for (const auto& swizzle : VideoCommon::FullUploadSwizzles(info)) {\n        if (!Astc::PlanLayers(0, payload, payload, info.layer_stride, swizzle.buffer_offset,",
+    "after": "    const auto limits = device.GetMaxComputeWorkGroupCount();\n    const auto swizzles = VideoCommon::FullUploadSwizzles(info);\n    if (!Astc::ValidMipSequence(swizzles, static_cast<u32>(info.resources.levels))) {\n        return false;\n    }\n    for (const auto& swizzle : swizzles) {\n        if (!Astc::PlanLayers(0, payload, payload, info.layer_stride, swizzle.buffer_offset,"
+  },
+  "vk_texture_cache_cost.cpp": {
+    "before_blob": "6957118270eafbb2472d3e5b6de2b887e79eb692",
+    "after_blob": "ebd9f052dd5ec4bf59dd294c6305cff531045d19",
+    "before": "    const auto limits = device.GetMaxComputeWorkGroupCount();\n    for (const auto& swizzle : VideoCommon::FullUploadSwizzles(info)) {\n        if (!Astc::PlanLayers(0, payload, payload, info.layer_stride, swizzle.buffer_offset,",
+    "after": "    const auto limits = device.GetMaxComputeWorkGroupCount();\n    const auto swizzles = VideoCommon::FullUploadSwizzles(info);\n    if (!Astc::ValidMipSequence(swizzles, static_cast<u32>(info.resources.levels))) {\n        return false;\n    }\n    for (const auto& swizzle : swizzles) {\n        if (!Astc::PlanLayers(0, payload, payload, info.layer_stride, swizzle.buffer_offset,"
+  },
+  "vk_compute_pass.cpp": {
+    "before_blob": "7c8db6c9da8d41d60a4a73f20dc8f7ae82ecfa52",
+    "after_blob": "6a274706997aa17fb04ad987aad91abdc0e09fca",
+    "before": "    if (!map.buffer || image.info.resources.layers <= 0 ||\n        image.info.resources.levels <= 0 || swizzles.empty() ||\n        swizzles.size() != static_cast<size_t>(image.info.resources.levels) ||\n        swizzles.size() > 16) {\n        throw std::runtime_error(\"Invalid ASTC upload shape\");",
+    "after": "    if (!map.buffer || image.info.resources.layers <= 0 ||\n        image.info.resources.levels <= 0 ||\n        !Astc::ValidMipSequence(swizzles, static_cast<u32>(image.info.resources.levels))) {\n        throw std::runtime_error(\"Invalid ASTC upload shape\");"
+  },
+  "vk_compute_pass_cost.cpp": {
+    "before_blob": "307ed9f174a726799e406f808f16ed0598147b04",
+    "after_blob": "598e1da57555501c050c50d381ecda4e36636aad",
+    "before": "    if (!map.buffer || image.info.resources.layers <= 0 ||\n        image.info.resources.levels <= 0 || swizzles.empty() ||\n        swizzles.size() != static_cast<size_t>(image.info.resources.levels) ||\n        swizzles.size() > 16) {\n        throw std::runtime_error(\"Invalid ASTC upload shape\");",
+    "after": "    if (!map.buffer || image.info.resources.layers <= 0 ||\n        image.info.resources.levels <= 0 ||\n        !Astc::ValidMipSequence(swizzles, static_cast<u32>(image.info.resources.levels))) {\n        throw std::runtime_error(\"Invalid ASTC upload shape\");"
+  }
+}
+
+def restore_astc_mip_chain_20261207(name, source):
+    record = _ASTC_MIP_CHAIN_20261207.get(name.split('/')[-1])
+    if record is None or blob(source.encode()) != record['after_blob']:
+        return source
+    before, after = record['before'], record['after']
+    assert source.count(after) == 1, name
+    previous = source.replace(after, before, 1)
+    assert blob(previous.encode()) == record['before_blob'], name
+    assert previous.count(before) == 1 and previous.replace(before, after, 1) == source, name
+    return previous
+
+
 def restore_astc_range_completion_20261207(name, source):
+    source = restore_astc_mip_chain_20261207(name, source)
     record = ASTC_RANGE_COMPLETION_20261207.get(name.split('/')[-1])
     if record is None or blob(source.encode()) != record['after_blob']:
         return source

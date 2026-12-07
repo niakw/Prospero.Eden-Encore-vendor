@@ -2,12 +2,31 @@
 #pragma once
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <numeric>
 #include <optional>
 
 namespace Vulkan::Astc {
+// A complete upload must start at mip zero and contain each mip exactly once.
+// Use the same admission contract for dense and compact staging.
+template <typename Mips>
+[[nodiscard]] constexpr bool ValidMipSequence(const Mips& mips, std::uint32_t expected) {
+    if (!expected || expected > 16 || mips.size() != expected ||
+        mips.front().buffer_offset != 0) {
+        return false;
+    }
+    for (std::size_t i = 0; i < mips.size(); ++i) {
+        if (mips[i].level != static_cast<decltype(mips[i].level)>(i) ||
+            mips[i].buffer_offset % 16 != 0 ||
+            (i != 0 && mips[i].buffer_offset <= mips[i - 1].buffer_offset)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 struct UploadLayerRange {
     std::uint32_t first;
     std::uint32_t count;

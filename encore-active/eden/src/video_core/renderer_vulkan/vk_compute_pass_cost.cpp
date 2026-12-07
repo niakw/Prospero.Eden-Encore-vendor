@@ -547,9 +547,8 @@ void ASTCDecoderPass::Assemble(Image& image, const StagingBufferRef& map,
     // descriptor range must not publish an incomplete image.
     const auto limits = device.GetMaxComputeWorkGroupCount();
     if (!map.buffer || image.info.resources.layers <= 0 ||
-        image.info.resources.levels <= 0 || swizzles.empty() ||
-        swizzles.size() != static_cast<size_t>(image.info.resources.levels) ||
-        swizzles.size() > 16) {
+        image.info.resources.levels <= 0 ||
+        !Astc::ValidMipSequence(swizzles, static_cast<u32>(image.info.resources.levels))) {
         throw std::runtime_error("Invalid ASTC upload shape");
     }
     const auto range = Astc::PlanUploadRange(static_cast<u32>(image.info.resources.layers),
