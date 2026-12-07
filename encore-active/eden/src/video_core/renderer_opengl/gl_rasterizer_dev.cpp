@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <limits>
 #include <bitset>
 #include <memory>
 #include <string_view>
@@ -1431,12 +1432,18 @@ template <bool IS_IMAGE_UPLOAD>
 bool AccelerateDMA::DmaBufferImageCopy(const Tegra::DMA::ImageCopy& copy_info,
                                        const Tegra::DMA::BufferOperand& buffer_operand,
                                        const Tegra::DMA::ImageOperand& image_operand) {
+    // The buffer cache accepts u32 sizes, and GL transfer lengths are signed.
+    // Reject an unrepresentable copy before touching cache state; the DMA
+    // engine retains its bounded software fallback.
+    if (!buffer_operand.FitsByteSize((std::numeric_limits<GLsizei>::max)())) {
+        return false;
+    }
+    const u32 buffer_size = static_cast<u32>(buffer_operand.SizeBytes());
     std::scoped_lock lock{buffer_cache.mutex, texture_cache.mutex};
     const auto image_id = texture_cache.DmaImageId(image_operand, IS_IMAGE_UPLOAD);
     if (image_id == VideoCommon::NULL_IMAGE_ID) {
         return false;
     }
-    const u32 buffer_size = static_cast<u32>(buffer_operand.pitch * buffer_operand.height);
     static constexpr auto sync_info = VideoCommon::ObtainBufferSynchronize::FullSynchronize;
     const auto post_op = IS_IMAGE_UPLOAD ? VideoCommon::ObtainBufferOperation::DoNothing
                                          : VideoCommon::ObtainBufferOperation::MarkAsWritten;
