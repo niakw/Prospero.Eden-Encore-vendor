@@ -324,7 +324,9 @@ MultiRangeRef MultiRangeBufferCache::Get(const Device& device, Scheduler& schedu
                                    VK_BUFFER_USAGE_TRANSFER_DST_BIT |
                                    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
         if (force_gather) {
-            flags |= VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
+            // Explicitly gathered buffers also back fragmented guest index
+            // streams, which Vulkan consumes at VERTEX_INPUT.
+            flags |= VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
         }
         if (device.IsBufferDeviceAddressSupported()) {
             flags |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;

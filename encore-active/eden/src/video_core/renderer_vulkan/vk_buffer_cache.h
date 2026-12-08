@@ -266,6 +266,9 @@ public:
     // the graphics shader stages. This dependency must precede the render pass.
     void BarrierBeforeIndirectRead();
 
+    // Transfer/compute writes must be visible to vertex-input index fetches.
+    void BarrierBeforeIndexRead();
+
     void InvalidateMultiRange(u64 key) {
         multi_range_buffers.Invalidate(key);
     }
