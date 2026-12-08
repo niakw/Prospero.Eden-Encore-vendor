@@ -18,6 +18,8 @@
 #include "video_core/renderer_vulkan/vk_texture_cache.h"
 #include "common/bit_util.h"
 #include "common/common_types.h"
+// Query SyncValues instantiates RangeSet::Subtract; range_sets.h only declares it.
+#include "common/range_sets.inc"
 #include "video_core/engines/maxwell_3d.h"
 #include "video_core/host1x/gpu_device_memory_manager.h"
 #include "video_core/query_cache/query_cache.h"
