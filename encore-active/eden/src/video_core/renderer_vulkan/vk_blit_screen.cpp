@@ -32,8 +32,11 @@ BlitScreen::BlitScreen(Tegra::MaxwellDeviceMemoryManager& device_memory_, const 
 BlitScreen::~BlitScreen() = default;
 
 void BlitScreen::WaitIdle(const Device& device) {
-    present_manager.WaitPresent();
+    // Present() can enqueue into the presenter from a deferred scheduler
+    // callback. Publish and finish those callbacks before checking whether
+    // the present queue is empty, otherwise WaitPresent can return early.
     scheduler.Finish();
+    present_manager.WaitPresent();
     device.GetLogical().WaitIdle();
 }
 
