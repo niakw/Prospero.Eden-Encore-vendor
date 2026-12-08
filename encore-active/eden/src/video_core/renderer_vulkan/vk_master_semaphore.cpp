@@ -103,8 +103,24 @@ void MasterSemaphore::Wait(u64 tick) {
         return;
     }
 
-    // If none of the above is hit, fallback to a regular wait
-    while (!semaphore.Wait(tick)) {
+    // An unbounded vkWaitSemaphores call can strand the compositor forever if
+    // the driver loses a GPU channel without returning DEVICE_LOST. Recheck
+    // actual timeline progress between bounded waits; never fake a completion.
+    constexpr u64 wait_slice_ns = 250'000'000;
+    try {
+        while (!semaphore.Wait(tick, wait_slice_ns)) {
+            Refresh();
+            if (IsFree(tick)) {
+                break;
+            }
+        }
+    } catch (const vk::Exception& exception) {
+        if (exception.GetResult() == VK_ERROR_DEVICE_LOST) {
+            device.ReportLoss();
+        }
+        LOG_CRITICAL(Render_Vulkan, "Waiting for GPU tick {} failed: {}", tick,
+                     exception.what());
+        throw;
     }
 
     Refresh();
