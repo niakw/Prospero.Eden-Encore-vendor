@@ -75,7 +75,12 @@ u32 HardwareComposer::ComposeLocked(f32* out_speed_scale, Display& display,
 #if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
     std::fputs("EDEN_HOST_FRAME stage=composer_wait_previous_enter\n", stderr);
 #endif
-    nvdisp.WaitForComposite();
+    // Vulkan pipeline and view creation may keep an earlier composite in
+    // flight. Preserve every acquired GraphicBuffer, slot and fence until
+    // the GPU owner reports completion. Never park the VI VSync thread.
+    if (!nvdisp.TryWaitForComposite()) {
+        return 1;
+    }
 #if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
     std::fputs("EDEN_HOST_FRAME stage=composer_wait_previous_return\n", stderr);
 #endif

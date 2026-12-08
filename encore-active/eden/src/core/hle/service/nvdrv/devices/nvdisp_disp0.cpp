@@ -121,6 +121,10 @@ void nvdisp_disp0::Composite(std::span<const Nvnflinger::HwcLayer> sorted_layers
     system.GetPerfStats().BeginSystemFrame();
 }
 
+bool nvdisp_disp0::TryWaitForComposite() {
+    return system.GPU().TryWaitForComposite();
+}
+
 void nvdisp_disp0::WaitForComposite() {
     system.GPU().WaitForComposite();
 }

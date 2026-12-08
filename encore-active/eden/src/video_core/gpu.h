@@ -232,6 +232,9 @@ public:
     void RequestComposite(std::vector<Tegra::FramebufferConfig>&& layers,
                           std::vector<Service::Nvidia::NvFence>&& fences);
 
+    // Nonblocking VSync admission: a pending composite retains its GPU fence.
+    [[nodiscard]] bool TryWaitForComposite();
+
     void WaitForComposite();
 
     std::vector<u8> GetAppletCaptureBuffer();
