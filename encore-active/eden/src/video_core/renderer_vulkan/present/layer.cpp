@@ -89,12 +89,6 @@ void Layer::ConfigureDraw(const Device& device, PresentPushConstants* out_push_c
                           VkSampler sampler, size_t image_index,
                           const Tegra::FramebufferConfig& framebuffer,
                           const Layout::FramebufferLayout& layout) {
-#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
-    static std::atomic<unsigned> entry_receipts{0};
-    if (entry_receipts.fetch_add(1, std::memory_order_relaxed) < 8) {
-        std::fputs("EDEN_HOST_FRAME stage=renderer_layer_cache_enter\n", stderr);
-    }
-#endif
     const auto texture_info = rasterizer.AccelerateDisplay(
         framebuffer, framebuffer.address + framebuffer.offset, framebuffer.stride);
     const u32 texture_width = texture_info ? texture_info->width : framebuffer.width;
