@@ -923,8 +923,20 @@ void BufferCache<P>::BindHostGeometryBuffers(bool is_indexed) {
                                         draw_state.vertex_buffer.count);
         }
     }
+    // A failed GPU gather has no valid geometry handle. Do not synchronize
+    // other streams or publish transform-feedback/indirect side effects for
+    // a draw that the pipeline will refuse.
+    if (span_admission_failed) {
+        return;
+    }
     BindHostVertexBuffers();
+    if (span_admission_failed) {
+        return;
+    }
     BindHostTransformFeedbackBuffers();
+    if (span_admission_failed) {
+        return;
+    }
     if (current_draw_indirect) {
         BindHostDrawIndirectBuffers();
     }
