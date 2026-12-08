@@ -1536,9 +1536,15 @@ private:
                         constexpr u32 PresentBaseFlags = 3;
                         constexpr u32 PresentFlipVFlag = 1U << 18;
                         const u32 present_flags = p[8];
+                        // GSV image format 1/4/5 denotes RGBA8/RGB10A2/RGBA16F.
+                        // Preserve the admitted image's format all the way
+                        // through BufferQueue -> NVDisp -> the renderer.
+                        const bool supported_present_format =
+                            pref[6] == 1 || pref[6] == 4 || pref[6] == 5;
                         if(p[6]==0&&
                             (present_flags&~PresentFlipVFlag)==PresentBaseFlags&&
-                            pref[4]==7&&pref[6]==1&&outw<=width&&outh<=height){
+                            pref[4]==7&&supported_present_format&&
+                            outw<=width&&outh<=height){
                             const u32 fence=~p[22];
                             auto& nv=img->module->GetContainer();
                             result=Kernel::ResultInvalidCombination;
@@ -1640,8 +1646,16 @@ private:
                                 if(result.IsSuccess()){
                                     native->width=static_cast<s32>(width);
                                     native->height=static_cast<s32>(height);
-                                    native->stride=static_cast<s32>(pref[5]*16);
-                                    native->format=android::PixelFormat::Rgba8888;
+                                    // Preference pitch is in 64-byte GOBs, while
+                                    // NvGraphicBuffer::stride is in pixels: divide
+                                    // by 8 Bpp for RGBA16F, 4 otherwise.
+                                    native->stride=static_cast<s32>(
+                                        pref[5]*(pref[6] == 5 ? 8U : 16U));
+                                    native->format=pref[6] == 5
+                                        ? android::PixelFormat::RgbaFp16
+                                        : pref[6] == 4
+                                            ? android::PixelFormat::Rgba1010102
+                                            : android::PixelFormat::Rgba8888;
                                     native->external_format=native->format;
                                     native->buffer_id=img->buffer_id;native->offset=img->offset;
                                     auto& graphic=storage->emplace(nv.GetNvMapFile(),native);
