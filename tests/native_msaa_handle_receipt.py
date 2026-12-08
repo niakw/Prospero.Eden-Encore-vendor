@@ -6252,7 +6252,30 @@ def restore_stage_storage_budget(name, source):
     assert blob(source.encode()) == previous, (name, 'stage storage budget inverse')
     return source
 
+# Undo only the exact, audited host-view-range addition before historical
+# R23/QMD texture-owner receipts. Shipping C++ is never modified by this inverse;
+# predecessor identity remains enforced byte for byte.
+def restore_host_view_range_owner(name, source):
+    if name.split('/')[-1] != "vk_texture_cache.h":
+        return source
+    current = blob(source.encode())
+    before = "57ae50a7d0295d6d9f98f7f8f121e1e03418a03f"
+    after = "5a1c63de8aa069a578a7f902b450bba5b83f34ae"
+    if current == before:
+        return source
+    if current != after:
+        return source  # Historical receipt below still rejects unknown successors.
+    added = (
+        "    // Host-only bounds for Vulkan views; never rewrite the guest texture range.\n"
+        "    std::optional<VideoCommon::SubresourceRange> host_view_range;\n"
+    )
+    assert source.count(added) == 1, ('host view range inverse drift', name)
+    restored = source.replace(added, "", 1)
+    assert blob(restored.encode()) == before, ('host view range predecessor drift', name)
+    return restored
+
 def restore_packed_r16(name, source):
+    source = restore_host_view_range_owner(name, source)
     source = restore_cbuf_handle_extent(name, source)
     source = restore_cbuf_handle_admission(name, source)
     source = restore_empty_compute(name, source)
