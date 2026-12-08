@@ -2682,7 +2682,11 @@ ImageView::ImageView(TextureCacheRuntime& runtime, const VideoCommon::ImageViewI
             break;
         }
         create(TextureType::ColorCube, 6);
-        create(TextureType::ColorArrayCube, std::nullopt);
+        // VK_IMAGE_VIEW_TYPE_CUBE_ARRAY requires the optional imageCubeArray
+        // device feature. The single-cube view is valid independently.
+        if (device->GetPhysical().GetFeatures().imageCubeArray) {
+            create(TextureType::ColorArrayCube, std::nullopt);
+        }
         break;
     }
     case VideoCommon::ImageViewType::Buffer:
