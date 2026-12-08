@@ -2,7 +2,7 @@
 """NS1 #18 coherent four-owner TIR mixed-sample scratch/resolve source contract."""
 from pathlib import Path
 import hashlib
-from native_msaa_handle_receipt import restore_integrated_vk_texture_except_blit, restore_native_qmd_image_write, restore_texture_sync_20261206, restore_bcn_guest_staging, restore_texture_revision_20261207, restore_ns2_framebuffer_formats
+from native_msaa_handle_receipt import restore_integrated_vk_texture_except_blit, restore_native_qmd_image_write, restore_texture_sync_20261206, restore_bcn_guest_staging, restore_texture_revision_20261207, restore_ns2_framebuffer_formats, restore_native_cost_physical_views
 import os
 import subprocess
 import tempfile
@@ -17,7 +17,10 @@ files={
 for name,expected in files.items():
  raw=(r/name).read_bytes()
  if Path(name).name == "vk_texture_cache_cost.cpp":
-  raw=restore_texture_sync_20261206(Path(name).name, raw.decode()).encode()
+  # Revert only the exact reviewed native owner successor, then replay
+  # all original historical R23 predecessor assertions unchanged.
+  normalized=restore_native_cost_physical_views(Path(name).name, raw.decode())
+  raw=restore_texture_sync_20261206(Path(name).name, normalized).encode()
  if Path(name).name in ("vk_texture_cache.h", "texture_cache.h"):
   raw=restore_native_qmd_image_write(Path(name).name, raw.decode()).encode()
  sha=hashlib.sha1(b"blob "+str(len(raw)).encode()+bytes([0])+raw).hexdigest()
