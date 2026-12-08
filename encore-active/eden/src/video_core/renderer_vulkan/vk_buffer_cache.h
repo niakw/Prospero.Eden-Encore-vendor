@@ -16,6 +16,9 @@
 #include "video_core/engines/maxwell_3d.h"
 #include "video_core/renderer_vulkan/vk_compute_pass.h"
 #include "video_core/renderer_vulkan/vk_multi_range_buffer.h"
+// BarrierBeforeIndirectRead is inline and records scheduler work: a forward
+// declaration alone is insufficient in source owners including this header.
+#include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_staging_buffer_pool.h"
 #if defined(PS5_NATIVE) && defined(EDEN_NS2_STAGE_BACKING)
 #include "video_core/renderer_vulkan/ns2_gpu_retirement_hold.h"
