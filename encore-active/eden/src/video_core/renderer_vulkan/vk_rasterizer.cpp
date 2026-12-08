@@ -6,6 +6,8 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <cstdio>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -247,6 +249,16 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, std::optional<u32> mesh_grou
     gpu_memory->FlushCaching();
 
     GraphicsPipeline* const pipeline{pipeline_cache.CurrentGraphicsPipeline()};
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+    // One finite discriminator per guest draw: did GPFIFO reach graphics,
+    // did native translation produce a pipeline, and was it configured?
+    // No extra environment flag, PS5 code, or unbounded per-frame tracing.
+    static std::atomic<unsigned> first_draws{0};
+    const bool report_draw = first_draws.fetch_add(1, std::memory_order_relaxed) < 24;
+    if (report_draw && !pipeline) {
+        std::fputs("EDEN_HOST_GPU_DRAW stage=pipeline_missing\n", stderr);
+    }
+#endif
     if (!pipeline) {
         return;
     }
@@ -257,13 +269,23 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, std::optional<u32> mesh_grou
     if (pipeline->IsMeshPipeline()) {
         LOG_ERROR(Render_Vulkan, "Portable Task/Mesh draw unsupported (direct={})",
                   mesh_group_count.has_value());
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+        if (report_draw) std::fputs("EDEN_HOST_GPU_DRAW stage=mesh_unsupported\n", stderr);
+#endif
         return;
     }
     std::scoped_lock lock{buffer_cache.mutex, texture_cache.mutex};
     // update engine as channel may be different.
     pipeline->SetEngine(maxwell3d, gpu_memory);
-    if (!pipeline->Configure(is_indexed))
+    if (!pipeline->Configure(is_indexed)) {
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+        if (report_draw) std::fputs("EDEN_HOST_GPU_DRAW stage=configure_failed\n", stderr);
+#endif
         return;
+    }
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+    if (report_draw) std::fputs("EDEN_HOST_GPU_DRAW stage=configured\n", stderr);
+#endif
 
     UpdateDynamicStates(pipeline);
 
@@ -283,7 +305,16 @@ void RasterizerVulkan::Draw(bool is_indexed, u32 instance_count) {
         const DrawParams draw_params{MakeDrawParams(draw_state, num_instances, is_indexed)};
 
         scheduler.Record([pipeline, draw_params](vk::CommandBuffer cmdbuf) {
-            if (!pipeline->CanExecuteRecordedDraw()) return;
+            const bool can_execute = pipeline->CanExecuteRecordedDraw();
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+            static std::atomic<unsigned> first_recorded{0};
+            if (first_recorded.fetch_add(1, std::memory_order_relaxed) < 24)
+                std::fprintf(stderr,
+                             "EDEN_HOST_GPU_DRAW stage=recorded_execute enabled=%u vertices=%u instances=%u indexed=%u\n",
+                             unsigned(can_execute), draw_params.num_vertices, draw_params.num_instances,
+                             unsigned(draw_params.is_indexed));
+#endif
+            if (!can_execute) return;
             if (draw_params.is_indexed) {
                 cmdbuf.DrawIndexed(draw_params.num_vertices, draw_params.num_instances,
                                    draw_params.first_index, draw_params.base_vertex,

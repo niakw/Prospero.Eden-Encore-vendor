@@ -27,6 +27,7 @@ on:
       - 'tests/shutdown_general_channel_lifetime_source.py'
       - 'tests/ns1_r23_64_hwc_visibility.py'
       - 'tests/ns2_vsync_nonblocking_composite_host.py'
+      - 'tests/ns2_ampere_f2f_high_half_host.py'
   pull_request:
     paths:
       - '.github/workflows/**'
@@ -50,6 +51,7 @@ on:
       - 'tests/shutdown_general_channel_lifetime_source.py'
       - 'tests/ns1_r23_64_hwc_visibility.py'
       - 'tests/ns2_vsync_nonblocking_composite_host.py'
+      - 'tests/ns2_ampere_f2f_high_half_host.py'
   workflow_dispatch:
   schedule:
     - cron: '21 3 * * 3'
@@ -87,6 +89,7 @@ jobs:
             tests/shutdown_general_channel_lifetime_source.py
             tests/ns1_r23_64_hwc_visibility.py
             tests/ns2_vsync_nonblocking_composite_host.py
+            tests/ns2_ampere_f2f_high_half_host.py
       - name: Check user-supplied neural model safety and active owners
         run: python3 -B .github/scripts/check-active-security.py
       - name: Verify strict upstream sources / Encore override boundary
@@ -113,6 +116,8 @@ jobs:
         run: |
           python3 -B tests/ns1_r23_64_hwc_visibility.py
           python3 -B tests/ns2_vsync_nonblocking_composite_host.py
+      - name: Verify native Ampere F2F.F32.F16 high-half lowering and refused modes
+        run: python3 -B tests/ns2_ampere_f2f_high_half_host.py
       - name: Audit pinned workflow actions and read-only token scopes
         run: python3 -B .github/scripts/check-workflow-security.py
       - name: Audit maintained-source comment wording (host)
