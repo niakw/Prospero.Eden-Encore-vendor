@@ -287,6 +287,10 @@ private:
 
     u32 draw_counter = 0;
     u32 last_color_output_mask{};
+    // Integer RTs cannot blend. Rebind the effective enables when the
+    // render-target format class changes without a new blend register write.
+    u64 last_target_formats{~u64{0}};
+    u32 last_integer_targets{};
     bool mesh_draw{}; ///< the draw being prepared uses a task/mesh pipeline
 };
 

@@ -1347,18 +1347,14 @@ void RasterizerVulkan::UpdateDynamicStates(const GraphicsPipeline* prepared_pipe
 
     if (device.IsExtExtendedDynamicState3EnablesSupported()) {
         using namespace Tegra::Engines;
-        // AMD Workaround: LogicOp incompatible with float render targets
-        if (device.GetDriverID() == VkDriverIdKHR::VK_DRIVER_ID_AMD_OPEN_SOURCE ||
-            device.GetDriverID() == VkDriverIdKHR::VK_DRIVER_ID_AMD_PROPRIETARY) {
-            const auto has_float = std::any_of(
-                regs.vertex_attrib_format.begin(), regs.vertex_attrib_format.end(),
-                [](const auto& attrib) {
-                    return attrib.type == Maxwell3D::Regs::VertexAttribute::Type::Float;
-                }
-            );
-            if (regs.logic_op.enable) {
-                regs.logic_op.enable = static_cast<u32>(!has_float);
-            }
+        // A vertex-format change can alter the effective AMD Vulkan logic-op
+        // state without any guest logic-op register write. Rebind the host
+        // state, but NEVER mutate the emulated register (unlike the legacy
+        // workaround, which poisoned later draw state).
+        if (regs.logic_op.enable != 0 && flags[Dirty::VertexInput] &&
+            (device.GetDriverID() == VkDriverIdKHR::VK_DRIVER_ID_AMD_OPEN_SOURCE ||
+             device.GetDriverID() == VkDriverIdKHR::VK_DRIVER_ID_AMD_PROPRIETARY)) {
+            flags[Dirty::LogicOpEnable] = true;
         }
         UpdateLogicOpEnable(regs);
         UpdateDepthClampEnable(regs);
@@ -1886,8 +1882,18 @@ void RasterizerVulkan::UpdateLogicOpEnable(Tegra::Engines::Maxwell3D::Regs& regs
     if (!device.SupportsDynamicState3LogicOpEnable()) {
         return;
     }
-    scheduler.Record([enable = regs.logic_op.enable](vk::CommandBuffer cmdbuf) {
-        cmdbuf.SetLogicOpEnableEXT(enable != 0);
+    bool enable = regs.logic_op.enable != 0;
+    if (enable &&
+        (device.GetDriverID() == VkDriverIdKHR::VK_DRIVER_ID_AMD_OPEN_SOURCE ||
+         device.GetDriverID() == VkDriverIdKHR::VK_DRIVER_ID_AMD_PROPRIETARY)) {
+        enable = !std::any_of(
+            regs.vertex_attrib_format.begin(), regs.vertex_attrib_format.end(),
+            [](const auto& attrib) {
+                return attrib.type == Maxwell3D::Regs::VertexAttribute::Type::Float;
+            });
+    }
+    scheduler.Record([enable](vk::CommandBuffer cmdbuf) {
+        cmdbuf.SetLogicOpEnableEXT(enable);
     });
 }
 
@@ -2014,7 +2020,31 @@ void RasterizerVulkan::UpdateBlending(Tegra::Engines::Maxwell3D::Regs& regs,
                                       const GraphicsPipeline* pipeline) {
     const u32 color_output_mask = pipeline ? pipeline->ColorOutputMask() : ~0U;
     const bool color_output_changed = color_output_mask != last_color_output_mask;
-    if (!state_tracker.TouchBlending() && !color_output_changed) {
+    // Render-target format writes dirty the texture-cache attachment owner,
+    // not BlendEnable. A format-only switch between integer and normalized
+    // targets must still publish the correct Vulkan blend enable state.
+    // Keep the eight-target format key identical to the validated NX2
+    // upstream rasterizer; this path is shared by NS1 and NS2.
+    u64 target_formats{};
+    for (size_t index = 0; index < Maxwell::NumRenderTargets; ++index) {
+        target_formats |= u64{static_cast<u32>(regs.rt[index].format)} << (index * 8);
+    }
+    bool integer_targets_changed = false;
+    if (target_formats != last_target_formats) {
+        last_target_formats = target_formats;
+        u32 integer_targets{};
+        for (size_t index = 0; index < Maxwell::NumRenderTargets; ++index) {
+            if (regs.rt[index].format != Tegra::RenderTargetFormat::NONE &&
+                IsPixelFormatInteger(VideoCore::Surface::PixelFormatFromRenderTargetFormat(
+                    regs.rt[index].format))) {
+                integer_targets |= u32{1} << index;
+            }
+        }
+        integer_targets_changed = integer_targets != last_integer_targets;
+        last_integer_targets = integer_targets;
+    }
+    if (!state_tracker.TouchBlending() && !color_output_changed &&
+        !integer_targets_changed) {
         return;
     }
 
@@ -2043,15 +2073,10 @@ void RasterizerVulkan::UpdateBlending(Tegra::Engines::Maxwell3D::Regs& regs,
         });
     }
 
-    if (state_tracker.TouchBlendEnable()) {
+    if (state_tracker.TouchBlendEnable() || integer_targets_changed) {
         std::array<VkBool32, Maxwell::NumRenderTargets> setup_enables{};
         for (size_t index = 0; index < Maxwell::NumRenderTargets; index++) {
-            bool is_integer = false;
-            if (regs.rt[index].format != Tegra::RenderTargetFormat::NONE) {
-                const auto format =
-                    VideoCore::Surface::PixelFormatFromRenderTargetFormat(regs.rt[index].format);
-                is_integer = IsPixelFormatInteger(format);
-            }
+            const bool is_integer = (last_integer_targets & (u32{1} << index)) != 0;
             setup_enables[index] =
                 (!is_integer && regs.blend.enable[index] != 0) ? VK_TRUE : VK_FALSE;
         }
