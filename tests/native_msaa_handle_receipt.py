@@ -6275,7 +6275,6 @@ def restore_host_view_range_owner(name, source):
     return restored
 
 def restore_packed_r16(name, source):
-    source = restore_host_view_range_owner(name, source)
     source = restore_cbuf_handle_extent(name, source)
     source = restore_cbuf_handle_admission(name, source)
     source = restore_empty_compute(name, source)
@@ -6341,6 +6340,7 @@ def restore_ns2_framebuffer_formats(name, source):
 
 
 def restore_native_qmd_image_write(name, source):
+    source = restore_host_view_range_owner(name, source)
     source = restore_ns2_framebuffer_formats(name, source)
     source = restore_texture_sync_20261206(name, source)
     source = restore_packed_r16(name, source)
