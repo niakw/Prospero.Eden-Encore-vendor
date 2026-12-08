@@ -2837,7 +2837,7 @@ vk::ImageView ImageView::MakeView(VkFormat vk_format, VkImageAspectFlags aspect_
     // This helper also serves standalone storage, depth and color aliases.
     // None may manufacture a cube view bypassing the validated backing-image
     // and enabled feature policy enforced in ImageView's constructor.
-    if (image_id != NULL_IMAGE_ID &&
+    if (image_id != VideoCommon::NULL_IMAGE_ID &&
         ((view_type == VK_IMAGE_VIEW_TYPE_CUBE &&
           !image_views[static_cast<size_t>(Shader::TextureType::ColorCube)]) ||
          (view_type == VK_IMAGE_VIEW_TYPE_CUBE_ARRAY &&
