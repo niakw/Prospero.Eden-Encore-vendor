@@ -2345,6 +2345,14 @@ void BufferCache<P>::UpdateIndexBuffer() {
     // commands; otherwise GPU-produced commands can read past the bound view.
     const u64 requested_size = current_draw_indirect ? address_size :
         (std::min)(address_size, draw_size);
+    // Indirect firstIndex/indexCount come from live GPU command words and can
+    // address any byte of the guest-declared range. Clamping to FindBuffer's
+    // u32 limit would falsely admit a truncated index allocation. Unlike a
+    // direct draw, there is no register count to bound that read.
+    if (current_draw_indirect && requested_size > u64{~u32{0}}) {
+        channel_state->index_buffer = NULL_BINDING;
+        return;
+    }
     const u32 size = static_cast<u32>((std::min)(requested_size,
                                                 static_cast<u64>(~u32{0})));
     // Indexed indirect commands use their full guest-declared index extent.
