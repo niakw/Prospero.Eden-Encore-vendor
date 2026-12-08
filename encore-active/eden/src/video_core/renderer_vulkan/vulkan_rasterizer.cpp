@@ -3316,13 +3316,14 @@ std::optional<FramebufferTextureInfo> RasterizerVulkan::AccelerateDisplay(
     FramebufferTextureInfo info{};
     info.image = image_view->ImageHandle();
     info.image_view = image_view->Handle(Shader::TextureType::Color2D);
-#ifdef PS5_NATIVE
-    // A valid guest image-map entry does not guarantee that its Vulkan image
-    // and color view survived GPU allocation/recreation. Never send a null
-    // attachment into the compositor; use the existing raw guest upload.
+    // A valid guest image-map entry does not guarantee a usable Vulkan image
+    // and 2D sampled view. The Linux composite path uses the same descriptor
+    // contract as PS5: never publish a null sampled view without a valid
+    // nullDescriptor feature. Fall back to the real guest-memory upload.
     if (info.image == VK_NULL_HANDLE || info.image_view == VK_NULL_HANDLE) {
         return {};
     }
+#ifdef PS5_NATIVE
     // Use the very same optimal sampled-view VkFormat conversion as
     // ImageView::ImageView in vk_texture_cache.cpp. The guest scanout
     // framebuffer format is not an authority for an accelerated view.
