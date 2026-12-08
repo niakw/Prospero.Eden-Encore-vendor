@@ -150,11 +150,24 @@ void BlitScreen::DrawToFrame(const Device& device, RasterizerVulkan& rasterizer,
         .height = layout.screen.GetHeight(),
     };
 
-    if (layers.size() != framebuffers.size()) {
-        layers.clear();
-        for (size_t i = 0; i < framebuffers.size(); ++i) {
+    // Layer descriptor pools, staging images and views can still be in use by
+    // previously submitted frames. A transient VI2 layer-stack contraction
+    // must not destroy them before the GPU has retired those submissions.
+    // The draw consumes exactly framebuffers.size() layers, so retain unused
+    // layers and grow in place without draining normal HUD transitions.
+    constexpr size_t kMaxRetainedLayers = 8;
+    if (layers.size() < framebuffers.size()) {
+        for (size_t i = layers.size(); i < framebuffers.size(); ++i) {
             layers.emplace_back(device, memory_allocator, scheduler, device_memory, image_count,
                                 window_size, window_adapt->GetDescriptorSetLayout(), filters);
+        }
+    } else if (layers.size() > kMaxRetainedLayers &&
+               layers.size() > framebuffers.size()) {
+        // Reclaim atypically large stacks only after their pending Vulkan
+        // readers have completed. Never cap or skip active guest layers.
+        WaitIdle(device);
+        while (layers.size() > framebuffers.size()) {
+            layers.pop_back();
         }
     }
 
