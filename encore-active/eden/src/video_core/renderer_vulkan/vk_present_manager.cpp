@@ -212,6 +212,14 @@ void PresentManager::RecreateFrame(Frame* frame, u32 width, u32 height, VkFormat
                                    VkRenderPass rd) {
     auto& dld = device.GetLogical();
 
+    // Callers drain presentation and GPU work before recreating a frame.
+    // Release the old framebuffer and image views before their backing
+    // image; replacing the image first violates Vulkan object lifetimes.
+    frame->framebuffer.reset();
+    frame->storage_view.reset();
+    frame->image_view.reset();
+    frame->image.reset();
+
     frame->width = width;
     frame->height = height;
 
