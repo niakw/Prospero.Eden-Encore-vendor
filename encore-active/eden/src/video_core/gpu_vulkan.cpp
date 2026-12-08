@@ -37,6 +37,7 @@
 #include "video_core/engines/maxwell_3d.h"
 #include "video_core/engines/maxwell_dma.h"
 #include "video_core/gpu.h"
+#include "video_core/due_composites.h"
 #include "video_core/gpu_thread.h"
 #include "video_core/host1x/host1x.h"
 #include "video_core/host1x/syncpoint_manager.h"
@@ -390,6 +391,32 @@ struct GPU::Impl {
         gpu_thread.FlushAndInvalidateRegion(addr, size, is_async);
     }
 
+    // Syncpoint callbacks run on whichever thread publishes the final fence.
+    // Host1x, CDMA and service threads do not own the Vulkan scheduler/context.
+    // Serialize reached presents on the GPU owner before recording commands.
+    void CompositeOnOwner(const VideoCommon::DueComposites::Layers& layers) {
+        if (shutting_down.load(std::memory_order_acquire)) {
+            return;
+        }
+        const auto composite = [this](const VideoCommon::DueComposites::Layers& ready) {
+            renderer->Composite(ready);
+        };
+        due_composites.Reached(
+            layers, VideoCommon::GPUThread::IsWorkerThread(), composite,
+            [this, composite] {
+                if (shutting_down.load(std::memory_order_acquire)) {
+                    return;
+                }
+                (void)RequestSyncOperation([this, composite] {
+                    due_composites.Run(composite);
+                });
+                // A fence can be signaled by a service thread while the GPU
+                // queue is otherwise idle. Wake its real owner without
+                // blocking the signaling thread or recursively running Vulkan.
+                gpu_thread.TickGPU(true);
+            });
+    }
+
     void RequestComposite(std::vector<Tegra::FramebufferConfig>&& layers, std::vector<Service::Nvidia::NvFence>&& fences) {
         const size_t num_fences{fences.size()};
         size_t current_request_counter{};
@@ -414,7 +441,7 @@ struct GPU::Impl {
 #if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
                     std::fputs("EDEN_HOST_FRAME stage=gpu_composite_no_fence\n", stderr);
 #endif
-                    renderer->Composite(composite_layers);
+                    CompositeOnOwner(composite_layers);
                     return;
                 }
                 auto& syncpoint_manager = system.Host1x().GetSyncpointManager();
@@ -429,7 +456,7 @@ struct GPU::Impl {
 #if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
                     std::fputs("EDEN_HOST_FRAME stage=gpu_composite_fences_reached\n", stderr);
 #endif
-                    renderer->Composite(composite_layers);
+                    CompositeOnOwner(composite_layers);
                 };
                 for (size_t i = 0; i < num_fences; i++) {
                     syncpoint_manager.RegisterGuestAction(composite_fences[i].id,
@@ -511,6 +538,7 @@ struct GPU::Impl {
     std::deque<size_t> request_swap_counters;
     std::mutex request_swap_mutex;
     u64 pending_composite_fence{};
+    VideoCommon::DueComposites due_composites;
     VideoCommon::GPUThread::ThreadManager gpu_thread;
 };
 
