@@ -227,8 +227,12 @@ constexpr VkBorderColor ConvertBorderColor(const std::array<float, 4>& color) {
             .height = info.size.height >> samples_y,
             .depth = info.size.depth,
         },
-        .mipLevels = static_cast<u32>(info.resources.levels),
-        .arrayLayers = static_cast<u32>(info.resources.layers),
+        // VkImageCreateInfo requires exactly one mip for multisampled images,
+        // and a 3D VkImage has one array layer regardless of its depth.
+        // Guest layout/stride remain in ImageInfo; only Vulkan allocation is bounded.
+        .mipLevels = info.num_samples == 1 ? static_cast<u32>(info.resources.levels) : 1U,
+        .arrayLayers = info.type == ImageType::e3D ? 1U
+                                                 : static_cast<u32>(info.resources.layers),
         .samples = ConvertSampleCount(info.num_samples),
         .tiling = VK_IMAGE_TILING_OPTIMAL,
         .usage = ImageUsageFlags(format_info, info.format, allow_storage),
@@ -2561,11 +2565,11 @@ ImageView::ImageView(TextureCacheRuntime& runtime, const VideoCommon::ImageViewI
     // The guest descriptor can request more mip levels/layers than the
     // reused Vulkan backing image exposes. Keep the guest-visible range
     // unchanged and admit only representable host subresources.
-    const s32 host_levels = image.info.resources.levels;
+    // Match the exact VkImageCreateInfo contract. For a 3D view, depth is
+    // addressed by the Z coordinate, never via subresource array layers.
+    const s32 host_levels = image.info.num_samples == 1 ? image.info.resources.levels : 1;
     const s32 host_layers = image.info.type == ImageType::e3D
-        ? static_cast<s32>(std::max(1u, image.info.size.depth >>
-            std::min(std::max(range.base.level, 0), 31)))
-        : image.info.resources.layers;
+        ? 1 : image.info.resources.layers;
     if (!image_handle || host_levels <= 0 || host_layers <= 0 ||
         range.base.level < 0 || range.base.level >= host_levels ||
         range.base.layer < 0 || range.base.layer >= host_layers ||
