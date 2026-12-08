@@ -1489,17 +1489,22 @@ void RasterizerVulkan::UpdateDepthBias(Tegra::Engines::Maxwell3D::Regs& regs) {
         }
     }
 
+    // Lavapipe 25.2.8's emit_state() reads depth_att.imgv->pformat when
+    // FORCE_UNORM is selected, even in a color-only pass with no depth view.
+    // Avoid the demonstrated null dereference while preserving other drivers'
+    // depth-bias behavior. Explicit FORMAT also clears any prior representation.
+    const bool lavapipe = device.GetDriverID() == VK_DRIVER_ID_MESA_LLVMPIPE;
     scheduler.Record([constant = units, clamp = regs.depth_bias_clamp,
-                      factor = regs.slope_scale_depth_bias, this](vk::CommandBuffer cmdbuf) {
+                      factor = regs.slope_scale_depth_bias, lavapipe, this](vk::CommandBuffer cmdbuf) {
         if (device.IsExtDepthBiasControlSupported()) {
-            static VkDepthBiasRepresentationInfoEXT bias_info{
+            VkDepthBiasRepresentationInfoEXT bias_info{
                 .sType = VK_STRUCTURE_TYPE_DEPTH_BIAS_REPRESENTATION_INFO_EXT,
                 .pNext = nullptr,
-                .depthBiasRepresentation =
-                    VK_DEPTH_BIAS_REPRESENTATION_LEAST_REPRESENTABLE_VALUE_FORCE_UNORM_EXT,
+                .depthBiasRepresentation = lavapipe
+                    ? VK_DEPTH_BIAS_REPRESENTATION_LEAST_REPRESENTABLE_VALUE_FORMAT_EXT
+                    : VK_DEPTH_BIAS_REPRESENTATION_LEAST_REPRESENTABLE_VALUE_FORCE_UNORM_EXT,
                 .depthBiasExact = VK_FALSE,
             };
-
             cmdbuf.SetDepthBias(constant, clamp, factor, &bias_info);
         } else {
             cmdbuf.SetDepthBias(constant, clamp, factor);
