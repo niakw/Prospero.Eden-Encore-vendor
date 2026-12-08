@@ -6339,7 +6339,64 @@ def restore_ns2_framebuffer_formats(name, source):
     return source
 
 
+# Strict audit-only inverse of the native PS5 Vulkan image/view changes.
+# Only the exact reviewed successor is accepted. Shipping code is unchanged.
+def restore_native_cost_physical_views(name, source):
+    if name != "vk_texture_cache_cost.cpp":
+        return source
+    before = "ebd9f052dd5ec4bf59dd294c6305cff531045d19"
+    after = "3e90f8fc7f8b00d746baad262e34e432acb3d6c2"
+    current = blob(source.encode())
+    if current == before:
+        return source
+    if current != after:
+        return source  # Existing R23 receipts reject unreviewed sources.
+    inverse = [
+    [
+        "    // Never manufacture a cube view bypassing the constructor's admission.\n    if (!image_handle ||\n        (image_id != VideoCommon::NULL_IMAGE_ID &&\n         ((view_type == VK_IMAGE_VIEW_TYPE_CUBE &&\n           !image_views[static_cast<size_t>(Shader::TextureType::ColorCube)]) ||\n          (view_type == VK_IMAGE_VIEW_TYPE_CUBE_ARRAY &&\n           !image_views[static_cast<size_t>(Shader::TextureType::ColorArrayCube)])))) {\n        return {};\n    }\n    return device->GetLogical().CreateImageView({\n        .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,\n        .pNext = nullptr,\n        .flags = 0,\n        .image = image_handle,\n        .viewType = view_type,",
+        "    return device->GetLogical().CreateImageView({\n        .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,\n        .pNext = nullptr,\n        .flags = 0,\n        .image = image_handle,\n        .viewType = view_type,"
+    ],
+    [
+        "        case VK_IMAGE_VIEW_TYPE_CUBE_ARRAY:\n            break;\n        case VK_IMAGE_VIEW_TYPE_CUBE:\n            subresource_range.layerCount = 6;\n            break;\n        default:\n            subresource_range.layerCount = 1;\n            break;",
+        "        case VK_IMAGE_VIEW_TYPE_CUBE_ARRAY:\n            break;\n        default:\n            subresource_range.layerCount = 1;\n            break;"
+    ],
+    [
+        "    VkImageSubresourceRange subresource_range = MakeSubresourceRange(\n        aspect_mask, host_view_range.value_or(range));\n#ifdef EDEN_NS2_VIEW_DIMENSION_GUARD",
+        "    VkImageSubresourceRange subresource_range = MakeSubresourceRange(aspect_mask, range);\n#ifdef EDEN_NS2_VIEW_DIMENSION_GUARD"
+    ],
+    [
+        "    auto view = MakeView(vk_format, VK_IMAGE_ASPECT_COLOR_BIT, texture_type);\n    if (!view) {\n        return VK_NULL_HANDLE;\n    }\n    const VkImageView handle = *view;\n    storage_views.push_back({vk_format, texture_type, std::move(view)});",
+        "    auto view = MakeView(vk_format, VK_IMAGE_ASPECT_COLOR_BIT, texture_type);\n    const VkImageView handle = *view;\n    storage_views.push_back({vk_format, texture_type, std::move(view)});"
+    ],
+    [
+        "    case VideoCommon::ImageViewType::Cube:\n    case VideoCommon::ImageViewType::CubeArray: {\n        const bool compatible = image.info.type == ImageType::e2D &&\n            image.info.num_samples == 1 && image.info.resources.layers >= 6 &&\n            image.info.size.width != 0 &&\n            image.info.size.width == image.info.size.height &&\n            !device->HasBrokenCubeImageCompatibility();\n        const bool valid_layers = range.base.layer >= 0 &&\n            range.extent.layers >= 6 && range.extent.layers % 6 == 0 &&\n            u64{static_cast<u32>(range.base.layer)} +\n                u64{static_cast<u32>(range.extent.layers)} <=\n                    u64{static_cast<u32>(image.info.resources.layers)};\n        const bool valid_levels = range.base.level >= 0 && range.extent.levels > 0 &&\n            u64{static_cast<u32>(range.base.level)} +\n                u64{static_cast<u32>(range.extent.levels)} <=\n                    u64{static_cast<u32>(host_levels)};\n        if (!compatible || !valid_layers || !valid_levels) {\n            static std::atomic<u32> rejected_cube_views{};\n            if (rejected_cube_views.fetch_add(1, std::memory_order_relaxed) < 8) {\n                LOG_WARNING(Render_Vulkan,\n                            \"Rejected native Vulkan cube view without compatible backing\");\n            }\n            break;\n        }\n        create(TextureType::ColorCube, 6);\n        if (device->GetPhysical().GetFeatures().imageCubeArray) {\n            create(TextureType::ColorArrayCube, std::nullopt);\n        }\n        break;\n    }",
+        "    case VideoCommon::ImageViewType::Cube:\n    case VideoCommon::ImageViewType::CubeArray:\n        create(TextureType::ColorCube, 6);\n        create(TextureType::ColorArrayCube, std::nullopt);\n        break;"
+    ],
+    [
+        "        .subresourceRange = MakeSubresourceRange(aspect_mask, *host_view_range),",
+        "        .subresourceRange = MakeSubresourceRange(aspect_mask, info.range),"
+    ],
+    [
+        "      samples(ConvertSampleCount(image.info.num_samples)) {\n    using Shader::TextureType;\n\n    // Mirror physical image allocation without modifying the guest range.\n    // 2D views of 3D depth slices remain legal under 2D_ARRAY_COMPATIBLE_BIT.\n    const s32 host_levels = image.info.num_samples == 1 ? image.info.resources.levels : 1;\n    const s32 host_layers = image.info.type != ImageType::e3D\n        ? image.info.resources.layers\n        : info.type == VideoCommon::ImageViewType::e3D\n            ? 1\n            : static_cast<s32>(std::max(1u, image.info.size.depth >>\n                std::min(std::max(range.base.level, 0), 31)));\n    if (!image_handle || host_levels <= 0 || host_layers <= 0 ||\n        range.base.level < 0 || range.base.level >= host_levels ||\n        range.base.layer < 0 || range.base.layer >= host_layers ||\n        range.extent.levels <= 0 || range.extent.layers <= 0) {\n        static std::atomic<u32> rejected_host_views{};\n        if (rejected_host_views.fetch_add(1, std::memory_order_relaxed) < 8) {\n            LOG_WARNING(Render_Vulkan,\n                        \"Rejected native Vulkan image view outside physical mip/layer bounds\");\n        }\n        // Later storage/depth/color aliases cannot retry the invalid view.\n        image_handle = VK_NULL_HANDLE;\n        return;\n    }\n    host_view_range = range;\n    host_view_range->extent.levels =\n        std::min(range.extent.levels, host_levels - range.base.level);\n    host_view_range->extent.layers =\n        std::min(range.extent.layers, host_layers - range.base.layer);\n\n    const VkImageAspectFlags aspect_mask = ImageViewAspectMask(info);",
+        "      samples(ConvertSampleCount(image.info.num_samples)) {\n    using Shader::TextureType;\n\n    const VkImageAspectFlags aspect_mask = ImageViewAspectMask(info);"
+    ],
+    [
+        "        // MSAA images have exactly one mip and 3D images one array layer.\n        // Leave the guest texture's layout and stride metadata unchanged.\n        .mipLevels = info.num_samples == 1 ? static_cast<u32>(info.resources.levels) : 1U,\n        .arrayLayers = info.type == ImageType::e3D ? 1U\n                                                 : static_cast<u32>(info.resources.layers),\n        .samples = ConvertSampleCount(info.num_samples),",
+        "        .mipLevels = static_cast<u32>(info.resources.levels),\n        .arrayLayers = static_cast<u32>(info.resources.layers),\n        .samples = ConvertSampleCount(info.num_samples),"
+    ],
+    [
+        "    if (info.type == ImageType::e2D && info.num_samples == 1 &&\n        info.resources.layers >= 6 && info.size.width != 0 &&\n        info.size.width == info.size.height && !device.HasBrokenCubeImageCompatibility()) {",
+        "    if (info.type == ImageType::e2D && info.resources.layers >= 6 &&\n        info.size.width == info.size.height && !device.HasBrokenCubeImageCompatibility()) {"
+    ]
+]
+    for newer, older in inverse:
+        assert source.count(newer) == 1, ("native image/view inverse drift", name)
+        source = source.replace(newer, older, 1)
+    assert blob(source.encode()) == before, ("native image/view predecessor drift", name)
+    return source
+
 def restore_native_qmd_image_write(name, source):
+    source = restore_native_cost_physical_views(name, source)
     source = restore_host_view_range_owner(name, source)
     source = restore_ns2_framebuffer_formats(name, source)
     source = restore_texture_sync_20261206(name, source)

@@ -215,7 +215,8 @@ constexpr VkBorderColor ConvertBorderColor(const std::array<float, 4>& color) {
         format_info.storage = true;
     }
     VkImageCreateFlags flags{};
-    if (info.type == ImageType::e2D && info.resources.layers >= 6 &&
+    if (info.type == ImageType::e2D && info.num_samples == 1 &&
+        info.resources.layers >= 6 && info.size.width != 0 &&
         info.size.width == info.size.height && !device.HasBrokenCubeImageCompatibility()) {
         flags |= VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
     }
@@ -236,8 +237,11 @@ constexpr VkBorderColor ConvertBorderColor(const std::array<float, 4>& color) {
             .height = info.size.height >> samples_y,
             .depth = info.size.depth,
         },
-        .mipLevels = static_cast<u32>(info.resources.levels),
-        .arrayLayers = static_cast<u32>(info.resources.layers),
+        // MSAA images have exactly one mip and 3D images one array layer.
+        // Leave the guest texture's layout and stride metadata unchanged.
+        .mipLevels = info.num_samples == 1 ? static_cast<u32>(info.resources.levels) : 1U,
+        .arrayLayers = info.type == ImageType::e3D ? 1U
+                                                 : static_cast<u32>(info.resources.layers),
         .samples = ConvertSampleCount(info.num_samples),
         .tiling = VK_IMAGE_TILING_OPTIMAL,
         .usage = ImageUsageFlags(format_info, info.format, allow_storage),
@@ -3240,6 +3244,34 @@ ImageView::ImageView(TextureCacheRuntime& runtime, const VideoCommon::ImageViewI
       samples(ConvertSampleCount(image.info.num_samples)) {
     using Shader::TextureType;
 
+    // Mirror physical image allocation without modifying the guest range.
+    // 2D views of 3D depth slices remain legal under 2D_ARRAY_COMPATIBLE_BIT.
+    const s32 host_levels = image.info.num_samples == 1 ? image.info.resources.levels : 1;
+    const s32 host_layers = image.info.type != ImageType::e3D
+        ? image.info.resources.layers
+        : info.type == VideoCommon::ImageViewType::e3D
+            ? 1
+            : static_cast<s32>(std::max(1u, image.info.size.depth >>
+                std::min(std::max(range.base.level, 0), 31)));
+    if (!image_handle || host_levels <= 0 || host_layers <= 0 ||
+        range.base.level < 0 || range.base.level >= host_levels ||
+        range.base.layer < 0 || range.base.layer >= host_layers ||
+        range.extent.levels <= 0 || range.extent.layers <= 0) {
+        static std::atomic<u32> rejected_host_views{};
+        if (rejected_host_views.fetch_add(1, std::memory_order_relaxed) < 8) {
+            LOG_WARNING(Render_Vulkan,
+                        "Rejected native Vulkan image view outside physical mip/layer bounds");
+        }
+        // Later storage/depth/color aliases cannot retry the invalid view.
+        image_handle = VK_NULL_HANDLE;
+        return;
+    }
+    host_view_range = range;
+    host_view_range->extent.levels =
+        std::min(range.extent.levels, host_levels - range.base.level);
+    host_view_range->extent.layers =
+        std::min(range.extent.layers, host_layers - range.base.layer);
+
     const VkImageAspectFlags aspect_mask = ImageViewAspectMask(info);
     std::array<SwizzleSource, 4> swizzle{
         SwizzleSource::R,
@@ -3306,7 +3338,7 @@ ImageView::ImageView(TextureCacheRuntime& runtime, const VideoCommon::ImageViewI
         .viewType = VkImageViewType{},
         .format = format_info.format,
         .components = swizzle_mapping,
-        .subresourceRange = MakeSubresourceRange(aspect_mask, info.range),
+        .subresourceRange = MakeSubresourceRange(aspect_mask, *host_view_range),
     };
     const auto create = [&](TextureType tex_type, std::optional<u32> num_layers) {
         VkImageViewCreateInfo ci{create_info};
@@ -3339,10 +3371,35 @@ ImageView::ImageView(TextureCacheRuntime& runtime, const VideoCommon::ImageViewI
         render_target = Handle(Shader::TextureType::Color3D);
         break;
     case VideoCommon::ImageViewType::Cube:
-    case VideoCommon::ImageViewType::CubeArray:
+    case VideoCommon::ImageViewType::CubeArray: {
+        const bool compatible = image.info.type == ImageType::e2D &&
+            image.info.num_samples == 1 && image.info.resources.layers >= 6 &&
+            image.info.size.width != 0 &&
+            image.info.size.width == image.info.size.height &&
+            !device->HasBrokenCubeImageCompatibility();
+        const bool valid_layers = range.base.layer >= 0 &&
+            range.extent.layers >= 6 && range.extent.layers % 6 == 0 &&
+            u64{static_cast<u32>(range.base.layer)} +
+                u64{static_cast<u32>(range.extent.layers)} <=
+                    u64{static_cast<u32>(image.info.resources.layers)};
+        const bool valid_levels = range.base.level >= 0 && range.extent.levels > 0 &&
+            u64{static_cast<u32>(range.base.level)} +
+                u64{static_cast<u32>(range.extent.levels)} <=
+                    u64{static_cast<u32>(host_levels)};
+        if (!compatible || !valid_layers || !valid_levels) {
+            static std::atomic<u32> rejected_cube_views{};
+            if (rejected_cube_views.fetch_add(1, std::memory_order_relaxed) < 8) {
+                LOG_WARNING(Render_Vulkan,
+                            "Rejected native Vulkan cube view without compatible backing");
+            }
+            break;
+        }
         create(TextureType::ColorCube, 6);
-        create(TextureType::ColorArrayCube, std::nullopt);
+        if (device->GetPhysical().GetFeatures().imageCubeArray) {
+            create(TextureType::ColorArrayCube, std::nullopt);
+        }
         break;
+    }
     case VideoCommon::ImageViewType::Buffer:
         ASSERT(false);
         break;
@@ -3454,6 +3511,9 @@ VkImageView ImageView::StorageView(Shader::TextureType texture_type,
         }
     }
     auto view = MakeView(vk_format, VK_IMAGE_ASPECT_COLOR_BIT, texture_type);
+    if (!view) {
+        return VK_NULL_HANDLE;
+    }
     const VkImageView handle = *view;
     storage_views.push_back({vk_format, texture_type, std::move(view)});
     return handle;
@@ -3466,7 +3526,8 @@ bool ImageView::IsRescaled() const noexcept {
 vk::ImageView ImageView::MakeView(VkFormat vk_format, VkImageAspectFlags aspect_mask,
                                   std::optional<Shader::TextureType> texture_type) {
     VkImageViewType view_type = ImageViewType(type);
-    VkImageSubresourceRange subresource_range = MakeSubresourceRange(aspect_mask, range);
+    VkImageSubresourceRange subresource_range = MakeSubresourceRange(
+        aspect_mask, host_view_range.value_or(range));
 #ifdef EDEN_NS2_VIEW_DIMENSION_GUARD
     // Keep physical 2D/3D dimensionality when the shader requests an incompatible view.
     if (texture_type &&
@@ -3485,10 +3546,22 @@ vk::ImageView ImageView::MakeView(VkFormat vk_format, VkImageAspectFlags aspect_
         case VK_IMAGE_VIEW_TYPE_2D_ARRAY:
         case VK_IMAGE_VIEW_TYPE_CUBE_ARRAY:
             break;
+        case VK_IMAGE_VIEW_TYPE_CUBE:
+            subresource_range.layerCount = 6;
+            break;
         default:
             subresource_range.layerCount = 1;
             break;
         }
+    }
+    // Never manufacture a cube view bypassing the constructor's admission.
+    if (!image_handle ||
+        (image_id != VideoCommon::NULL_IMAGE_ID &&
+         ((view_type == VK_IMAGE_VIEW_TYPE_CUBE &&
+           !image_views[static_cast<size_t>(Shader::TextureType::ColorCube)]) ||
+          (view_type == VK_IMAGE_VIEW_TYPE_CUBE_ARRAY &&
+           !image_views[static_cast<size_t>(Shader::TextureType::ColorArrayCube)])))) {
+        return {};
     }
     return device->GetLogical().CreateImageView({
         .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
