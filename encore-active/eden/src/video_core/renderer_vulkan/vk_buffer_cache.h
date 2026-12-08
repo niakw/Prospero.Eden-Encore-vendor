@@ -269,6 +269,8 @@ public:
     // Transfer/compute writes must be visible to vertex-input index fetches.
     void BarrierBeforeIndexRead();
 
+    void BarrierBeforeVertexRead();
+
     void InvalidateMultiRange(u64 key) {
         multi_range_buffers.Invalidate(key);
     }

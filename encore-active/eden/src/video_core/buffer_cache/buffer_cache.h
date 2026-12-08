@@ -1664,11 +1664,14 @@ const Binding& BufferCache<P>::VertexBufferSlot(u32 index) const {
 template <class P>
 void BufferCache<P>::UpdateVertexBufferSlot(u32 index, const Binding& binding) {
     Binding& slot = VertexBufferSlot(index);
-    if (slot.device_addr != binding.device_addr || slot.size != binding.size) {
+    if (slot.device_addr != binding.device_addr || slot.size != binding.size ||
+        slot.gpu_addr != binding.gpu_addr ||
+        slot.segment_count != binding.segment_count) {
         ++vertex_buffers_serial;
     }
     slot = binding;
-    if (binding.buffer_id != NULL_BUFFER_ID && binding.size != 0) {
+    if ((binding.buffer_id != NULL_BUFFER_ID || binding.segment_count >= 2) &&
+        binding.size != 0) {
         enabled_vertex_buffers_mask |= (1u << index);
     } else {
         enabled_vertex_buffers_mask &= ~(1u << index);
@@ -1702,6 +1705,65 @@ void BufferCache<P>::BindHostVertexBuffers() {
             const u32 index = std::countr_zero(enabled_mask);
             enabled_mask &= (enabled_mask - 1);
             const Binding& binding = VertexBufferSlot(index);
+            if constexpr (requires { runtime.PrepareMultiRangeIndirectBuffer(u64{}); }) {
+                if (binding.segment_count >= 2) {
+                    flush_bindings();
+                    if (binding.segment_first > graphics_segments.size() ||
+                        binding.segment_count > graphics_segments.size() - binding.segment_first) {
+                        span_admission_failed = true;
+                        return;
+                    }
+                    const auto segments = std::span<const MultiRangeSegment>(graphics_segments)
+                                              .subspan(binding.segment_first, binding.segment_count);
+                    runtime.ResetMultiRange();
+                    u64 covered = 0;
+                    for (const MultiRangeSegment& segment : segments) {
+                        if (segment.buffer_id == NULL_BUFFER_ID ||
+                            !slot_buffers.contains(segment.buffer_id) || !segment.size ||
+                            covered > binding.size ||
+                            segment.size > binding.size - covered) {
+                            span_admission_failed = true;
+                            return;
+                        }
+                        Buffer& owner = slot_buffers[segment.buffer_id];
+                        if (!owner.Handle() || owner.IsFallback() ||
+                            segment.device_addr < owner.CpuAddr()) {
+                            span_admission_failed = true;
+                            return;
+                        }
+                        const u64 offset = owner.Offset64(segment.device_addr);
+                        if (offset > owner.SizeBytes() ||
+                            segment.size > owner.SizeBytes() - offset) {
+                            span_admission_failed = true;
+                            return;
+                        }
+                        TouchBuffer(owner, segment.buffer_id);
+                        SynchronizeBuffer(owner, segment.device_addr, segment.size);
+                        owner.MarkUsage(offset, segment.size);
+                        runtime.PushMultiRangeSource(owner, offset, segment.size);
+                        covered += segment.size;
+                    }
+                    if (covered != binding.size) {
+                        span_admission_failed = true;
+                        return;
+                    }
+                    const u64 key = 0xbb67ae8584caa73bULL ^
+                                    (static_cast<u64>(gpu_memory->GetID()) << 48) ^
+                                    binding.gpu_addr ^ (static_cast<u64>(index) << 56);
+                    // GPU writes do not necessarily change the CPU upload tick.
+                    runtime.InvalidateMultiRange(key);
+                    const auto gathered = runtime.PrepareMultiRangeIndirectBuffer(key);
+                    if (!gathered) {
+                        span_admission_failed = true;
+                        return;
+                    }
+                    runtime.BarrierBeforeVertexRead();
+                    runtime.BindVertexBuffer(index, gathered, 0, binding.size,
+                                             maxwell3d->regs.vertex_streams[index].stride);
+                    flags[Dirty::VertexBuffer0 + index] = false;
+                    continue;
+                }
+            }
             Buffer& buffer = slot_buffers[binding.buffer_id];
             TouchBuffer(buffer, binding.buffer_id);
             SynchronizeBuffer(buffer, binding.device_addr, binding.size);
@@ -2497,7 +2559,10 @@ void BufferCache<P>::UpdateIndexBuffer() {
 template <class P>
 void BufferCache<P>::UpdateVertexBuffers() {
     auto& flags = maxwell3d->dirty.flags;
-    if (!maxwell3d->dirty.flags[Dirty::VertexBuffers]) {
+    if (!flags[Dirty::VertexBuffers] &&
+        !std::ranges::any_of(channel_state->vertex_buffers, [](const Binding& b) {
+            return b.segment_count >= 2;
+        })) {
         return;
     }
     flags[Dirty::VertexBuffers] = false;
@@ -2509,8 +2574,13 @@ void BufferCache<P>::UpdateVertexBuffers() {
 
 template <class P>
 void BufferCache<P>::UpdateVertexBuffer(u32 index) {
-    if (!maxwell3d->dirty.flags[Dirty::VertexBuffer0 + index]) {
+    // Segment indices refer to the current draw's graphics pool.
+    const bool was_segmented = channel_state->vertex_buffers[index].segment_count >= 2;
+    if (!maxwell3d->dirty.flags[Dirty::VertexBuffer0 + index] && !was_segmented) {
         return;
+    }
+    if (was_segmented) {
+        maxwell3d->dirty.flags[Dirty::VertexBuffer0 + index] = true;
     }
     const auto& array = maxwell3d->regs.vertex_streams[index];
 #ifdef PS5_NATIVE
@@ -2542,6 +2612,59 @@ void BufferCache<P>::UpdateVertexBuffer(u32 index) {
         channel_state->vertex_buffers[index] = NULL_BINDING;
         UpdateVertexBufferSlot(index, NULL_BINDING);
         return;
+    }
+    // Short fragmented streams must preserve every GMMU page, including
+    // vertices produced on the GPU. Keep the existing large-stream fast path.
+    if constexpr (requires { runtime.PrepareMultiRangeIndirectBuffer(u64{}); }) {
+        if (size < 64_MiB && gpu_memory->IsWithinGPUAddressRange(gpu_addr_end) &&
+            !gpu_memory->IsGranularRange(gpu_addr_begin, size) &&
+            !gpu_memory->IsContinuousRange(gpu_addr_begin, size)) {
+            const VirtualSegments* found = virtual_ranges.Query(*gpu_memory, gpu_addr_begin, size);
+            if (!found || found->size() < 2 ||
+                found->size() > (std::numeric_limits<u32>::max)()) {
+                span_admission_failed = true;
+                channel_state->vertex_buffers[index] = NULL_BINDING;
+                UpdateVertexBufferSlot(index, NULL_BINDING);
+                return;
+            }
+            const size_t first = graphics_segments.size();
+            if (first > (std::numeric_limits<u32>::max)() - found->size()) {
+                span_admission_failed = true;
+                channel_state->vertex_buffers[index] = NULL_BINDING;
+                UpdateVertexBufferSlot(index, NULL_BINDING);
+                return;
+            }
+            // FindBuffer can invalidate the virtual-range cache while joining.
+            const VirtualSegments segments = *found;
+            for (const VirtualSegment& segment : segments) {
+                const BufferId owner = FindBuffer(segment.device_addr, segment.size,
+                                                  runtime.PrefersSparseSources());
+                if (owner == NULL_BUFFER_ID) {
+                    graphics_segments.resize(first);
+                    span_admission_failed = true;
+                    channel_state->vertex_buffers[index] = NULL_BINDING;
+                    UpdateVertexBufferSlot(index, NULL_BINDING);
+                    return;
+                }
+                graphics_segments.push_back(MultiRangeSegment{
+                    .buffer_id = owner,
+                    .device_addr = segment.device_addr,
+                    .size = segment.size,
+                });
+            }
+            const Binding binding{
+                .device_addr = segments.front().device_addr,
+                .gpu_addr = gpu_addr_begin,
+                .size = size,
+                .buffer_id = NULL_BUFFER_ID,
+                .segment_first = static_cast<u32>(first),
+                .segment_count = static_cast<u32>(segments.size()),
+            };
+            channel_state->vertex_buffers[index] = binding;
+            UpdateVertexBufferSlot(index, binding);
+            maxwell3d->dirty.flags[Dirty::VertexBuffer0 + index] = true;
+            return;
+        }
     }
     // The host vertex buffer is a single physical allocation. A short
     // guest stream can still cross remapped GMMU pages: checking only the
