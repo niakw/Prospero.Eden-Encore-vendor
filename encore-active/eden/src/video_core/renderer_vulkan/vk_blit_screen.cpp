@@ -123,9 +123,21 @@ void BlitScreen::DrawToFrame(const Device& device, RasterizerVulkan& rasterizer,
 
     if (resource_update_required) {
         WaitIdle(device);
+        // Offscreen capture frames own their image and view, but their
+        // framebuffer was created against the OLD window-adapt render pass.
+        // Destroy it before replacing that pass, then rebind the same image
+        // view to the new compatible pass. RecreateFrame is WSI-owned and
+        // must never replace a screenshot/applet capture image.
+        if (target == FrameTarget::Capture) {
+            frame->framebuffer.reset();
+        }
         SetWindowAdaptPass(device);
 
-        if (presentation_recreate_required) {
+        if (target == FrameTarget::Capture) {
+            frame->framebuffer = CreateFramebuffer(
+                device, *frame->image_view,
+                VkExtent2D{frame->width, frame->height}, window_adapt->GetRenderPass());
+        } else if (presentation_recreate_required) {
             present_manager.RecreateFrame(frame, layout.width, layout.height, swapchain_view_format,
                                           window_adapt->GetRenderPass());
         }
