@@ -1889,7 +1889,7 @@ void RasterizerVulkan::UpdateLogicOpEnable(Tegra::Engines::Maxwell3D::Regs& regs
         enable = !std::any_of(
             regs.vertex_attrib_format.begin(), regs.vertex_attrib_format.end(),
             [](const auto& attrib) {
-                return attrib.type == Maxwell3D::Regs::VertexAttribute::Type::Float;
+                return attrib.type == Maxwell::VertexAttribute::Type::Float;
             });
     }
     scheduler.Record([enable](vk::CommandBuffer cmdbuf) {
