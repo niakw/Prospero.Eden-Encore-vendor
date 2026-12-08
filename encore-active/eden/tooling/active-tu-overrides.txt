@@ -292,6 +292,7 @@ video_core/engines/maxwell_3d.cpp
 video_core/engines/maxwell_dma.cpp
 video_core/engines/puller.cpp
 video_core/engines/sw_blitter/blitter.cpp
+video_core/gpu.cpp
 video_core/gpu_thread.cpp
 video_core/host1x/codecs/h264.cpp
 video_core/host1x/codecs/vp9.cpp
