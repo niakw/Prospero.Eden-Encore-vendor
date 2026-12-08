@@ -186,6 +186,17 @@ constexpr VkBorderColor ConvertBorderColor(const std::array<float, 4>& color) {
     return true;
 }
 
+// The image and every cube view must agree on VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT.
+// Multisample images cannot carry that flag (VkImageCreateInfo VUID), even
+// when the guest has six square layers.
+[[nodiscard]] bool CanCreateCubeCompatibleImage(const Device& device,
+                                                const ImageInfo& info) noexcept {
+    return info.type == ImageType::e2D && info.num_samples == 1 &&
+           info.resources.layers >= 6 && info.size.width != 0 &&
+           info.size.width == info.size.height &&
+           !device.HasBrokenCubeImageCompatibility();
+}
+
 [[nodiscard]] VkImageCreateInfo MakeImageCreateInfo(const Device& device, const ImageInfo& info,
                                                     std::optional<VkFormat> format_override = {}) {
     auto format_info =
@@ -196,8 +207,7 @@ constexpr VkBorderColor ConvertBorderColor(const std::array<float, 4>& color) {
         format_info.storage = true;
     }
     VkImageCreateFlags flags{};
-    if (info.type == ImageType::e2D && info.resources.layers >= 6 &&
-        info.size.width == info.size.height && !device.HasBrokenCubeImageCompatibility()) {
+    if (CanCreateCubeCompatibleImage(device, info)) {
         flags |= VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
     }
     if (info.type == ImageType::e3D) {
@@ -2647,10 +2657,34 @@ ImageView::ImageView(TextureCacheRuntime& runtime, const VideoCommon::ImageViewI
         render_target = Handle(Shader::TextureType::Color3D);
         break;
     case VideoCommon::ImageViewType::Cube:
-    case VideoCommon::ImageViewType::CubeArray:
+    case VideoCommon::ImageViewType::CubeArray: {
+        // A cube view without a cube-compatible backing image is invalid
+        // Vulkan. Validate the range before issuing vkCreateImageView, and
+        // leave its handles null rather than feeding an invalid view to RADV.
+        const bool valid_layers =
+            range.base.layer >= 0 && range.extent.layers >= 6 &&
+            range.extent.layers % 6 == 0 &&
+            u64{static_cast<u32>(range.base.layer)} +
+                    u64{static_cast<u32>(range.extent.layers)} <=
+                u64{static_cast<u32>(image.info.resources.layers)};
+        const bool valid_levels =
+            range.base.level >= 0 && range.extent.levels > 0 &&
+            u64{static_cast<u32>(range.base.level)} +
+                    u64{static_cast<u32>(range.extent.levels)} <=
+                u64{static_cast<u32>(image.info.resources.levels)};
+        if (!CanCreateCubeCompatibleImage(*device, image.info) ||
+            !valid_layers || !valid_levels) {
+            static std::atomic<u32> rejected_cube_views{};
+            if (rejected_cube_views.fetch_add(1, std::memory_order_relaxed) < 8) {
+                LOG_WARNING(Render_Vulkan,
+                            "Rejected cube image view without compatible backing or subresources");
+            }
+            break;
+        }
         create(TextureType::ColorCube, 6);
         create(TextureType::ColorArrayCube, std::nullopt);
         break;
+    }
     case VideoCommon::ImageViewType::Buffer:
         ASSERT(false);
         break;
