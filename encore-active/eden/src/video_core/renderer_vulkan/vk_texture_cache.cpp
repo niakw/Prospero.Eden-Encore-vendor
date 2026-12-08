@@ -2577,6 +2577,10 @@ ImageView::ImageView(TextureCacheRuntime& runtime, const VideoCommon::ImageViewI
                         range.base.level, range.extent.levels, host_levels,
                         range.base.layer, range.extent.layers, host_layers);
         }
+        // Reject all later storage/depth/color aliases as well: otherwise the
+        // constructor can return with an uninitialized view array but a live
+        // borrowed image handle, and MakeView would retry the same bad range.
+        image_handle = VK_NULL_HANDLE;
         return;
     }
     host_view_range = range;
