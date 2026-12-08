@@ -1021,10 +1021,12 @@ void RasterizerVulkan::TiledCacheBarrier() {
 }
 
 void RasterizerVulkan::FlushCommands() {
-    if (draw_counter == 0) {
+    draw_counter = 0;
+    // Draw count alone misses upload, DMA and transfer-only command lists.
+    // Conversely, a preceding GPU fence may have already submitted them.
+    if (!scheduler.RecordedSinceSubmit()) {
         return;
     }
-    draw_counter = 0;
     scheduler.Flush();
 }
 

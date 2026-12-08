@@ -76,6 +76,13 @@ public:
         return recorded_command_serial;
     }
 
+    // GPFIFO completion must submit transfer/compute work even when no draw
+    // incremented the rasterizer counter. Deferred clears are GPU work too.
+    [[nodiscard]] bool RecordedSinceSubmit() const noexcept {
+        return recorded_command_serial != submitted_command_serial ||
+               deferred_clear.framebuffer != nullptr;
+    }
+
 
     /// Requests to begin a renderpass.
     void RequestRenderpass(const Framebuffer* framebuffer);
@@ -437,6 +444,8 @@ private:
 
     State state;
     u64 recorded_command_serial{};
+    // Updated only when SubmitExecution publishes its command chunk.
+    u64 submitted_command_serial{};
 #if defined(PS5_NATIVE) && defined(EDEN_NS2_STAGE_BACKING)
     // Producer-thread command chunk rollover identity (NOT a GPU queue fence).
     u64 r2_dispatched_chunks{};
