@@ -4,6 +4,10 @@
 // SPDX-FileCopyrightText: Copyright 2024 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
+#include <limits>
+#include <vector>
+
 #include "video_core/framebuffer_config.h"
 #include "video_core/present.h"
 #include "video_core/renderer_opengl/gl_blit_screen.h"
@@ -140,16 +144,41 @@ FramebufferTextureInfo Layer::LoadFBToScreenInfo(const Tegra::FramebufferConfig&
     const u32 bytes_per_pixel{VideoCore::Surface::BytesPerBlock(pixel_format)};
     const u64 size_in_bytes{Tegra::Texture::CalculateSize(
         true, bytes_per_pixel, framebuffer.stride, framebuffer.height, 1, block_height_log2, 0)};
-    const u8* const host_ptr{device_memory.GetPointer<u8>(framebuffer_addr)};
+    // GetPointer proves only the first mapped page. A native GMMU image
+    // may span several non-contiguous mappings. Read the full range, and
+    // flush GPU-owned bytes before decoding into the tightly packed upload.
+    const bool address_valid =
+        framebuffer.address <= std::numeric_limits<u64>::max() - framebuffer.offset &&
+        size_in_bytes <= std::numeric_limits<u64>::max() - framebuffer_addr;
+    const u8* host_ptr = address_valid ? device_memory.GetSpan(framebuffer_addr, size_in_bytes)
+                                       : nullptr;
+    std::vector<u8> fragmented_source;
     if (host_ptr) {
-        const std::span<const u8> input_data(host_ptr, size_in_bytes);
-        Tegra::Texture::UnswizzleTexture(gl_framebuffer_data, input_data, bytes_per_pixel,
+        rasterizer.FlushRegion(framebuffer_addr, size_in_bytes);
+        host_ptr = device_memory.GetSpan(framebuffer_addr, size_in_bytes);
+    }
+    if (!host_ptr && address_valid && device_memory.GetSpan(framebuffer_addr, 1)) {
+        // ReadBlock traverses fragmented guest pages and flushes their GPU caches.
+        fragmented_source.resize(size_in_bytes);
+        device_memory.ReadBlock(framebuffer_addr, fragmented_source.data(), size_in_bytes);
+        host_ptr = fragmented_source.data();
+    }
+    if (host_ptr) {
+        Tegra::Texture::UnswizzleTexture(gl_framebuffer_data,
+                                         std::span(host_ptr, size_in_bytes), bytes_per_pixel,
                                          framebuffer.width, framebuffer.height, 1,
                                          block_height_log2, 0);
+    } else {
+        // Never redisplay stale guest pixels after a failed GMMU lookup.
+        std::fill(gl_framebuffer_data.begin(), gl_framebuffer_data.end(), u8{0});
     }
 
     glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
-    glPixelStorei(GL_UNPACK_ROW_LENGTH, static_cast<GLint>(framebuffer.stride));
+    // UnswizzleTexture writes width*height tightly packed texels, not a row
+    // with the guest's block-linear stride. A padded GL_UNPACK_ROW_LENGTH
+    // would read past gl_framebuffer_data and corrupt the displayed image.
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
 
     // Update existing texture
     // TODO: Test what happens on hardware when you change the framebuffer dimensions so that
@@ -161,6 +190,7 @@ FramebufferTextureInfo Layer::LoadFBToScreenInfo(const Tegra::FramebufferConfig&
                         framebuffer_texture.gl_type, gl_framebuffer_data.data());
 
     glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
 
     return info;
 }
