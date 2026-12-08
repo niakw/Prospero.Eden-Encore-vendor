@@ -1289,8 +1289,38 @@ _MESH_DRAW_LIMIT_RECEIPTS = {
   }
 }
 
+# Reconcile only the two exact successors introduced by the Vulkan 1.2+
+# QuadControlKHR dependency correction. Preserve every frozen mesh/descriptor
+# receipt: verify a complete new owner blob, reverse this independent edit,
+# and prove the historical predecessor byte for byte before checking it.
+def restore_shader_quad_control_dependency(name, source):
+    owner = name.split('/')[-1]
+    inverse = {
+        'vulkan_device.h': (
+            '94417ee05a615c510700a996a3af77af27c84d6f',
+            '4e5e92011b87296075ee9caeead8ab686bb1501a',
+            "    FEATURE(KHR, ShaderMaximalReconvergence, SHADER_MAXIMAL_RECONVERGENCE,                          \\\n            shader_maximal_reconvergence)                                                          \\\n",
+            '',
+        ),
+        'vulkan_device.cpp': (
+            '6b20fde2daf8026a07e81fd71003b6b732a412f4',
+            '8ffa02dfbb5222178652c006600d14ac6bccc1e9',
+            "    // VK_KHR_shader_quad_control requires maximal reconvergence on Vulkan 1.2+.\n    // Negotiate and enable the dependency before exposing QuadControlKHR shaders.\n    extensions.shader_maximal_reconvergence =\n        features.shader_maximal_reconvergence.shaderMaximalReconvergence;\n    RemoveExtensionFeatureIfUnsuitable(extensions.shader_maximal_reconvergence,\n                                       features.shader_maximal_reconvergence,\n                                       VK_KHR_SHADER_MAXIMAL_RECONVERGENCE_EXTENSION_NAME);\n    extensions.shader_quad_control = features.shader_quad_control.shaderQuadControl &&\n                                     extensions.shader_maximal_reconvergence;\n    RemoveExtensionFeatureIfUnsuitable(extensions.shader_quad_control, features.shader_quad_control,\n                                       VK_KHR_SHADER_QUAD_CONTROL_EXTENSION_NAME);",
+            "    // VK_KHR_shader_quad_control\n    extensions.shader_quad_control = features.shader_quad_control.shaderQuadControl;\n    RemoveExtensionFeatureIfUnsuitable(extensions.shader_quad_control, features.shader_quad_control,\n                                       VK_KHR_SHADER_QUAD_CONTROL_EXTENSION_NAME);",
+        ),
+    }
+    receipt = inverse.get(owner)
+    if receipt is None or blob(source.encode()) != receipt[0]:
+        return source
+    after_hash, before_hash, after, before = receipt
+    assert source.count(after) == 1, ('quad-control inverse drift', name)
+    source = source.replace(after, before, 1)
+    assert blob(source.encode()) == before_hash, ('quad-control predecessor drift', name)
+    return source
+
 def restore_mesh_draw_limits(name, source):
     from ns1_rasterizer_post_mesh_successor import restore_native_rasterizer_post_mesh
+    source = restore_shader_quad_control_dependency(name, source)
     source = restore_native_rasterizer_post_mesh(name, source)
     # Reverse the enabled indirect-device feature admission before the
     # already authenticated historical mesh and descriptor-limit receipts.
