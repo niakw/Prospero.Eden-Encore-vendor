@@ -378,6 +378,9 @@ void RendererVulkan::RenderAppletCaptureLayer(
     if (capture_layers.empty())
         return;
 
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+    std::fputs("EDEN_HOST_FRAME stage=applet_capture_admitted\n", stderr);
+#endif
     if (!applet_frame.image) {
         // Publish only a complete, correctly sized offscreen owner.
         Frame capture{};
@@ -390,7 +393,9 @@ void RendererVulkan::RenderAppletCaptureLayer(
             VideoCore::Capture::Layout, *capture.image_view, CaptureFormat);
         applet_frame = std::move(capture);
     }
-
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+    std::fputs("EDEN_HOST_FRAME stage=applet_capture_resources_ready\n", stderr);
+#endif
     scheduler.RequestOutsideRenderPassOperationContext();
     blit_applet.DrawToFrame(device, rasterizer, &applet_frame, capture_layers, VideoCore::Capture::Layout, 1,
                             CaptureFormat, BlitScreen::FrameTarget::Capture);
