@@ -2800,6 +2800,11 @@ VkImageView ImageView::StorageView(Shader::TextureType texture_type,
         }
     }
     auto view = MakeView(vk_format, VK_IMAGE_ASPECT_COLOR_BIT, texture_type);
+    if (!view) {
+        // A rejected cube/array view must never become a cached storage
+        // descriptor or an invalid vkCreateImageView call.
+        return VK_NULL_HANDLE;
+    }
     const VkImageView handle = *view;
     storage_views.push_back({vk_format, texture_type, std::move(view)});
     return handle;
@@ -2820,10 +2825,24 @@ vk::ImageView ImageView::MakeView(VkFormat vk_format, VkImageAspectFlags aspect_
         case VK_IMAGE_VIEW_TYPE_2D_ARRAY:
         case VK_IMAGE_VIEW_TYPE_CUBE_ARRAY:
             break;
+        case VK_IMAGE_VIEW_TYPE_CUBE:
+            // VkImageViewCreateInfo VUID-02960: a cube always spans 6 faces.
+            subresource_range.layerCount = 6;
+            break;
         default:
             subresource_range.layerCount = 1;
             break;
         }
+    }
+    // This helper also serves standalone storage, depth and color aliases.
+    // None may manufacture a cube view bypassing the validated backing-image
+    // and enabled feature policy enforced in ImageView's constructor.
+    if (image_id != NULL_IMAGE_ID &&
+        ((view_type == VK_IMAGE_VIEW_TYPE_CUBE &&
+          !image_views[static_cast<size_t>(Shader::TextureType::ColorCube)]) ||
+         (view_type == VK_IMAGE_VIEW_TYPE_CUBE_ARRAY &&
+          !image_views[static_cast<size_t>(Shader::TextureType::ColorArrayCube)]))) {
+        return {};
     }
     return device->GetLogical().CreateImageView({
         .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
