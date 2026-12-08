@@ -2565,11 +2565,17 @@ ImageView::ImageView(TextureCacheRuntime& runtime, const VideoCommon::ImageViewI
     // The guest descriptor can request more mip levels/layers than the
     // reused Vulkan backing image exposes. Keep the guest-visible range
     // unchanged and admit only representable host subresources.
-    // Match the exact VkImageCreateInfo contract. For a 3D view, depth is
-    // addressed by the Z coordinate, never via subresource array layers.
+    // Match the VkImageCreateInfo contract: MSAA has one mip, and a 3D
+    // image has one array layer. Vulkan still permits 2D views of individual
+    // depth slices when the 3D image has 2D_ARRAY_COMPATIBLE_BIT; retain those
+    // valid slice indices instead of rejecting them as array layers.
     const s32 host_levels = image.info.num_samples == 1 ? image.info.resources.levels : 1;
-    const s32 host_layers = image.info.type == ImageType::e3D
-        ? 1 : image.info.resources.layers;
+    const s32 host_layers = image.info.type != ImageType::e3D
+        ? image.info.resources.layers
+        : info.type == VideoCommon::ImageViewType::e3D
+            ? 1
+            : static_cast<s32>(std::max(1u, image.info.size.depth >>
+                std::min(std::max(range.base.level, 0), 31)));
     if (!image_handle || host_levels <= 0 || host_layers <= 0 ||
         range.base.level < 0 || range.base.level >= host_levels ||
         range.base.layer < 0 || range.base.layer >= host_layers ||
