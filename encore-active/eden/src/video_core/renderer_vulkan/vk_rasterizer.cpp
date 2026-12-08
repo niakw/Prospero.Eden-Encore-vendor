@@ -8,6 +8,7 @@
 #include <array>
 #include <atomic>
 #include <cstdio>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -284,7 +285,22 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, std::optional<u32> mesh_grou
         return;
     }
 #if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
-    if (report_draw) std::fputs("EDEN_HOST_GPU_DRAW stage=configured\n", stderr);
+    if (report_draw) {
+        const Framebuffer* const framebuffer = texture_cache.GetFramebuffer();
+        const auto area = framebuffer->RenderArea();
+        std::array<std::size_t, 8> targets{};
+        for (u32 slot = 0; slot < targets.size(); ++slot) {
+            targets[slot] = std::hash<VkImage>{}(framebuffer->ColorAttachmentImage(slot));
+        }
+        // Correlate actual draw attachments with the VI2 sampled image in
+        // AccelerateDisplay. A drawable pipeline does not prove that the
+        // image selected for scanout received any of its writes.
+        std::fprintf(stderr,
+                     "EDEN_HOST_GPU_RT stage=draw area=%ux%u rt0=%zx rt1=%zx rt2=%zx rt3=%zx rt4=%zx rt5=%zx rt6=%zx rt7=%zx\n",
+                     area.width, area.height, targets[0], targets[1], targets[2],
+                     targets[3], targets[4], targets[5], targets[6], targets[7]);
+        std::fputs("EDEN_HOST_GPU_DRAW stage=configured\n", stderr);
+    }
 #endif
 
     UpdateDynamicStates(pipeline);
@@ -1163,6 +1179,16 @@ std::optional<FramebufferTextureInfo> RasterizerVulkan::AccelerateDisplay(
     info.height = image_view->size.height;
     info.scaled_width = scaled ? resolution.ScaleUp(info.width) : info.width;
     info.scaled_height = scaled ? resolution.ScaleUp(info.height) : info.height;
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+    static std::atomic<unsigned> first_scanouts{0};
+    if (first_scanouts.fetch_add(1, std::memory_order_relaxed) < 16) {
+        std::fprintf(stderr,
+                     "EDEN_HOST_GPU_RT stage=present image=%zx cpu=%llx width=%u height=%u native=%u\n",
+                     std::hash<VkImage>{}(info.image),
+                     static_cast<unsigned long long>(framebuffer_addr),
+                     info.width, info.height, unsigned(config.native_tiling));
+    }
+#endif
     return info;
 }
 
