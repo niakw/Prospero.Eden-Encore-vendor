@@ -3759,17 +3759,25 @@ void RasterizerVulkan::UpdateDepthBias(Tegra::Engines::Maxwell3D::Regs& regs) {
         }
     }
 
+    // Mesa Lavapipe 25.2.8 lvp_execute.c:emit_state() dereferences
+    // depth_att.imgv->pformat for FORCE_UNORM even when a legal color-only
+    // render pass has no depth attachment. In that case the null depth view
+    // crashes the Vulkan submission worker (NCES/Cave Story/Chocolate Doom).
+    // Always use the format-dependent representation on Lavapipe, rather
+    // than a legacy vkCmdSetDepthBias fallback that might retain a previous
+    // FORCE_UNORM representation. Keep the existing RADV/PS5 and NS1 policy.
+    const bool lavapipe = device.GetDriverID() == VK_DRIVER_ID_MESA_LLVMPIPE;
     scheduler.Record([constant = units, clamp = regs.depth_bias_clamp,
-                      factor = regs.slope_scale_depth_bias, this](vk::CommandBuffer cmdbuf) {
+                      factor = regs.slope_scale_depth_bias, lavapipe, this](vk::CommandBuffer cmdbuf) {
         if (device.IsExtDepthBiasControlSupported()) {
-            static VkDepthBiasRepresentationInfoEXT bias_info{
+            const VkDepthBiasRepresentationInfoEXT bias_info{
                 .sType = VK_STRUCTURE_TYPE_DEPTH_BIAS_REPRESENTATION_INFO_EXT,
                 .pNext = nullptr,
-                .depthBiasRepresentation =
-                    VK_DEPTH_BIAS_REPRESENTATION_LEAST_REPRESENTABLE_VALUE_FORCE_UNORM_EXT,
+                .depthBiasRepresentation = lavapipe
+                    ? VK_DEPTH_BIAS_REPRESENTATION_LEAST_REPRESENTABLE_VALUE_FORMAT_EXT
+                    : VK_DEPTH_BIAS_REPRESENTATION_LEAST_REPRESENTABLE_VALUE_FORCE_UNORM_EXT,
                 .depthBiasExact = VK_FALSE,
             };
-
             cmdbuf.SetDepthBias(constant, clamp, factor, &bias_info);
         } else {
             cmdbuf.SetDepthBias(constant, clamp, factor);
