@@ -2846,6 +2846,19 @@ vk::ImageView ImageView::MakeView(VkFormat vk_format, VkImageAspectFlags aspect_
     VkImageViewType view_type = ImageViewType(type);
     VkImageSubresourceRange subresource_range = MakeSubresourceRange(
         aspect_mask, host_view_range.value_or(range));
+    // Shader-declared storage dimensions do not change the VkImage's physical
+    // dimensionality. Vulkan forbids 3D views of 2D images and vice versa.
+    // Keep the backing view type, as both Lichii nx2 and Eglantine do.
+    const auto is_3d = [](VkImageViewType t) { return t == VK_IMAGE_VIEW_TYPE_3D; };
+    if (texture_type && is_3d(ImageViewType(*texture_type)) != is_3d(view_type)) {
+        static std::atomic<u32> mismatched_storage_views{};
+        if (mismatched_storage_views.fetch_add(1, std::memory_order_relaxed) < 8) {
+            LOG_WARNING(Render_Vulkan,
+                        "Storage image dimension mismatch: shader={} backing={} address={:#x}",
+                        *texture_type, type, gpu_addr);
+        }
+        texture_type.reset();
+    }
     if (texture_type) {
         view_type = ImageViewType(*texture_type);
         switch (view_type) {
