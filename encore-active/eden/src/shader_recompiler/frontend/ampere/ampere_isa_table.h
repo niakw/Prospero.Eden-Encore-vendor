@@ -86,7 +86,9 @@ inline constexpr IsaListEntry ISA_ROWS[] = {
     {0x2bf, {"PopC", {0x003fffffU, 0xc000003fU, 0x08000000U, 0xfffffe00U}}},
     {0x300, {"Flo", {0x00ffffffU, 0xc00000ffU, 0x000e0600U, 0xfffffe00U}}},
     {0x301, {"BRev", {0x00ffffffU, 0xc00000ffU, 0x00000000U, 0xfffffe00U}}},
-    {0x304, {"F2F", {0x00ffffffU, 0xc00000ffU, 0x0031d800U, 0xfffffe00U}}},
+    // SM70 F2F.F32.F16 GPR .H1 selects source high half with bit 60 (NAK).
+    // Only that bit is newly admitted; higher swizzles and all other fields remain rejected.
+    {0x304, {"F2F", {0x00ffffffU, 0xd00000ffU, 0x0031d800U, 0xfffffe00U}}},
     {0x305, {"F2I", {0x00ffffffU, 0xd00000ffU, 0x0031f900U, 0xfffffe00U}}},
     {0x306, {"I2F", {0x00ffffffU, 0xf00000ffU, 0x0030dc00U, 0xfffffe00U}}},
     {0x307, {"FRnd", {0x00ffffffU, 0xc00000ffU, 0x0031d800U, 0xfffffe00U}}},

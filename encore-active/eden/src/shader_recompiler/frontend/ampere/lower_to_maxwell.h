@@ -625,19 +625,22 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
             const bool immediate = opcode == 0x904;
             const bool constant = opcode == 0xb04;
             const bool uniform = opcode == 0xd04;
-            // NAK SM70 OpF2F encodes dst format at 75..77 and src at 84..86.
-            // Admit the observed canonical GPR F32.F16 (low half, RN, no FTZ);
-            // retain the established F16.F32 modes for all other sources.
+            // NAK SM70 OpF2F encodes dst format at 75..77, src at 84..86,
+            // and the GPR F16 high-half selector (.H1) at bits 60..61 == 1.
+            // Map that exact selector to Maxwell F2F_reg bit 41. Do not admit
+            // other swizzles, format combinations, or unrelated mode bits.
             const bool widen = opcode == 0x304 && insn.words[2] == 0x00101000U;
+            const bool high_half = widen && insn.Bits(60, 2) == 1U;
             if ((!widen && insn.words[2] != (0x00200800U | (uniform ? 0x08000000U : 0U))) ||
                 insn.Bits(24, 8) ||
-                (opcode == 0x304 && (insn.words[1] & ~0xc00000ffU)) ||
+                (opcode == 0x304 &&
+                 (insn.words[1] & ~(widen ? 0xd00000ffU : 0xc00000ffU))) ||
                 (uniform && insn.words[1] > 63U) ||
                 (constant && (!valid_cbuf())))
                 return fail(index, "native scalar float conversion source mode");
             // Keep full IEEE-754 immediate bits, including bit31, as data.
-            // Maxwell F2F uses dst at 8..10 and src at 10..12. Selector
-            // bit 41 stays zero for the low half; no bit-pattern MOV substitute.
+            // Maxwell F2F uses dst at 8..10 and src at 10..12. Bit 41
+            // chooses the upper F16 when widening a packed register.
             if (immediate) mov_imm(251, insn.words[1]);
             const u32 source = immediate ? 251U :
                 uniform ? uniform_register(insn.Bits(32, 8)) : insn.Bits(32, 8);
@@ -646,6 +649,7 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
             emit(base(constant ? 0x4ca8000000000000ULL : 0x5ca8000000000000ULL) |
                  (u64{widen ? 2U : 1U} << 8) | (u64{widen ? 1U : 2U} << 10) |
                  (constant ? cbuf() : (u64{source} << 20)) |
+                 (u64{high_half} << 41) |
                  (u64{immediate ? 0U : insn.Bits(62, 1)} << 49) |
                  (u64{immediate ? 0U : insn.Bits(63, 1)} << 45));
             break;
