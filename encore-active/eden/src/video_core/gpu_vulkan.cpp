@@ -419,14 +419,6 @@ struct GPU::Impl {
 
     void RequestComposite(std::vector<Tegra::FramebufferConfig>&& layers, std::vector<Service::Nvidia::NvFence>&& fences) {
         const size_t num_fences{fences.size()};
-        // The native VI2 image must not be sampled when the command parser
-        // merely increments its guest syncpoint. The host value advances only
-        // after the producing Vulkan fence retires. Preserve the legacy
-        // guest-counter semantics for ordinary NS1/HOS framebuffers.
-        bool native_display = false;
-        for (const auto& layer : layers) {
-            native_display |= layer.native_tiling;
-        }
         size_t current_request_counter{};
         if (num_fences != 0) {
             std::unique_lock<std::mutex> lk(request_swap_mutex);
@@ -440,8 +432,8 @@ struct GPU::Impl {
             }
         }
         pending_composite_fence = RequestSyncOperation(
-            [this, current_request_counter, num_fences, native_display,
-             composite_layers = std::move(layers), composite_fences = std::move(fences)] {
+            [this, current_request_counter, num_fences, composite_layers = std::move(layers),
+             composite_fences = std::move(fences)] {
 #if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
                 std::fputs("EDEN_HOST_FRAME stage=gpu_composite_request_execute\n", stderr);
 #endif
@@ -467,12 +459,8 @@ struct GPU::Impl {
                     CompositeOnOwner(composite_layers);
                 };
                 for (size_t i = 0; i < num_fences; i++) {
-                    const auto& fence = composite_fences[i];
-                    if (native_display) {
-                        syncpoint_manager.RegisterHostAction(fence.id, fence.value, executer);
-                    } else {
-                        syncpoint_manager.RegisterGuestAction(fence.id, fence.value, executer);
-                    }
+                    syncpoint_manager.RegisterGuestAction(composite_fences[i].id,
+                                                          composite_fences[i].value, executer);
                 }
             });
         gpu_thread.TickGPU(is_async);
