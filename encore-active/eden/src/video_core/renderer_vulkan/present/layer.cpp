@@ -111,7 +111,7 @@ void Layer::ConfigureDraw(const Device& device, PresentPushConstants* out_push_c
     }
 #endif
 
-    RefreshResources(device, framebuffer);
+    RefreshResources(device, framebuffer, !use_accelerated);
     SetAntiAliasPass(device);
 
     // Finish any pending renderpass
@@ -181,32 +181,50 @@ void Layer::CreateStagingBuffer(const Device& device, const Tegra::FramebufferCo
     buffer = memory_allocator.CreateBuffer(ci, MemoryUsage::Upload);
 }
 
-void Layer::CreateRawImages(const Device& device, const Tegra::FramebufferConfig& framebuffer) {
-    const auto format = GetFormat(framebuffer);
-    resource_ticks.resize(image_count);
+void Layer::CreateRawImages(const Device& device,
+                            const Tegra::FramebufferConfig& framebuffer, bool create_views) {
+    // When the source is accelerated, only initialize the presentation slots.
+    // Avoid creating raw VkImageViews which are never sampled (Lichii lazy
+    // raw images). If raw fallback is required later, keep earlier GPU ticks.
+    if (raw_images.empty()) {
+        resource_ticks.resize(image_count);
+    }
     raw_images.resize(image_count);
     raw_image_views.resize(image_count);
-
+    if (!create_views) {
+        return;
+    }
+    const auto format = GetFormat(framebuffer);
     for (size_t i = 0; i < image_count; ++i) {
-        raw_images[i] =
-            CreateWrappedImage(memory_allocator, {framebuffer.width, framebuffer.height}, format);
-        raw_image_views[i] = CreateWrappedImageView(device, raw_images[i], format);
+        if (!raw_images[i]) {
+            raw_images[i] = CreateWrappedImage(
+                memory_allocator, {framebuffer.width, framebuffer.height}, format);
+        }
+        if (!raw_image_views[i]) {
+            raw_image_views[i] = CreateWrappedImageView(device, raw_images[i], format);
+        }
     }
 }
 
-void Layer::RefreshResources(const Device& device, const Tegra::FramebufferConfig& framebuffer) {
+void Layer::RefreshResources(const Device& device,
+                             const Tegra::FramebufferConfig& framebuffer, bool need_raw) {
     if (framebuffer.width == raw_width && framebuffer.height == raw_height &&
         framebuffer.pixel_format == pixel_format && !raw_images.empty()) {
         if (buffer.Mapped().size() == CalculateBufferSize(framebuffer)) {
+            if (need_raw && !raw_images.front()) {
+                CreateRawImages(device, framebuffer, true);
+            }
             return;
         }
-        // A pitch change changes the staging slot size even when the image
-        // geometry is unchanged. Retire its previous users before replacement.
+        // Only the staging pitch changed. Retire its old GPU readers.
         const auto last_tick = std::max_element(resource_ticks.begin(), resource_ticks.end());
         if (last_tick != resource_ticks.end() && *last_tick != 0) {
             scheduler.Wait(*last_tick);
         }
         CreateStagingBuffer(device, framebuffer);
+        if (need_raw && !raw_images.front()) {
+            CreateRawImages(device, framebuffer, true);
+        }
         return;
     }
 
@@ -214,7 +232,6 @@ void Layer::RefreshResources(const Device& device, const Tegra::FramebufferConfi
     raw_height = framebuffer.height;
     pixel_format = framebuffer.pixel_format;
     if (!std::holds_alternative<std::monostate>(anti_alias)) {
-        // Match the native R328 retirement contract before destroying AA resources.
         scheduler.Finish();
         device.GetLogical().WaitIdle();
     }
@@ -222,7 +239,7 @@ void Layer::RefreshResources(const Device& device, const Tegra::FramebufferConfi
 
     ReleaseRawImages();
     CreateStagingBuffer(device, framebuffer);
-    CreateRawImages(device, framebuffer);
+    CreateRawImages(device, framebuffer, need_raw);
 }
 
 void Layer::SetAntiAliasPass(const Device& device) {
