@@ -6289,7 +6289,36 @@ def restore_packed_r16(name, source):
     assert blob(source.encode()) == record['before_blob'], ('packed R16 predecessor drift', name)
     return source
 
+# Restore one exact NS2 presentation-format delta before the historical
+# R23/QMD texture-owner oracles. Only the audited full-file successor is
+# normalized; all original reverse hunks and predecessor digests remain strict.
+def restore_ns2_framebuffer_formats(name, source):
+    if name != "texture_cache.h" or blob(source.encode()) != "508e7dd930c7aed931799c44cc94fa71ac9a4aa0":
+        return source
+    after = (
+        "        case Service::android::PixelFormat::Bgra8888:\n"
+        "            return PixelFormat::B8G8R8A8_UNORM;\n"
+        "        case Service::android::PixelFormat::Rgba1010102:\n"
+        "            return PixelFormat::A2B10G10R10_UNORM;\n"
+        "        case Service::android::PixelFormat::RgbaFp16:\n"
+        "            return PixelFormat::R16G16B16A16_FLOAT;\n"
+        "        default:"
+    )
+    before = (
+        "        case Service::android::PixelFormat::Bgra8888:\n"
+        "            return PixelFormat::B8G8R8A8_UNORM;\n"
+        "        default:"
+    )
+    assert source.count(after) == 1, ("NS2 pixel-format successor drift", name)
+    source = source.replace(after, before, 1)
+    assert blob(source.encode()) == "82027e77091d3b85e607f9472e67cffb8d2c96ca", (
+        "NS2 pixel-format predecessor drift", name
+    )
+    return source
+
+
 def restore_native_qmd_image_write(name, source):
+    source = restore_ns2_framebuffer_formats(name, source)
     source = restore_texture_sync_20261206(name, source)
     source = restore_packed_r16(name, source)
     record = _NATIVE_QMD_IMAGE_WRITE_RECEIPTS[name]
