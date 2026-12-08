@@ -2558,6 +2558,33 @@ ImageView::ImageView(TextureCacheRuntime& runtime, const VideoCommon::ImageViewI
       samples(ConvertSampleCount(image.info.num_samples)) {
     using Shader::TextureType;
 
+    // The guest descriptor can request more mip levels/layers than the
+    // reused Vulkan backing image exposes. Keep the guest-visible range
+    // unchanged and admit only representable host subresources.
+    const s32 host_levels = image.info.resources.levels;
+    const s32 host_layers = image.info.type == ImageType::e3D
+        ? static_cast<s32>(std::max(1u, image.info.size.depth >>
+            std::min(std::max(range.base.level, 0), 31)))
+        : image.info.resources.layers;
+    if (!image_handle || host_levels <= 0 || host_layers <= 0 ||
+        range.base.level < 0 || range.base.level >= host_levels ||
+        range.base.layer < 0 || range.base.layer >= host_layers ||
+        range.extent.levels <= 0 || range.extent.layers <= 0) {
+        static std::atomic<u32> rejected_host_views{};
+        if (rejected_host_views.fetch_add(1, std::memory_order_relaxed) < 8) {
+            LOG_WARNING(Render_Vulkan,
+                        "Rejected image view outside host backing: level={}+{} of {} layer={}+{} of {}",
+                        range.base.level, range.extent.levels, host_levels,
+                        range.base.layer, range.extent.layers, host_layers);
+        }
+        return;
+    }
+    host_view_range = range;
+    host_view_range->extent.levels =
+        std::min(range.extent.levels, host_levels - range.base.level);
+    host_view_range->extent.layers =
+        std::min(range.extent.layers, host_layers - range.base.layer);
+
     const VkImageAspectFlags aspect_mask = ImageViewAspectMask(info);
     std::array<SwizzleSource, 4> swizzle{
         SwizzleSource::R,
@@ -2624,7 +2651,7 @@ ImageView::ImageView(TextureCacheRuntime& runtime, const VideoCommon::ImageViewI
         .viewType = VkImageViewType{},
         .format = format_info.format,
         .components = swizzle_mapping,
-        .subresourceRange = MakeSubresourceRange(aspect_mask, info.range),
+        .subresourceRange = MakeSubresourceRange(aspect_mask, *host_view_range),
     };
     const auto create = [&](TextureType tex_type, std::optional<u32> num_layers) {
         VkImageViewCreateInfo ci{create_info};
@@ -2817,7 +2844,8 @@ bool ImageView::IsRescaled() const noexcept {
 vk::ImageView ImageView::MakeView(VkFormat vk_format, VkImageAspectFlags aspect_mask,
                                   std::optional<Shader::TextureType> texture_type) {
     VkImageViewType view_type = ImageViewType(type);
-    VkImageSubresourceRange subresource_range = MakeSubresourceRange(aspect_mask, range);
+    VkImageSubresourceRange subresource_range = MakeSubresourceRange(
+        aspect_mask, host_view_range.value_or(range));
     if (texture_type) {
         view_type = ImageViewType(*texture_type);
         switch (view_type) {

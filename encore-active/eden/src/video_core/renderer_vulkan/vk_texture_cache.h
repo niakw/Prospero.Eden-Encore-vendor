@@ -642,6 +642,8 @@ private:
     const SlotVector<Image>* slot_images = nullptr;
 
     std::array<vk::ImageView, Shader::NUM_TEXTURE_TYPES> image_views;
+    // Host-only bounds for Vulkan views; never rewrite the guest texture range.
+    std::optional<VideoCommon::SubresourceRange> host_view_range;
     // Allocate only the format/dimension pairs actually used by storage
     // descriptors, not a full matrix for every texture view on PS5.
     std::vector<StorageViewEntry> storage_views;
