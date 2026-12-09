@@ -9,6 +9,7 @@
 #include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <exception>
 #endif
 #include <variant>
 #include "video_core/present.h"
@@ -120,6 +121,73 @@ void Layer::ConfigureDraw(const Device& device, PresentPushConstants* out_push_c
     SCOPE_EXIT {
         resource_ticks[image_index] = scheduler.CurrentTick();
     };
+
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+    // A real source-image readback, not a CPU GMMU sample or a copy of the
+    // FINAL screenshot. This one bounded probe distinguishes translated
+    // shaders/guest rasterization from VI2's layer sampling and readback.
+    // Probe the first, 30th and 120th accelerated native layer only.
+    if (use_accelerated && framebuffer.native_tiling) {
+        static std::atomic<u32> source_visits{0};
+        const u32 visit = 1 + source_visits.fetch_add(1, std::memory_order_relaxed);
+        if (visit == 1 || visit == 30 || visit == 120) {
+            const auto format = framebuffer.pixel_format;
+            const bool rgba32 =
+                format == Service::android::PixelFormat::Rgba8888 ||
+                format == Service::android::PixelFormat::Rgbx8888 ||
+                format == Service::android::PixelFormat::Bgra8888 ||
+                format == Service::android::PixelFormat::Rgba1010102;
+            const u32 width = texture_info->scaled_width;
+            const u32 height = texture_info->scaled_height;
+            const u64 bytes = u64{width} * height * 4;
+            if (rgba32 && width && height && bytes <= 12 * 1024 * 1024) {
+                try {
+                    // Same Vulkan transfer-src layout/barriers as the existing
+                    // screenshot DownloadColorImage path. All scheduled guest
+                    // draws finish before the source is copied; layout is
+                    // restored to GENERAL before VI2's sampler runs.
+                    auto readback = CreateWrappedBuffer(
+                        memory_allocator, bytes, MemoryUsage::Download);
+                    const VkImage source = texture_info->image;
+                    const VkBuffer destination = *readback;
+                    scheduler.Record([source, destination, width, height](vk::CommandBuffer cmdbuf) {
+                        DownloadColorImage(cmdbuf, source, destination,
+                                           VkExtent3D{width, height, 1});
+                    });
+                    scheduler.Finish();
+                    readback.Invalidate();
+                    const auto mapped = readback.Mapped();
+                    if (mapped.size() >= bytes) {
+                        const u8* pixels = mapped.data();
+                        u64 different_pixels = 0;
+                        for (u64 byte = 4; byte < bytes; byte += 4) {
+                            if (std::memcmp(pixels, pixels + byte, 4) != 0)
+                                ++different_pixels;
+                        }
+                        std::fprintf(stderr,
+                            "EDEN_HOST_GPU_SOURCE stage=pre_vi2_readback visit=%u"
+                            " width=%u height=%u pixels=%llu different=%llu"
+                            " first=%02x:%02x:%02x:%02x\\n",
+                            visit, width, height,
+                            static_cast<unsigned long long>(bytes / 4),
+                            static_cast<unsigned long long>(different_pixels),
+                            unsigned(pixels[0]), unsigned(pixels[1]),
+                            unsigned(pixels[2]), unsigned(pixels[3]));
+                    }
+                } catch (const std::exception& e) {
+                    std::fprintf(stderr,
+                        "EDEN_HOST_GPU_SOURCE stage=pre_vi2_error visit=%u reason=%s\\n",
+                        visit, e.what());
+                }
+            } else {
+                std::fprintf(stderr,
+                    "EDEN_HOST_GPU_SOURCE stage=pre_vi2_skipped visit=%u"
+                    " format=%u width=%u height=%u\\n",
+                    visit, static_cast<unsigned>(format), width, height);
+            }
+        }
+    }
+#endif
 
     if (!use_accelerated) {
         UpdateRawImage(rasterizer, framebuffer, image_index);

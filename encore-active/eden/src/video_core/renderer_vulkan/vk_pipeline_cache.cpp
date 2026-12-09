@@ -50,6 +50,9 @@
 #if defined(EDEN_HOST_VULKAN)
 #include <array>
 #include <atomic>
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+#include <cstdio>
+#endif
 #include <limits>
 #include <exception>
 #include "core/hle/service/nvdrv/devices/native_gpu_channel_registry.h"
@@ -738,6 +741,29 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipeline() {
                 }
 
             }();
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+            // Identify each newly translated stage pair by immutable native
+            // capture hashes, not by whatever pipeline was bound last.
+            // One line per cold key, capped at 32; a refused compile is
+            // distinguishable from a successful shader with no pixel writes.
+            static std::atomic<u32> first_keys{0};
+            if (first_keys.fetch_add(1, std::memory_order_relaxed) < 32) {
+                const auto& hashes = graphics_key.unique_hashes;
+                std::fprintf(stderr,
+                    "EDEN_HOST_GPU_SHADER stage=graphics_build outcome=%u"
+                    " pipeline=%016llx vertex_a=%016llx vertex_b=%016llx"
+                    " tess_c=%016llx tess_e=%016llx geometry=%016llx"
+                    " fragment=%016llx\\n",
+                    unsigned(static_cast<bool>(pipeline)),
+                    static_cast<unsigned long long>(graphics_key.Hash()),
+                    static_cast<unsigned long long>(hashes[0]),
+                    static_cast<unsigned long long>(hashes[1]),
+                    static_cast<unsigned long long>(hashes[2]),
+                    static_cast<unsigned long long>(hashes[3]),
+                    static_cast<unsigned long long>(hashes[4]),
+                    static_cast<unsigned long long>(hashes[5]));
+            }
+#endif
         }
         if (!pipeline || !registry.IsGraphicsCurrent(maxwell3d, *ticket)) {
             current_pipeline = nullptr;
