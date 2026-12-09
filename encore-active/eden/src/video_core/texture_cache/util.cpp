@@ -609,12 +609,12 @@ void SwizzleBlockLinearImage(Tegra::MemoryManager& gpu_memory, GPUVAddr gpu_addr
 
             // Guest-physical image uploads must use the channel's native GOB
             // layout, exactly like MaxwellDMA, I2M and the Fermi blitter.
+            // The same GMMU owns both upload and readback. The Linux Vulkan
+            // renderer must not write Ampere surfaces with Maxwell GOB order.
+            // NS1 keeps its default (false) channel policy.
             SwizzleTexture(dst, src, bytes_per_block, num_tiles.width, num_tiles.height,
-                           num_tiles.depth, block.height, block.depth
-#ifdef PS5_NATIVE
-                           , 1, gpu_memory.UsesNativeTiling()
-#endif
-            );
+                           num_tiles.depth, block.height, block.depth, 1,
+                           gpu_memory.UsesNativeTiling());
         }
 
         host_offset += host_bytes_per_layer;
