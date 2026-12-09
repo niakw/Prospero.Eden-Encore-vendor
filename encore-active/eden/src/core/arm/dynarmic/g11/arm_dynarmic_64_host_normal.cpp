@@ -97,6 +97,25 @@ void DynarmicCallbacks64::MemoryWrite32(u64 vaddr, u32 value) {
     }
 }
 void DynarmicCallbacks64::MemoryWrite64(u64 vaddr, u64 value) {
+#ifndef PS5_NATIVE
+    // A real SwitchGDX/NRO can first corrupt its state by writing a
+    // low, unbacked pointer (0x1103f0) long before the later null-branch
+    // symptom. Capture the producer PC exactly once per process on Linux;
+    // do not manufacture a mapping or turn a missing page into success.
+    if (vaddr < 0x200000 && !m_memory.IsValidVirtualAddressRange(vaddr, 8)) {
+        static std::atomic_flag first_low_write = ATOMIC_FLAG_INIT;
+        if (!first_low_write.test_and_set(std::memory_order_relaxed)) {
+            LOG_ERROR(Core_ARM,
+                      "EDEN_GUEST_FIRST_UNMAPPED_WRITE core={} pc={:#016x} lr={:#016x} "
+                      "sp={:#016x} address={:#x} bytes=8 value={:#016x} "
+                      "x0={:#016x} x1={:#016x}",
+                      m_parent.m_core_index, m_parent.m_jit->GetPC(),
+                      m_parent.m_jit->GetRegister(30), m_parent.m_jit->GetSP(),
+                      vaddr, value, m_parent.m_jit->GetRegister(0),
+                      m_parent.m_jit->GetRegister(1));
+        }
+    }
+#endif
     if (CheckMemoryAccess(vaddr, 8, Kernel::DebugWatchpointType::Write)) {
         m_memory.Write64(vaddr, value);
     }
