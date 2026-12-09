@@ -316,6 +316,56 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, std::optional<u32> mesh_grou
                      unsigned(guest_regs.surface_clip.width), unsigned(guest_regs.surface_clip.height),
                      unsigned(scissor.enable), unsigned(scissor.min_x), unsigned(scissor.max_x),
                      unsigned(scissor.min_y), unsigned(scissor.max_y));
+        // One bounded decision probe: an executable draw with a writable
+        // attachment can still rasterize zero fragments when the native
+        // viewport or actual vertex stream is wrong. The raw sample is the
+        // guest CPU-visible memory, NOT a claim about a GPU-written buffer.
+        static std::atomic<unsigned> inspected_vertices{0};
+        if (inspected_vertices.fetch_add(1, std::memory_order_relaxed) < 12) {
+            const VkViewport vp = GetViewportState(device, guest_regs, 0,
+                texture_cache.IsRescaling()
+                    ? Settings::values.resolution_info.up_factor : 1.0f);
+            const auto& draw_state = maxwell3d->draw_manager.draw_state;
+            std::fprintf(stderr,
+                         "EDEN_HOST_GPU_VERTEX stage=viewport x=%.3f y=%.3f w=%.3f h=%.3f"
+                         " depth=%.3f,%.3f topology=%u first=%u count=%u"
+                         " attr0=%08x attr1=%08x attr2=%08x attr3=%08x\n",
+                         vp.x, vp.y, vp.width, vp.height, vp.minDepth, vp.maxDepth,
+                         static_cast<unsigned>(draw_state.topology),
+                         draw_state.vertex_buffer.first, draw_state.vertex_buffer.count,
+                         guest_regs.vertex_attrib_format[0].hex,
+                         guest_regs.vertex_attrib_format[1].hex,
+                         guest_regs.vertex_attrib_format[2].hex,
+                         guest_regs.vertex_attrib_format[3].hex);
+            for (u32 stream = 0; stream < 2; ++stream) {
+                const auto& binding = guest_regs.vertex_streams[stream];
+                const GPUVAddr address = binding.Address();
+                const u64 bytes = maxwell3d->GetVertexStreamByteSize(stream);
+                const bool mapped = binding.IsEnabled() && bytes >= 16 &&
+                                    gpu_memory && gpu_memory->IsFullyMappedRange(address, 16);
+                std::array<u32, 4> raw{};
+                bool read_ok = false;
+                if (mapped) {
+                    try {
+                        gpu_memory->ReadBlockUnsafe(address, raw.data(), sizeof(raw));
+                        read_ok = true;
+                    } catch (const std::exception&) {
+                        // A concurrent GMMU teardown cannot interrupt gameplay
+                        // merely because an optional host diagnostic was enabled.
+                    }
+                }
+                std::fprintf(stderr,
+                             "EDEN_HOST_GPU_VERTEX stage=stream id=%u enabled=%u"
+                             " address=%llx bytes=%llu stride=%u frequency=%u"
+                             " mapped=%u cpu_sample=%u data=%08x:%08x:%08x:%08x\n",
+                             stream, unsigned(binding.IsEnabled()),
+                             static_cast<unsigned long long>(address),
+                             static_cast<unsigned long long>(bytes),
+                             unsigned(binding.stride), binding.frequency,
+                             unsigned(mapped), unsigned(read_ok),
+                             raw[0], raw[1], raw[2], raw[3]);
+            }
+        }
         std::fputs("EDEN_HOST_GPU_DRAW stage=configured\n", stderr);
     }
 #endif
