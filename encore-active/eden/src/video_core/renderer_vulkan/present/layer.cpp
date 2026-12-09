@@ -126,11 +126,12 @@ void Layer::ConfigureDraw(const Device& device, PresentPushConstants* out_push_c
     // A real source-image readback, not a CPU GMMU sample or a copy of the
     // FINAL screenshot. This one bounded probe distinguishes translated
     // shaders/guest rasterization from VI2's layer sampling and readback.
-    // Probe the first, 30th and 120th accelerated native layer only.
+    // Probe startup, first post-draw turnover, and a sustained image. A game
+    // with only 4-5 compositions never reaches the old 30th-visit probe.
     if (use_accelerated && framebuffer.native_tiling) {
         static std::atomic<u32> source_visits{0};
         const u32 visit = 1 + source_visits.fetch_add(1, std::memory_order_relaxed);
-        if (visit == 1 || visit == 30 || visit == 120) {
+        if (visit == 1 || visit == 4 || visit == 120) {
             const auto format = framebuffer.pixel_format;
             const bool rgba32 =
                 format == Service::android::PixelFormat::Rgba8888 ||
