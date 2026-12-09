@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <memory>
 #include <string>
 #include <variant>
@@ -49,6 +50,10 @@ public:
 
     void PresentLoading();
     void Composite(std::span<const Tegra::FramebufferConfig> framebuffers) override;
+    [[nodiscard]] bool IsCompositeGpuComplete() override {
+        const u64 tick = last_composite_tick.load(std::memory_order_acquire);
+        return tick == 0 || scheduler.IsRetired(tick);
+    }
 
     std::vector<u8> GetAppletCaptureBuffer() override;
 
@@ -105,6 +110,7 @@ private:
 #endif
     StateTracker state_tracker;
     Scheduler scheduler;
+    std::atomic<u64> last_composite_tick{};
     Swapchain swapchain;
     PresentManager present_manager;
     BlitScreen blit_swapchain;

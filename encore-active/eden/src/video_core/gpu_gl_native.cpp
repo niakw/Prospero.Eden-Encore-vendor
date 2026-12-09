@@ -375,6 +375,7 @@ struct GPU::Impl {
     }
 
     void RequestComposite(std::vector<Tegra::FramebufferConfig>&& layers, std::vector<Service::Nvidia::NvFence>&& fences) {
+        const auto submitted = std::make_shared<std::atomic_bool>(false);
         const size_t num_fences{fences.size()};
         size_t current_request_counter{};
         if (num_fences != 0) {
@@ -389,14 +390,15 @@ struct GPU::Impl {
             }
         }
         pending_composite_fence = RequestSyncOperation(
-            [this, current_request_counter, num_fences, composite_layers = std::move(layers),
+            [this, current_request_counter, num_fences, submitted, composite_layers = std::move(layers),
              composite_fences = std::move(fences)] {
                 if (num_fences == 0) {
                     renderer->Composite(composite_layers);
+                    submitted->store(true, std::memory_order_release);
                     return;
                 }
                 auto& syncpoint_manager = system.Host1x().GetSyncpointManager();
-                const auto executer = [this, current_request_counter, composite_layers]() {
+                const auto executer = [this, current_request_counter, submitted, composite_layers]() {
                     {
                         std::unique_lock<std::mutex> lk(request_swap_mutex);
                         if (--request_swap_counters[current_request_counter] != 0) {
@@ -405,12 +407,14 @@ struct GPU::Impl {
                         free_swap_counters.push_back(current_request_counter);
                     }
                     renderer->Composite(composite_layers);
+                    submitted->store(true, std::memory_order_release);
                 };
                 for (size_t i = 0; i < num_fences; i++) {
                     syncpoint_manager.RegisterGuestAction(composite_fences[i].id,
                                                           composite_fences[i].value, executer);
                 }
             });
+        pending_composite_completion = submitted;
         gpu_thread.TickGPU(is_async);
     }
 
@@ -423,6 +427,7 @@ struct GPU::Impl {
             return true;
         }
         if (shutting_down.load(std::memory_order_relaxed)) {
+            pending_composite_completion.reset();
             pending_composite_fence = 0;
             return true;
         }
@@ -432,6 +437,14 @@ struct GPU::Impl {
         // Already completed; retain WaitForSyncOperation's native failure
         // propagation contract without parking the VSync owner in a GPU wait.
         WaitForSyncOperation(fence);
+        // Both the producer fence and the actual Vulkan blit must complete.
+        // Never block the VSync owner or manufacture GPU progress.
+        if (!pending_composite_completion ||
+            !pending_composite_completion->load(std::memory_order_acquire) ||
+            !renderer->IsCompositeGpuComplete()) {
+            return false;
+        }
+        pending_composite_completion.reset();
         pending_composite_fence = 0;
         return true;
     }
@@ -507,6 +520,7 @@ struct GPU::Impl {
     std::mutex request_swap_mutex;
     bool sync_requests_stopped{}; // Protected by sync_request_mutex.
     u64 pending_composite_fence{};
+    std::shared_ptr<std::atomic_bool> pending_composite_completion;
     VideoCommon::GPUThread::ThreadManager gpu_thread;
 };
 

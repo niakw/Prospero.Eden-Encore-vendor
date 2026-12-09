@@ -246,7 +246,10 @@ void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebu
     }
 #endif
 
-    scheduler.Flush(*frame->render_ready);
+    // Vulkan submits asynchronously; the guest image remains owned until
+    // this exact graphics queue tick retires, not just until Composite ends.
+    last_composite_tick.store(scheduler.Flush(*frame->render_ready),
+                              std::memory_order_release);
 
 #if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
     std::fputs("EDEN_HOST_FRAME stage=renderer_present_enter\n", stderr);

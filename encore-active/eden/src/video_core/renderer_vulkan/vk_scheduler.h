@@ -258,6 +258,14 @@ public:
         return master_semaphore->IsFree(tick);
     }
 
+    // IsFree is only a cached completion sample. VI2 needs current GPU
+    // progress before recycling an image, but may not block on Vulkan waits.
+    [[nodiscard]] bool IsRetired(u64 tick) {
+        if (master_semaphore->IsFree(tick)) return true;
+        master_semaphore->Refresh();
+        return master_semaphore->IsFree(tick);
+    }
+
     /// Waits for the given GPU tick, optionally pacing frames.
     /// Generated presents share one game-frame pacing slot.
     void Wait(u64 tick, double target_fps = 0.0, u32 game_frame_presents = 1) {

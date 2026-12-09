@@ -499,6 +499,11 @@ struct GPU::Impl {
             !pending_composite_completion->load(std::memory_order_acquire)) {
             return false;
         }
+        // A CPU callback finishing is not proof of GPU source-image
+        // retirement. The Vulkan owner polls the real queue timeline.
+        if (!renderer->IsCompositeGpuComplete()) {
+            return false;
+        }
         pending_composite_completion.reset();
         pending_composite_fence = 0;
         return true;
