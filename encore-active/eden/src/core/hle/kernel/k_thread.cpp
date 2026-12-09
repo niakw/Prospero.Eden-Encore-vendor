@@ -592,8 +592,21 @@ namespace Kernel {
             return;
         }
 
+        // Older libnx NROs keep thread-local pointer slots beginning at
+        // TLS+0x108. Updating Horizon's newer thread_cpu_time field at
+        // exactly that address replaces slot zero with an elapsed-tick
+        // value, which the homebrew later dereferences as a guest pointer.
+        // Preserve the kernel field for NS2 and titled NS1 applications;
+        // NROs use the default metadata program ID 0 on the active loader.
+        // This is a process-ABI compatibility decision, not a game list.
+        const auto* const owner = this->GetOwnerProcess();
+        if (owner == nullptr ||
+            (!owner->IsSwitch2() && owner->IsApplication() && owner->GetProgramId() == 0)) {
+            return;
+        }
+
         const s64 value = this->GetCpuTime() - switch_tick;
-        auto& memory = this->GetOwnerProcess()->GetMemory();
+        auto& memory = owner->GetMemory();
         memory.Write64(m_tls_address + offsetof(ThreadLocalRegion, thread_cpu_time), static_cast<u64>(value));
     }
 
