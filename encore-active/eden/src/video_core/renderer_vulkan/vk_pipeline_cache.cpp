@@ -581,6 +581,21 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipeline() {
     // Use the same authenticated channel and bounded capture owners as PS5.
     auto& registry = Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance();
     const auto ticket = registry.CaptureGraphicsTicket(maxwell3d);
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+    // Report the selected GPU engine ownership BEFORE shader translation.
+    // A native guest draw falling back to the 64-bit Maxwell stage reader
+    // has different semantics from a rejected Ampere shader. No title
+    // heuristics: this is the same authenticated channel ticket as the
+    // real pipeline builder.
+    static std::atomic<u32> first_shader_owners{0};
+    if (first_shader_owners.fetch_add(1, std::memory_order_relaxed) < 24) {
+        std::fprintf(stderr,
+                     "EDEN_HOST_GPU_SHADER stage=graphics_owner native=%u"
+                     " channel_epoch=%llu\n",
+                     unsigned(ticket.has_value()),
+                     static_cast<unsigned long long>(ticket ? ticket->channel_generation : 0));
+    }
+#endif
     bool stages_valid{};
     if (ticket) {
         const auto cache = registry.AcquireGraphicsTranslationCache(maxwell3d, *ticket);
