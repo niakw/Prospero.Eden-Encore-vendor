@@ -57,6 +57,15 @@ endfunction()
 # string(REPLACE). Preserve that fix for the same targets as before.
 encore_replace_core_source(
     "hle/kernel/k_thread.cpp" "core/hle/kernel/k_thread.cpp")
+# The Linux and PS5 runtimes must consume the same guarded CreateThread
+# TLS ABI. Older NS1 libnx NROs use TLS+0x110 as a pointer slot; the
+# pinned upstream SVC instead inserts the worker's kernel handle there.
+# Select the maintained process-generation guard whenever its matching
+# threading ABI is enabled, preserving the existing native selection.
+if(EDEN_BLOCKING_GUEST_CONTEXT_LOCKS OR PS5_NATIVE)
+    encore_replace_core_source(
+        "hle/kernel/svc/svc_thread.cpp" "core/hle/kernel/svc/svc_thread.cpp")
+endif()
 # Process exit must leave the calling guest thread on both runtime graphs.
 encore_replace_core_source(
     "hle/kernel/svc/svc_process.cpp" "core/hle/kernel/svc/svc_process.cpp")
@@ -218,8 +227,7 @@ if(PS5_NATIVE)
     foreach(name IN ITEMS
             svc_condition_variable.cpp
             svc_address_arbiter.cpp
-            svc_synchronization.cpp
-            svc_thread.cpp)
+            svc_synchronization.cpp)
         encore_replace_core_source(
             "hle/kernel/svc/${name}" "core/hle/kernel/svc/${name}")
     endforeach()
