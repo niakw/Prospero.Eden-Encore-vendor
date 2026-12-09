@@ -295,10 +295,27 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, std::optional<u32> mesh_grou
         // Correlate actual draw attachments with the VI2 sampled image in
         // AccelerateDisplay. A drawable pipeline does not prove that the
         // image selected for scanout received any of its writes.
+        // Distinguish an empty fragment write mask, clipped draws, and a
+        // different mip/layer of the same VkImage. These are mutually
+        // different causes of a uniform VI2 screenshot. Keep the existing
+        // 24-draw bound and never compile this probe into PS5.
+        const auto& guest_regs = maxwell3d->regs;
+        const auto& scissor = guest_regs.scissor_test[0];
+        const VkImageSubresourceRange rt0_range = framebuffer->ColorAttachmentRange(0);
         std::fprintf(stderr,
-                     "EDEN_HOST_GPU_RT stage=draw area=%ux%u rt0=%zx rt1=%zx rt2=%zx rt3=%zx rt4=%zx rt5=%zx rt6=%zx rt7=%zx\n",
+                     "EDEN_HOST_GPU_RT stage=draw area=%ux%u rt0=%zx rt1=%zx rt2=%zx rt3=%zx rt4=%zx rt5=%zx rt6=%zx rt7=%zx"
+                     " rt0_view=%zx rt0_mip=%u rt0_layer=%u frag_mask=%x guest_mask=%x"
+                     " raster=%u viewport=%u clip=%ux%u scissor=%u,%u,%u,%u,%u\n",
                      area.width, area.height, targets[0], targets[1], targets[2],
-                     targets[3], targets[4], targets[5], targets[6], targets[7]);
+                     targets[3], targets[4], targets[5], targets[6], targets[7],
+                     std::hash<VkImageView>{}(framebuffer->ColorAttachmentView(0)),
+                     rt0_range.baseMipLevel, rt0_range.baseArrayLayer,
+                     pipeline->ColorOutputMask(), guest_regs.color_mask[0].raw,
+                     unsigned(guest_regs.rasterize_enable),
+                     unsigned(guest_regs.viewport_scale_offset_enabled),
+                     unsigned(guest_regs.surface_clip.width), unsigned(guest_regs.surface_clip.height),
+                     unsigned(scissor.enable), unsigned(scissor.min_x), unsigned(scissor.max_x),
+                     unsigned(scissor.min_y), unsigned(scissor.max_y));
         std::fputs("EDEN_HOST_GPU_DRAW stage=configured\n", stderr);
     }
 #endif
@@ -1187,10 +1204,14 @@ std::optional<FramebufferTextureInfo> RasterizerVulkan::AccelerateDisplay(
     static std::atomic<unsigned> first_scanouts{0};
     if (first_scanouts.fetch_add(1, std::memory_order_relaxed) < 16) {
         std::fprintf(stderr,
-                     "EDEN_HOST_GPU_RT stage=present image=%zx cpu=%llx width=%u height=%u native=%u\n",
+                     "EDEN_HOST_GPU_RT stage=present image=%zx cpu=%llx width=%u height=%u native=%u"
+                     " view=%zx mip=%d layer=%d levels=%d layers=%d\n",
                      std::hash<VkImage>{}(info.image),
                      static_cast<unsigned long long>(framebuffer_addr),
-                     info.width, info.height, unsigned(config.native_tiling));
+                     info.width, info.height, unsigned(config.native_tiling),
+                     std::hash<VkImageView>{}(info.image_view),
+                     image_view->range.base.level, image_view->range.base.layer,
+                     image_view->range.extent.levels, image_view->range.extent.layers);
     }
 #endif
     return info;
