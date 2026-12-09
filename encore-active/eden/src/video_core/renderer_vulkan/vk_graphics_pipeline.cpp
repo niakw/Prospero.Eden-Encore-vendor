@@ -33,6 +33,11 @@
 #include "video_core/vulkan_common/vulkan_device.h"
 #include "video_core/gpu_logging/gpu_logging.h"
 #include "common/settings.h"
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+#include <atomic>
+#include <cstdio>
+#include "core/hle/service/nvdrv/devices/native_gpu_channel_registry.h"
+#endif
 
 #if defined(_MSC_VER) && defined(NDEBUG)
 #define LAMBDA_FORCEINLINE [[msvc::forceinline]]
@@ -571,6 +576,34 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
     ASSERT(views.size() == num_image_elements);
     ASSERT(samplers.size() == num_textures);
     texture_cache.FillImageViews(std::span(views.data(), views.size()), false, Spec::has_images);
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+    // Observe the actual texture resolver, not merely SPIR-V reflection.
+    // The sample-only RGB/alpha probe showed surviving fragment coverage
+    // without visible color. A NULL TIC image here gives a concrete cache
+    // producer/consumer failure to investigate. Never change any bindings.
+    if (!views.empty() &&
+        Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance()
+            .CaptureGraphicsTicket(maxwell3d)) {
+        static std::atomic<u32> observed{0};
+        if (observed.fetch_add(1, std::memory_order_relaxed) < 12) {
+            u32 null_views{};
+            for (const auto& view : views) {
+                null_views += view.id == VideoCommon::NULL_IMAGE_VIEW_ID || !view.id;
+            }
+            const auto& first = views.front();
+            const u32 first_sampler = samplers.empty()
+                ? ~u32{0} : samplers.front().Value();
+            std::fprintf(stderr,
+                         "EDEN_HOST_GPU_TIC stage=resolved pipeline=%016llx"
+                         " descriptors=%zu null=%u first_index=%u first_view=%u"
+                         " first_sampler=%u tic_limit=%u tsc_limit=%u\n",
+                         static_cast<unsigned long long>(key.Hash()),
+                         views.size(), null_views, first.index, first.id.Value(),
+                         first_sampler, unsigned(maxwell3d->regs.tex_header.limit),
+                         unsigned(maxwell3d->regs.tex_sampler.limit));
+        }
+    }
+#endif
 
     VideoCommon::ImageViewInOut* texture_buffer_it{views.data()};
     const auto bind_stage_info{[&](size_t stage) LAMBDA_FORCEINLINE {
