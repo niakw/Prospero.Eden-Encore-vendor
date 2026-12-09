@@ -2243,7 +2243,13 @@ NvResult nvhost_as_gpu::MapBufferEx(IoctlMapBufferEx& params) {
         if (handle->in_heap || !page_size ||
             size > std::numeric_limits<u64>::max() - (page_size - 1) ||
             (source_offset & (page_size - 1)) != 0 ||
-            ((pinned + source_offset) & (page_size - 1)) != 0 ||
+            // The *software* GMMU big PTE records a raw 4 KiB device
+            // page number, not a 128 KiB-aligned device base. Its walker
+            // then adds the big-page GPU offset. NVMap's private SMMU
+            // reservation is itself only guaranteed 64 KiB alignment.
+            // Requiring physical big-page alignment here rejected valid
+            // legacy GPU views even though no other handle can alias them.
+            ((pinned + source_offset) & (VM::YUZU_PAGESIZE - 1)) != 0 ||
             !NativeGpuAllocation::ContainsSubrange(
                 handle->aligned_size, source_offset, Common::AlignUp(size, page_size)) ||
             (fixed && (params.offset < 0 ||
@@ -2251,6 +2257,17 @@ NvResult nvhost_as_gpu::MapBufferEx(IoctlMapBufferEx& params) {
                        NativeGpuAllocation::FindContaining(
                            allocation_map, static_cast<u64>(params.offset),
                            Common::AlignUp(size, page_size)) == allocation_map.end()))) {
+            // One existing rejection path; identify the violated ownership/
+            // geometry contract instead of forcing an opaque guest fatal.
+            LOG_WARNING(Service_NVDRV,
+                        "Legacy private NVMap mapping refused: pin={:#x} "
+                        "gpu_va={:#x} size={:#x} physical_reserved={:#x} "
+                        "page_size={:#x} fixed={} destination_allocation={:#x} "
+                        "in_heap={}",
+                        pinned, static_cast<u64>(params.offset), size,
+                        handle->aligned_size, page_size, fixed,
+                        fixed ? fixed_alloc->second.size : u64{0},
+                        handle->in_heap);
             nvmap.UnpinHandle(params.handle);
             return NvResult::BadValue;
         }
