@@ -165,6 +165,13 @@ assert "if (needs_destination)" in tiled_remap
 swizzle = texture_util.split("void SwizzleBlockLinearImage(", 1)[1].split("\n} // Anonymous namespace", 1)[0]
 unswizzle = texture_util.split("UnswizzleImage(Tegra::MemoryManager& gpu_memory,", 1)[1].split("\nvoid ConvertImage(", 1)[0]
 assert swizzle.count("gpu_memory.UsesNativeTiling()") == 1
+# Catch the symmetric bug: the image writeback also used to fall back to
+# Maxwell GOB on Linux despite the already-authenticated Ampere channel.
+writeback_calls = re.findall(r"(?m)^\s*SwizzleTexture\(dst, src,[\s\S]*?\);", swizzle)
+assert len(writeback_calls) == 1, len(writeback_calls)
+assert "gpu_memory.UsesNativeTiling()" in writeback_calls[0]
+assert "#ifdef" not in writeback_calls[0] and "#if " not in writeback_calls[0]
+assert "#endif" not in writeback_calls[0]
 assert unswizzle.count("gpu_memory.UsesNativeTiling()") == 1
 # Important: the old source already mentioned UsesNativeTiling(), but only
 # beneath PS5_NATIVE. Linux Vulkan then silently used the default NS1 GOB
