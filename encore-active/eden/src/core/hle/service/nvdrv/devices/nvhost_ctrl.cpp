@@ -131,6 +131,19 @@ NvResult nvhost_ctrl::IocCtrlEventWait(IocCtrlEventWaitParams& params, bool is_a
         return NvResult::Success;
     }
 
+    // The guest can submit a nonzero fence for a syncpoint that this
+    // NVDRV session has not reserved (observed after SwitchGDX graphics
+    // teardown). HasSyncpointExpired/UpdateMin require an allocated owner
+    // and assert otherwise. Reject that request at the ioctl boundary;
+    // never synthesize retirement or turn an invalid wait into success.
+    if (!syncpoint_manager.IsSyncpointAllocated(fence_id)) {
+        LOG_WARNING(Service_NVDRV,
+                    "EventWait rejected unreserved syncpt_id={}, threshold={}, "
+                    "timeout={}, event={}, allocation={}",
+                    fence_id, params.fence.value, params.timeout, event_id, is_allocation);
+        return NvResult::BadParameter;
+    }
+
     if (syncpoint_manager.IsFenceSignalled(params.fence)) {
         params.value.raw = syncpoint_manager.ReadSyncpointMinValue(fence_id);
         return NvResult::Success;
