@@ -1137,6 +1137,16 @@ Result Module::Interface::InitializeApplicationInfoBase() {
         &launch_property, system.GetApplicationProcessProgramID());
 
     if (result != ResultSuccess) {
+        // Standalone NROs use GetDefaultForHomebrew(), which has no NPDM
+        // program ID. ARP deliberately rejects title ID 0, so account
+        // initialization must not treat a valid homebrew NRO as an invalid
+        // installed application. Do not waive this check for NSP/NCA titles.
+        if (system.GetAppLoader().GetFileType() == Loader::FileType::NRO &&
+            system.GetApplicationProcessProgramID() == 0) {
+            LOG_INFO(Service_ACC, "Standalone NRO without ARP launch property; using digital account type");
+            application_info.application_type = ApplicationType::Digital;
+            return ResultSuccess;
+        }
         LOG_ERROR(Service_ACC, "Failed to get launch property");
         return Account::ResultInvalidApplication;
     }
