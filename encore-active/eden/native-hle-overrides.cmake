@@ -66,6 +66,23 @@ if(EDEN_BLOCKING_GUEST_CONTEXT_LOCKS OR PS5_NATIVE)
     encore_replace_core_source(
         "hle/kernel/svc/svc_thread.cpp" "core/hle/kernel/svc/svc_thread.cpp")
 endif()
+# A condition-variable waiter must publish the guest key's waiter flag
+# while still owning its mutex. The pinned legacy KConditionVariable publishes
+# it *after* detaching mutex ownership, permitting a lost wake between those
+# operations. The reviewed native owner already fixes the ordering and bounds
+# invalid CV keys. Both Ounce NS2 witnesses stall with all guest workers
+# waiting in the same HLE condition-variable path after their first frames.
+# Exercise that exact owner on Linux's blocking scheduler as on PS5; keep
+# blocking-OFF Linux unchanged. Pair with the safe overflow-bounded SVC
+# conversion to avoid diverging native and host timeouts.
+if(EDEN_BLOCKING_GUEST_CONTEXT_LOCKS OR PS5_NATIVE)
+    encore_replace_core_source(
+        "hle/kernel/k_condition_variable.cpp"
+        "core/hle/kernel/k_condition_variable.cpp")
+    encore_replace_core_source(
+        "hle/kernel/svc/svc_condition_variable.cpp"
+        "core/hle/kernel/svc/svc_condition_variable.cpp")
+endif()
 # The shared NVDRV event-wait owner must reject guest fences whose
 # syncpoint was never reserved, before the host syncpoint manager reads it.
 # Linux SwitchGDX teardown reaches the same unreserved fence as the PS5
@@ -225,12 +242,11 @@ if(PS5_NATIVE)
     encore_replace_core_source(
         "hle/service/hle_ipc.cpp" "core/hle/service/hle_ipc.cpp")
 
-    foreach(name IN ITEMS k_condition_variable.cpp k_address_arbiter.cpp)
+    foreach(name IN ITEMS k_address_arbiter.cpp)
         encore_replace_core_source(
             "hle/kernel/${name}" "core/hle/kernel/${name}")
     endforeach()
     foreach(name IN ITEMS
-            svc_condition_variable.cpp
             svc_address_arbiter.cpp
             svc_synchronization.cpp)
         encore_replace_core_source(
