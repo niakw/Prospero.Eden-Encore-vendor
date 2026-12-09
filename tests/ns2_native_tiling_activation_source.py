@@ -166,6 +166,14 @@ swizzle = texture_util.split("void SwizzleBlockLinearImage(", 1)[1].split("\n} /
 unswizzle = texture_util.split("UnswizzleImage(Tegra::MemoryManager& gpu_memory,", 1)[1].split("\nvoid ConvertImage(", 1)[0]
 assert swizzle.count("gpu_memory.UsesNativeTiling()") == 1
 assert unswizzle.count("gpu_memory.UsesNativeTiling()") == 1
+# Important: the old source already mentioned UsesNativeTiling(), but only
+# beneath PS5_NATIVE. Linux Vulkan then silently used the default NS1 GOB
+# layout. Authenticate the active call site, not just token presence.
+upload_calls = re.findall(r"(?m)^\\s*UnswizzleTexture\\(dst, src,[\\s\\S]*?\\);", unswizzle)
+assert len(upload_calls) == 1, len(upload_calls)
+assert "gpu_memory.UsesNativeTiling()" in upload_calls[0]
+assert "#ifdef" not in upload_calls[0] and "#if " not in upload_calls[0]
+assert "#endif" not in upload_calls[0]
 assert texture_util.count("gpu_memory.UsesNativeTiling()") == 2
 # VI2 presentation must preserve the same native GOB identity through the
 # BufferQueue/NvDisp path. The frozen framebuffer ABI defaults to Maxwell;
