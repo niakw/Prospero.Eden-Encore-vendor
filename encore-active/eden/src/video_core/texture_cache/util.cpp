@@ -978,12 +978,13 @@ boost::container::small_vector<BufferImageCopy, 16> UnswizzleImage(Tegra::Memory
         for (s32 layer = 0; layer < info.resources.layers; ++layer) {
             const std::span<u8> dst = output.subspan(host_offset);
             const std::span<const u8> src = input.subspan(guest_offset + guest_layer_offset);
+            // The Linux qualification renderer and PS5 consume the same
+            // authenticated NS2 GMMU tiling policy. Omitting this argument
+            // on Linux silently decoded Ampere image data as Maxwell GOBs;
+            // NS1 is unchanged because UsesNativeTiling() remains false.
             UnswizzleTexture(dst, src, 1U << bpp_log2, num_tiles.width, num_tiles.height,
-                             num_tiles.depth, block.height, block.depth, stride_alignment
-#ifdef PS5_NATIVE
-                             , gpu_memory.UsesNativeTiling()
-#endif
-            );
+                             num_tiles.depth, block.height, block.depth, stride_alignment,
+                             gpu_memory.UsesNativeTiling());
             guest_layer_offset += layer_stride;
             host_offset += host_bytes_per_layer;
         }
