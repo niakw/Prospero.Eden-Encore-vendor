@@ -2133,16 +2133,33 @@ with tempfile.TemporaryDirectory(prefix="eden-ns2-gsv-image-layout-") as tmp:
             assert output.returncode==0,(cc,output.stderr[-3500:])
 print("NS2_GSV_NATIVE_IMAGE_LAYOUT_REAL_OWNER_HOST_PASS zero_count=one RGBA8=4 RGBA16F=8 backing=bounded")
 # Reuse the compiled production HasPendingGpuSemaphoreRelease body, not a
-# handwritten approximation. Two GPU pages may share one CPU backing word;
-# only the exact (guest GPU page, physical word, process epoch) owns a release.
-# False producer provenance can keep a CPU-dependent native GPFIFO parked
-# until VI2's fence escape, even though no matching GPU release is in flight.
+# handwritten approximation. A pending GPU release is associated with its
+# physical backing word: two GPU virtual pages aliasing that word BOTH observe
+# the in-flight producer (as in upstream Lichii's physical-word GPU write
+# check). Exact (GPU page, backing word) ownership still governs Begin/End,
+# and completed-value provenance remains page-exact. Unknown process epochs,
+# different backing words and fully retired producers must fail closed.
 src_method = native_process_registry.split(
     "    [[nodiscard]] bool HasPendingGpuSemaphoreRelease(", 1)[1].split(
         "\n    // True only while", 1)[0]
 src_method = "    [[nodiscard]] bool HasPendingGpuSemaphoreRelease(" + src_method
-assert "const auto page = gpu_address & ~std::uint64_t{0xfff};" in src_method
-assert "published.device_address == word && published.gpu_page == page" in src_method
+assert "const auto word = device_address & ~std::uint64_t{3};" in src_method
+assert "published.device_address == word && published.pending_releases != 0" in src_method
+assert "published.gpu_page == page" not in src_method
+# Exact registration and retirement are deliberately NOT widened by this
+# advisory query. A different physical word or process must never borrow them.
+producer_begin = native_process_registry.split(
+    "[[nodiscard]] bool BeginGpuSemaphoreRelease(", 1)[1].split(
+        "\n    void EndGpuSemaphoreRelease(", 1)[0]
+producer_end = native_process_registry.split(
+    "void EndGpuSemaphoreRelease(", 1)[1].split(
+        "\n    [[nodiscard]] bool HasPendingGpuSemaphoreRelease(", 1)[0]
+producer_value = native_process_registry.split(
+    "void RecordGpuSemaphoreValue(", 1)[1].split(
+        "\n    // Register a backend GPU producer", 1)[0]
+for exact_owner in (producer_begin, producer_end, producer_value):
+    assert "published.device_address == word &&" in exact_owner
+    assert "published.gpu_page == page" in exact_owner
 producer_fixture = r"""
 #include <array>
 #include <cassert>
@@ -2174,22 +2191,34 @@ int main() {
     NativeGpuProcessRegistry registry;
     auto& owner = registry.owners[&p];
     owner.generation=7;
-    owner.gpu_semaphore_value_count=2;
-    // Both virtual pages point to the same host word.
+    owner.gpu_semaphore_value_count=3;
+    // Two virtual pages alias one physical word; a third is unrelated.
     owner.gpu_semaphore_values[0] = {0x1000,0x4000,0,false,1};
     owner.gpu_semaphore_values[1] = {0x1000,0x7000,0,false,0};
+    owner.gpu_semaphore_values[2] = {0x2000,0x9000,0,false,0};
     Ticket current{&p,7};
     assert(registry.HasPendingGpuSemaphoreRelease(current,0x4004,0x1000));
-    assert(!registry.HasPendingGpuSemaphoreRelease(current,0x7004,0x1000));
-    assert(!registry.HasPendingGpuSemaphoreRelease(current,0x8004,0x1000));
-    owner.gpu_semaphore_values[1].pending_releases=1;
     assert(registry.HasPendingGpuSemaphoreRelease(current,0x7004,0x1000));
-    owner.gpu_semaphore_values[0].pending_releases=0;
-    assert(!registry.HasPendingGpuSemaphoreRelease(current,0x4004,0x1000));
-    assert(registry.HasPendingGpuSemaphoreRelease(current,0x7004,0x1000));
+    assert(registry.HasPendingGpuSemaphoreRelease(current,0x8004,0x1000));
+    assert(!registry.HasPendingGpuSemaphoreRelease(current,0x7004,0x2000));
+    assert(!registry.HasPendingGpuSemaphoreRelease(current,0x7004,0x3000));
     assert(!registry.HasPendingGpuSemaphoreRelease({&p,8},0x7004,0x1000));
     assert(!registry.HasPendingGpuSemaphoreRelease({nullptr,7},0x7004,0x1000));
-    assert(!registry.HasPendingGpuSemaphoreRelease(current,0x7004,0x2000));
+    Kernel::KProcess unrelated;
+    registry.owners[&unrelated].generation=7;
+    assert(!registry.HasPendingGpuSemaphoreRelease({&unrelated,7},0x7004,0x1000));
+    owner.gpu_semaphore_values[1].pending_releases=1;
+    owner.gpu_semaphore_values[0].pending_releases=0;
+    assert(registry.HasPendingGpuSemaphoreRelease(current,0x4004,0x1000));
+    assert(registry.HasPendingGpuSemaphoreRelease(current,0x7004,0x1000));
+    // Once BOTH aliases have retired, no false pending producer remains.
+    owner.gpu_semaphore_values[1].pending_releases=0;
+    assert(!registry.HasPendingGpuSemaphoreRelease(current,0x4004,0x1000));
+    assert(!registry.HasPendingGpuSemaphoreRelease(current,0x7004,0x1000));
+    owner.gpu_semaphore_values[2].pending_releases=1;
+    assert(registry.HasPendingGpuSemaphoreRelease(current,0x4004,0x2000));
+    assert(!registry.HasPendingGpuSemaphoreRelease(current,0x4004,0x1000));
+    assert(!registry.HasPendingGpuSemaphoreRelease(current,0x4004,0x3000));
 }
 """.replace("__ACTUAL_PRODUCER_METHOD__",src_method)
 with tempfile.TemporaryDirectory(prefix="encore-ns2-sem-page-owner-") as tmp:
@@ -2205,4 +2234,4 @@ with tempfile.TemporaryDirectory(prefix="encore-ns2-sem-page-owner-") as tmp:
         assert built.returncode==0,(opt,built.stderr[-3500:])
         executed=subprocess.run([str(binary)],capture_output=True,text=True,timeout=15)
         assert executed.returncode==0,(opt,executed.stderr[-3500:])
-print("NS2_GPU_SEMAPHORE_PRODUCER_ALIAS_HOST_PASS compiled_owner=1 alias_reject=1 epoch=1")
+print("NS2_GPU_SEMAPHORE_PRODUCER_ALIAS_HOST_PASS compiled_owner=1 physical_alias=1 exact_retirement=1 epoch=1 word_isolation=1")
