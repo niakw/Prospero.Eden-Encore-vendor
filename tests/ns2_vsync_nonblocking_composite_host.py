@@ -19,8 +19,37 @@ for name in owners:
     methods.append(method)
 # The Vulkan owner has a stricter completion contract: registering a
 # Host1x callback is not the same as submitting the actual Vulkan composite.
-assert len(set(methods[i] for i in (0, 2, 3, 4, 5))) == 1, (
+assert len(set(methods[i] for i in (0, 2, 3, 5))) == 1, (
     'Legacy/GL GPU C++ owner admission contract drift')
+# Native PS5 now has the same two independent completion requirements as
+# portable Vulkan: Host1x callback actually executed, then GPU blit retired.
+assert methods[4] != methods[0]
+for index in (1, 4):
+    assert 'pending_composite_completion->load(std::memory_order_acquire)' in methods[index]
+    assert 'renderer->IsCompositeGpuComplete()' in methods[index]
+    assert methods[index].index('pending_composite_completion->load(') < (
+        methods[index].index('renderer->IsCompositeGpuComplete()')) < (
+        methods[index].rindex('pending_composite_fence = 0;'))
+native_source = (root / owners[4]).read_text()
+assert native_source.count('submitted->store(true, std::memory_order_release);') == 2
+assert 'pending_composite_completion = submitted;' in native_source
+assert native_source.index('pending_composite_completion = submitted;') < (
+    native_source.index('gpu_thread.TickGPU(is_async);', native_source.index('pending_composite_completion = submitted;')))
+assert native_source.count('submitted, composite_layers') >= 1
+# Exact selected Vulkan scheduler owners must publish the submitted GPU tick
+# and refresh the real device timeline before releasing a guest buffer.
+renderer_base = (root / 'encore-active/eden/src/video_core/renderer_base.h').read_text()
+renderer_header = (root / 'encore-active/eden/src/video_core/renderer_vulkan/renderer_vulkan.h').read_text()
+scheduler_header = (root / 'encore-active/eden/src/video_core/renderer_vulkan/vk_scheduler.h').read_text()
+assert 'virtual bool IsCompositeGpuComplete() { return true; }' in renderer_base
+assert 'bool IsCompositeGpuComplete() override' in renderer_header
+assert 'last_composite_tick.load(std::memory_order_acquire)' in renderer_header
+assert 'scheduler.IsRetired(tick)' in renderer_header
+assert 'master_semaphore->Refresh();' in scheduler_header.split('bool IsRetired(u64 tick)', 1)[1].split('}', 1)[0]
+for name in ('renderer_vulkan.cpp', 'vulkan_renderer.cpp'):
+    source = (root / 'encore-active/eden/src/video_core/renderer_vulkan' / name).read_text()
+    assert source.count('last_composite_tick.store(scheduler.Flush(*frame->render_ready)') == 1
+    assert 'std::memory_order_release' in source.split('last_composite_tick.store(', 1)[1].split(';', 1)[0]
 vulkan_source = (root / owners[1]).read_text()
 assert 'due_composites.Reached(' in vulkan_source
 assert 'submitted->store(true, std::memory_order_release);' in vulkan_source
@@ -42,21 +71,33 @@ code = r'''
 #include <cstdint>
 #include <memory>
 using u64=std::uint64_t;
-struct GPUOwner {
+struct Renderer {
+    std::atomic_bool retired{};
+    bool IsCompositeGpuComplete() { return retired.load(std::memory_order_acquire); }
+};
+struct Fixture {
     u64 pending_composite_fence{};
     std::shared_ptr<std::atomic_bool> pending_composite_completion{};
     std::atomic_bool shutting_down{};
     std::atomic<u64> completed{};
     unsigned waited{};
+    Renderer actual_renderer{};
+    Renderer* renderer = &actual_renderer;
     u64 CurrentSyncRequestFence() const { return completed.load(std::memory_order_acquire); }
     void WaitForSyncOperation(u64 f) {
         assert(CurrentSyncRequestFence() >= f);
         ++waited;
     }
+};
+struct GPUOwner : Fixture {
 ''' + methods[1] + r'''
 };
-int main() {
-    GPUOwner owner;
+struct NativeGPUOwner : Fixture {
+''' + methods[4] + r'''
+};
+template<class Owner>
+void check_contract() {
+    Owner owner;
     assert(owner.TryWaitForComposite() && owner.waited == 0);
     owner.pending_composite_fence=12; owner.completed=11;
     owner.pending_composite_completion=std::make_shared<std::atomic_bool>(false);
@@ -69,16 +110,25 @@ int main() {
     assert(!owner.TryWaitForComposite());
     assert(owner.pending_composite_fence == 12 && owner.waited == 1);
     owner.pending_composite_completion->store(true,std::memory_order_release);
+    // An executed callback is NOT proof that the Vulkan GPU finished
+    // sampling the source image. Keep the queue slot owned and retry.
+    assert(!owner.TryWaitForComposite());
+    assert(owner.pending_composite_fence == 12 && owner.waited == 2);
+    owner.actual_renderer.retired.store(true,std::memory_order_release);
     assert(owner.TryWaitForComposite());
     assert(owner.pending_composite_fence == 0 && !owner.pending_composite_completion);
-    assert(owner.waited == 2);
-    assert(owner.TryWaitForComposite() && owner.waited == 2);
+    assert(owner.waited == 3);
+    assert(owner.TryWaitForComposite() && owner.waited == 3);
     owner.pending_composite_fence=20;
     owner.pending_composite_completion=std::make_shared<std::atomic_bool>(false);
     owner.shutting_down.store(true,std::memory_order_relaxed);
     assert(owner.TryWaitForComposite());
     assert(owner.pending_composite_fence == 0 && !owner.pending_composite_completion);
-    assert(owner.waited == 2);
+    assert(owner.waited == 3);
+}
+int main() {
+    check_contract<GPUOwner>();
+    check_contract<NativeGPUOwner>();
 }
 '''
 with tempfile.TemporaryDirectory(prefix='encore-vsync-live-') as tmp:
@@ -90,4 +140,4 @@ with tempfile.TemporaryDirectory(prefix='encore-vsync-live-') as tmp:
                     str(source), '-o', str(target)], check=True, timeout=60)
     subprocess.run([str(target)], check=True, timeout=20,
                    env={**os.environ, 'ASAN_OPTIONS': 'halt_on_error=1'})
-print('NS2_VSYNC_NONBLOCKING_COMPOSITE_PASS owners=6 deferred_host1x=1 no_premature_release=1')
+print('NS2_VSYNC_NONBLOCKING_COMPOSITE_PASS owners=6 Vulkan=2 native_callback=1 gpu_retirement=1 no_premature_release=1')
