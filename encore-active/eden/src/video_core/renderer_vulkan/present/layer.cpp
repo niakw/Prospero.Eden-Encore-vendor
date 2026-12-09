@@ -167,7 +167,7 @@ void Layer::ConfigureDraw(const Device& device, PresentPushConstants* out_push_c
                         std::fprintf(stderr,
                             "EDEN_HOST_GPU_SOURCE stage=pre_vi2_readback visit=%u"
                             " width=%u height=%u pixels=%llu different=%llu"
-                            " first=%02x:%02x:%02x:%02x\\n",
+                            " first=%02x:%02x:%02x:%02x\n",
                             visit, width, height,
                             static_cast<unsigned long long>(bytes / 4),
                             static_cast<unsigned long long>(different_pixels),
@@ -176,13 +176,13 @@ void Layer::ConfigureDraw(const Device& device, PresentPushConstants* out_push_c
                     }
                 } catch (const std::exception& e) {
                     std::fprintf(stderr,
-                        "EDEN_HOST_GPU_SOURCE stage=pre_vi2_error visit=%u reason=%s\\n",
+                        "EDEN_HOST_GPU_SOURCE stage=pre_vi2_error visit=%u reason=%s\n",
                         visit, e.what());
                 }
             } else {
                 std::fprintf(stderr,
                     "EDEN_HOST_GPU_SOURCE stage=pre_vi2_skipped visit=%u"
-                    " format=%u width=%u height=%u\\n",
+                    " format=%u width=%u height=%u\n",
                     visit, static_cast<unsigned>(format), width, height);
             }
         }

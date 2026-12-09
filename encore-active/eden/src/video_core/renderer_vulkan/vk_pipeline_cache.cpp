@@ -753,7 +753,7 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipeline() {
                     "EDEN_HOST_GPU_SHADER stage=graphics_build outcome=%u"
                     " pipeline=%016llx vertex_a=%016llx vertex_b=%016llx"
                     " tess_c=%016llx tess_e=%016llx geometry=%016llx"
-                    " fragment=%016llx\\n",
+                    " fragment=%016llx\n",
                     unsigned(static_cast<bool>(pipeline)),
                     static_cast<unsigned long long>(graphics_key.Hash()),
                     static_cast<unsigned long long>(hashes[0]),
