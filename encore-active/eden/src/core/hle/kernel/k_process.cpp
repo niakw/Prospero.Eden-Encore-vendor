@@ -1064,8 +1064,16 @@ Result KProcess::Run(KernelCore& kernel, s32 priority, size_t stack_size) {
         main_thread->GetContext().r[1] = thread_handle;
     }
 
-    // Pass the thread handle to the thread local region.
-    this->GetMemory().Write32(GetInteger(main_thread->GetTlsAddress()) + 0x110, thread_handle);
+    // Legacy libnx homebrew stores its TLS pointer array beginning at
+    // TLS+0x108. Slot 1 is TLS+0x110; publishing the main-thread kernel
+    // handle there makes old NROs dereference that handle (0x1103e0 in the
+    // three SwitchGDX witnesses) as an application pointer and crash.
+    // The NRO homebrew ABI already publishes the real handle in its
+    // MainThreadHandle ConfigEntry. Preserve the newer Horizon TLS field
+    // for titled applications and NS2/libounce, never for untitled NS1 NROs.
+    if (this->IsSwitch2() || !this->IsApplication() || this->GetProgramId() != 0) {
+        this->GetMemory().Write32(GetInteger(main_thread->GetTlsAddress()) + 0x110, thread_handle);
+    }
 
     // Update our state.
     this->ChangeState(kernel, (state == State::Created) ? State::Running : State::RunningAttached);
