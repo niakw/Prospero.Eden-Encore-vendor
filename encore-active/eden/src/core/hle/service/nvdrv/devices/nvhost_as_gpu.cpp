@@ -2155,8 +2155,20 @@ NvResult nvhost_as_gpu::MapBufferEx(IoctlMapBufferEx& params) {
     }
 
     const u64 size{params.mapping_size ? params.mapping_size : handle->orig_size};
-    if (!NativeGpuAllocation::ContainsSubrange(handle->orig_size,
-                                               params.buffer_offset, size)) {
+    // Legacy NVMap reserves a privately-owned SMMU VA span at aligned_size
+    // when the CPU-backed size is smaller. Older homebrew maps a whole GPU
+    // page (e.g. 64 KiB) from a 4 KiB handle aligned to 128 KiB. Only that
+    // private reservation may serve as a GPU-visible zero/unmapped tail:
+    // DeviceMemoryManager reads absent SMMU pages as zero and ignores writes.
+    // The shared heap mapping has NO such tail; NS2 retains its strict
+    // original-size contract and never gains access to this compatibility path.
+    const bool legacy_private_padding =
+        !native && handle->allocated && handle->aligned_size > handle->size;
+    const u64 allowed_size =
+        legacy_private_padding ? handle->aligned_size : handle->orig_size;
+    if (params.buffer_offset < 0 ||
+        !NativeGpuAllocation::ContainsSubrange(
+            allowed_size, static_cast<u64>(params.buffer_offset), size)) {
         LOG_WARNING(Service_NVDRV,
                     "MapBufferEx rejected: subrange outside NvMap allocation, "
                     "flags={:#x}, original_size={}, aligned_size={}, buffer_offset={}, "
@@ -2165,6 +2177,10 @@ NvResult nvhost_as_gpu::MapBufferEx(IoctlMapBufferEx& params) {
                     params.buffer_offset, params.mapping_size);
         return NvResult::BadValue;
     }
+    const bool maps_private_padding =
+        legacy_private_padding &&
+        !NativeGpuAllocation::ContainsSubrange(
+            handle->orig_size, static_cast<u64>(params.buffer_offset), size);
     // Validate the fixed GPU allocation BEFORE pinning NvMap. Refusing
     // an invalid ioctl after PinHandle leaked its underlying GPU pin.
     auto fixed_alloc = allocation_map.end();
@@ -2211,6 +2227,30 @@ NvResult nvhost_as_gpu::MapBufferEx(IoctlMapBufferEx& params) {
             // PTE merely because its physical NvMap handle is aligned.
             big_page = false;
         if (big_page && !Common::IsAligned(handle->align, vm.big_page_size)) {
+            nvmap.UnpinHandle(params.handle);
+            return NvResult::BadValue;
+        }
+    }
+    if (maps_private_padding) {
+        // A padded legacy map must remain entirely within its OWN SMMU
+        // reservation, including the final GPU page rounded by GMMU::Map.
+        // Never expose arbitrary neighboring guest RAM through a big PTE.
+        const bool fixed = (params.flags & MappingFlags::Fixed) != MappingFlags::None;
+        const bool use_big_pages = fixed ? fixed_alloc->second.big_pages && big_page
+                                        : big_page;
+        const u64 page_size = use_big_pages ? vm.big_page_size : VM::YUZU_PAGESIZE;
+        const u64 source_offset = static_cast<u64>(params.buffer_offset);
+        if (handle->in_heap || !page_size ||
+            size > std::numeric_limits<u64>::max() - (page_size - 1) ||
+            (source_offset & (page_size - 1)) != 0 ||
+            ((pinned + source_offset) & (page_size - 1)) != 0 ||
+            !NativeGpuAllocation::ContainsSubrange(
+                handle->aligned_size, source_offset, Common::AlignUp(size, page_size)) ||
+            (fixed && (params.offset < 0 ||
+                       (static_cast<u64>(params.offset) & (page_size - 1)) != 0 ||
+                       NativeGpuAllocation::FindContaining(
+                           allocation_map, static_cast<u64>(params.offset),
+                           Common::AlignUp(size, page_size)) == allocation_map.end()))) {
             nvmap.UnpinHandle(params.handle);
             return NvResult::BadValue;
         }
