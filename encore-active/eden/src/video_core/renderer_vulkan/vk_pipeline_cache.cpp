@@ -1111,6 +1111,27 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
             const std::string name{fmt::format("Shader {:016x}", key.unique_hashes[index])};
             modules[stage_index].SetObjectNameEXT(name.c_str());
         }
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+        // Bounded cold-build reflection for the original native guest shader.
+        // A successful shader or positive occlusion query does not prove that
+        // sampled images or fragment output declarations were bound.
+        static std::atomic<u32> first_resource_stages{0};
+        if (first_resource_stages.fetch_add(1, std::memory_order_relaxed) < 20) {
+            const auto& refl = program.info;
+            std::fprintf(stderr,
+                         "EDEN_HOST_GPU_SHADER stage=resources pipeline=%016llx"
+                         " stage_index=%zu textures=%zu texture_buffers=%zu"
+                         " images=%zu storage=%zu cbufmask=%08x color0=%u components0=%u\n",
+                         static_cast<unsigned long long>(key.Hash()), stage_index,
+                         Shader::NumDescriptors(refl.texture_descriptors),
+                         Shader::NumDescriptors(refl.texture_buffer_descriptors),
+                         Shader::NumDescriptors(refl.image_descriptors),
+                         Shader::NumDescriptors(refl.storage_buffers_descriptors),
+                         static_cast<unsigned>(refl.constant_buffer_mask),
+                         static_cast<unsigned>(refl.stores_frag_color[0]),
+                         static_cast<unsigned>(refl.frag_color_components[0]));
+        }
+#endif
         previous_stage = &program;
     }
     Common::ThreadWorker* const thread_worker{build_in_parallel ? &workers : nullptr};
