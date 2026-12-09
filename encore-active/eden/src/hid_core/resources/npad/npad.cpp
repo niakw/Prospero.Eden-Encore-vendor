@@ -106,6 +106,9 @@ Result NPad::Activate(u64 aruid) {
     }
 
     if (data == nullptr || !data->flag.is_assigned) {
+        LOG_WARNING(Service_HID,
+                    "EDEN_NPAD_ACTIVATE_SKIPPED aruid={:#x} registered={} assigned={}",
+                    aruid, data != nullptr, data != nullptr && data->flag.is_assigned);
         return ResultSuccess;
     }
 
@@ -841,7 +844,10 @@ bool NPad::SetNpadMode(Kernel::KernelCore& kernel, u64 aruid, Core::HID::NpadIdT
 
     auto& controller = GetControllerFromNpadIdType(aruid, npad_id);
     if (!controller.shared_memory) {
-        LOG_WARNING(Service_HID, "shared_memory is null for npad_id={}", npad_id);
+        const auto* data = applet_resource_holder.applet_resource->GetAruidData(aruid);
+        LOG_WARNING(Service_HID,
+                    "shared_memory is null aruid={:#x} npad_id={} registered={} assigned={}",
+                    aruid, npad_id, data != nullptr, data != nullptr && data->flag.is_assigned);
         return false;
     }
 

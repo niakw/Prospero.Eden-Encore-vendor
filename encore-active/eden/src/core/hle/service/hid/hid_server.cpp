@@ -314,6 +314,10 @@ Result IHidServer::CreateAppletResource(OutInterface<IAppletResource> out_applet
 
     LOG_DEBUG(Service_HID, "called, applet_resource_user_id={}, result={:#x}", aruid.pid,
               result.raw);
+    if (result.IsError()) {
+        LOG_WARNING(Service_HID, "EDEN_HID_APPLET_CREATE_FAILURE aruid={:#x} result={:#x}",
+                    aruid.pid, result.raw);
+    }
 
     *out_applet_resource = std::make_shared<IAppletResource>(system, resource_manager, aruid.pid);
     R_SUCCEED();
