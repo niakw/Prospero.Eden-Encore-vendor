@@ -37,7 +37,7 @@
 #include "core/hle/kernel/k_process.h"
 #include "core/hle/kernel/k_thread.h"
 #include "core/hle/service/filesystem/filesystem.h"
-#include "core/loader/nro.h"
+#include <limits>\n#include "core/loader/nro.h"
 #include "core/memory.h"
 
 #ifdef HAS_NCE
@@ -282,15 +282,30 @@ static bool LoadNroImpl(Core::System& system, Kernel::KProcess& process,
     constexpr u32 kSvcExitProcessInstruction = 0xD40000E1;
     constexpr size_t kNumEntries = 4; // MainThreadHandle, AppletType, Argv, EndOfList
     constexpr size_t kConfigTableSize = kNumEntries * sizeof(ConfigEntry);
-    std::string argv_string;
+    // Every NRO is entered through the homebrew ABI, even without explicit
+    // command-line options. libnx/libounce distinguish that from an NSO by
+    // x0=ConfigEntry* and x1=-1. Omitting the table made NROs appear to be
+    // NSOs and suppressed their argv[0], including NXEngine's SDMC userdata
+    // path. This is a loader-wide ABI fix, not a title-specific workaround.
+    std::string argv_string = NroArgvZero(file);
     size_t args_offset_in_image = 0;
     std::optional<size_t> exit_process_offset_in_image;
     const auto& program_args = Settings::values.program_args.GetValue();
+    // The guest libnx argv parser reserves 0x9000 bytes. Check before
+    // concatenation to avoid silently truncating the guest argument table.
+    constexpr size_t kMaxNroArgvBytes = 0x9000;
+    if (argv_string.size() > kMaxNroArgvBytes - 2 ||
+        program_args.size() > kMaxNroArgvBytes - argv_string.size() - 2) {
+        LOG_ERROR(Loader, "NRO homebrew argv exceeds libnx's bounded argument buffer");
+        return false;
+    }
     if (!program_args.empty()) {
-        argv_string = NroArgvZero(file) + " ";
+        argv_string.push_back(' ');
         argv_string += program_args;
-        argv_string.push_back('\0');
+    }
+    argv_string.push_back('\0');
 
+    {
         const auto& code = codeset.CodeSegment();
         const size_t code_end = (std::min)(program_image.size(), code.offset + code.size);
         for (size_t offset = code.offset; offset + sizeof(u32) <= code_end; offset += sizeof(u32)) {
@@ -308,7 +323,11 @@ static bool LoadNroImpl(Core::System& system, Kernel::KProcess& process,
 
         const size_t entries_and_argv =
             Common::AlignUp(kConfigTableSize + argv_string.size(), Core::Memory::YUZU_PAGESIZE);
-
+        if (entries_and_argv > std::numeric_limits<u32>::max() - codeset.DataSegment().size ||
+            program_image.size() > std::numeric_limits<u32>::max() - entries_and_argv) {
+            LOG_ERROR(Loader, "NRO homebrew environment exceeds the 32-bit image layout");
+            return false;
+        }
         args_offset_in_image = program_image.size();
         codeset.DataSegment().size += static_cast<u32>(entries_and_argv);
         program_image.resize(args_offset_in_image + entries_and_argv);
