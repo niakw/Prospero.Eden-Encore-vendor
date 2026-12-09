@@ -599,7 +599,7 @@ namespace Kernel {
         // Preserve the kernel field for NS2 and titled NS1 applications;
         // NROs use the default metadata program ID 0 on the active loader.
         // This is a process-ABI compatibility decision, not a game list.
-        const auto* const owner = this->GetOwnerProcess();
+        auto* const owner = this->GetOwnerProcess();
         if (owner == nullptr ||
             (!owner->IsSwitch2() && owner->IsApplication() && owner->GetProgramId() == 0)) {
             return;
