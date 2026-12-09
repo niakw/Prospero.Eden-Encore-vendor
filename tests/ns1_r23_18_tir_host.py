@@ -22,7 +22,24 @@ for name,expected in files.items():
   normalized=restore_native_cost_physical_views(Path(name).name, raw.decode())
   raw=restore_texture_sync_20261206(Path(name).name, normalized).encode()
  if Path(name).name in ("vk_texture_cache.h", "texture_cache.h"):
-  raw=restore_native_qmd_image_write(Path(name).name, raw.decode()).encode()
+  source=raw.decode()
+  if Path(name).name == "texture_cache.h":
+   # Reconstruct the prior native/host contract on this audit copy only.
+   # The runtime now makes the existing PS5 NULL/remap recovery usable by
+   # the shared Linux Vulkan NS2 owner; do not make R23 forget its original
+   # byte-sealed predecessor or weaken its historical assertions.
+   start=source.index("ImageViewId TextureCache<P>::VisitImageView(u32 index, bool compute)")
+   end=source.index("template <class P>\nFramebufferId TextureCache<P>::GetFramebufferId",start)
+   owner=source[start:end]
+   new_guard="#if defined(PS5_NATIVE) || defined(EDEN_NS2_GPU_RANGE_BATCH)"
+   old_guard="#ifdef PS5_NATIVE"
+   delta=("    // Revalidate cached NULL/remapped descriptors on the canonical Linux Vulkan\n"
+          "    // graph too: its NS2 GMMU may map a TIC's image after its first lookup.\n")
+   assert owner.count(new_guard)==3, "Linux native TIC retry guard drift"
+   assert owner.count(delta)==1, "Linux native TIC retry contract drift"
+   owner=owner.replace(new_guard,old_guard).replace(delta,"")
+   source=source[:start]+owner+source[end:]
+  raw=restore_native_qmd_image_write(Path(name).name, source).encode()
  sha=hashlib.sha1(b"blob "+str(len(raw)).encode()+bytes([0])+raw).hexdigest()
  # Normalize the reviewed all-graphics texture upload delta before older receipts.
  if name.endswith("/renderer_vulkan/vk_texture_cache_cost.cpp") and sha == "423ec1d3eb5675872513d2c509e56b06ce62180b":
