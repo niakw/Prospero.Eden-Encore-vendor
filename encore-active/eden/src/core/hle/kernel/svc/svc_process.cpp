@@ -5,6 +5,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "core/core.h"
+#ifndef PS5_NATIVE
+#include "core/arm/arm_interface.h"
+#include "core/arm/debug.h"
+#include "core/hle/kernel/physical_core.h"
+#endif
 #include "core/hle/kernel/k_process.h"
 #include "core/hle/kernel/svc.h"
 
@@ -15,6 +20,33 @@ void ExitProcess(Core::System& system) {
     auto* current_process = GetCurrentProcessPointer(system.Kernel());
 
     LOG_INFO(Kernel_SVC, "Process {} exiting", current_process->GetProcessId());
+#ifndef PS5_NATIVE
+    // After repairing the legacy TLS overwrite, SwitchGDX exits normally
+    // BEFORE any Vulkan guest frame. Preserve the final real AArch64 context,
+    // not a re-executed debugger trace; the caller can then be matched to
+    // the authenticated NRO. This is bounded to untitled NS1 homebrew and
+    // never changes process termination, nor the native PS5 owner.
+    if (current_process->IsApplication() && !current_process->IsSwitch2() &&
+        current_process->GetProgramId() == 0) {
+        auto* const cpu = current_process->GetArmInterface(system.CurrentPhysicalCore().CoreIndex());
+        if (cpu) {
+            Kernel::Svc::ThreadContext ctx{};
+            cpu->GetContext(ctx);
+            LOG_WARNING(Kernel_SVC,
+                        "EDEN_NS1_GUEST_EXIT_CONTEXT pc={:#x} lr={:#x} sp={:#x} "
+                        "fp={:#x} x0={:#x} x1={:#x} x2={:#x} x3={:#x}",
+                        ctx.pc, ctx.lr, ctx.sp, ctx.fp,
+                        ctx.r[0], ctx.r[1], ctx.r[2], ctx.r[3]);
+            const auto backtrace = Core::GetBacktraceFromContext(current_process, ctx);
+            for (std::size_t i = 0; i < backtrace.size() && i < 8; ++i) {
+                const auto& frame = backtrace[i];
+                LOG_WARNING(Kernel_SVC,
+                            "EDEN_NS1_GUEST_EXIT_FRAME index={} module={} pc={:#x} offset={:#x}",
+                            i, frame.module, frame.address, frame.offset);
+            }
+        }
+    }
+#endif
     ASSERT_MSG(current_process->GetState() == KProcess::State::Running,
                "Process has already exited");
 
