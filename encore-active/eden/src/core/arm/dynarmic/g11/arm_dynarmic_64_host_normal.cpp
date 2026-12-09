@@ -1,4 +1,5 @@
 #include <bit>
+#include <atomic>
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -27,23 +28,45 @@ DynarmicCallbacks64::DynarmicCallbacks64(ArmDynarmic64& parent, Kernel::KProcess
 {}
 
 u8 DynarmicCallbacks64::MemoryRead8(u64 vaddr) {
-    CheckMemoryAccess(vaddr, 1, Kernel::DebugWatchpointType::Read);
+    if (!CheckMemoryAccess(vaddr, 1, Kernel::DebugWatchpointType::Read)) {
+        return 0;
+    }
     return m_memory.Read8(vaddr);
 }
 u16 DynarmicCallbacks64::MemoryRead16(u64 vaddr) {
-    CheckMemoryAccess(vaddr, 2, Kernel::DebugWatchpointType::Read);
+    if (!CheckMemoryAccess(vaddr, 2, Kernel::DebugWatchpointType::Read)) {
+        return 0;
+    }
     return m_memory.Read16(vaddr);
 }
 u32 DynarmicCallbacks64::MemoryRead32(u64 vaddr) {
-    CheckMemoryAccess(vaddr, 4, Kernel::DebugWatchpointType::Read);
+    if (!CheckMemoryAccess(vaddr, 4, Kernel::DebugWatchpointType::Read)) {
+        return 0;
+    }
     return m_memory.Read32(vaddr);
 }
 u64 DynarmicCallbacks64::MemoryRead64(u64 vaddr) {
-    CheckMemoryAccess(vaddr, 8, Kernel::DebugWatchpointType::Read);
+    if (vaddr < 0x1000 && !m_memory.IsValidVirtualAddressRange(vaddr, 8)) {
+        // First real guest fault, before the generic memory fallback returns
+        // zero. The normal native G11 JIT already checks the returned
+        // memory-access admission; retain its semantics on the Linux owner.
+        static std::atomic_flag first_fault = ATOMIC_FLAG_INIT;
+        if (!first_fault.test_and_set(std::memory_order_relaxed)) {
+            LOG_ERROR(Core_ARM,
+                      "EDEN_GUEST_FIRST_UNMAPPED_READ core={} pc={:#016x} lr={:#016x} sp={:#016x} address={:#x} bytes=8",
+                      m_parent.m_core_index, m_parent.m_jit->GetPC(),
+                      m_parent.m_jit->GetRegister(30), m_parent.m_jit->GetSP(), vaddr);
+        }
+    }
+    if (!CheckMemoryAccess(vaddr, 8, Kernel::DebugWatchpointType::Read)) {
+        return 0;
+    }
     return m_memory.Read64(vaddr);
 }
 Dynarmic::A64::Vector DynarmicCallbacks64::MemoryRead128(u64 vaddr) {
-    CheckMemoryAccess(vaddr, 16, Kernel::DebugWatchpointType::Read);
+    if (!CheckMemoryAccess(vaddr, 16, Kernel::DebugWatchpointType::Read)) {
+        return {};
+    }
     return {m_memory.Read64(vaddr), m_memory.Read64(vaddr + 8)};
 }
 
