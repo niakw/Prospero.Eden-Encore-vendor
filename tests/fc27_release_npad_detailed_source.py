@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Release Detailed-Logging NPad Plus handoff witness.
 
-The normal shipping NPad owner must stay byte-derivable from the previously
-reviewed source plus one runtime-gated diagnostic block. No button mapping,
-sampling cadence, IPC or shared-memory write semantics are changed.
+The shipping NPad owner must stay byte-derivable from the previously reviewed
+FC27 source plus the detailed logging block and exact guarded host HID probes.
+No PS5 button mapping, sampling cadence, IPC or shared-memory writes may change unnoticed.
 """
 from pathlib import Path
 import hashlib
@@ -31,6 +31,19 @@ assert prior.count(block)==1
 prior=prior.replace(block,"",1)
 assert prior.count(helper)==1
 prior=prior.replace(helper,"#include \"hid_core/resources/shared_memory_format.h\"\n\nnamespace Service::HID {\n",1)
+# Linux-only HID publication observation was added after the original FC27
+# reviewed owner. Reverse exact guarded blocks as well; do not broaden the
+# matching ranges or permit an unreviewed sampling/write change.
+host_state="#ifndef PS5_NATIVE\n    // All published applet/controller entries, not just the first one\n    // sampled by the slow periodic NPad watchdog below.\n    u64 eden_host_published_buttons = 0;\n#endif\n"
+host_publish="#ifndef PS5_NATIVE\n            eden_host_published_buttons |= static_cast<u64>(pad_state.npad_buttons.raw);\n#endif\n"
+host_probe="#ifndef PS5_NATIVE\n    // A 250 ms button press is invisible to the 2.4 s watchdog sample.\n    // Report ONLY the first four real nonzero rising edges written to\n    // guest HID shared memory, and ONLY during the opt-in host stimulus.\n    // The sample originates after WriteNextEntry, not from mock PadRead.\n    static const bool host_pad_probe = [] {\n        const char* const value = std::getenv(\"EDEN_HOST_PAD_STIMULUS\");\n        return value && std::strcmp(value, \"confirm\") == 0;\n    }();\n    if (host_pad_probe) {\n        static std::atomic<u64> previous_buttons{0};\n        static std::atomic<u32> emitted_edges{0};\n        const u64 prior = previous_buttons.exchange(eden_host_published_buttons,\n                                                     std::memory_order_relaxed);\n        const u64 rising = eden_host_published_buttons & ~prior;\n        if (rising && emitted_edges.fetch_add(1, std::memory_order_relaxed) < 4) {\n            LOG_INFO(Service_HID,\n                     \"EDEN_HOST_GUEST_HID_EDGE buttons={:016X} rising={:016X} sample={} wrote={}\",\n                     eden_host_published_buttons, rising, eden_watchdog_sample,\n                     eden_watchdog_wrote);\n        }\n    }\n#endif\n"
+assert text.index(host_publish) > text.index("npad->system_ext_lifo.WriteNextEntry(libnx_state);")
+assert text.index(host_probe) > text.index("press_state |= static_cast<u64>(pad_state.npad_buttons.raw);")
+for host_block in (host_state, host_publish, host_probe):
+    assert prior.count(host_block)==1
+    prior=prior.replace(host_block,"",1)
+assert prior.count("#include <cstdlib>\n")==1
+prior=prior.replace("#include <cstdlib>\n","",1)
 assert prior.count(new_includes)==1
 prior=prior.replace(new_includes,old_includes,1)
 raw=prior.encode()
