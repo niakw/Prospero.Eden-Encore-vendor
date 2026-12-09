@@ -195,8 +195,14 @@ Result ResourceManager::CreateAppletResource(u64 aruid) {
         return result;
     }
 
-    // Homebrew doesn't try to activate some controllers, so we activate them by default
+    // Homebrew may configure joy assignment modes before calling ActivateNpad.
+    // Bind this applet's NPad controllers to its already-created shared memory now;
+    // the global Activate() above does not populate controller_data[aruid].
     npad->Activate();
+    const auto npad_result = npad->Activate(aruid);
+    if (npad_result.IsError()) {
+        return npad_result;
+    }
     six_axis->Activate();
     touch_screen->Activate();
     gesture->Activate();
