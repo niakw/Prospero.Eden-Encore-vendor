@@ -150,6 +150,20 @@ void DynarmicCallbacks64::MemoryWrite64(u64 vaddr, u64 value) {
                       m_parent.m_jit->GetRegister(14), m_parent.m_jit->GetRegister(15),
                       m_parent.m_jit->GetRegister(19), m_parent.m_jit->GetRegister(20),
                       m_parent.m_jit->GetRegister(21));
+            // libnx's ThreadVars is exactly TLS + 0x1e0. The repeated
+            // 0x1103e0 pointer is suspiciously that offset from 0x110200.
+            // Compare the actual live JIT system register with the guest
+            // pointer and page-table entry before attributing this to
+            // allocator corruption or creating any virtual memory.
+            const u64 tls = m_parent.m_cb->m_tpidrro_el0;
+            const bool tls_address_safe = tls <= std::numeric_limits<u64>::max() - 0x1e0;
+            LOG_ERROR(Core_ARM,
+                      "EDEN_GUEST_LOW_WRITE_TLS tpidrro={:#016x} threadvars={:#016x} "
+                      "tls_mapped={} threadvars_mapped={} x19_is_threadvars={}",
+                      tls, tls_address_safe ? tls + 0x1e0 : 0,
+                      m_memory.IsValidVirtualAddress(tls),
+                      tls_address_safe && m_memory.IsValidVirtualAddress(tls + 0x1e0),
+                      tls_address_safe && m_parent.m_jit->GetRegister(19) == tls + 0x1e0);
         }
     }
 #endif
