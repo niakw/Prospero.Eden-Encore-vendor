@@ -62,7 +62,25 @@ u64 DynarmicCallbacks64::MemoryRead64(u64 vaddr) {
     if (!CheckMemoryAccess(vaddr, 8, Kernel::DebugWatchpointType::Read)) {
         return 0;
     }
-    return m_memory.Read64(vaddr);
+    const u64 result = m_memory.Read64(vaddr);
+#ifndef PS5_NATIVE
+    // Record the *reader* of libnx's legacy slot, not just the later NULL
+    // crash. This is the only guest VA needed for this NS1 experiment.
+    const u64 tls = m_parent.m_cb->m_tpidrro_el0;
+    if (tls && tls <= std::numeric_limits<u64>::max() - 0x108 &&
+        vaddr == tls + 0x108) {
+        static std::atomic_uint32_t reads{};
+        if (reads.fetch_add(1, std::memory_order_relaxed) < 4) {
+            LOG_ERROR(Core_ARM,
+                      "EDEN_NS1_TLS_SLOT_READ tls={:#x} slot={:#x} value={:#x} "
+                      "pc={:#x} w0={:#x} program={:#x} switch2={}",
+                      tls, vaddr, result, m_parent.m_jit->GetPC(),
+                      m_parent.m_jit->GetRegister(0) & 0xffffffff,
+                      m_process->GetProgramId(), m_process->IsSwitch2());
+        }
+    }
+#endif
+    return result;
 }
 Dynarmic::A64::Vector DynarmicCallbacks64::MemoryRead128(u64 vaddr) {
     if (!CheckMemoryAccess(vaddr, 16, Kernel::DebugWatchpointType::Read)) {
@@ -93,12 +111,32 @@ void DynarmicCallbacks64::MemoryWrite16(u64 vaddr, u16 value) {
     }
 }
 void DynarmicCallbacks64::MemoryWrite32(u64 vaddr, u32 value) {
+#ifndef PS5_NATIVE
+    const u64 tls = m_parent.m_cb->m_tpidrro_el0;
+    if (tls && tls <= std::numeric_limits<u64>::max() - 0x108 &&
+        vaddr == tls + 0x108) {
+        static std::atomic_uint32_t writes32{};
+        if (writes32.fetch_add(1, std::memory_order_relaxed) < 4) {
+            LOG_ERROR(Core_ARM, "EDEN_NS1_TLS_GUEST_WRITE32 slot={:#x} value={:#x} pc={:#x}",
+                      vaddr, value, m_parent.m_jit->GetPC());
+        }
+    }
+#endif
     if (CheckMemoryAccess(vaddr, 4, Kernel::DebugWatchpointType::Write)) {
         m_memory.Write32(vaddr, value);
     }
 }
 void DynarmicCallbacks64::MemoryWrite64(u64 vaddr, u64 value) {
 #ifndef PS5_NATIVE
+    const u64 tls_slot = m_parent.m_cb->m_tpidrro_el0;
+    if (tls_slot && tls_slot <= std::numeric_limits<u64>::max() - 0x108 &&
+        vaddr == tls_slot + 0x108) {
+        static std::atomic_uint32_t writes64{};
+        if (writes64.fetch_add(1, std::memory_order_relaxed) < 4) {
+            LOG_ERROR(Core_ARM, "EDEN_NS1_TLS_GUEST_WRITE64 slot={:#x} value={:#x} pc={:#x}",
+                      vaddr, value, m_parent.m_jit->GetPC());
+        }
+    }
     // A real SwitchGDX/NRO can first corrupt its state by writing a
     // low, unbacked pointer (0x1103f0) long before the later null-branch
     // symptom. Capture the producer PC exactly once per process on Linux;
@@ -165,6 +203,15 @@ void DynarmicCallbacks64::MemoryWrite64(u64 vaddr, u64 value) {
                       m_memory.IsValidVirtualAddress(tls),
                       tls_address_safe && m_memory.IsValidVirtualAddress(tls + 0x1e0),
                       tls_address_safe && m_parent.m_jit->GetRegister(19) == tls + 0x1e0);
+            const bool slot108_mapped = tls_address_safe &&
+                m_memory.IsValidVirtualAddressRange(tls + 0x108, sizeof(u64));
+            LOG_ERROR(Core_ARM,
+                      "EDEN_NS1_TLS_FAULT_SLOT tls={:#x} slot108_mapped={} slot108={:#x} "
+                      "program={:#x} app={} switch2={}",
+                      tls, slot108_mapped,
+                      slot108_mapped ? m_memory.Read64(tls + 0x108) : 0,
+                      m_process->GetProgramId(), m_process->IsApplication(),
+                      m_process->IsSwitch2());
         }
     }
 #endif
