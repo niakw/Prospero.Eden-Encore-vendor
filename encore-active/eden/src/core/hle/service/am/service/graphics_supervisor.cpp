@@ -1272,6 +1272,19 @@ private:
                 }
             }
         }
+#ifndef PS5_NATIVE
+        // VI2 command 201 can fail its inner TIPC ABI while NVDRV still
+        // records a successful service transport. Capture the first failed
+        // admission, not 60 seconds of uninformative compositor polling.
+        if (result.IsFailure()) {
+            static std::atomic_flag first_failure = ATOMIC_FLAG_INIT;
+            if (!first_failure.test_and_set(std::memory_order_relaxed))
+                LOG_WARNING(Service_NVDRV,
+                            "EDEN_NS2_VI2_REGISTER_REJECT command={:#x} words={} "
+                            "token={:#x} bits=({}, {}) owned={:#x} result={:#x}",
+                            p[0], p[1], id, p[4], p[5], m_slots, result.raw);
+        }
+#endif
         IPC::ResponseBuilder rb{ctx,2};rb.Push(result.raw);
     }
     void Unregister(HLERequestContext& ctx) {
@@ -1319,6 +1332,17 @@ private:
                 }
             }
         }
+#ifndef PS5_NATIVE
+        if (result.IsFailure()) {
+            static std::atomic_flag first_failure = ATOMIC_FLAG_INIT;
+            if (!first_failure.test_and_set(std::memory_order_relaxed))
+                LOG_WARNING(Service_NVDRV,
+                            "EDEN_NS2_VI2_BIND_REJECT command={:#x} words={} "
+                            "token={:#x} display={:#x} registered={} result={:#x}",
+                            p[0], p[1], W(p,2), W(p,4),
+                            static_cast<bool>(Find(W(p,2))), result.raw);
+        }
+#endif
         IPC::ResponseBuilder rb{ctx,2};rb.Push(result.raw);
     }
     void Unbind(HLERequestContext& ctx) {
@@ -1353,6 +1377,20 @@ private:
 #endif
             }
         }
+#ifndef PS5_NATIVE
+        // A transport-level "result=0" does not certify the TIPC command
+        // payload. Distinguish invalid token, invalid word count and missing
+        // registered client, using a single failure per Linux process.
+        if (result.IsFailure()) {
+            static std::atomic_flag first_failure = ATOMIC_FLAG_INIT;
+            if (!first_failure.test_and_set(std::memory_order_relaxed))
+                LOG_WARNING(Service_NVDRV,
+                            "EDEN_NS2_VI2_AVAIL_REJECT command={:#x} words={} "
+                            "token={:#x} registered={} clients={} result={:#x}",
+                            p[0], p[1], W(p,2),
+                            static_cast<bool>(Find(W(p,2))), m_clients.size(), result.raw);
+        }
+#endif
         IPC::ResponseBuilder rb{ctx,4};rb.Push(result.raw);rb.Push(mask);
     }
     void OutputLevels(HLERequestContext& ctx) {
