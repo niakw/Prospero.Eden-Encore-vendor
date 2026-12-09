@@ -220,6 +220,7 @@ hid_core/frontend/emulated_controller.cpp
 hid_core/frontend/emulated_devices.cpp
 hid_core/hid_core.cpp
 hid_core/resource_manager.cpp
+hid_core/resources/applet_resource.cpp
 hid_core/resources/npad/npad.cpp
 shader_recompiler/backend/glasm/emit_glasm.cpp
 shader_recompiler/backend/glasm/emit_glasm_context_get_set.cpp
