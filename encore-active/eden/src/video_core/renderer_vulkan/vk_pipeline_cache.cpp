@@ -1120,13 +1120,13 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
             const auto& refl = program.info;
             std::fprintf(stderr,
                          "EDEN_HOST_GPU_SHADER stage=resources pipeline=%016llx"
-                         " stage_index=%zu textures=%zu texture_buffers=%zu"
-                         " images=%zu storage=%zu cbufmask=%08x color0=%u components0=%u\n",
+                         " stage_index=%zu textures=%u texture_buffers=%u"
+                         " images=%u storage=%u cbufmask=%08x color0=%u components0=%u\n",
                          static_cast<unsigned long long>(key.Hash()), stage_index,
-                         Shader::NumDescriptors(refl.texture_descriptors),
-                         Shader::NumDescriptors(refl.texture_buffer_descriptors),
-                         Shader::NumDescriptors(refl.image_descriptors),
-                         Shader::NumDescriptors(refl.storage_buffers_descriptors),
+                         static_cast<unsigned>(Shader::NumDescriptors(refl.texture_descriptors)),
+                         static_cast<unsigned>(Shader::NumDescriptors(refl.texture_buffer_descriptors)),
+                         static_cast<unsigned>(Shader::NumDescriptors(refl.image_descriptors)),
+                         static_cast<unsigned>(Shader::NumDescriptors(refl.storage_buffers_descriptors)),
                          static_cast<unsigned>(refl.constant_buffer_mask),
                          static_cast<unsigned>(refl.stores_frag_color[0]),
                          static_cast<unsigned>(refl.frag_color_components[0]));
