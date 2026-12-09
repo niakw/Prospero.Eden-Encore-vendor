@@ -1185,8 +1185,10 @@ ImageViewId TextureCache<P>::VisitImageView(u32 index, bool compute) {
     auto const map_index = index | (compute ? Common::SlotId::TAGGED_VALUE : 0);
     // Is new (on the tegra engine side)?
     auto const [descriptor, is_new] = table.Read(*gpu_memory, index);
-#ifdef PS5_NATIVE
+#if defined(PS5_NATIVE) || defined(EDEN_NS2_GPU_RANGE_BATCH)
     // A GPU remap can retire an image without changing the TIC bytes.
+    // Revalidate cached NULL/remapped descriptors on the canonical Linux Vulkan
+    // graph too: its NS2 GMMU may map a TIC's image after its first lookup.
     // Only check valid cached views; never reuse a remapped backing image.
     const auto is_remapped_view = [this](ImageViewId id) {
         if (id == NULL_IMAGE_VIEW_ID) {
@@ -1201,7 +1203,7 @@ ImageViewId TextureCache<P>::VisitImageView(u32 index, bool compute) {
         if (IsValidEntry(*gpu_memory, descriptor)) {
             // Is new (registered view) on the texture cache side?
             const auto [pair, is_new_tc] = channel_state->image_views.try_emplace(descriptor);
-#ifdef PS5_NATIVE
+#if defined(PS5_NATIVE) || defined(EDEN_NS2_GPU_RANGE_BATCH)
             // The descriptor may be new to this slot but share a cached NULL
             // view with another slot whose first creation failed transiently.
             if (is_new_tc || pair->second == NULL_IMAGE_VIEW_ID ||
@@ -1218,7 +1220,7 @@ ImageViewId TextureCache<P>::VisitImageView(u32 index, bool compute) {
         return NULL_IMAGE_VIEW_ID;
     }
     auto const it = channel_state->image_view_ids.find(map_index);
-#ifdef PS5_NATIVE
+#if defined(PS5_NATIVE) || defined(EDEN_NS2_GPU_RANGE_BATCH)
     // A null image-view lookup was cached when the TIC had no valid GPU
     // backing. Remapping a GPU virtual address does NOT rewrite the TIC bytes,
     // so DescriptorTable::Read returns is_new=false forever and the texture
