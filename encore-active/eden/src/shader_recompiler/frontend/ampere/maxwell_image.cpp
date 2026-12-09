@@ -57,6 +57,7 @@ bool MaxwellShaderImage::ValidForCompiler() const {
         instruction_end_address <= first_instruction_address ||
         instruction_end_address % sizeof(u64) ||
         code.size() > std::numeric_limits<u32>::max() / sizeof(u64) ||
+        (required_texture_buffer != ~0U && required_texture_buffer >= 18) ||
         !HasNativeAddressMap(code) || code.size() < 5) return false;
     const u64 count = code[code.size() - 2];
     if (!count || count > 65536 || count + 3 > code.size()) return false;
@@ -159,6 +160,7 @@ MaxwellShaderImage BuildMaxwellShaderImage(
     image.diagnostic_cache_key = ImageKey(maxwell_header, native_code, shader_stage,
                                           indirect_dispatch, native_code_address);
     image.native_stage = shader_stage;
+    image.required_texture_buffer = lowered.required_texture_buffer;
     image.code = std::move(code);
     for (u32 source = 0; source < lowered.source_instruction_offsets.size(); ++source) {
         const auto target = image.TranslateNativeAddress(source * 16);

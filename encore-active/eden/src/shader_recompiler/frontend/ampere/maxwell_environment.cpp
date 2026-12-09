@@ -130,7 +130,13 @@ u32 NativeMaxwellEnvironment::ReadViewportTransformState() {
     return original.ReadViewportTransformState();
 }
 u32 NativeMaxwellEnvironment::TextureBoundBuffer() const {
-    return original.TextureBoundBuffer();
+    // Ampere's TEX/TLD instruction names its own descriptor CBUF bank.
+    // Maxwell's bindless register can still contain the previous stage's
+    // bank; using it converts valid texture handles into TIC zero.
+    // The native lowering only publishes a bank after validating its ISA
+    // form and limits. Retain the original for shaders without a bank.
+    return image.required_texture_buffer != ~0U
+        ? image.required_texture_buffer : original.TextureBoundBuffer();
 }
 u32 NativeMaxwellEnvironment::LocalMemorySize() const {
     return original.LocalMemorySize();

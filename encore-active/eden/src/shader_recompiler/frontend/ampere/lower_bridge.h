@@ -27,6 +27,9 @@ struct LowerBridgeResult {
     std::vector<u32> source_instruction_offsets{};
     u32 consumed_native_bytes{};
     u32 failed_native_byte_offset{};
+    // The Ampere TEX/TLD descriptor bank chosen by the native lowering.
+    // Never infer it from the original Maxwell bindless register.
+    u32 required_texture_buffer{~0U};
     std::string_view reason{};
     [[nodiscard]] bool Ready() const { return status == LowerBridgeStatus::Ready; }
 };
