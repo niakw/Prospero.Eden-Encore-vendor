@@ -113,6 +113,43 @@ void DynarmicCallbacks64::MemoryWrite64(u64 vaddr, u64 value) {
                       m_parent.m_jit->GetRegister(30), m_parent.m_jit->GetSP(),
                       vaddr, value, m_parent.m_jit->GetRegister(0),
                       m_parent.m_jit->GetRegister(1));
+            // Preserve the actual AArch64 instruction neighborhood and the
+            // producer's registers. Three independent SwitchGDX guests store
+            // via x0=0x1103e0; the call-site address alone cannot distinguish
+            // an allocator/SVC contract fault from a guest pointer truncation.
+            // One snapshot per Linux process; never map an invalid guest page.
+            const u64 guest_pc = m_parent.m_jit->GetPC();
+            const u64 entry = GetInteger(m_process->GetEntryPoint());
+            const auto code = [&](u64 address) -> u32 {
+                return m_memory.IsValidVirtualAddressRange(address, sizeof(u32))
+                           ? m_memory.Read32(address)
+                           : 0;
+            };
+            LOG_ERROR(Core_ARM,
+                      "EDEN_GUEST_LOW_WRITE_CODE entry={:#016x} pc_offset={:#x} "
+                      "m16={:#010x} m12={:#010x} m8={:#010x} m4={:#010x} "
+                      "at={:#010x} p4={:#010x} p8={:#010x}",
+                      entry, guest_pc >= entry ? guest_pc - entry : 0,
+                      guest_pc >= 16 ? code(guest_pc - 16) : 0,
+                      guest_pc >= 12 ? code(guest_pc - 12) : 0,
+                      guest_pc >= 8 ? code(guest_pc - 8) : 0,
+                      guest_pc >= 4 ? code(guest_pc - 4) : 0,
+                      code(guest_pc), code(guest_pc + 4), code(guest_pc + 8));
+            LOG_ERROR(Core_ARM,
+                      "EDEN_GUEST_LOW_WRITE_REGS x2={:#016x} x3={:#016x} "
+                      "x4={:#016x} x5={:#016x} x6={:#016x} x7={:#016x} "
+                      "x8={:#016x} x9={:#016x} x10={:#016x} x11={:#016x} "
+                      "x12={:#016x} x13={:#016x} x14={:#016x} x15={:#016x} "
+                      "x19={:#016x} x20={:#016x} x21={:#016x}",
+                      m_parent.m_jit->GetRegister(2), m_parent.m_jit->GetRegister(3),
+                      m_parent.m_jit->GetRegister(4), m_parent.m_jit->GetRegister(5),
+                      m_parent.m_jit->GetRegister(6), m_parent.m_jit->GetRegister(7),
+                      m_parent.m_jit->GetRegister(8), m_parent.m_jit->GetRegister(9),
+                      m_parent.m_jit->GetRegister(10), m_parent.m_jit->GetRegister(11),
+                      m_parent.m_jit->GetRegister(12), m_parent.m_jit->GetRegister(13),
+                      m_parent.m_jit->GetRegister(14), m_parent.m_jit->GetRegister(15),
+                      m_parent.m_jit->GetRegister(19), m_parent.m_jit->GetRegister(20),
+                      m_parent.m_jit->GetRegister(21));
         }
     }
 #endif
