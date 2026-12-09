@@ -46,6 +46,9 @@
 #include "video_core/texture_cache/texture_cache_base.h"
 #include "video_core/vulkan_common/vulkan_device.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+#include "core/hle/service/nvdrv/devices/native_gpu_channel_registry.h"
+#endif
 
 namespace Vulkan {
 
@@ -379,15 +382,58 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, std::optional<u32> mesh_grou
 }
 
 void RasterizerVulkan::Draw(bool is_indexed, u32 instance_count) {
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+    // A real GPU-fragment coverage discriminator on only the first two
+    // unqueried NS2 draws. Query reset is scheduled OUTSIDE the guest pass;
+    // begin/end surround the genuine vkCmdDraw inside its original pass.
+    // Never install a second query while a guest Z-pass counter is active.
+    std::shared_ptr<vk::QueryPool> pixel_probe;
+    std::shared_ptr<std::atomic_bool> pixel_probe_executed;
+    if (!maxwell3d->regs.zpass_pixel_count_enable &&
+        Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance()
+            .CaptureGraphicsTicket(maxwell3d)) {
+        static std::atomic<u32> queried_draws{0};
+        const u32 sample = queried_draws.fetch_add(1, std::memory_order_relaxed);
+        if (sample < 2) {
+            try {
+                auto pool = device.GetLogical().CreateQueryPool({
+                    .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
+                    .pNext = nullptr,
+                    .flags = 0,
+                    .queryType = VK_QUERY_TYPE_OCCLUSION,
+                    .queryCount = 1,
+                    .pipelineStatistics = 0,
+                });
+                pixel_probe = std::make_shared<vk::QueryPool>(std::move(pool));
+                pixel_probe_executed = std::make_shared<std::atomic_bool>(false);
+                scheduler.RequestOutsideRenderPassOperationContext();
+                scheduler.Record([pool = **pixel_probe](vk::CommandBuffer cmdbuf) {
+                    cmdbuf.ResetQueryPool(pool, 0, 1);
+                });
+            } catch (const std::exception& e) {
+                std::fprintf(stderr,
+                    "EDEN_HOST_GPU_OCCLUSION stage=query_setup_failed reason=%s\n", e.what());
+            }
+        }
+    }
+#endif
     const auto& state = maxwell3d->draw_manager.draw_state;
     const u32 mesh_group_count = is_indexed ? state.index_buffer.count : state.vertex_buffer.count;
     PrepareDraw(is_indexed, mesh_group_count,
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+                [this, is_indexed, instance_count, pixel_probe, pixel_probe_executed](GraphicsPipeline* pipeline) {
+#else
                 [this, is_indexed, instance_count](GraphicsPipeline* pipeline) {
+#endif
         const auto& draw_state = maxwell3d->draw_manager.draw_state;
         const u32 num_instances{instance_count};
         const DrawParams draw_params{MakeDrawParams(draw_state, num_instances, is_indexed)};
 
-        scheduler.Record([pipeline, draw_params](vk::CommandBuffer cmdbuf) {
+        scheduler.Record([
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+            pixel_probe, pixel_probe_executed,
+#endif
+            pipeline, draw_params](vk::CommandBuffer cmdbuf) {
             const bool can_execute = pipeline->CanExecuteRecordedDraw();
 #if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
             static std::atomic<unsigned> first_recorded{0};
@@ -398,6 +444,9 @@ void RasterizerVulkan::Draw(bool is_indexed, u32 instance_count) {
                              unsigned(draw_params.is_indexed));
 #endif
             if (!can_execute) return;
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+            if (pixel_probe) cmdbuf.BeginQuery(**pixel_probe, 0, 0);
+#endif
             if (draw_params.is_indexed) {
                 cmdbuf.DrawIndexed(draw_params.num_vertices, draw_params.num_instances,
                                    draw_params.first_index, draw_params.base_vertex,
@@ -406,6 +455,12 @@ void RasterizerVulkan::Draw(bool is_indexed, u32 instance_count) {
                 cmdbuf.Draw(draw_params.num_vertices, draw_params.num_instances,
                             draw_params.base_vertex, draw_params.base_instance);
             }
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+            if (pixel_probe) {
+                cmdbuf.EndQuery(**pixel_probe, 0);
+                pixel_probe_executed->store(true, std::memory_order_release);
+            }
+#endif
         });
 
         // Log draw call
@@ -422,6 +477,28 @@ void RasterizerVulkan::Draw(bool is_indexed, u32 instance_count) {
                 is_indexed ? "vkCmdDrawIndexed" : "vkCmdDraw", params, VK_SUCCESS);
         }
     });
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+    if (pixel_probe) {
+        // Only the two selected host draws pay this synchronous observation.
+        // Querying AFTER Finish proves actual GPU rasterizer coverage; a
+        // successful pipeline handle cannot establish fragment production.
+        scheduler.RequestOutsideRenderPassOperationContext();
+        scheduler.Finish();
+        if (pixel_probe_executed->load(std::memory_order_acquire)) {
+            u64 samples{};
+            const VkResult status = device.GetLogical().GetQueryResults(
+                **pixel_probe, 0, 1, sizeof(samples), &samples, sizeof(samples),
+                VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
+            std::fprintf(stderr,
+                         "EDEN_HOST_GPU_OCCLUSION stage=draw_complete"
+                         " status=%d samples=%llu\n",
+                         static_cast<int>(status),
+                         static_cast<unsigned long long>(samples));
+        } else {
+            std::fputs("EDEN_HOST_GPU_OCCLUSION stage=draw_skipped\n", stderr);
+        }
+    }
+#endif
 }
 
 void RasterizerVulkan::DrawIndirect() {
