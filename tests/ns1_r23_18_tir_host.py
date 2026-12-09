@@ -8,6 +8,21 @@ import subprocess
 import tempfile
 
 r=Path(__file__).resolve().parents[1]
+
+def restore_shared_native_tic_retry(source):
+ # Undo only the source-level Linux successor on the historical audit copy.
+ # The PS5 branch and original checksum contract must remain exactly intact.
+ start=source.index("ImageViewId TextureCache<P>::VisitImageView(u32 index, bool compute)")
+ end=source.index("template <class P>\nFramebufferId TextureCache<P>::GetFramebufferId",start)
+ owner=source[start:end]
+ new_guard="#if defined(PS5_NATIVE) || defined(EDEN_NS2_GPU_RANGE_BATCH)"
+ delta=("    // Revalidate cached NULL/remapped descriptors on the canonical Linux Vulkan\n"
+        "    // graph too: its NS2 GMMU may map a TIC's image after its first lookup.\n")
+ assert owner.count(new_guard)==3, "Linux native TIC retry guard drift"
+ assert owner.count(delta)==1, "Linux native TIC retry contract drift"
+ owner=owner.replace(new_guard,"#ifdef PS5_NATIVE").replace(delta,"")
+ return source[:start]+owner+source[end:]
+
 files={
 "encore-active/eden/src/video_core/renderer_vulkan/fixed_pipeline_state.cpp":"49d707e08245b7a7f485e57b8d38185afe28d6f0",
 "encore-active/eden/src/video_core/renderer_vulkan/vk_texture_cache_cost.cpp":"2b344e2c9adce18a7037194cc4d5f81a5c6df144",
@@ -24,21 +39,7 @@ for name,expected in files.items():
  if Path(name).name in ("vk_texture_cache.h", "texture_cache.h"):
   source=raw.decode()
   if Path(name).name == "texture_cache.h":
-   # Reconstruct the prior native/host contract on this audit copy only.
-   # The runtime now makes the existing PS5 NULL/remap recovery usable by
-   # the shared Linux Vulkan NS2 owner; do not make R23 forget its original
-   # byte-sealed predecessor or weaken its historical assertions.
-   start=source.index("ImageViewId TextureCache<P>::VisitImageView(u32 index, bool compute)")
-   end=source.index("template <class P>\nFramebufferId TextureCache<P>::GetFramebufferId",start)
-   owner=source[start:end]
-   new_guard="#if defined(PS5_NATIVE) || defined(EDEN_NS2_GPU_RANGE_BATCH)"
-   old_guard="#ifdef PS5_NATIVE"
-   delta=("    // Revalidate cached NULL/remapped descriptors on the canonical Linux Vulkan\n"
-          "    // graph too: its NS2 GMMU may map a TIC's image after its first lookup.\n")
-   assert owner.count(new_guard)==3, "Linux native TIC retry guard drift"
-   assert owner.count(delta)==1, "Linux native TIC retry contract drift"
-   owner=owner.replace(new_guard,old_guard).replace(delta,"")
-   source=source[:start]+owner+source[end:]
+   source=restore_shared_native_tic_retry(source)
   raw=restore_native_qmd_image_write(Path(name).name, source).encode()
  sha=hashlib.sha1(b"blob "+str(len(raw)).encode()+bytes([0])+raw).hexdigest()
  # Normalize the reviewed all-graphics texture upload delta before older receipts.
@@ -364,6 +365,8 @@ for name,expected in files.items():
     def selected_method(src):
      return src.split(sig,1)[1].split("\n}\n",1)[0]
     active_bcn=selected_method(shadow)
+    shadow_prior=restore_shared_native_tic_retry(shadow)
+    assert selected_method(shadow_prior)==active_bcn, "Linux TIC retry unexpectedly touched BCn staging"
     for marker in ("task.total_size = image.guest_size_bytes;",
                    "const size_t linear_size = image.unswizzled_size_bytes;",
                    "std::scoped_lock channel_lock{config_mutex};",
@@ -371,7 +374,7 @@ for name,expected in files.items():
                    "const u32 complete_slices = is_final_batch",
                    "z_start, z_count, task.native_tiling);"):
      assert marker in active_bcn, ("live BCn staging contract missing", marker)
-    assert selected_method(text)==selected_method(restore_bcn_guest_staging("texture_cache.h",restore_texture_revision_20261207("texture_cache.h",restore_ns2_framebuffer_formats("texture_cache.h",shadow)))), "selected BCn 3D protection parity lost"
+    assert selected_method(text)==selected_method(restore_bcn_guest_staging("texture_cache.h",restore_texture_revision_20261207("texture_cache.h",restore_ns2_framebuffer_formats("texture_cache.h",shadow_prior)))), "selected BCn 3D protection parity lost"
    if sha in {"c7cb95ecaf388b925fc29582499bbd4b54a77f75", "9384f3f5534717762dea82796086617b41f1eb53", "f4fc069bee00c6794907b54a9b29ccc52203c880"}:
     assert "Common::ScratchBuffer<u8> local_unswizzle_data_buffer;" in text
     assert "local_unswizzle_data_buffer.resize_destructive(image.unswizzled_size_bytes);" in text
