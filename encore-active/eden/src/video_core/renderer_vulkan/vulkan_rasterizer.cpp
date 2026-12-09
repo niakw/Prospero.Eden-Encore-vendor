@@ -3092,6 +3092,10 @@ void RasterizerVulkan::SignalReference() {
     fence_manager.SignalReference();
 }
 
+size_t RasterizerVulkan::CommitSyncOperations() {
+    return fence_manager.CommitSyncOperations();
+}
+
 void RasterizerVulkan::ReleaseFences(bool force) {
     if (force) {
         ::Eden::Performance::DiagnosticTimer drain_timer(::Eden::Performance::gpu_fence_drain);

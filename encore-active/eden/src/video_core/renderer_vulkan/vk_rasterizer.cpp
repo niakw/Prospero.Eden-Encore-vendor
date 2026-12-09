@@ -1014,6 +1014,10 @@ void RasterizerVulkan::SignalReference() {
     fence_manager.SignalReference();
 }
 
+size_t RasterizerVulkan::CommitSyncOperations() {
+    return fence_manager.CommitSyncOperations();
+}
+
 void RasterizerVulkan::ReleaseFences(bool force) {
     fence_manager.WaitPendingFences(force);
 }

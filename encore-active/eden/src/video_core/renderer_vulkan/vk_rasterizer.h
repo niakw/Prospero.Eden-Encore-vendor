@@ -134,6 +134,7 @@ public:
     bool SignalNativeSyncPoint(u32 value) override;
     bool SignalNativeFence(std::function<void()>&& func) override;
     void SignalReference() override;
+    size_t CommitSyncOperations() override;
     void ReleaseFences(bool force = true) override;
     void FlushAndInvalidateRegion(
         DAddr addr, u64 size, VideoCommon::CacheType which = VideoCommon::CacheType::All) override;

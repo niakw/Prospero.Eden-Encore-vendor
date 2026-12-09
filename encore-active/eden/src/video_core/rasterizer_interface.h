@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <cstddef>
 #include <functional>
 #include <optional>
 #include <span>
@@ -107,6 +108,11 @@ public:
 
     /// Signal a GPU based reference as point
     virtual void SignalReference() = 0;
+
+    // Submit GPU-side sync operations already produced by the guest before
+    // the GPU worker sleeps waiting for more GPFIFO work. Null/non-Vulkan
+    // backends retain their historical no-op behaviour.
+    virtual size_t CommitSyncOperations() { return 0; }
 
     /// Release all pending fences.
     virtual void ReleaseFences(bool force = true) = 0;

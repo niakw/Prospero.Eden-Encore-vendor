@@ -77,6 +77,18 @@ public:
         uncommitted_operations.emplace_back(std::move(func));
     }
 
+    // Called by the GPU worker on its own thread, after a queue-empty check.
+    // Accurate/Balanced GPU can leave a semaphore release in SyncOperation
+    // while all channels wait for that release and no next fence arrives.
+    // Publish only real pending operations, preserving regular fence order.
+    size_t CommitSyncOperations() {
+        const size_t count = uncommitted_operations.size();
+        if (count != 0) {
+            SignalReference();
+        }
+        return count;
+    }
+
     void SignalFence(std::function<void()>&& func, bool force_retirement = false) {
         std::unique_lock queue_lock{guard, std::defer_lock};
         try {
