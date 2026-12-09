@@ -130,6 +130,31 @@ restored = restored.replace(
 restored = restored.replace("    m_is_switch2 = is_switch2;\n", "", 1)
 restored = restored.replace(block, "", 1)
 
+# The shared canonical KProcess::Run also has an independently reviewed
+# libnx TLS+0x110 ABI repair. Require that exact runtime successor and
+# normalize only this known source divergence; preserve the full Run replay
+# for every unrelated statement, and do not revert the runtime fix.
+homebrew_tls_policy = """    // Legacy libnx homebrew stores its TLS pointer array beginning at
+    // TLS+0x108. Slot 1 is TLS+0x110; publishing the main-thread kernel
+    // handle there makes old NROs dereference that handle (0x1103e0 in the
+    // three SwitchGDX witnesses) as an application pointer and crash.
+    // The NRO homebrew ABI already publishes the real handle in its
+    // MainThreadHandle ConfigEntry. Preserve the newer Horizon TLS field
+    // for titled applications and NS2/libounce, never for untitled NS1 NROs.
+    if (this->IsSwitch2() || !this->IsApplication() || this->GetProgramId() != 0) {
+        this->GetMemory().Write32(GetInteger(main_thread->GetTlsAddress()) + 0x110, thread_handle);
+    }
+
+"""
+legacy_tls_slot = """    // Pass the thread handle to the thread local region.
+    this->GetMemory().Write32(GetInteger(main_thread->GetTlsAddress()) + 0x110, thread_handle);
+
+"""
+assert active.count(homebrew_tls_policy) == 1
+assert base.count(legacy_tls_slot) == 1
+assert restored.count(homebrew_tls_policy) == 1
+restored = restored.replace(homebrew_tls_policy, legacy_tls_slot, 1)
+
 # This test was originally written against the dedicated ns2-runtime owner.
 # After canonicalization, k_process.cpp legitimately carries other reviewed
 # changes (for example teardown timing). Keep exact replay confined to the two
