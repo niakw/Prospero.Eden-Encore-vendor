@@ -733,7 +733,12 @@ void NPad::OnUpdate(Kernel::KernelCore& kernel, const Core::Timing::CoreTiming& 
     // The sample originates after WriteNextEntry, not from mock PadRead.
     static const bool host_pad_probe = [] {
         const char* const value = std::getenv("EDEN_HOST_PAD_STIMULUS");
-        return value && std::strcmp(value, "confirm") == 0;
+        // Both bounded Linux PadRead schedules use the same real guest
+        // NPad publication path. The post-title schedule must retain
+        // its HID edge receipts; PS5_NATIVE never compiles this witness.
+        return value &&
+               (std::strcmp(value, "confirm") == 0 ||
+                std::strcmp(value, "confirm-late") == 0);
     }();
     if (host_pad_probe) {
         static std::atomic<u64> previous_buttons{0};
