@@ -8,7 +8,9 @@ namespace Shader::Ampere {
 namespace {
 constexpr u32 MaxwellHeaderSize = 0x50;
 constexpr u32 MaxwellSchedulingPeriod = 0x20;
-constexpr u64 ImageSalt = 0x4e53325053354d31ULL; // NS2PS5M1 (versioned)
+// Native sampled-texture CBUF ownership changes emitted descriptor bindings.
+// This key is consumed by GraphicsPipelineCache: do not alias old M1 pipelines.
+constexpr u64 ImageSalt = 0x4e53325053354d32ULL; // NS2PS5M2 (versioned)
 constexpr u64 FnvPrime = 0x100000001b3ULL;
 
 [[nodiscard]] u64 ImageKey(std::span<const u8> header,
@@ -16,7 +18,8 @@ constexpr u64 FnvPrime = 0x100000001b3ULL;
                            std::span<const NativeIndirectBranchPlan> indirect_dispatch,
                            std::optional<u64> native_code_address) {
     // The key is deliberately distinct from Switch 1 shader cache keys.
-    // This is a diagnostic identity, not yet wired into disk-cache lookup.
+    // Native graphics uses this identity for its in-memory pipeline key;
+    // version the salt when the lowering or descriptor semantics change.
     u64 h = 0xcbf29ce484222325ULL ^ ImageSalt;
     const auto mix = [&h](u8 b) { h = (h ^ b) * FnvPrime; };
     for (u32 shift = 0; shift < 64; shift += 8)
