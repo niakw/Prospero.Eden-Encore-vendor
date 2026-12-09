@@ -66,6 +66,14 @@ if(EDEN_BLOCKING_GUEST_CONTEXT_LOCKS OR PS5_NATIVE)
     encore_replace_core_source(
         "hle/kernel/svc/svc_thread.cpp" "core/hle/kernel/svc/svc_thread.cpp")
 endif()
+# The shared NVDRV event-wait owner must reject guest fences whose
+# syncpoint was never reserved, before the host syncpoint manager reads it.
+# Linux SwitchGDX teardown reaches the same unreserved fence as the PS5
+# runtime. Selecting the pinned upstream owner on Linux made it assert
+# three times; the maintained owner already rejects that invalid ioctl.
+encore_replace_core_source(
+    "hle/service/nvdrv/devices/nvhost_ctrl.cpp"
+    "core/hle/service/nvdrv/devices/nvhost_ctrl.cpp")
 # Process exit must leave the calling guest thread on both runtime graphs.
 encore_replace_core_source(
     "hle/kernel/svc/svc_process.cpp" "core/hle/kernel/svc/svc_process.cpp")
@@ -159,9 +167,6 @@ if(PS5_NATIVE)
     # nvhost_ctrl validates event-table ownership/indices; H264 validates the
     # guest picture index before indexing fixed surface arrays. Do not widen
     # this into presence-based source selection.
-    encore_replace_core_source(
-        "hle/service/nvdrv/devices/nvhost_ctrl.cpp"
-        "core/hle/service/nvdrv/devices/nvhost_ctrl.cpp")
     encore_replace_video_source(
         "host1x/codecs/h264.cpp"
         "video_core/host1x/codecs/h264.cpp")
