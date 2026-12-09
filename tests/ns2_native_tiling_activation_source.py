@@ -169,7 +169,7 @@ assert unswizzle.count("gpu_memory.UsesNativeTiling()") == 1
 # Important: the old source already mentioned UsesNativeTiling(), but only
 # beneath PS5_NATIVE. Linux Vulkan then silently used the default NS1 GOB
 # layout. Authenticate the active call site, not just token presence.
-upload_calls = re.findall(r"(?m)^\\s*UnswizzleTexture\\(dst, src,[\\s\\S]*?\\);", unswizzle)
+upload_calls = re.findall(r"(?m)^\s*UnswizzleTexture\(dst, src,[\s\S]*?\);", unswizzle)
 assert len(upload_calls) == 1, len(upload_calls)
 assert "gpu_memory.UsesNativeTiling()" in upload_calls[0]
 assert "#ifdef" not in upload_calls[0] and "#if " not in upload_calls[0]
