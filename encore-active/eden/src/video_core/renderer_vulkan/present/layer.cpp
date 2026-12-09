@@ -165,15 +165,47 @@ void Layer::ConfigureDraw(const Device& device, PresentPushConstants* out_push_c
                             if (std::memcmp(pixels, pixels + byte, 4) != 0)
                                 ++different_pixels;
                         }
+                        // A varying RGBA source can still contain only black
+                        // RGB pixels with different alpha values. Do not call
+                        // that a colored NS2 frame or blame VI2 for hiding it.
+                        // RGBA1010102 is packed: its bytes cannot be treated
+                        // as independent RGB8/A8 channels.
+                        const bool rgb8 = format != Service::android::PixelFormat::Rgba1010102;
+                        const bool alpha8 =
+                            format == Service::android::PixelFormat::Rgba8888 ||
+                            format == Service::android::PixelFormat::Bgra8888;
+                        u64 rgb_different = 0;
+                        u64 alpha_different = 0;
+                        u64 rgb_nonzero = 0;
+                        u64 alpha_nonzero = 0;
+                        if (rgb8) {
+                            for (u64 byte = 0; byte < bytes; byte += 4) {
+                                const u8* pixel = pixels + byte;
+                                rgb_different += std::memcmp(pixels, pixel, 3) != 0;
+                                rgb_nonzero += (pixel[0] | pixel[1] | pixel[2]) != 0;
+                                if (alpha8) {
+                                    alpha_different += pixel[3] != pixels[3];
+                                    alpha_nonzero += pixel[3] != 0;
+                                }
+                            }
+                        }
                         std::fprintf(stderr,
                             "EDEN_HOST_GPU_SOURCE stage=pre_vi2_readback visit=%u"
                             " width=%u height=%u pixels=%llu different=%llu"
-                            " first=%02x:%02x:%02x:%02x\n",
+                            " first=%02x:%02x:%02x:%02x"
+                            " format=%u rgb_valid=%u alpha_valid=%u"
+                            " rgb_diff=%llu alpha_diff=%llu"
+                            " rgb_nonzero=%llu alpha_nonzero=%llu\n",
                             visit, width, height,
                             static_cast<unsigned long long>(bytes / 4),
                             static_cast<unsigned long long>(different_pixels),
                             unsigned(pixels[0]), unsigned(pixels[1]),
-                            unsigned(pixels[2]), unsigned(pixels[3]));
+                            unsigned(pixels[2]), unsigned(pixels[3]),
+                            unsigned(format), unsigned(rgb8), unsigned(alpha8),
+                            static_cast<unsigned long long>(rgb_different),
+                            static_cast<unsigned long long>(alpha_different),
+                            static_cast<unsigned long long>(rgb_nonzero),
+                            static_cast<unsigned long long>(alpha_nonzero));
                     }
                 } catch (const std::exception& e) {
                     std::fprintf(stderr,
