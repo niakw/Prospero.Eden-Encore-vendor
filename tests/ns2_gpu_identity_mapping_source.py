@@ -2132,3 +2132,77 @@ with tempfile.TemporaryDirectory(prefix="eden-ns2-gsv-image-layout-") as tmp:
             output = subprocess.run([str(executable)],capture_output=True,text=True,timeout=15)
             assert output.returncode==0,(cc,output.stderr[-3500:])
 print("NS2_GSV_NATIVE_IMAGE_LAYOUT_REAL_OWNER_HOST_PASS zero_count=one RGBA8=4 RGBA16F=8 backing=bounded")
+# Reuse the compiled production HasPendingGpuSemaphoreRelease body, not a
+# handwritten approximation. Two GPU pages may share one CPU backing word;
+# only the exact (guest GPU page, physical word, process epoch) owns a release.
+# False producer provenance can keep a CPU-dependent native GPFIFO parked
+# until VI2's fence escape, even though no matching GPU release is in flight.
+src_method = native_process_registry.split(
+    "    [[nodiscard]] bool HasPendingGpuSemaphoreRelease(", 1)[1].split(
+        "\n    // True only while", 1)[0]
+src_method = "    [[nodiscard]] bool HasPendingGpuSemaphoreRelease(" + src_method
+assert "const auto page = gpu_address & ~std::uint64_t{0xfff};" in src_method
+assert "published.device_address == word && published.gpu_page == page" in src_method
+producer_fixture = r"""
+#include <array>
+#include <cassert>
+#include <cstddef>
+#include <cstdint>
+#include <mutex>
+#include <unordered_map>
+namespace Kernel { struct KProcess {}; }
+struct Ticket { Kernel::KProcess* process{}; std::uint64_t generation{}; };
+struct GpuSemaphoreValue {
+    std::uint64_t device_address{}, gpu_page{};
+    std::uint32_t value{};
+    bool valid{};
+    std::uint32_t pending_releases{};
+};
+struct Owner {
+    std::uint64_t generation{};
+    std::size_t gpu_semaphore_value_count{};
+    std::array<GpuSemaphoreValue,4> gpu_semaphore_values{};
+};
+class NativeGpuProcessRegistry {
+public:
+    mutable std::mutex mutex;
+    std::unordered_map<Kernel::KProcess*,Owner> owners;
+__ACTUAL_PRODUCER_METHOD__
+};
+int main() {
+    Kernel::KProcess p;
+    NativeGpuProcessRegistry registry;
+    auto& owner = registry.owners[&p];
+    owner.generation=7;
+    owner.gpu_semaphore_value_count=2;
+    // Both virtual pages point to the same host word.
+    owner.gpu_semaphore_values[0] = {0x1000,0x4000,0,false,1};
+    owner.gpu_semaphore_values[1] = {0x1000,0x7000,0,false,0};
+    Ticket current{&p,7};
+    assert(registry.HasPendingGpuSemaphoreRelease(current,0x4004,0x1000));
+    assert(!registry.HasPendingGpuSemaphoreRelease(current,0x7004,0x1000));
+    assert(!registry.HasPendingGpuSemaphoreRelease(current,0x8004,0x1000));
+    owner.gpu_semaphore_values[1].pending_releases=1;
+    assert(registry.HasPendingGpuSemaphoreRelease(current,0x7004,0x1000));
+    owner.gpu_semaphore_values[0].pending_releases=0;
+    assert(!registry.HasPendingGpuSemaphoreRelease(current,0x4004,0x1000));
+    assert(registry.HasPendingGpuSemaphoreRelease(current,0x7004,0x1000));
+    assert(!registry.HasPendingGpuSemaphoreRelease({&p,8},0x7004,0x1000));
+    assert(!registry.HasPendingGpuSemaphoreRelease({nullptr,7},0x7004,0x1000));
+    assert(!registry.HasPendingGpuSemaphoreRelease(current,0x7004,0x2000));
+}
+""".replace("__ACTUAL_PRODUCER_METHOD__",src_method)
+with tempfile.TemporaryDirectory(prefix="encore-ns2-sem-page-owner-") as tmp:
+    source=Path(tmp)/"page_owner.cpp"
+    source.write_text(producer_fixture)
+    cc=shutil.which("clang++") or shutil.which("g++")
+    assert cc
+    for opt in ("-O0","-O2"):
+        binary=Path(tmp)/("page_owner_"+opt)
+        built=subprocess.run([cc,"-std=c++20",opt,"-Wall","-Wextra","-Werror",
+            "-fsanitize=undefined","-fno-sanitize-recover=all",
+            str(source),"-o",str(binary)],capture_output=True,text=True,timeout=60)
+        assert built.returncode==0,(opt,built.stderr[-3500:])
+        executed=subprocess.run([str(binary)],capture_output=True,text=True,timeout=15)
+        assert executed.returncode==0,(opt,executed.stderr[-3500:])
+print("NS2_GPU_SEMAPHORE_PRODUCER_ALIAS_HOST_PASS compiled_owner=1 alias_reject=1 epoch=1")

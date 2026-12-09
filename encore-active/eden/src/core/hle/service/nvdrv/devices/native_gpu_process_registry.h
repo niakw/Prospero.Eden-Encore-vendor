@@ -511,7 +511,7 @@ public:
     }
 
     [[nodiscard]] bool HasPendingGpuSemaphoreRelease(
-        const Ticket& ticket, std::uint64_t /*gpu_address*/,
+        const Ticket& ticket, std::uint64_t gpu_address,
         std::uint64_t device_address) const {
         if (!ticket.process || !ticket.generation) return false;
         const std::scoped_lock lock{mutex};
@@ -520,10 +520,15 @@ public:
         if (owner == owners.end() ||
             owner->second.generation != ticket.generation)
             return false;
+        // A physical word may be aliased by multiple guest GPU pages. The
+        // reservation producer was registered under BOTH the GPU page and
+        // the backing word: a different alias is not this acquire's producer.
         const auto word = device_address & ~std::uint64_t{3};
+        const auto page = gpu_address & ~std::uint64_t{0xfff};
         for (std::size_t i = 0; i < owner->second.gpu_semaphore_value_count; ++i) {
             const auto& published = owner->second.gpu_semaphore_values[i];
-            if (published.device_address == word && published.pending_releases != 0)
+            if (published.device_address == word && published.gpu_page == page &&
+                published.pending_releases != 0)
                 return true;
         }
         return false;
