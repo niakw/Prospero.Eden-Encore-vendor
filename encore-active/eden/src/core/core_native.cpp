@@ -8,19 +8,6 @@
 #include <unordered_map>
 #include <utility>
 
-#include <cstdio>
-#include <functional>
-#include "core/file_sys/card_image.h"
-#include "core/file_sys/content_archive.h"
-#include "core/file_sys/submission_package.h"
-#include "core/file_sys/xts_archive.h"
-#include "core/file_sys/program_metadata.h"
-#include "core/loader/nca.h"
-#include "core/loader/nro.h"
-#include "core/loader/nx.h"
-#include "core/loader/ns2_svc_trace.h"
-#include "nup_v1_native_vfs.h"
-#include "nup_v1_native_content.h"
 #include "core/game_settings.h"
 #include "audio_core/audio_core.h"
 #include "common/fs/fs.h"
@@ -121,138 +108,6 @@ FileSys::VirtualFile GetGameFileFromPath(const FileSys::VirtualFilesystem& vfs,
 
     return vfs->OpenFile(path, FileSys::OpenMode::Read);
 }
-
-namespace {
-[[nodiscard]] bool IsSwitch2LaunchProgram(const FileSys::VirtualFile& file,
-                                          const FileSys::VirtualFile& direct_extracted_npdm,
-                                          u64 program_id, std::size_t program_index,
-                                          const std::function<FileSys::VirtualDir(u64, FileSys::VirtualDir)>&
-                                              patch_exefs = {},
-                                          const FileSys::ContentProvider* content_provider = nullptr) {
-    if (!file) {
-        LOG_INFO(Core, "EDEN_NS2_PREKERNEL_PROBE file=0 directory=0 extracted_npdm=0");
-        return false;
-    }
-    const auto check_npdm = [&](const FileSys::VirtualFile& npdm,
-                                const FileSys::VirtualDir& exefs = {}) {
-        if (!npdm) return false;
-        FileSys::ProgramMetadata metadata;
-        auto status = metadata.Load(npdm);
-        // Generation selection happens before kernel/device-memory creation.
-        // ProgramMetadata marks Switch 2 as soon as the extended ACID body is
-        // safely identified; later ACI/FAC/KAC validation still belongs to the
-        // real loader and must remain fail-closed there. Requiring full NPDM
-        // success here can silently select the 4 GiB NS1 layout for a genuine
-        // NS2 program, causing a monolithic PS5 backing allocation before the
-        // loader gets a chance to report the actual metadata error.
-        bool switch2 = metadata.IsSwitch2();
-        // Only NCA-backed launches use PatchExeFS in their actual loader.
-        // Classify their effective metadata before selecting guest memory.
-        if (status == Loader::ResultStatus::Success && exefs && patch_exefs) {
-            const auto effective = patch_exefs(metadata.GetTitleID(), exefs);
-            const auto effective_npdm = effective ? effective->GetFile("main.npdm") : nullptr;
-            if (effective_npdm && effective_npdm != npdm) {
-                status = metadata.Reload(effective_npdm);
-                switch2 = status == Loader::ResultStatus::Success
-                    ? metadata.IsSwitch2() : switch2 || metadata.IsSwitch2();
-            }
-        }
-        LOG_INFO(Core, "EDEN_NS2_PREKERNEL_NPDM status={} switch2={}",
-                 static_cast<unsigned>(status), int(switch2));
-        return switch2;
-    };
-    // Extracted ExeFS is launched from a directory path. Resolve its NPDM
-    // directly from that directory before relying on VirtualFile parent
-    // ownership: RealVFS/adapter wrappers may hand back a bootable "main"
-    // whose containing-directory link is not preserved. This is generation
-    // detection only; the real loader still performs full metadata admission.
-    if (direct_extracted_npdm) {
-        LOG_INFO(Core,
-                 "EDEN_NS2_PREKERNEL_PROBE file={} directory=1 extracted_npdm=1 direct=1",
-                 int(bool(file)));
-        return check_npdm(direct_extracted_npdm);
-    }
-    const auto check_program_nca = [&](const auto& program) {
-        if (!program || program->GetStatus() != Loader::ResultStatus::Success)
-            return false;
-        const auto exefs = content_provider
-            ? Loader::AppLoader_NCA::ResolveProgramExeFS(*program, *content_provider)
-            : program->GetExeFS();
-        return check_npdm(exefs ? exefs->GetFile("main.npdm") : nullptr, exefs);
-    };
-    try {
-        // NROs declare the platform in MOD0, not a neighbouring NPDM.
-        if (Loader::AppLoader_NRO::IdentifyType(file) == Loader::FileType::NRO) {
-            return Loader::AppLoader_NRO::IsSwitch2Nro(file);
-        }
-        // Retain the existing extracted ExeFS path for both generations.
-        const auto directory = file->GetName() == "main"
-            ? file->GetContainingDirectory() : FileSys::VirtualDir{};
-        const auto extracted = directory ? directory->GetFile("main.npdm") : nullptr;
-        // Log once per boot without filenames, keys or untrusted NPDM bytes.
-        // The later effective loader may see a different patched ExeFS.
-        LOG_INFO(Core,
-                 "EDEN_NS2_PREKERNEL_PROBE file=1 directory={} extracted_npdm={}",
-                 int(bool(directory)), int(bool(extracted)));
-        if (extracted && Loader::IdentifyFile(file) == Loader::FileType::DeconstructedRomDirectory)
-            return check_npdm(extracted);
-        // NUP is a first-class NS1/NS2 container, but IdentifyFile() in the
-        // pinned vendor loader does not know it. The NUP bridge is selected
-        // by the native CMake graph and validates the same effective ExeFS.
-        // Probe its bounded main.npdm BEFORE allocating guest kernel memory,
-        // rather than silently using the smaller NS1 layout for an NS2 title.
-        if (Eden::NupV1::Native::HasNupV1Header(file)) {
-            const auto mount = Eden::NupV1::Native::Mount::Open(file);
-            const auto exefs = mount
-                ? Eden::NupV1::Native::ContentSet(mount).ExeFS()
-                : FileSys::VirtualDir{};
-            const auto npdm = exefs ? exefs->GetFile("main.npdm") : nullptr;
-            constexpr std::size_t MaxNupNpdmBytes = 4U * 1024U * 1024U;
-            return npdm && npdm->GetSize() > 0 &&
-                   npdm->GetSize() <= MaxNupNpdmBytes && check_npdm(npdm);
-        }
-        // NX carries the program platform in the verified catalog; select the
-        // matching NS2 guest layout before allocating any process memory.
-        if (Loader::AppLoader_NX::IdentifyType(file) == Loader::FileType::NX) {
-            const auto nx_program = Loader::AppLoader_NX::ReadProgramPlatform(file, program_id);
-            return nx_program && nx_program->platform == 2;
-        }
-        switch (Loader::IdentifyFile(file)) {
-        case Loader::FileType::XCI: {
-            FileSys::XCI xci{file, program_id, program_index};
-            if (xci.GetStatus() != Loader::ResultStatus::Success) return false;
-            const auto secure = xci.GetSecurePartitionNSP();
-            return secure && secure->GetStatus() == Loader::ResultStatus::Success &&
-                   check_program_nca(secure->GetNCA(
-                       xci.GetProgramTitleID(), FileSys::ContentRecordType::Program));
-        }
-        case Loader::FileType::NSP: {
-            FileSys::NSP nsp{file, program_id, program_index};
-            if (nsp.GetStatus() != Loader::ResultStatus::Success) return false;
-            if (nsp.IsExtractedType()) {
-                const auto exefs = nsp.GetExeFS();
-                return check_npdm(exefs ? exefs->GetFile("main.npdm") : nullptr);
-            }
-            return check_program_nca(nsp.GetNCA(
-                nsp.GetProgramTitleID(), FileSys::ContentRecordType::Program));
-        }
-        case Loader::FileType::NCA:
-            return check_program_nca(std::make_shared<FileSys::NCA>(file));
-        case Loader::FileType::NAX: {
-            const FileSys::NAX nax{file};
-            if (nax.GetStatus() != Loader::ResultStatus::Success) return false;
-            return check_program_nca(nax.AsNCA());
-        }
-        default:
-            return false;
-        }
-    } catch (const std::exception&) {
-        // Absent keys, damaged archives or a failed metadata read must not
-        // select a 12 GiB guest layout based on an unverified container.
-        return false;
-    }
-}
-} // namespace
 
 struct System::Impl {
     explicit Impl(System& system)
@@ -458,57 +313,6 @@ struct System::Impl {
     }
 
     SystemResultStatus Load(System& system, Frontend::EmuWindow& emu_window, const std::string& filepath, Service::AM::FrontendAppletParameters& params) {
-        // ExeFS registers a real NS2 KProcess *after* loading its code.
-        // Invalidate the old PID before starting this title: a fresh guest
-        // kernel may reuse its numeric identity for a Switch 1 process.
-        Eden::NS2::SvcTrace::ResetForTitle();
-        // Resolve the NPDM before kernel initialization, never from a title
-        // string. NS2 may temporarily require a 12 GiB guest layout, but that
-        // override must not survive a subsequent NS1 launch in the same app.
-        FileSys::VirtualFile direct_extracted_npdm;
-        if (virtual_filesystem) {
-            std::string launch_dir;
-            std::string launch_filename;
-            Common::SplitPath(filepath, &launch_dir, &launch_filename, nullptr);
-            // The PS5 library selects loose ExeFS by its regular file
-            // ".../exefs/main", not by the directory itself. Resolve main.npdm
-            // from that exact VFS parent before kernel/device-memory creation.
-            // Keep directory launches for desktop/developer callers too.
-            const std::string npdm_dir =
-                launch_filename == "main" ? launch_dir :
-                Common::FS::IsDir(filepath) ? filepath : std::string{};
-            if (!npdm_dir.empty()) {
-                const auto exefs_dir =
-                    virtual_filesystem->OpenDirectory(npdm_dir, FileSys::OpenMode::Read);
-                direct_extracted_npdm =
-                    exefs_dir ? exefs_dir->GetFile("main.npdm") : FileSys::VirtualFile{};
-            }
-        }
-        const bool is_ns2_program =
-            virtual_filesystem && IsSwitch2LaunchProgram(
-                                      GetGameFileFromPath(virtual_filesystem, filepath),
-                                      direct_extracted_npdm,
-                                      params.program_id, params.program_index,
-                                      [&](u64 title_id, FileSys::VirtualDir exefs) {
-                                          if (!content_provider) return exefs;
-                                          const FileSys::PatchManager patch_manager(
-                                              title_id, fs_controller, *content_provider);
-                                          return patch_manager.PatchExeFS(std::move(exefs), false);
-                                      }, content_provider.get());
-        if (is_ns2_program) {
-            if (!ns2_memory_layout_override &&
-                Settings::values.memory_layout_mode.GetValue() != Settings::MemoryLayout::Memory_12Gb) {
-                ns2_previous_layout_global = Settings::values.memory_layout_mode.UsingGlobal();
-                ns2_previous_layout = Settings::values.memory_layout_mode.GetValue();
-                ns2_memory_layout_override = true;
-                LOG_INFO(Core, "NS2 ExeFS: selecting 12 GiB guest layout before kernel initialization");
-                Settings::values.memory_layout_mode.SetGlobal(false);
-                Settings::values.memory_layout_mode.SetValue(Settings::MemoryLayout::Memory_12Gb);
-            }
-        } else {
-            // Also handle a direct NS2 -> NS1 transition without shutdown.
-            RestoreNs2MemoryLayout();
-        }
         InitializeKernel(system);
 
         if (params.applet_type == Service::AM::AppletType::Application) {
@@ -608,19 +412,6 @@ struct System::Impl {
         return SystemResultStatus::Success;
     }
 
-    void RestoreNs2MemoryLayout() {
-        if (!ns2_memory_layout_override)
-            return;
-        auto& layout = Settings::values.memory_layout_mode;
-        // Restore both the previous value and whether it was global/custom.
-        // Never alter a user-configured NS1 layout as a side effect of NS2.
-        layout.SetGlobal(false);
-        layout.SetValue(ns2_previous_layout);
-        layout.SetGlobal(ns2_previous_layout_global);
-        ns2_memory_layout_override = false;
-    }
-
-
     void ShutdownMainProcess() {
         SetShuttingDown(true);
         Common::ADPF::Shutdown();
@@ -675,9 +466,6 @@ struct System::Impl {
         }
         kernel.Shutdown();
         ::Eden::ReportStep("shutdown", "Completed kernel.Shutdown()");
-        // Restore the previous memory layout only after the guest kernel is gone.
-        Eden::NS2::SvcTrace::ResetForTitle();
-        RestoreNs2MemoryLayout();
         stop_event = {};
         Network::RestartSocketOperations();
 
@@ -770,9 +558,6 @@ struct System::Impl {
     std::atomic_bool is_powered_on{};
     bool is_multicore : 1 = false;
     bool extended_memory_layout : 1 = false;
-    Settings::MemoryLayout ns2_previous_layout{Settings::MemoryLayout::Memory_4Gb};
-    bool ns2_previous_layout_global{true};
-    bool ns2_memory_layout_override{};
     bool exit_locked : 1 = false;
     bool exit_requested : 1 = false;
 
