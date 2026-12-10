@@ -24,6 +24,7 @@ on:
       - 'tests/native_msaa_handle_receipt.py'
       - 'tests/vulkan_static_pipeline_cache_source.py'
       - 'tests/shutdown_teardown_lifetime_source.py'
+      - 'tests/ns1_fs_save_space_path_host.py'
       - 'tests/core_standard_ns2_predecessor.py'
       - 'tests/shutdown_general_channel_lifetime_source.py'
       - 'tests/ns1_r23_64_hwc_visibility.py'
@@ -49,6 +50,7 @@ on:
       - 'tests/native_msaa_handle_receipt.py'
       - 'tests/vulkan_static_pipeline_cache_source.py'
       - 'tests/shutdown_teardown_lifetime_source.py'
+      - 'tests/ns1_fs_save_space_path_host.py'
       - 'tests/core_standard_ns2_predecessor.py'
       - 'tests/shutdown_general_channel_lifetime_source.py'
       - 'tests/ns1_r23_64_hwc_visibility.py'
@@ -88,6 +90,7 @@ jobs:
             tests/native_msaa_handle_receipt.py
             tests/vulkan_static_pipeline_cache_source.py
             tests/shutdown_teardown_lifetime_source.py
+            tests/ns1_fs_save_space_path_host.py
             tests/core_standard_ns2_predecessor.py
             tests/shutdown_general_channel_lifetime_source.py
             tests/ns1_r23_64_hwc_visibility.py
@@ -112,6 +115,9 @@ jobs:
       - name: Verify shutdown teardown lifetime
         if: always()
         run: python3 -B tests/shutdown_teardown_lifetime_source.py
+      - name: Execute maintained NS1/NS2 save-space path ABI
+        if: always()
+        run: python3 -B tests/ns1_fs_save_space_path_host.py
       - name: Verify shutdown general channel lifetime
         if: always()
         run: python3 -B tests/shutdown_general_channel_lifetime_source.py

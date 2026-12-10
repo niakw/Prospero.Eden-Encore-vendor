@@ -24,9 +24,10 @@ ISaveDataInfoReader::ISaveDataInfoReader(
     };
     RegisterHandlers(functions);
 
-    // Encore currently has three distinct backing save-data spaces. SdUser is
-    // collapsed onto User by SaveDataFactory, while SdSystem/ProperSystem/SafeMode
-    // have no backing path and must not be probed (their factory path asserts).
+    // Global enumeration visits the three populated historical save roots.
+    // SdSystem, ProperSystem and SafeMode now have isolated factory paths,
+    // permitting an explicit per-space query without an assertion; a missing
+    // root still returns NotFound and cannot expose another save space.
     FindAllSaves(FileSys::SaveDataSpaceId::System);
     FindAllSaves(FileSys::SaveDataSpaceId::User);
     FindAllSaves(FileSys::SaveDataSpaceId::Temporary);
