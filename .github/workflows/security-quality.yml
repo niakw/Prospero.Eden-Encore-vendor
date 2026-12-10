@@ -24,6 +24,7 @@ on:
       - 'tests/native_msaa_handle_receipt.py'
       - 'tests/vulkan_static_pipeline_cache_source.py'
       - 'tests/shutdown_teardown_lifetime_source.py'
+      - 'tests/core_standard_ns2_predecessor.py'
       - 'tests/shutdown_general_channel_lifetime_source.py'
       - 'tests/ns1_r23_64_hwc_visibility.py'
       - 'tests/ns2_vsync_nonblocking_composite_host.py'
@@ -48,6 +49,7 @@ on:
       - 'tests/native_msaa_handle_receipt.py'
       - 'tests/vulkan_static_pipeline_cache_source.py'
       - 'tests/shutdown_teardown_lifetime_source.py'
+      - 'tests/core_standard_ns2_predecessor.py'
       - 'tests/shutdown_general_channel_lifetime_source.py'
       - 'tests/ns1_r23_64_hwc_visibility.py'
       - 'tests/ns2_vsync_nonblocking_composite_host.py'
@@ -86,6 +88,7 @@ jobs:
             tests/native_msaa_handle_receipt.py
             tests/vulkan_static_pipeline_cache_source.py
             tests/shutdown_teardown_lifetime_source.py
+            tests/core_standard_ns2_predecessor.py
             tests/shutdown_general_channel_lifetime_source.py
             tests/ns1_r23_64_hwc_visibility.py
             tests/ns2_vsync_nonblocking_composite_host.py

@@ -3,6 +3,7 @@
 """Exact-source proof for Lichii #1952/#1957 shutdown lifetime fixes."""
 from pathlib import Path
 import hashlib
+from core_standard_ns2_predecessor import reverse_ns2_host_prekernel_port
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -12,8 +13,10 @@ ROOT = Path(__file__).resolve().parents[1]
 # before comparing the original predecessor SHA.
 def remove_native_gpu_teardown_fix(source: str, relative: str) -> str:
     if relative == "encore-active/eden/src/core/core_standard.cpp":
-        # Verify the reviewed portable lifetime sequence on the actual owner;
-        # restore exact historical bytes only for the predecessor audit.
+        # Exactly invert the six sealed NS2 pre-kernel changes before the
+        # historical shutdown audit; preserve all other runtime assertions.
+        source = reverse_ns2_host_prekernel_port(
+            source, (ROOT / "encore-active/eden/src/core/core.cpp").read_text())
         assert blob(source) == "66044906df9d92e6152031478a2d8b4e52c23203", relative
         shutdown = source.split("    void ShutdownMainProcess() {", 1)[1].split(
             "\n    bool IsShuttingDown()", 1)[0]
