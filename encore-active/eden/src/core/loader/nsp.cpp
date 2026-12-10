@@ -183,6 +183,18 @@ ResultStatus AppLoader_NSP::VerifyIntegrity(std::function<bool(size_t, size_t)> 
 }
 
 ResultStatus AppLoader_NSP::ReadRomFS(FileSys::VirtualFile& out_file) {
+    // Extracted NSPs keep their ExeFS and .romfs image as sibling PFS0
+    // members. The secondary deconstructed loader is created with
+    // standalone=false, so it cannot discover that sibling RomFS.
+    // Use the partition's real RomFS when present; preserve the existing
+    // secondary loader fallback for NSPs without an embedded RomFS.
+    if (nsp && nsp->IsExtractedType()) {
+        const auto packaged_romfs = nsp->GetRomFS();
+        if (packaged_romfs && packaged_romfs->GetSize() > 0) {
+            out_file = packaged_romfs;
+            return ResultStatus::Success;
+        }
+    }
     return secondary_loader ? secondary_loader->ReadRomFS(out_file) : ResultStatus::ErrorNotInitialized;
 }
 
