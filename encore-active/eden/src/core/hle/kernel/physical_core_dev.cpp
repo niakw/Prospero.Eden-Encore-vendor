@@ -3,6 +3,7 @@
 #include "guest_fault.h"
 #include "performance.h"
 #include "core/hle/kernel/k_process.h"
+#include "core/hle/kernel/guest_a64_callsite.h"
 #include "core/arm/debug.h"
 #if defined(__PROSPERO__)
 extern "C" void eden_ns2_dump_recent_svc(
@@ -208,6 +209,58 @@ void PhysicalCore::RunThread(KernelCore& kernel, Kernel::KThread* thread) {
                         static_cast<unsigned long long>(lr_info.m_address),
                         static_cast<unsigned long long>(lr_info.m_size),
                         static_cast<unsigned>(lr_info.m_state));
+#if defined(__PROSPERO__)
+                    // A PC on the unmapped first guest page can result from
+                    // BLR/BR/RET or a stale JIT return. Decode ONLY LR - 4
+                    // on this existing fatal path: one checked 4-byte read,
+                    // no continuous tracing and no modification of guest PC.
+                    if (process && process->IsSwitch2() &&
+                        fault_context.pc < 0x1000 && fault_context.lr >= sizeof(u32) &&
+                        (fault_context.lr & 3U) == 0) {
+                        const u64 candidate = fault_context.lr - sizeof(u32);
+                        const bool same_mapping =
+                            lr_query && candidate >= lr_info.m_address &&
+                            fault_context.lr >= lr_info.m_address &&
+                            fault_context.lr - lr_info.m_address <= lr_info.m_size;
+                        u32 opcode{};
+                        bool readable = false;
+                        if (same_mapping) {
+                            try {
+                                readable = process->GetMemory().ReadBlock(
+                                    candidate, &opcode, sizeof(opcode));
+                            } catch (...) {
+                                // Already fatal. Do not mask the guest fault
+                                // with a diagnostic memory exception.
+                            }
+                        }
+                        if (readable) {
+                            const auto branch = ::Eden::GuestA64::Decode(opcode);
+                            const u32 rn = branch.source_register;
+                            if (rn <= 30) {
+                                const u64 value = rn < 29 ? fault_context.r[rn] :
+                                                  rn == 29 ? fault_context.fp :
+                                                             fault_context.lr;
+                                std::fprintf(stderr,
+                                    "EDEN_GUEST_FAULT_CALLSITE addr=0x%llx kind=%s rn=%u current=0x%llx target=0x%llx\\n",
+                                    static_cast<unsigned long long>(candidate),
+                                    ::Eden::GuestA64::Name(branch.kind),
+                                    static_cast<unsigned>(rn),
+                                    static_cast<unsigned long long>(value),
+                                    static_cast<unsigned long long>(fault_context.pc));
+                            } else {
+                                std::fprintf(stderr,
+                                    "EDEN_GUEST_FAULT_CALLSITE addr=0x%llx kind=%s rn=none target=0x%llx\\n",
+                                    static_cast<unsigned long long>(candidate),
+                                    ::Eden::GuestA64::Name(branch.kind),
+                                    static_cast<unsigned long long>(fault_context.pc));
+                            }
+                        } else {
+                            std::fprintf(stderr,
+                                "EDEN_GUEST_FAULT_CALLSITE addr=0x%llx kind=unavailable\\n",
+                                static_cast<unsigned long long>(candidate));
+                        }
+                    }
+#endif
                     char eden_fault[320]{};
                     std::snprintf(eden_fault, sizeof(eden_fault),
                         "guest thread %.64s tid=%llu pc=0x%llx lr=0x%llx sp=0x%llx fp=0x%llx jumped to an unmapped address",
