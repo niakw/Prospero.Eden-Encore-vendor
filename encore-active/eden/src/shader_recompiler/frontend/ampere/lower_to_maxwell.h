@@ -1322,7 +1322,9 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
             break;
         }
         case 0x3c2: { // R2UR: broadcast the first lane satisfying the execution predicate.
-            if (dest >= 63 || insn.words[1] || insn.words[2] != 0x000e0000)
+            const u32 target = uniform_register(static_cast<u32>(dest));
+            if (dest >= 63 || target == ~0U || target == 255 ||
+                insn.words[1] || insn.words[2] != 0x000e0000)
                 return fail(index, "native register-to-uniform mode");
             save_predicate();
             emit(0x50d8000000070000ULL | 250 | (u64{native_predicate} << 39) |
@@ -1332,8 +1334,18 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
             emit(0x5c30000000070000ULL | 250 | (u64{250} << 20));
             emit(0xef10000000070000ULL | 251 | (u64{insn.Bits(24, 8)} << 8) |
                  (u64{250} << 20) | (u64{1} << 29) | (u64{31} << 34) | (u64{7} << 48));
-            emit(0x5ca0000000070000ULL | (uniform_register(static_cast<u32>(dest))) | (u64{251} << 8) |
-                 (u64{uniform_register(static_cast<u32>(dest))} << 20) | (u64{6} << 39));
+            if (native_predicate == 7) {
+                // In an unconditional R2UR every executing lane is in the
+                // ballot. Selecting the old uniform through P6 can revive
+                // a stale handle; Lichii's MKW volume-shader fix publishes
+                // the computed value directly. Predicated calls still keep
+                // their previous-value fallback.
+                emit(0x5c98000000070000ULL | target |
+                     (u64{15} << 39) | (u64{251} << 20));
+            } else {
+                emit(0x5ca0000000070000ULL | target | (u64{251} << 8) |
+                     (u64{target} << 20) | (u64{6} << 39));
+            }
             restore_predicate();
             break;
         }
