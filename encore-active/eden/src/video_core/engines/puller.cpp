@@ -1032,8 +1032,11 @@ void Puller::CallNative3D(DmaPusher& pusher, u32 method,
                 return;
             }
             native_macro_method=method;
-        } else if (method!=native_macro_method+1u) {
-            fail("macro FIFO must continue on next method");
+        } else if (method != native_macro_method && method != native_macro_method + 1u) {
+            // A non-incrementing GPFIFO packet can be split across DMA entries.
+            // Its next chunk repeats the trigger method, not MME_DATA (+1).
+            // Both are continuations of this already-started invocation.
+            fail("macro FIFO continuation method mismatch");
             return;
         }
         if (values.size() > Tegra::NativeAmpereMacroState::MaxFifo -
@@ -1209,8 +1212,11 @@ void Puller::CallNativeCompute(DmaPusher& pusher, u32 method,
                 return;
             }
             native_compute_macro_method = method;
-        } else if (method != native_compute_macro_method + 1u) {
-            fail("compute MME FIFO did not continue on argument method");
+        } else if (method != native_compute_macro_method &&
+                   method != native_compute_macro_method + 1u) {
+            // Non-incrementing split GPFIFO payloads retain the same method;
+            // incremental parameter packets use the following MME_DATA method.
+            fail("compute MME FIFO continuation method mismatch");
             return;
         }
         if (values.size() > Tegra::NativeAmpereMacroState::MaxFifo -
