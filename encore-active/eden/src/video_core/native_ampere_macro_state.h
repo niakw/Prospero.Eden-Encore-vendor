@@ -100,10 +100,11 @@ public:
     // private DRAM/load FIFO while the macro is still executing. The effects
     // overload exposes only those temporary objects to the caller; published
     // GPU register writes remain staged until the full invocation validates.
-    template<class Read, class Allowed, class Effect, class Commit, class Valid>
+    template<class Read, class Allowed, class Effect, class Commit, class Valid, class Project>
     [[nodiscard]] Result ExecuteStagedWithEffects(
         Word macro_method, std::span<const Word> parameters,
-        Read read, Allowed allowed, Effect effect, Commit commit, Valid valid) {
+        Read read, Allowed allowed, Effect effect, Commit commit, Valid valid,
+        Project project) {
         static constexpr std::size_t MaxPendingMethods = 65536;
         const auto old_dram = *active_dram;
         std::vector<std::pair<Word, Word>> pending;
@@ -117,9 +118,15 @@ public:
                                     std::vector<Word>& fifo) -> bool {
             if (pending.size() >= MaxPendingMethods || !allowed(address, value))
                 return false;
+            // Some 3D methods are replayed from shadow RAM rather than
+            // storing the raw MME output. Stage the value hardware will
+            // expose to subsequent register reads and DMA side effects,
+            // while committing the original argument through Maxwell3D.
+            const Word applied = project(
+                address, value, std::span<const std::pair<Word, Word>>{pending});
             pending.emplace_back(address, value);
-            shadow[address] = value;
-            return effect(address, value, fifo, *active_dram, stage_read);
+            shadow[address] = applied;
+            return effect(address, applied, fifo, *active_dram, stage_read);
         };
         Result result{};
         bool validation_ok{};
@@ -153,6 +160,15 @@ public:
             throw;
         }
         return result;
+    }
+
+    template<class Read, class Allowed, class Effect, class Commit, class Valid>
+    [[nodiscard]] Result ExecuteStagedWithEffects(
+        Word macro_method, std::span<const Word> parameters,
+        Read read, Allowed allowed, Effect effect, Commit commit, Valid valid) {
+        const auto identity = [](Word, Word value, auto) { return value; };
+        return ExecuteStagedWithEffects(
+            macro_method, parameters, read, allowed, effect, commit, valid, identity);
     }
 
     template<class Read, class Allowed, class Commit, class Valid>
