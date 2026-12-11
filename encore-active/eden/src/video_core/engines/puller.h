@@ -188,6 +188,13 @@ private:
     // shares QMD dependency state by process via NativeGpuChannelRegistry.
     std::unique_ptr<Tegra::NativeAmpereMacroState> native_compute;
     std::vector<u32> native_compute_parameters;
+    // C7C0 exposes ordinary method registers 0x000..0xdff. The maintained
+    // Kepler NS1 register file ends at 0xcf7; store only the native upper
+    // window here, preserving the legacy Kepler ABI and its bounds.
+    static constexpr u32 NativeComputeLegacyEnd = 0xcf8;
+    static constexpr u32 NativeComputeRegisterEnd = 0xe00;
+    std::array<u32, NativeComputeRegisterEnd - NativeComputeLegacyEnd>
+        native_compute_upper_registers{};
     u32 native_compute_macro_method{};
     bool native_compute_failed{};
 
