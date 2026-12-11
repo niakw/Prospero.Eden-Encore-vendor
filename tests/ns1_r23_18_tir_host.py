@@ -368,7 +368,9 @@ for name,expected in files.items():
     def selected_method(src):
      return src.split(sig,1)[1].split("\n}\n",1)[0]
     active_bcn=selected_method(shadow)
-    shadow_prior=restore_shared_native_tic_retry(shadow)
+    # The F07 refresh phase changes the full blob; unwind that reviewed
+    # successor before the TIC retry and older BCn/format receipts.
+    shadow_prior=restore_shared_native_tic_retry(restore_f07_texture_upload_phase_owner("texture_cache.h",shadow))
     assert selected_method(shadow_prior)==active_bcn, "Linux TIC retry unexpectedly touched BCn staging"
     for marker in ("task.total_size = image.guest_size_bytes;",
                    "const size_t linear_size = image.unswizzled_size_bytes;",
