@@ -4141,9 +4141,9 @@ void RasterizerVulkan::UpdateAlphaToCoverageEnable(Tegra::Engines::Maxwell3D::Re
 #ifdef PS5_NATIVE
     // Guest draws have already selected their pipeline; raw DrawTexture blits
     // must not translate an unrelated cold guest shader under texture lock.
-    GraphicsPipeline* const pipeline = prepared_pipeline;
+    const GraphicsPipeline* const pipeline = prepared_pipeline;
 #else
-    GraphicsPipeline* const pipeline =
+    const GraphicsPipeline* const pipeline =
         prepared_pipeline ? prepared_pipeline : pipeline_cache.CurrentGraphicsPipeline();
 #endif
     const bool enable = pipeline != nullptr && pipeline->SupportsAlphaToCoverage() &&
@@ -4169,9 +4169,9 @@ void RasterizerVulkan::UpdateAlphaToOneEnable(Tegra::Engines::Maxwell3D::Regs& r
 #ifdef PS5_NATIVE
     // Guest draws have already selected their pipeline; raw DrawTexture blits
     // must not translate an unrelated cold guest shader under texture lock.
-    GraphicsPipeline* const pipeline = prepared_pipeline;
+    const GraphicsPipeline* const pipeline = prepared_pipeline;
 #else
-    GraphicsPipeline* const pipeline =
+    const GraphicsPipeline* const pipeline =
         prepared_pipeline ? prepared_pipeline : pipeline_cache.CurrentGraphicsPipeline();
 #endif
     const bool enable = pipeline != nullptr && pipeline->SupportsAlphaToOne() &&
