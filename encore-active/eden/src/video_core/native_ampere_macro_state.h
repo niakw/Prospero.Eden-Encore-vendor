@@ -27,7 +27,12 @@ public:
         : active_dram{shared_dram ? shared_dram : &owned_dram} {}
     NativeAmpereMacroState(const NativeAmpereMacroState&)=delete;
     NativeAmpereMacroState& operator=(const NativeAmpereMacroState&)=delete;
-    static constexpr std::size_t MaxCodeWords=0x3000;
+    // TU104 instruction RAM is addressed in 96-bit instructions (three words).
+    // NX2 uploads valid code beyond instruction 0x1000 (e.g. 0x1010/0x1018);
+    // the previous 0x3000-word cap rejected those uploads and entries.
+    // Match the native 0x8000-word Turing code store, retaining the existing
+    // pointer, upload and entry validation against the enlarged array.
+    static constexpr std::size_t MaxCodeWords=0x8000;
     static constexpr std::size_t MaxPositions=0x80;
     static constexpr std::size_t MaxFifo=4096;
     [[nodiscard]] bool SetCodePointer(Word instruction_index) {
