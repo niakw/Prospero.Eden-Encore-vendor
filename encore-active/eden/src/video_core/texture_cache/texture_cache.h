@@ -2640,6 +2640,12 @@ void TextureCache<P>::RefreshContents(Image& image, ImageId image_id) {
     if (True(image.flags & ImageFlagBits::IsDecoding)) {
         return;
     }
+#ifdef PS5_NATIVE
+    // Restore the existing sampled F07 texture-CPU refresh phase on the
+    // shipping owner. Quiet frames take no clock reading.
+    ::Eden::Performance::CachePhaseTimer upload_phase{
+        ::Eden::Performance::CachePhase::TextureCpuRefresh};
+#endif
     image.flags &= ~ImageFlagBits::CpuModified;
     bool upload_completed = false;
     SCOPE_EXIT {
@@ -2751,13 +2757,34 @@ void TextureCache<P>::RefreshContents(Image& image, ImageId image_id) {
 #endif
         {
         const size_t upload_size = MapSizeBytes(image);
+#ifdef PS5_NATIVE
+        ::Eden::Performance::CachePhaseTimer staging_phase{
+            ::Eden::Performance::CachePhase::TextureUploadStaging};
+#endif
         auto staging = runtime.UploadStagingBuffer(upload_size);
+#ifdef PS5_NATIVE
+        staging_phase.Stop();
+#endif
         if (!staging.buffer || staging.mapped_span.size_bytes() < upload_size) {
             return; // Dirty state and tracking restored by the scope guard.
         }
+#ifdef PS5_NATIVE
+        ::Eden::Performance::CachePhaseTimer contents_phase{
+            ::Eden::Performance::CachePhase::TextureUploadContents};
+#endif
         UploadImageContents(image, staging);
+#ifdef PS5_NATIVE
+        contents_phase.Stop();
+#endif
         }
+#ifdef PS5_NATIVE
+        ::Eden::Performance::CachePhaseTimer barrier_phase{
+            ::Eden::Performance::CachePhase::TextureUploadBarrier};
+#endif
         runtime.InsertUploadMemoryBarrier();
+#ifdef PS5_NATIVE
+        barrier_phase.Stop();
+#endif
     } catch (const std::bad_alloc&) {
         // Transient memory pressure is retryable; never advertise stale pixels.
         return;
