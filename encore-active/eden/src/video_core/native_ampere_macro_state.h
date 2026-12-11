@@ -33,7 +33,6 @@ public:
     struct CodeBank {
         mutable std::mutex mutex;
         std::array<Word,MaxCodeWords> code{};
-        std::size_t write_offset{};
         std::size_t uploaded{};
         // Unbound position entries reset to PC 0 on TU104. Only allow
         // their implicit default after all three 32-bit words of the
@@ -42,7 +41,6 @@ public:
         std::uint8_t initial_instruction_writes{};
         std::array<Word,MaxPositions> positions{};
         std::array<bool,MaxPositions> bound{};
-        std::size_t position_pointer{};
     };
     explicit NativeAmpereMacroState(
         DataRam* shared_dram=nullptr, std::shared_ptr<CodeBank> shared_code={})
@@ -53,32 +51,32 @@ public:
     [[nodiscard]] bool SetCodePointer(Word instruction_index) {
         std::scoped_lock lock{bank->mutex};
         if (instruction_index>=MaxCodeWords/3) return false;
-        bank->write_offset=std::size_t{instruction_index}*3;
+        write_offset=std::size_t{instruction_index}*3;
         return true;
     }
     [[nodiscard]] bool PushCode(Word word) {
         std::scoped_lock lock{bank->mutex};
-        if (bank->write_offset>=bank->code.size()) return false;
-        if (bank->write_offset < 3)
+        if (write_offset>=bank->code.size()) return false;
+        if (write_offset < 3)
             bank->initial_instruction_writes |=
-                static_cast<std::uint8_t>(1u << bank->write_offset);
-        bank->code[bank->write_offset++]=word;
-        bank->uploaded=std::max(bank->uploaded,bank->write_offset);
+                static_cast<std::uint8_t>(1u << write_offset);
+        bank->code[write_offset++]=word;
+        bank->uploaded=std::max(bank->uploaded,write_offset);
         return true;
     }
     [[nodiscard]] bool SetPositionPointer(Word index) {
         std::scoped_lock lock{bank->mutex};
         if (index>=bank->positions.size()) return false;
-        bank->position_pointer=index;
+        position_pointer=index;
         return true;
     }
     [[nodiscard]] bool BindPosition(Word start_pc) {
         std::scoped_lock lock{bank->mutex};
-        if (bank->position_pointer>=bank->positions.size() ||
+        if (position_pointer>=bank->positions.size() ||
             start_pc>=MaxCodeWords/3) return false;
-        bank->positions[bank->position_pointer]=start_pc;
-        bank->bound[bank->position_pointer]=true;
-        ++bank->position_pointer;
+        bank->positions[position_pointer]=start_pc;
+        bank->bound[position_pointer]=true;
+        ++position_pointer;
         return true;
     }
     template<class Read, class Emit>
@@ -209,6 +207,11 @@ private:
                 return emit(address, value, fifo);
             });
     }
+    // Upload pointer registers are private to each GPU channel. Only the
+    // instruction RAM and position table are process-shared: interleaved
+    // uploads from two channels must not advance one another's cursors.
+    std::size_t write_offset{};
+    std::size_t position_pointer{};
     std::shared_ptr<CodeBank> bank;
     TuringMacroInterpreter interpreter;
     DataRam owned_dram{};
