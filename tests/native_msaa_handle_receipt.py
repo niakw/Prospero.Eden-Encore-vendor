@@ -6274,7 +6274,48 @@ def restore_host_view_range_owner(name, source):
     assert blob(restored.encode()) == before, ('host view range predecessor drift', name)
     return restored
 
+# Preserve the immutable packed-R16/FC27 predecessor after the bounded
+# first-use shader-rejection diagnostic was added to the active PS5 cache.
+# Only the exact reviewed successor is reversible. Unknown edits still fail
+# the historical receipt below; its expected SHAs and hunks are unchanged.
+def restore_shader_reject_reason(name, source):
+    if name != "vk_pipeline_cache_cost.cpp":
+        return source
+    before = "4f6f13318f27436a04964bcb98e8fee3b720db7e"
+    after = "24030483f32a7864c7901eb3c6b37294437144a2"
+    digest = blob(source.encode())
+    if digest == before or digest != after:
+        return source
+
+    helper_start = "// The normal LOG_ERROR shader exceptions are absent from quiet PS5 captures.\n"
+    helper_end = "#endif\n#ifdef PS5_NATIVE\n// Keep the OPTIONAL graphics optimizer"
+    assert source.count(helper_start) == 1, ("shader reason helper drift", name)
+    assert source.count(helper_end) == 1, ("shader reason helper suffix drift", name)
+    start = source.index(helper_start)
+    stop = source.index(helper_end, start)
+    assert start < stop, ("shader reason helper order drift", name)
+    source = source[:start] + source[stop:]
+
+    graphics_added = (
+        "    // Retain NS1 guest translation failures; native Ampere has its own\n"
+        "    // authenticated diagnostics. Never spend the cap on unrelated NS2 titles.\n"
+        "    if (!Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance()\n"
+        "             .CaptureGraphicsTicket(maxwell3d))\n"
+        "        ReportNativeShaderException(\"graphics\", key.Hash(), exception);\n"
+    )
+    compute_added = (
+        "#ifdef PS5_NATIVE\n"
+        "    ReportNativeShaderException(\"compute\", key.Hash(), exception);\n"
+        "#endif\n"
+    )
+    assert source.count(graphics_added) == 1, ("shader graphics reject inverse drift", name)
+    assert source.count(compute_added) == 1, ("shader compute reject inverse drift", name)
+    source = source.replace(graphics_added, "", 1).replace(compute_added, "", 1)
+    assert blob(source.encode()) == before, ("shader reason predecessor drift", name)
+    return source
+
 def restore_packed_r16(name, source):
+    source = restore_shader_reject_reason(name, source)
     source = restore_cbuf_handle_extent(name, source)
     source = restore_cbuf_handle_admission(name, source)
     source = restore_empty_compute(name, source)
