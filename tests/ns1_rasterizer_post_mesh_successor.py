@@ -421,7 +421,216 @@ def _git_blob(source: str) -> str:
     raw = source.encode()
     return hashlib.sha1(b"blob " + str(len(raw)).encode() + b"\0" + raw).hexdigest()
 
+POST_2026_12_11_RASTERIZER_INVERSE = [
+  [
+    677,
+    [
+      "    UpdateDynamicStates();"
+    ],
+    [
+      "    UpdateDynamicStates(pipeline);"
+    ]
+  ],
+  [
+    3094,
+    [],
+    [
+      "size_t RasterizerVulkan::CommitSyncOperations() {",
+      "    return fence_manager.CommitSyncOperations();",
+      "}",
+      ""
+    ]
+  ],
+  [
+    3306,
+    [
+      "#ifdef PS5_NATIVE",
+      "    // Present may run after a guest page remap without another draw.",
+      "    // Commit queued guest-memory invalidations before reading cached image",
+      "    // flags, never while holding texture_cache.mutex (invalidation takes it)."
+    ],
+    [
+      "    // Both Linux and PS5 may present after a guest page remap without another",
+      "    // draw. Commit pending GMMU/guest-write invalidations before consulting",
+      "    // accelerated image freshness. This must remain outside texture_cache.mutex",
+      "    // because InnerInvalidation acquires the cache lock itself."
+    ]
+  ],
+  [
+    3311,
+    [
+      "#endif"
+    ],
+    []
+  ],
+  [
+    3321,
+    [
+      "#ifdef PS5_NATIVE",
+      "    // A valid guest image-map entry does not guarantee that its Vulkan image",
+      "    // and color view survived GPU allocation/recreation. Never send a null",
+      "    // attachment into the compositor; use the existing raw guest upload."
+    ],
+    [
+      "    // A valid guest image-map entry does not guarantee a usable Vulkan image",
+      "    // and 2D sampled view. The Linux composite path uses the same descriptor",
+      "    // contract as PS5: never publish a null sampled view without a valid",
+      "    // nullDescriptor feature. Fall back to the real guest-memory upload."
+    ]
+  ],
+  [
+    3328,
+    [],
+    [
+      "#ifdef PS5_NATIVE"
+    ]
+  ],
+  [
+    3508,
+    [
+      "void RasterizerVulkan::UpdateDynamicStates() {"
+    ],
+    [
+      "void RasterizerVulkan::UpdateDynamicStates(const GraphicsPipeline* prepared_pipeline) {"
+    ]
+  ],
+  [
+    3570,
+    [
+      "        UpdateAlphaToCoverageEnable(regs);",
+      "        UpdateAlphaToOneEnable(regs);"
+    ],
+    [
+      "        UpdateAlphaToCoverageEnable(regs, prepared_pipeline);",
+      "        UpdateAlphaToOneEnable(regs, prepared_pipeline);"
+    ]
+  ],
+  [
+    4132,
+    [
+      "void RasterizerVulkan::UpdateAlphaToCoverageEnable(Tegra::Engines::Maxwell3D::Regs& regs) {"
+    ],
+    [
+      "void RasterizerVulkan::UpdateAlphaToCoverageEnable(Tegra::Engines::Maxwell3D::Regs& regs,",
+      "                                                   const GraphicsPipeline* prepared_pipeline) {"
+    ]
+  ],
+  [
+    4143,
+    [
+      "    GraphicsPipeline* const pipeline = prepared_pipeline;"
+    ],
+    [
+      "    const GraphicsPipeline* const pipeline = prepared_pipeline;"
+    ]
+  ],
+  [
+    4145,
+    [
+      "    GraphicsPipeline* const pipeline ="
+    ],
+    [
+      "    const GraphicsPipeline* const pipeline ="
+    ]
+  ],
+  [
+    4155,
+    [
+      "void RasterizerVulkan::UpdateAlphaToOneEnable(Tegra::Engines::Maxwell3D::Regs& regs) {"
+    ],
+    [
+      "void RasterizerVulkan::UpdateAlphaToOneEnable(Tegra::Engines::Maxwell3D::Regs& regs,",
+      "                                              const GraphicsPipeline* prepared_pipeline) {"
+    ]
+  ],
+  [
+    4171,
+    [
+      "    GraphicsPipeline* const pipeline = prepared_pipeline;"
+    ],
+    [
+      "    const GraphicsPipeline* const pipeline = prepared_pipeline;"
+    ]
+  ],
+  [
+    4173,
+    [
+      "    GraphicsPipeline* const pipeline ="
+    ],
+    [
+      "    const GraphicsPipeline* const pipeline ="
+    ]
+  ],
+  [
+    4254,
+    [
+      "    if (!state_tracker.TouchBlending() && !color_output_changed) {"
+    ],
+    [
+      "    // Render-target format writes dirty the texture-cache attachment owner,",
+      "    // not BlendEnable. A format-only switch between integer and normalized",
+      "    // targets must still publish the correct Vulkan blend enable state.",
+      "    // Keep the eight-target format key identical to the validated NX2",
+      "    // upstream rasterizer; this path is shared by NS1 and NS2.",
+      "    u64 target_formats{};",
+      "    for (size_t index = 0; index < Maxwell::NumRenderTargets; ++index) {",
+      "        target_formats |= u64{static_cast<u32>(regs.rt[index].format)} << (index * 8);",
+      "    }",
+      "    bool integer_targets_changed = false;",
+      "    if (target_formats != last_target_formats) {",
+      "        last_target_formats = target_formats;",
+      "        u32 integer_targets{};",
+      "        for (size_t index = 0; index < Maxwell::NumRenderTargets; ++index) {",
+      "            if (regs.rt[index].format != Tegra::RenderTargetFormat::NONE &&",
+      "                IsPixelFormatInteger(VideoCore::Surface::PixelFormatFromRenderTargetFormat(",
+      "                    regs.rt[index].format))) {",
+      "                integer_targets |= u32{1} << index;",
+      "            }",
+      "        }",
+      "        integer_targets_changed = integer_targets != last_integer_targets;",
+      "        last_integer_targets = integer_targets;",
+      "    }",
+      "    if (!state_tracker.TouchBlending() && !color_output_changed &&",
+      "        !integer_targets_changed) {"
+    ]
+  ],
+  [
+    4307,
+    [
+      "    if (state_tracker.TouchBlendEnable()) {"
+    ],
+    [
+      "    if (state_tracker.TouchBlendEnable() || integer_targets_changed) {"
+    ]
+  ],
+  [
+    4310,
+    [
+      "            bool is_integer = false;",
+      "            if (regs.rt[index].format != Tegra::RenderTargetFormat::NONE) {",
+      "                const auto format =",
+      "                    VideoCore::Surface::PixelFormatFromRenderTargetFormat(regs.rt[index].format);",
+      "                is_integer = IsPixelFormatInteger(format);",
+      "            }"
+    ],
+    [
+      "            const bool is_integer = (last_integer_targets & (u32{1} << index)) != 0;"
+    ]
+  ]
+]
+
 def restore_native_rasterizer_post_mesh(name: str, source: str) -> str:
+
+    # A strict whole-file inverse of subsequent source fixes through 11 Dec:
+    # dynamic state pipeline lifetime, blending, presentation and sync.
+    # Do NOT bypass the original mesh/descriptor assertions below.
+    if name.split("/")[-1] == "vulkan_rasterizer.cpp" and _git_blob(source) == "9181284337bf81cbf2fb4a6f0eef050bfde6c732":
+        lines = source.split("\n")
+        for pos, before, after in reversed(POST_2026_12_11_RASTERIZER_INVERSE):
+            assert lines[pos:pos + len(after)] == after, ("post-mesh rasterizer inverse drift", name, pos)
+            lines[pos:pos + len(after)] = before
+        source = "\n".join(lines)
+        assert _git_blob(source) == "5491588f7299f4b15df75983ddd0872a721c2158", ("post-mesh rasterizer predecessor drift", name)
     if name.split("/")[-1] != "vulkan_rasterizer.cpp":
         return source
     digest = _git_blob(source)
