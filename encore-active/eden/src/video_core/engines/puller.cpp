@@ -1167,8 +1167,15 @@ void Puller::CallNativeCompute(DmaPusher& pusher, u32 method,
             &pusher.channel_state)) return; // Preserve NS1 Maxwell routing.
     if (native_compute_failed)
         pusher.FailNativeSubmission("Native Ampere Compute macro channel unavailable");
-    if (!native_compute)
+    // NX2 uses the graphics MME code/position RAM for Compute until the
+    // guest explicitly selects a Compute upload via 0x45/0x47. Do not
+    // manufacture an empty Compute macro bank for a 3D-shared invocation.
+    // The chosen bank remains channel-local and both share the same DRAM.
+    if ((method == 0x45 || method == 0x47) && !native_compute)
         native_compute = std::make_unique<Tegra::NativeAmpereMacroState>(&native_mme_dram);
+    if (!native_compute && !native_3d)
+        native_3d = std::make_unique<Tegra::NativeAmpereMacroState>(&native_mme_dram);
+    auto* const compute_macro = native_compute ? native_compute.get() : native_3d.get();
     const auto fail = [&](const char* reason) {
         native_compute_failed = true;
         native_compute_macro_method = 0;
@@ -1181,20 +1188,20 @@ void Puller::CallNativeCompute(DmaPusher& pusher, u32 method,
     };
     if (!native_compute_macro_method && method >= 0x45 && method <= 0x48) {
         if (method == 0x45) {
-            if (values.size() != 1 || !native_compute->SetCodePointer(values[0]))
+            if (values.size() != 1 || !compute_macro->SetCodePointer(values[0]))
                 fail("compute MME code pointer invalid");
         } else if (method == 0x46) {
             for (u32 value : values)
-                if (!native_compute->PushCode(value)) {
+                if (!compute_macro->PushCode(value)) {
                     fail("compute MME upload exceeded code RAM");
                     break;
                 }
         } else if (method == 0x47) {
-            if (values.size() != 1 || !native_compute->SetPositionPointer(values[0]))
+            if (values.size() != 1 || !compute_macro->SetPositionPointer(values[0]))
                 fail("compute MME position pointer invalid");
         } else {
             for (u32 value : values)
-                if (!native_compute->BindPosition(value)) {
+                if (!compute_macro->BindPosition(value)) {
                     fail("compute MME entry not uploaded");
                     break;
                 }
@@ -1260,7 +1267,7 @@ void Puller::CallNativeCompute(DmaPusher& pusher, u32 method,
         };
         Tegra::NativeAmpereMacroState::Result result{};
         try {
-            result = native_compute->ExecuteStaged(
+            result = compute_macro->ExecuteStaged(
                 native_compute_macro_method, native_compute_parameters,
                 read, allowed, commit,
                 [&] { return !invalid_compute_register_read; });
