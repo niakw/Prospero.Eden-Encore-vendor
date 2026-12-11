@@ -1073,13 +1073,16 @@ void Puller::CallNative3D(DmaPusher& pusher, u32 method,
                 if (address != DmaRead && address != DmaReadFifoed)
                     return true;
 
-                // C7xx Ampere MME uses a 17-bit upper address field. Bound the
-                // transfer to the interpreter's FIFO limit and reject holes;
-                // ReadBlock performs the required cache flush before CPU reads.
+                // TU104 MME_MEM_ADDRESS_A encodes the high GPU VA bits
+                // through bit 24 (Lichii/Mesa). Do not truncate to the
+                // 49-bit GMMU width HERE: a noncanonical guest address must
+                // fail the fully-mapped-range check below, never alias into
+                // a valid low GPU page and read unrelated guest memory.
+                // ReadBlock flushes GPU-dirty buffers before CPU access.
                 if (count > Tegra::NativeAmpereMacroState::MaxFifo)
                     return false;
                 const GPUVAddr source =
-                    (GPUVAddr{staged_read(MemAddressA) & 0x1ffffU} << 32) |
+                    (GPUVAddr{staged_read(MemAddressA) & 0x1ffffffU} << 32) |
                     staged_read(MemAddressB);
                 const std::size_t words = count;
                 const std::size_t bytes = words * sizeof(u32);
