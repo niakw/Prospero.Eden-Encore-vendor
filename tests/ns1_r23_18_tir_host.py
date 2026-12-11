@@ -2,7 +2,7 @@
 """NS1 #18 coherent four-owner TIR mixed-sample scratch/resolve source contract."""
 from pathlib import Path
 import hashlib
-from native_msaa_handle_receipt import restore_integrated_vk_texture_except_blit, restore_native_qmd_image_write, restore_texture_sync_20261206, restore_bcn_guest_staging, restore_texture_revision_20261207, restore_ns2_framebuffer_formats, restore_native_cost_physical_views
+from native_msaa_handle_receipt import restore_integrated_vk_texture_except_blit, restore_native_qmd_image_write, restore_texture_sync_20261206, restore_bcn_guest_staging, restore_texture_revision_20261207, restore_ns2_framebuffer_formats, restore_native_cost_physical_views, restore_f07_texture_upload_phase_owner
 import os
 import subprocess
 import tempfile
@@ -39,6 +39,9 @@ for name,expected in files.items():
  if Path(name).name in ("vk_texture_cache.h", "texture_cache.h"):
   source=raw.decode()
   if Path(name).name == "texture_cache.h":
+   # Normalize the exact reviewed native profiling successor FIRST. The
+   # subsequent independent Linux TIC inverse changes the whole-file SHA.
+   source=restore_f07_texture_upload_phase_owner("texture_cache.h", source)
    source=restore_shared_native_tic_retry(source)
   raw=restore_native_qmd_image_write(Path(name).name, source).encode()
  sha=hashlib.sha1(b"blob "+str(len(raw)).encode()+bytes([0])+raw).hexdigest()
