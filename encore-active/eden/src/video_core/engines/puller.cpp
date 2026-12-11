@@ -1056,7 +1056,11 @@ void Puller::CallNative3D(DmaPusher& pusher, u32 method,
             return engine.regs.reg_array[addr];
         };
         const auto allowed = [](u32 addr, u32) {
-            return addr >= 0x40 && addr < Tegra::Engines::Maxwell3D::Regs::NUM_REGS;
+            // TU104 MME outputs target the bound 3D engine, NOT GPFIFO
+            // puller methods. The engine's 0x00..0x3f registers are part
+            // of that address space (Lichii native MacroEngine::Execute).
+            // Preserve the hard stop before recursive 0xe00+ macro calls.
+            return addr < Tegra::Engines::Maxwell3D::Regs::NUM_REGS;
         };
         const auto commit = [&](u32 addr, u32 value) {
             write_native_register(addr, value, true);
