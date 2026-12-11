@@ -241,7 +241,7 @@ void PhysicalCore::RunThread(KernelCore& kernel, Kernel::KThread* thread) {
                                                   rn == 29 ? fault_context.fp :
                                                              fault_context.lr;
                                 std::fprintf(stderr,
-                                    "EDEN_GUEST_FAULT_CALLSITE addr=0x%llx kind=%s rn=%u current=0x%llx target=0x%llx\\n",
+                                    "EDEN_GUEST_FAULT_CALLSITE addr=0x%llx kind=%s rn=%u current=0x%llx target=0x%llx\n",
                                     static_cast<unsigned long long>(candidate),
                                     ::Eden::GuestA64::Name(branch.kind),
                                     static_cast<unsigned>(rn),
@@ -249,14 +249,14 @@ void PhysicalCore::RunThread(KernelCore& kernel, Kernel::KThread* thread) {
                                     static_cast<unsigned long long>(fault_context.pc));
                             } else {
                                 std::fprintf(stderr,
-                                    "EDEN_GUEST_FAULT_CALLSITE addr=0x%llx kind=%s rn=none target=0x%llx\\n",
+                                    "EDEN_GUEST_FAULT_CALLSITE addr=0x%llx kind=%s rn=none target=0x%llx\n",
                                     static_cast<unsigned long long>(candidate),
                                     ::Eden::GuestA64::Name(branch.kind),
                                     static_cast<unsigned long long>(fault_context.pc));
                             }
                         } else {
                             std::fprintf(stderr,
-                                "EDEN_GUEST_FAULT_CALLSITE addr=0x%llx kind=unavailable\\n",
+                                "EDEN_GUEST_FAULT_CALLSITE addr=0x%llx kind=unavailable\n",
                                 static_cast<unsigned long long>(candidate));
                         }
                     }
