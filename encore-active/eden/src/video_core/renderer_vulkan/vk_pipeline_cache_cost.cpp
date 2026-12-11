@@ -2477,7 +2477,8 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
 #ifdef PS5_NATIVE
     // Retain NS1 guest translation failures; native Ampere has its own
     // authenticated diagnostics. Never spend the cap on unrelated NS2 titles.
-    if (!Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance()
+    if (::Eden::Performance::detailed_gpu_profile.load(std::memory_order_relaxed) &&
+        !Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance()
              .CaptureGraphicsTicket(maxwell3d))
         ReportNativeShaderException("graphics", key.Hash(), exception);
     // Failed first-use shaders can be retried. Do not rebuild their CFGs or
@@ -2908,7 +2909,8 @@ std::unique_ptr<ComputePipeline> PipelineCache::CreateComputePipeline(
 
 } catch (const Shader::Exception& exception) {
 #ifdef PS5_NATIVE
-    ReportNativeShaderException("compute", key.Hash(), exception);
+    if (::Eden::Performance::detailed_gpu_profile.load(std::memory_order_relaxed))
+        ReportNativeShaderException("compute", key.Hash(), exception);
 #endif
     LOG_ERROR(Render_Vulkan, "{}", exception.what());
     return nullptr;
