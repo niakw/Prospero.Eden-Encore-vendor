@@ -6314,7 +6314,19 @@ def restore_shader_reject_reason(name, source):
     assert blob(source.encode()) == before, ("shader reason predecessor drift", name)
     return source
 
+# Strict inverse of native quiet-mode shader key guards. The pinned
+# diagnostic remains tested, and non-matching future sources still fail.
+def restore_quiet_shader_hash_owner(name, source):
+    if name != "vk_pipeline_cache_cost.cpp" or blob(source.encode()) != "3ed746ed9a037fac2c33e832ec4489e6c91bb64e":
+        return source
+    for newer, older in [["    if (::Eden::Performance::detailed_gpu_profile.load(std::memory_order_relaxed) &&\n        !Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance()\n             .CaptureGraphicsTicket(maxwell3d))\n        ReportNativeShaderException(\"graphics\", key.Hash(), exception);","    if (!Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance()\n             .CaptureGraphicsTicket(maxwell3d))\n        ReportNativeShaderException(\"graphics\", key.Hash(), exception);"],["    if (::Eden::Performance::detailed_gpu_profile.load(std::memory_order_relaxed))\n        ReportNativeShaderException(\"compute\", key.Hash(), exception);","    ReportNativeShaderException(\"compute\", key.Hash(), exception);"]]:
+        assert source.count(newer) == 1, ("quiet shader hash owner drift", name)
+        source = source.replace(newer, older, 1)
+    assert blob(source.encode()) == "24030483f32a7864c7901eb3c6b37294437144a2", ("quiet shader hash predecessor drift", name)
+    return source
+
 def restore_packed_r16(name, source):
+    source = restore_quiet_shader_hash_owner(name, source)
     source = restore_shader_reject_reason(name, source)
     source = restore_cbuf_handle_extent(name, source)
     source = restore_cbuf_handle_admission(name, source)
