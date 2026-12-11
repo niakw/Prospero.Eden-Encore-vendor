@@ -1239,24 +1239,30 @@ void Puller::CallNativeCompute(DmaPusher& pusher, u32 method,
         // for an out-of-range read used to make malformed scripts appear
         // successful, potentially issuing later QMD work with fake state.
         bool invalid_compute_register_read = false;
+        static_assert(Tegra::Engines::KeplerCompute::Regs::NUM_REGS ==
+                          NativeComputeLegacyEnd,
+                      "Native Compute upper method window must not alter NS1 Kepler ABI");
         const auto read = [&](u32 index) -> u32 {
-            if (index >= Tegra::Engines::KeplerCompute::Regs::NUM_REGS) {
+            if (index >= NativeComputeRegisterEnd) {
                 invalid_compute_register_read = true;
                 return 0;
             }
+            if (index >= NativeComputeLegacyEnd)
+                return native_compute_upper_registers[index - NativeComputeLegacyEnd];
             return engine.regs.reg_array[index];
         };
         const auto allowed = [&](u32 reg, u32) {
-            return !invalid_compute_register_read &&
-                   reg < 0xe00 &&
-                   reg < Tegra::Engines::KeplerCompute::Regs::NUM_REGS;
+            return !invalid_compute_register_read && reg < NativeComputeRegisterEnd;
         };
         const auto commit = [&](u32 reg, u32 value) {
             if (reg == 0xae || reg == 0xaf || reg == 0xb0) {
                 ProcessNativeComputeQmd(pusher, reg, value, subchannel);
             } else if (Tegra::NativeComputePlainRegister(reg)) {
                 // Commit the validated register snapshot in emission order.
-                engine.regs.reg_array[reg] = value;
+                if (reg >= NativeComputeLegacyEnd)
+                    native_compute_upper_registers[reg - NativeComputeLegacyEnd] = value;
+                else
+                    engine.regs.reg_array[reg] = value;
             } else {
                 engine.CallMethod(pusher.system, reg, value, true);
                 if (reg == 0x6c3)
@@ -1287,7 +1293,7 @@ void Puller::CallNativeCompute(DmaPusher& pusher, u32 method,
         fail("compute MME FIFO interrupted");
         return;
     }
-    if (method >= Tegra::Engines::KeplerCompute::Regs::NUM_REGS) {
+    if (method >= NativeComputeRegisterEnd) {
         fail("compute method outside declared register file");
         return;
     }
@@ -1296,8 +1302,12 @@ void Puller::CallNativeCompute(DmaPusher& pusher, u32 method,
         // The native bulk method writes one register repeatedly. No trigger
         // observes intermediate values for plain registers, so one final
         // assignment is identical to calling KeplerCompute for every word.
-        if (!values.empty())
-            engine.regs.reg_array[method] = values.back();
+        if (!values.empty()) {
+            if (method >= NativeComputeLegacyEnd)
+                native_compute_upper_registers[method - NativeComputeLegacyEnd] = values.back();
+            else
+                engine.regs.reg_array[method] = values.back();
+        }
         return;
     }
     for (u32 value : values) {
