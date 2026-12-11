@@ -88,8 +88,12 @@ int main() {
     out_of_bank.words[1]=0x40U;
     assert(!admitted(out_of_bank));
     assert(!LowerToMaxwell(std::array{out_of_bank,EXIT}));
+    // Bit 9 would turn the encoding into the legitimate old U32 right
+    // shift (0x08011e06), so perturb bit 8 instead: neither signed nor
+    // one of the preserved unsigned encodings may accept this shape.
     auto foreign=WRAP;
-    foreign.words[2] |= 0x200U;
+    foreign.words[2] |= 0x100U;
+    assert(admitted(foreign));
     assert(!LowerToMaxwell(std::array{foreign,EXIT}));
     auto predicated=WRAP;
     predicated.words[0] &= ~(0xfU<<12);
