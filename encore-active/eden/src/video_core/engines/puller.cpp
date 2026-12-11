@@ -1350,6 +1350,12 @@ void Puller::CallNativeCompute(DmaPusher& pusher, u32 method,
         };
         const auto commit = [&](u32 reg, u32 value) {
             if (reg == 0xae || reg == 0xaf || reg == 0xb0) {
+                // The native PCAS/launch trigger is also a readable 3D/Compute
+                // register. Lichii and Eglantine publish the argument before
+                // executing the trigger; a later MME_READ must see that value.
+                // Do not call legacy KeplerCompute::CallMethod here: the
+                // specialized native QMD owner already dispatches it.
+                engine.regs.reg_array[reg] = value;
                 ProcessNativeComputeQmd(pusher, reg, value, subchannel);
             } else if (Tegra::NativeComputePlainRegister(reg)) {
                 // Commit the validated register snapshot in emission order.
@@ -1406,6 +1412,8 @@ void Puller::CallNativeCompute(DmaPusher& pusher, u32 method,
     }
     for (u32 value : values) {
         if (method == 0xae || method == 0xaf || method == 0xb0) {
+            // Mirror the same register publication on direct GPFIFO writes.
+            engine.regs.reg_array[method] = value;
             ProcessNativeComputeQmd(pusher, method, value, subchannel);
         } else {
             engine.CallMethod(pusher.system, method, value, true);
