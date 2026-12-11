@@ -3542,6 +3542,19 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
             break;
         }
         case 0x307: case 0x907: case 0xb07: case 0xd07: { // FRND.F32 all four native source types.
+            // Lichii nx2 #3362, from a captured NS2 graphics program:
+            // FRND.F16.F16 accepts RN/RZ/RM/RP and only the H0/H1 source selector.
+            // Keep the generic F32, literal, CBUF and uniform paths unchanged.
+            if (opcode == 0x307 && (insn.words[2] & ~0xc000U) == 0x00100800U) {
+                if (insn.Bits(24, 8) || (insn.words[1] & ~0x100000ffU) ||
+                    (insn.words[3] & 0xc00001ffU))
+                    return fail(index, "native half round mode");
+                emit(base(0x5ca8000000000000ULL) | (u64{1} << 8) | (u64{1} << 10) |
+                     (u64{insn.Bits(32, 8)} << 20) |
+                     (u64{8 + insn.Bits(78, 2)} << 39) |
+                     (u64{insn.Bits(60, 1)} << 41));
+                break;
+            }
             const bool immediate = opcode == 0x907;
             const bool constant_source = opcode == 0xb07;
             const bool uniform_source = opcode == 0xd07;

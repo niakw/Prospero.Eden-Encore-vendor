@@ -91,7 +91,9 @@ inline constexpr IsaListEntry ISA_ROWS[] = {
     {0x304, {"F2F", {0x00ffffffU, 0xd00000ffU, 0x0031d800U, 0xfffffe00U}}},
     {0x305, {"F2I", {0x00ffffffU, 0xd00000ffU, 0x0031f900U, 0xfffffe00U}}},
     {0x306, {"I2F", {0x00ffffffU, 0xf00000ffU, 0x0030dc00U, 0xfffffe00U}}},
-    {0x307, {"FRnd", {0x00ffffffU, 0xc00000ffU, 0x0031d800U, 0xfffffe00U}}},
+    // H1 (word1 bit28) is a reviewed F16 source selector; non-F16
+    // formats still reject it independently in the semantic lowerer.
+    {0x307, {"FRnd", {0x00ffffffU, 0xd00000ffU, 0x0031d800U, 0xfffffe00U}}},
     {0x308, {"MuFu", {0x00ffffffU, 0xd00000ffU, 0x0000fe00U, 0xfffffe00U}}},
     {0x309, {"PopC", {0x00ffffffU, 0xc00000ffU, 0x00000000U, 0xfffffe00U}}},
     {0x310, {"F2F", {0x00ffffffU, 0xc00000ffU, 0x0031d800U, 0xfffffe00U}}},
