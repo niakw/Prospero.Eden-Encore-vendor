@@ -33,6 +33,9 @@ assert "std::size_t{(macro_method-0xe00u)>>1}%bank->positions.size()" in native_
 # The high 128 macro-method aliases still use the same 0x80-entry table,
 # but that table and its 0x8000 words belong to a process-generation bank.
 # Every GPU channel keeps an independent TU104 interpreter and DRAM.
+# The reset position table defaults to PC 0, as in Lichii's real 3D
+# owner, only when all three words at PC 0 have been uploaded. A sparse
+# high-bank upload must not accidentally execute unwritten zero code.
 for token in (
     "static constexpr std::size_t MaxPositions=0x80;",
     "static constexpr std::size_t MaxCodeWords=0x8000;",
@@ -40,7 +43,10 @@ for token in (
     "std::array<bool,MaxPositions> bound{};",
     "std::shared_ptr<CodeBank> bank;",
     "std::scoped_lock lock{bank->mutex};",
-    "if(!bank->bound[index])",
+    "std::uint8_t initial_instruction_writes{};",
+    "if (bank->write_offset < 3)",
+    "1u << bank->write_offset",
+    "if (!bank->bound[index] && bank->initial_instruction_writes != 0x7u)",
     "bank->positions[index]",
     "std::span<const Word>{bank->code.data(),bank->uploaded}",
     "TuringMacroInterpreter interpreter;",

@@ -35,6 +35,11 @@ public:
         std::array<Word,MaxCodeWords> code{};
         std::size_t write_offset{};
         std::size_t uploaded{};
+        // Unbound position entries reset to PC 0 on TU104. Only allow
+        // their implicit default after all three 32-bit words of the
+        // first instruction were actually uploaded; a high-bank upload
+        // must never execute zero-filled, never-written code at PC 0.
+        std::uint8_t initial_instruction_writes{};
         std::array<Word,MaxPositions> positions{};
         std::array<bool,MaxPositions> bound{};
         std::size_t position_pointer{};
@@ -54,6 +59,9 @@ public:
     [[nodiscard]] bool PushCode(Word word) {
         std::scoped_lock lock{bank->mutex};
         if (bank->write_offset>=bank->code.size()) return false;
+        if (bank->write_offset < 3)
+            bank->initial_instruction_writes |=
+                static_cast<std::uint8_t>(1u << bank->write_offset);
         bank->code[bank->write_offset++]=word;
         bank->uploaded=std::max(bank->uploaded,bank->write_offset);
         return true;
@@ -180,7 +188,11 @@ private:
         std::scoped_lock lock{bank->mutex};
         const auto index=
             std::size_t{(macro_method-0xe00u)>>1}%bank->positions.size();
-        if(!bank->bound[index])
+        // The native position table is zero-initialized, not a table of
+        // mandatory binds (Lichii Maxwell3D::CallMacroMethod). A fresh
+        // entry therefore aliases PC 0 if its instruction exists. Keep
+        // rejecting uninitialized and partially uploaded code.
+        if (!bank->bound[index] && bank->initial_instruction_writes != 0x7u)
             return {false,0,0,"unbound macro entry"};
         const auto start=bank->positions[index];
         if(std::size_t{start}*3+2>=bank->uploaded)
