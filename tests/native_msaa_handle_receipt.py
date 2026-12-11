@@ -6436,7 +6436,20 @@ def restore_native_cost_physical_views(name, source):
     assert blob(source.encode()) == before, ("native image/view predecessor drift", name)
     return source
 
+# Restore one exact reviewed sampled F07 texture upload instrumentation delta
+# before the frozen historical QMD/texture receipts. This never edits runtime.
+def restore_f07_texture_upload_phase_owner(name, source):
+    if name != "texture_cache.h" or blob(source.encode()) != "50f792892c52e67f59425f08e99dcaa369ce2963":
+        return source
+    inverse = [["#ifdef PS5_NATIVE\n    // Restore the existing sampled F07 texture-CPU refresh phase on the\n    // shipping owner. Quiet frames take no clock reading.\n    ::Eden::Performance::CachePhaseTimer upload_phase{\n        ::Eden::Performance::CachePhase::TextureCpuRefresh};\n#endif\n",""],["#ifdef PS5_NATIVE\n        ::Eden::Performance::CachePhaseTimer staging_phase{\n            ::Eden::Performance::CachePhase::TextureUploadStaging};\n#endif\n        auto staging = runtime.UploadStagingBuffer(upload_size);\n#ifdef PS5_NATIVE\n        staging_phase.Stop();\n#endif","        auto staging = runtime.UploadStagingBuffer(upload_size);"],["#ifdef PS5_NATIVE\n        ::Eden::Performance::CachePhaseTimer contents_phase{\n            ::Eden::Performance::CachePhase::TextureUploadContents};\n#endif\n        UploadImageContents(image, staging);\n#ifdef PS5_NATIVE\n        contents_phase.Stop();\n#endif\n        }\n#ifdef PS5_NATIVE\n        ::Eden::Performance::CachePhaseTimer barrier_phase{\n            ::Eden::Performance::CachePhase::TextureUploadBarrier};\n#endif\n        runtime.InsertUploadMemoryBarrier();\n#ifdef PS5_NATIVE\n        barrier_phase.Stop();\n#endif","        UploadImageContents(image, staging);\n        }\n        runtime.InsertUploadMemoryBarrier();"]]
+    for newer, older in inverse:
+        assert source.count(newer) == 1, ("F07 texture phase inverse drift", name)
+        source = source.replace(newer, older, 1)
+    assert blob(source.encode()) == "55c8026363225826fa8f1de256e324ac63c03d9f", ("F07 texture phase predecessor drift", name)
+    return source
+
 def restore_native_qmd_image_write(name, source):
+    source = restore_f07_texture_upload_phase_owner(name, source)
     source = restore_native_cost_physical_views(name, source)
     source = restore_host_view_range_owner(name, source)
     source = restore_ns2_framebuffer_formats(name, source)
