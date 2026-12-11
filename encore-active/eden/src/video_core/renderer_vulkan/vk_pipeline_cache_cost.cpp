@@ -159,6 +159,24 @@ struct ColdShaderMissTrace {
                     stages.spirv_ns, stages.module_ns);
     }
 };
+// The normal LOG_ERROR shader exceptions are absent from quiet PS5 captures.
+// One bounded sample per failed first-use translation makes the already
+// recorded MISS key actionable; never instrument frame-time cache hits.
+void ReportNativeShaderException(const char* kind, u64 key,
+                                 const std::exception& exception) noexcept {
+    if (!::Eden::Performance::detailed_gpu_profile.load(std::memory_order_relaxed))
+        return;
+    static std::atomic<unsigned> reported{0};
+    if (reported.fetch_add(1, std::memory_order_relaxed) >= 24) return;
+    char reason[161]{};
+    const char* message = exception.what();
+    for (std::size_t i = 0; i < sizeof(reason) - 1 && message && message[i]; ++i) {
+        const char c = message[i];
+        reason[i] = c == '\n' || c == '\r' ? ' ' : c;
+    }
+    std::printf("EDEN_VULKAN_SHADER_REJECT kind=%s key=%016llx what=%s\\n",
+                kind, static_cast<unsigned long long>(key), reason);
+}
 #endif
 #ifdef PS5_NATIVE
 // Keep the OPTIONAL graphics optimizer away from foreground compute
@@ -2457,6 +2475,11 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
 
 } catch (const Shader::Exception& exception) {
 #ifdef PS5_NATIVE
+    // Retain NS1 guest translation failures; native Ampere has its own
+    // authenticated diagnostics. Never spend the cap on unrelated NS2 titles.
+    if (!Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance()
+             .CaptureGraphicsTicket(maxwell3d))
+        ReportNativeShaderException("graphics", key.Hash(), exception);
     // Failed first-use shaders can be retried. Do not rebuild their CFGs or
     // write .ash dumps on the normal quiet PS5 path: this is optional debug
     // work on the same GPU-owner thread that already failed translation.
@@ -2884,6 +2907,9 @@ std::unique_ptr<ComputePipeline> PipelineCache::CreateComputePipeline(
 #endif
 
 } catch (const Shader::Exception& exception) {
+#ifdef PS5_NATIVE
+    ReportNativeShaderException("compute", key.Hash(), exception);
+#endif
     LOG_ERROR(Render_Vulkan, "{}", exception.what());
     return nullptr;
 }
