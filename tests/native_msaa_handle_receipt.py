@@ -1322,6 +1322,22 @@ def restore_mesh_draw_limits(name, source):
     from ns1_rasterizer_post_mesh_successor import restore_native_rasterizer_post_mesh
     source = restore_shader_quad_control_dependency(name, source)
     source = restore_native_rasterizer_post_mesh(name, source)
+    # Exact current Vulkan header successor: GPU SyncOperation retirement and
+    # integer-target blend-cache keys. Reconstruct the frozen mesh receipt
+    # ONLY from the reviewed whole-file blob; unknown changes still fail.
+    if name.split('/')[-1] == 'vk_rasterizer.h' and blob(source.encode()) == '5f416fd10bcbb27a04e7c06d251b27876fa1b40e':
+        additions = (
+            '    size_t CommitSyncOperations() override;\n',
+            '    // Integer RTs cannot blend. Rebind the effective enables when the\n'
+            '    // render-target format class changes without a new blend register write.\n'
+            '    u64 last_target_formats{~u64{0}};\n'
+            '    u32 last_integer_targets{};\n',
+        )
+        for addition in additions:
+            assert source.count(addition) == 1, ('post-mesh header inverse drift', name)
+            source = source.replace(addition, '', 1)
+        assert blob(source.encode()) == 'e88af7977b51227135b7e722fede43be4b81ad4c', (
+            'post-mesh header predecessor drift', name)
     # Reverse the enabled indirect-device feature admission before the
     # already authenticated historical mesh and descriptor-limit receipts.
     if name.split('/')[-1] == 'vulkan_device.h' and blob(source.encode()) == '4e5e92011b87296075ee9caeead8ab686bb1501a':
