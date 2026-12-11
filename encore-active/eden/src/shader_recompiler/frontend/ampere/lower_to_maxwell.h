@@ -1517,6 +1517,32 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
                      (u64{251} << 20) | (u64{1} << 41) | (u64{7} << 48));
                 break;
             }
+            // Lichii nx2 #3362: the captured Ampere USHF.R.S32[.W].HI
+            // shifts the signed high word of (URhigh:RZ) by URamount.
+            // Keep the existing U32 and U64 paths unmodified, and require
+            // the reviewed PT-predicate register form only.
+            if ((insn.words[2] & ~0x8ffU) == 0x08011400U &&
+                !(insn.words[1] & ~0xffU)) {
+                const u32 target = uniform_register(static_cast<u32>(dest));
+                const u32 low = uniform_register(insn.Bits(24, 8));
+                const u32 amount = uniform_register(insn.Bits(32, 8));
+                const u32 upper = uniform_register(high);
+                if (low != 255 || target == ~0U || target == 255 ||
+                    amount == ~0U || upper == ~0U || native_predicate != 7 ||
+                    (insn.words[3] & 0xc00001ffU))
+                    return fail(index, "native signed uniform shift mode");
+                const bool wrap = insn.Bits(75, 1) != 0;
+                if (!wrap) {
+                    // With .W unset, the signed shift is clamped at 31.
+                    emit(0x3820000000000000ULL | predicate | 250 |
+                         (u64{amount} << 8) | (u64{31} << 20) |
+                         (u64{7} << 39));
+                }
+                emit(0x5c28000000000000ULL | predicate | target |
+                     (u64{upper} << 8) | (u64{wrap ? amount : 250U} << 20) |
+                     (u64{1} << 39) | (u64{1} << 48));
+                break;
+            }
             const u32 source = uniform_register(insn.words[1]), carrier = uniform_register(high);
             // Bit 76 selects USHF.R.W.U32.HI: Ud = Uc >> (Us & 31).
             const bool right = insn.words[2] == (0x08011e00U | high);
