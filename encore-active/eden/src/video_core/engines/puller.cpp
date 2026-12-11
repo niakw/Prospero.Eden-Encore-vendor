@@ -30,6 +30,7 @@
 #include <limits>
 #include <cstdio>
 #include <stdexcept>
+#include <unordered_map>
 #include "native_ampere_semaphore.h"
 #include "core/hle/service/nvdrv/devices/native_gpu_channel_registry.h"
 #include "video_core/gpu.h"
@@ -1145,12 +1146,56 @@ void Puller::CallNative3D(DmaPusher& pusher, u32 method,
                 }
                 return true;
             };
+        // MME register reads must observe the value that Maxwell3D will
+        // actually publish. Shadow RAM Replay replaces an emitted argument
+        // with the previously tracked register, including the DMA address,
+        // word count, and any register read later in the same macro.
+        // Reconstruct tracked shadow writes lazily only if Replay is used:
+        // the normal Track/Passthrough hot path allocates no second map.
+        using ShadowMode = Tegra::Engines::Maxwell3D::Regs::ShadowRamControl;
+        constexpr u32 ShadowControlMethod = MAXWELL3D_REG_INDEX(shadow_ram_control);
+        const ShadowMode initial_shadow_mode = engine.shadow_state.shadow_ram_control;
+        ShadowMode staged_shadow_mode = initial_shadow_mode;
+        std::unordered_map<u32, u32> staged_shadow_ram;
+        bool shadow_replay_materialized = false;
+        const auto project_shadow_value =
+            [&](u32 address, u32 value,
+                std::span<const std::pair<u32, u32>> preceding) -> u32 {
+                if (staged_shadow_mode == ShadowMode::Replay &&
+                    !shadow_replay_materialized) {
+                    ShadowMode earlier_mode = initial_shadow_mode;
+                    for (const auto& [reg, raw] : preceding) {
+                        if (earlier_mode == ShadowMode::Track ||
+                            earlier_mode == ShadowMode::TrackWithFilter)
+                            staged_shadow_ram[reg] = raw;
+                        if (reg == ShadowControlMethod)
+                            earlier_mode = static_cast<ShadowMode>(raw);
+                    }
+                    shadow_replay_materialized = true;
+                }
+                u32 applied = value;
+                if (staged_shadow_mode == ShadowMode::Replay) {
+                    const auto found = staged_shadow_ram.find(address);
+                    applied = found == staged_shadow_ram.end()
+                                  ? engine.shadow_state.reg_array[address]
+                                  : found->second;
+                } else if (shadow_replay_materialized &&
+                           (staged_shadow_mode == ShadowMode::Track ||
+                            staged_shadow_mode == ShadowMode::TrackWithFilter)) {
+                    staged_shadow_ram[address] = value;
+                }
+                // ProcessMethodCall uses the non-shadow argument here, even
+                // if the old mode replayed this control register's value.
+                if (address == ShadowControlMethod)
+                    staged_shadow_mode = static_cast<ShadowMode>(value);
+                return applied;
+            };
         Tegra::NativeAmpereMacroState::Result outcome{};
         try {
             outcome = native_3d->ExecuteStagedWithEffects(
                 native_macro_method, std::span<const u32>{native_parameters},
                 read, allowed, mme_dma_effect, commit,
-                [&] { return !bad_read; });
+                [&] { return !bad_read; }, project_shadow_value);
         } catch (...) {
             // A method commit may already have reached the GPU. Retire
             // this native channel, never resume its partially applied MME.
