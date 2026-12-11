@@ -63,7 +63,9 @@ int main() {
 
     // Existing FRND.F32 route must retain F32/F32.
     auto f32=HALF;
-    f32.words[2]=0x00200800U;
+    // F32 destination is bits 75..76 == 2 (word2 bit12), not the
+    // F16 destination bit11 used by the half-precision witness above.
+    f32.words[2]=0x00201000U;
     assert(admitted(f32));
     const auto f32_program=LowerToMaxwell(std::array{f32,EXIT});
     assert(f32_program);
