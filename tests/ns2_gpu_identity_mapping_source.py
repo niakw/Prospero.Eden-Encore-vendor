@@ -29,7 +29,41 @@ native_acquire=puller.split("void Puller::ProcessNativeSemaphoreExecute",1)[1].s
 # by 128 position entries. The high half must alias the low table instead of
 # quarantining an otherwise valid native channel.
 assert "macro_method>=0x1000" in native_mme_state
-assert "std::size_t{(macro_method-0xe00u)>>1}%positions.size()" in native_mme_state
+assert "std::size_t{(macro_method-0xe00u)>>1}%bank->positions.size()" in native_mme_state
+# The high 128 macro-method aliases still use the same 0x80-entry table,
+# but that table and its 0x8000 words belong to a process-generation bank.
+# Every GPU channel keeps an independent TU104 interpreter and DRAM.
+for token in (
+    "static constexpr std::size_t MaxPositions=0x80;",
+    "static constexpr std::size_t MaxCodeWords=0x8000;",
+    "std::array<Word,MaxPositions> positions{};",
+    "std::array<bool,MaxPositions> bound{};",
+    "std::shared_ptr<CodeBank> bank;",
+    "std::scoped_lock lock{bank->mutex};",
+    "if(!bank->bound[index])",
+    "bank->positions[index]",
+    "std::span<const Word>{bank->code.data(),bank->uploaded}",
+    "TuringMacroInterpreter interpreter;",
+    "DataRam owned_dram{};",
+    "DataRam* active_dram{};",
+    "struct NativeAmpereMacroBanks {",
+):
+    assert token in native_mme_state,token
+native_channel_registry=(R/"encore-active/eden/src/core/hle/service/nvdrv/devices/native_gpu_channel_registry.h").read_text()
+for token in (
+    "AcquireNativeMacroBanks(",
+    "std::map<const Kernel::KProcess*, MacroOwner> macro_banks;",
+    "macro_banks.erase(process);",
+):
+    assert token in native_channel_registry,token
+bank_owner=puller.split("NativeGpuChannelRegistry::AcquireNativeMacroBanks(",1)[1].split(
+    "} // namespace Service::Nvidia::Devices",1)[0]
+assert "ticket.process, ticket.generation" in bank_owner
+assert "existing->second.generation == ticket.generation" in bank_owner
+assert "macro_banks[ticket.process] = {ticket.generation, banks};" in bank_owner
+assert "catch (const std::bad_alloc&)" in bank_owner
+assert puller.count("AcquireNativeMacroBanks(&dma_pusher.channel_state)") == 1
+assert puller.count("AcquireNativeMacroBanks(&pusher.channel_state)") == 2
 assert "macro_method>=0xf00" not in native_mme_state
 assert puller.count("method>=0x1000 || values.empty()") == 1
 assert puller.count("method >= 0x1000 || values.empty()") == 1
