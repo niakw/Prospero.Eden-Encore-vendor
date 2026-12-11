@@ -71,6 +71,30 @@ NativeGpuChannelRegistry::AcquireNativeQmdSession(
         return {};
     }
 }
+std::shared_ptr<Tegra::NativeAmpereMacroBanks>
+NativeGpuChannelRegistry::AcquireNativeMacroBanks(
+    const Tegra::Control::ChannelState* channel) {
+    if (!channel) return {};
+    const std::scoped_lock lock{mutex};
+    const auto owner = channels.find(channel);
+    if (owner == channels.end()) return {};
+    const auto ticket = owner->second;
+    if (!NativeGpuProcessRegistry::Instance().IsCurrent(
+            {ticket.process, ticket.generation})) return {};
+    const auto existing = macro_banks.find(ticket.process);
+    if (existing != macro_banks.end() &&
+        existing->second.generation == ticket.generation)
+        return existing->second.banks;
+    if (existing == macro_banks.end() && macro_banks.size() >= 256)
+        return {};
+    try {
+        auto banks = std::make_shared<Tegra::NativeAmpereMacroBanks>();
+        macro_banks[ticket.process] = {ticket.generation, banks};
+        return banks;
+    } catch (const std::bad_alloc&) {
+        return {};
+    }
+}
 } // namespace Service::Nvidia::Devices
 
 namespace Tegra::Engines {
@@ -214,8 +238,14 @@ void Puller::ProcessBindMethod(DmaPusher& dma_pusher, const MethodCall& method_c
             UNIMPLEMENTED_MSG("Native 3D macro channel requires a fresh session");
             return;
         }
-        if (!native_3d)
-            native_3d = std::make_unique<Tegra::NativeAmpereMacroState>(&native_mme_dram);
+        if (!native_3d) {
+            const auto banks = Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance()
+                                   .AcquireNativeMacroBanks(&dma_pusher.channel_state);
+            if (!banks)
+                dma_pusher.FailNativeSubmission("Native MME process code bank unavailable");
+            native_3d = std::make_unique<Tegra::NativeAmpereMacroState>(
+                &native_mme_dram, banks->graphics);
+        }
         // Register the engine BEFORE exposing the binding to GPFIFO dispatch.
         // Only this authenticated 0xC797 path may opt in to native shader
         // capture; an ordinary Maxwell engine can never inherit its identity.
@@ -1178,10 +1208,22 @@ void Puller::CallNativeCompute(DmaPusher& pusher, u32 method,
     // guest explicitly selects a Compute upload via 0x45/0x47. Do not
     // manufacture an empty Compute macro bank for a 3D-shared invocation.
     // The chosen bank remains channel-local and both share the same DRAM.
-    if ((method == 0x45 || method == 0x47) && !native_compute)
-        native_compute = std::make_unique<Tegra::NativeAmpereMacroState>(&native_mme_dram);
-    if (!native_compute && !native_3d)
-        native_3d = std::make_unique<Tegra::NativeAmpereMacroState>(&native_mme_dram);
+    if ((method == 0x45 || method == 0x47) && !native_compute) {
+        const auto banks = Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance()
+                               .AcquireNativeMacroBanks(&pusher.channel_state);
+        if (!banks)
+            pusher.FailNativeSubmission("Native Compute process code bank unavailable");
+        native_compute = std::make_unique<Tegra::NativeAmpereMacroState>(
+            &native_mme_dram, banks->compute);
+    }
+    if (!native_compute && !native_3d) {
+        const auto banks = Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance()
+                               .AcquireNativeMacroBanks(&pusher.channel_state);
+        if (!banks)
+            pusher.FailNativeSubmission("Native graphics process code bank unavailable");
+        native_3d = std::make_unique<Tegra::NativeAmpereMacroState>(
+            &native_mme_dram, banks->graphics);
+    }
     auto* const compute_macro = native_compute ? native_compute.get() : native_3d.get();
     const auto fail = [&](const char* reason) {
         native_compute_failed = true;

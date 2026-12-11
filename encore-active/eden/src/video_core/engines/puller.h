@@ -176,9 +176,10 @@ private:
     };
     std::optional<PendingNativeAcquire> pending_native_acquire;
     std::array<EngineID, 8> bound_engines{};
-    // One DmaPusher/Puller belongs to one GPU channel. Hardware exposes one
-    // TU104 MME data RAM to that channel, shared by 3D and Compute, while
-    // their uploaded code/position RAM remains engine-local.
+    // One DmaPusher/Puller belongs to one GPU channel: its TU104 MME
+    // DRAM and FIFO are private. The 3D and Compute instruction/position
+    // banks are instead shared across authenticated channels of ONE
+    // process generation, matching the native TSG's macro context.
     Tegra::NativeAmpereMacroState::DataRam native_mme_dram{};
     std::unique_ptr<Tegra::NativeAmpereMacroState> native_3d;
     std::vector<u32> native_parameters;

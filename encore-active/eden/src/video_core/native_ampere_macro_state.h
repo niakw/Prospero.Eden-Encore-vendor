@@ -7,6 +7,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
+#include <mutex>
 #include <span>
 #include <string_view>
 #include <unordered_map>
@@ -21,42 +23,54 @@ public:
     using Result=TuringMacroInterpreter::Result;
     using DataRam=TuringMacroInterpreter::DataRam;
 
-    // Hardware data RAM belongs to the GPU channel and is shared by its
-    // 3D and compute MME engines. Code/position RAM remain engine-local.
-    explicit NativeAmpereMacroState(DataRam* shared_dram=nullptr) noexcept
-        : active_dram{shared_dram ? shared_dram : &owned_dram} {}
-    NativeAmpereMacroState(const NativeAmpereMacroState&)=delete;
-    NativeAmpereMacroState& operator=(const NativeAmpereMacroState&)=delete;
-    // TU104 instruction RAM is addressed in 96-bit instructions (three words).
-    // NX2 uploads valid code beyond instruction 0x1000 (e.g. 0x1010/0x1018);
-    // the previous 0x3000-word cap rejected those uploads and entries.
-    // Match the native 0x8000-word Turing code store, retaining the existing
-    // pointer, upload and entry validation against the enlarged array.
+    // TU104 code and position RAM are shared by all authenticated GPU
+    // channels in ONE process generation (Lichii NativeMacroContext).
+    // Execution registers and DRAM are still owned by each GPU channel.
+    // Keep Compute uploads in their independent process-shared code bank.
     static constexpr std::size_t MaxCodeWords=0x8000;
     static constexpr std::size_t MaxPositions=0x80;
     static constexpr std::size_t MaxFifo=4096;
+    struct CodeBank {
+        mutable std::mutex mutex;
+        std::array<Word,MaxCodeWords> code{};
+        std::size_t write_offset{};
+        std::size_t uploaded{};
+        std::array<Word,MaxPositions> positions{};
+        std::array<bool,MaxPositions> bound{};
+        std::size_t position_pointer{};
+    };
+    explicit NativeAmpereMacroState(
+        DataRam* shared_dram=nullptr, std::shared_ptr<CodeBank> shared_code={})
+        : bank{shared_code ? std::move(shared_code) : std::make_shared<CodeBank>()},
+          active_dram{shared_dram ? shared_dram : &owned_dram} {}
+    NativeAmpereMacroState(const NativeAmpereMacroState&)=delete;
+    NativeAmpereMacroState& operator=(const NativeAmpereMacroState&)=delete;
     [[nodiscard]] bool SetCodePointer(Word instruction_index) {
+        std::scoped_lock lock{bank->mutex};
         if (instruction_index>=MaxCodeWords/3) return false;
-        write_offset=std::size_t{instruction_index}*3;
+        bank->write_offset=std::size_t{instruction_index}*3;
         return true;
     }
     [[nodiscard]] bool PushCode(Word word) {
-        if (write_offset>=code.size()) return false;
-        code[write_offset++]=word;
-        uploaded=std::max(uploaded,write_offset);
+        std::scoped_lock lock{bank->mutex};
+        if (bank->write_offset>=bank->code.size()) return false;
+        bank->code[bank->write_offset++]=word;
+        bank->uploaded=std::max(bank->uploaded,bank->write_offset);
         return true;
     }
     [[nodiscard]] bool SetPositionPointer(Word index) {
-        if (index>=positions.size()) return false;
-        position_pointer=index;
+        std::scoped_lock lock{bank->mutex};
+        if (index>=bank->positions.size()) return false;
+        bank->position_pointer=index;
         return true;
     }
     [[nodiscard]] bool BindPosition(Word start_pc) {
-        if (position_pointer>=positions.size() ||
+        std::scoped_lock lock{bank->mutex};
+        if (bank->position_pointer>=bank->positions.size() ||
             start_pc>=MaxCodeWords/3) return false;
-        positions[position_pointer]=start_pc;
-        bound[position_pointer]=true;
-        ++position_pointer;
+        bank->positions[bank->position_pointer]=start_pc;
+        bank->bound[bank->position_pointer]=true;
+        ++bank->position_pointer;
         return true;
     }
     template<class Read, class Emit>
@@ -145,7 +159,10 @@ public:
             macro_method, parameters, read, allowed, no_effect, commit, valid);
     }
 
-    [[nodiscard]] std::size_t UploadedWords() const {return uploaded;}
+    [[nodiscard]] std::size_t UploadedWords() const {
+        std::scoped_lock lock{bank->mutex};
+        return bank->uploaded;
+    }
 private:
     template<class Read, class Emit>
     [[nodiscard]] Result ExecuteWithMutableFifo(
@@ -157,12 +174,16 @@ private:
         // Maxwell path and the observed NX2 C797/C7C0 implementations.
         if(macro_method<0xe00 || macro_method>=0x1000 ||
            (macro_method&1u)!=0u) return {false,0,0,"invalid macro method"};
+        // A second channel may upload a macro while this one executes it.
+        // Lock code/entry RAM for the entire call, without sharing the
+        // interpreter, parameter FIFO or 0xC00-word channel DRAM.
+        std::scoped_lock lock{bank->mutex};
         const auto index=
-            std::size_t{(macro_method-0xe00u)>>1}%positions.size();
-        if(!bound[index])
+            std::size_t{(macro_method-0xe00u)>>1}%bank->positions.size();
+        if(!bank->bound[index])
             return {false,0,0,"unbound macro entry"};
-        const auto start=positions[index];
-        if(std::size_t{start}*3+2>=uploaded)
+        const auto start=bank->positions[index];
+        if(std::size_t{start}*3+2>=bank->uploaded)
             return {false,start,0,"instruction outside uploaded RAM"};
         if(parameters.size()>MaxFifo)
             return {false,start,0,"native macro FIFO limit exceeded"};
@@ -171,19 +192,23 @@ private:
         fifo.insert(fifo.end(), parameters.begin(), parameters.end());
         interpreter.active_dram=active_dram;
         return interpreter.Execute(
-            std::span<const Word>{code.data(),uploaded}, start, fifo, read,
+            std::span<const Word>{bank->code.data(),bank->uploaded}, start, fifo, read,
             [&](Word address, Word value) {
                 return emit(address, value, fifo);
             });
     }
-    std::array<Word,MaxCodeWords> code{};
-    std::size_t write_offset{};
-    std::size_t uploaded{};
-    std::array<Word,MaxPositions> positions{};
-    std::array<bool,MaxPositions> bound{};
-    std::size_t position_pointer{};
+    std::shared_ptr<CodeBank> bank;
     TuringMacroInterpreter interpreter;
     DataRam owned_dram{};
     DataRam* active_dram{};
+};
+// Process-scoped only: do not share these banks between KProcess lifetimes
+// or generations. The registry owns the lifetime; Puller holds a bank
+// reference while its GPU channel is current.
+struct NativeAmpereMacroBanks {
+    std::shared_ptr<NativeAmpereMacroState::CodeBank> graphics{
+        std::make_shared<NativeAmpereMacroState::CodeBank>()};
+    std::shared_ptr<NativeAmpereMacroState::CodeBank> compute{
+        std::make_shared<NativeAmpereMacroState::CodeBank>()};
 };
 } // namespace Tegra

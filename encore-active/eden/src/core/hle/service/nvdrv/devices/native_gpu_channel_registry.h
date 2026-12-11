@@ -12,7 +12,7 @@
 #include "core/hle/service/nvdrv/devices/native_gpu_process_registry.h"
 
 namespace Tegra::Control { struct ChannelState; }
-namespace Tegra { struct NativeQmdSession; }
+namespace Tegra { struct NativeQmdSession; struct NativeAmpereMacroBanks; }
 namespace Shader::Ampere { class NativeTranslationCache; }
 namespace Service::Nvidia::Devices {
 class NativeGpuChannelRegistry {
@@ -200,6 +200,10 @@ public:
     // NVDRV never links the research QMD compiler.
     [[nodiscard]] std::shared_ptr<Tegra::NativeQmdSession> AcquireNativeQmdSession(
         const Tegra::Control::ChannelState* channel);
+    // Same process generation shares native MME code/entry tables across
+    // GPU channels, but never their channel-local DRAM or parameter FIFO.
+    [[nodiscard]] std::shared_ptr<Tegra::NativeAmpereMacroBanks> AcquireNativeMacroBanks(
+        const Tegra::Control::ChannelState* channel);
     // Shader translation cache is owned by this exact engine bind epoch.
     // Implemented in video_core's opt-in native shader owner, so ordinary
     // NVDRV/core builds never acquire Ampere compiler dependencies.
@@ -305,7 +309,10 @@ public:
                     break;
                 }
             }
-            if (!still_owned) qmd_sessions.erase(process);
+            if (!still_owned) {
+                qmd_sessions.erase(process);
+                macro_banks.erase(process);
+            }
         }
     }
 private:
@@ -330,6 +337,11 @@ private:
         std::shared_ptr<Tegra::NativeQmdSession> session{};
     };
     std::map<const Kernel::KProcess*, QmdOwner> qmd_sessions;
+    struct MacroOwner {
+        std::uint64_t generation{};
+        std::shared_ptr<Tegra::NativeAmpereMacroBanks> banks{};
+    };
+    std::map<const Kernel::KProcess*, MacroOwner> macro_banks;
     std::uint64_t last_channel_generation{};
 };
 } // namespace Service::Nvidia::Devices
