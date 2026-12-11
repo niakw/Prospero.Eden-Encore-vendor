@@ -174,7 +174,7 @@ void ReportNativeShaderException(const char* kind, u64 key,
         const char c = message[i];
         reason[i] = c == '\n' || c == '\r' ? ' ' : c;
     }
-    std::printf("EDEN_VULKAN_SHADER_REJECT kind=%s key=%016llx what=%s\\n",
+    std::printf("EDEN_VULKAN_SHADER_REJECT kind=%s key=%016llx what=%s\n",
                 kind, static_cast<unsigned long long>(key), reason);
 }
 #endif
