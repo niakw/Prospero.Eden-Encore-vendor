@@ -44,8 +44,8 @@ for token in (
     "std::shared_ptr<CodeBank> bank;",
     "std::scoped_lock lock{bank->mutex};",
     "std::uint8_t initial_instruction_writes{};",
-    "if (bank->write_offset < 3)",
-    "1u << bank->write_offset",
+    "if (write_offset < 3)",
+    "1u << write_offset",
     "if (!bank->bound[index] && bank->initial_instruction_writes != 0x7u)",
     "bank->positions[index]",
     "std::span<const Word>{bank->code.data(),bank->uploaded}",
@@ -53,6 +53,23 @@ for token in (
     "DataRam owned_dram{};",
     "DataRam* active_dram{};",
     "struct NativeAmpereMacroBanks {",
+):
+    assert token in native_mme_state,token
+# Lichii stores MME upload pointers in Maxwell3D::Regs (per channel),
+# although code/position RAM is shared by the process. Requiring bank-local
+# pointers here would reintroduce cross-channel upload corruption.
+code_bank=native_mme_state.split("struct CodeBank {",1)[1].split("\n    };",1)[0]
+assert "write_offset" not in code_bank and "position_pointer" not in code_bank
+for token in (
+    "std::size_t write_offset{};",
+    "std::size_t position_pointer{};",
+    "write_offset=std::size_t{instruction_index}*3;",
+    "bank->code[write_offset++]=word;",
+    "bank->uploaded=std::max(bank->uploaded,write_offset);",
+    "position_pointer=index;",
+    "bank->positions[position_pointer]=start_pc;",
+    "bank->bound[position_pointer]=true;",
+    "++position_pointer;",
 ):
     assert token in native_mme_state,token
 native_channel_registry=(R/"encore-active/eden/src/core/hle/service/nvdrv/devices/native_gpu_channel_registry.h").read_text()
