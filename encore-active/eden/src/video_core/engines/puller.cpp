@@ -20,6 +20,7 @@
 #include "video_core/engines/maxwell_dma.h"
 #include "video_core/engines/puller.h"
 #include <span>
+#include <string_view>
 #include <functional>
 #include <memory>
 #include <new>
@@ -1116,12 +1117,29 @@ void Puller::CallNative3D(DmaPusher& pusher, u32 method,
             fail("native 3D MME staging/commit exception");
             return;
         }
-        native_macro_method=0;
-        native_parameters.clear();
         if (!outcome.success || bad_read) {
-            fail("native MME interpreter or register access failure");
+            // The PS5 crash path must retain the FIRST interpreter rejection.
+            // A generic error loses whether the failure was a FIFO underflow,
+            // MME register read, invalid opcode, or unsupported method. This
+            // message is bounded, emitted only on the already-fatal path and
+            // contains no guest instructions, addresses or parameter values.
+            const std::string_view cause =
+                bad_read ? std::string_view{"invalid guest MME register read"}
+                         : outcome.error.empty()
+                               ? std::string_view{"unspecified MME rejection"}
+                               : outcome.error;
+            std::array<char, 256> detail{};
+            std::snprintf(detail.data(), detail.size(),
+                          "native MME interpreter or register access failure: "
+                          "cause=%.*s macro=0x%x pc=0x%x consumed=%zu/%zu",
+                          static_cast<int>((std::min)(cause.size(), std::size_t{96})),
+                          cause.data(), native_macro_method, outcome.pc,
+                          outcome.consumed, native_parameters.size());
+            fail(detail.data());
             return;
         }
+        native_macro_method=0;
+        native_parameters.clear();
         engine.draw_manager.DrawDeferred(engine);
         return;
     }
