@@ -52,11 +52,11 @@ def restore_fc27_error_receipt(name: str, source: str)->str:
             "void ReportNativeShaderException(const char* kind, u64 key,"
         ),
         (
-            "    // This cache lifetime owns its own bounded report budget. FC27 had 55\\n"
-            "    // distinct failed graphics first uses; 24 process-global receipts were\\n"
-            "    // insufficient even for one run and concealed the remaining causes.\\n"
+            "    // This cache lifetime owns its own bounded report budget. FC27 had 55\n"
+            "    // distinct failed graphics first uses; 24 process-global receipts were\n"
+            "    // insufficient even for one run and concealed the remaining causes.\n"
             "    if (reported.fetch_add(1, std::memory_order_relaxed) >= 128) return;",
-            "    static std::atomic<unsigned> reported{0};\\n"
+            "    static std::atomic<unsigned> reported{0};\n"
             "    if (reported.fetch_add(1, std::memory_order_relaxed) >= 24) return;"
         ),
         (
