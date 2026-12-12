@@ -668,8 +668,9 @@ void PatchMeshInstructions(std::vector<u32>& code, const EmitContext& ctx) {
                     throw LogicError("Malformed native Task/Mesh Sirit atomic ID");
                 }
                 patched.push_back((5U << 16) | static_cast<u32>(spv::Op::OpAtomicStore));
-                patched.insert(patched.end(), code.begin() + static_cast<std::ptrdiff_t>(pos + 2),
-                               code.begin() + static_cast<std::ptrdiff_t>(pos + 6));
+                patched.insert(patched.end(),
+                               code.cbegin() + static_cast<std::vector<u32>::difference_type>(pos + 2),
+                               code.cbegin() + static_cast<std::vector<u32>::difference_type>(pos + 6));
                 pos += 6;
                 continue;
             }
