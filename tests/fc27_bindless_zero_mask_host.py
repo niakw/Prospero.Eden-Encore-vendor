@@ -7,6 +7,8 @@ SelectU32/Phi/vector lane; it is not a full FC27 guest shader replay.
 """
 from pathlib import Path
 import shutil
+import json
+import re
 import subprocess
 import tempfile
 
@@ -18,6 +20,18 @@ actual=src[start:end]
 assert src.count("    case IR::Opcode::BitwiseAnd32: {")==1
 assert actual.count("std::optional<ConstBufferAddr> lhs;")==1
 assert actual.count("Cyclic bindless handle expression is not implemented")==1
+# The source-extracted case and the ACTUAL TrackCached throw must agree.
+# The historical fixture had a different hardcoded fake exception and
+# silently made the zero-mask fallback look functional.
+track_scope=src[src.index("static inline std::optional<ConstBufferAddr> TrackCached("):
+                src.index("std::optional<ConstBufferAddr> TryGetConstBuffer(", 
+                          src.index("static inline std::optional<ConstBufferAddr> TrackCached("))]
+match=re.search(r'throw NotImplementedException\\("([^"]+)"\\);',track_scope)
+assert match, "live active-path exception missing"
+active_reason=match.group(1)
+assert active_reason=="Cyclic bindless handle expression is not implemented",active_reason
+retry=(root/"encore-active/eden/src/video_core/renderer_vulkan/guest_shader_retry_policy.h").read_text()
+assert f'reason == "{active_reason}"' in retry, "shader retry ABI mismatch"
 assert actual.count("std::string_view{exception.what()}")==1
 assert actual.index("lhs = TrackCached(op1, env, host_info, block)") < actual.index("if (!lhs) throw")
 assert "#include <string_view>" in src
@@ -93,7 +107,7 @@ std::optional<ConstBufferAddr> TrackCached(
     const IR::Value& value, Environment&, const HostTranslateInfo&, const IR::Block*) {
     ++tracks;
     if (value.kind==IR::Value::Kind::Cyclic) {
-        throw NotImplementedException("Cyclic bindless handle expression is not implemented");
+        throw NotImplementedException(__TRACK_CYCLIC_REASON__);
     }
     if (value.kind==IR::Value::Kind::Unsupported) {
         throw NotImplementedException("Unsupported bindless handle");
@@ -183,16 +197,22 @@ int main() {
     std::puts("FC27_BINDLESS_CONTEXT_ZERO_PASS masks=4 context=1 cbuf_provenance=1 cycle_negative=1 unrelated_error_rejected=1 ps5=NOT_TESTED");
 }
 """
+# Compile the actual live throw reason, never a conveniently-correct mock.
+cpp=cpp.replace("__TRACK_CYCLIC_REASON__",json.dumps(active_reason))
+mismatch_cpp=cpp.replace(json.dumps(active_reason),
+                          json.dumps("Cyclic bindless handle expression"),1)
+assert cpp!=mismatch_cpp and "__TRACK_CYCLIC_REASON__" not in cpp
 compilers=[x for x in ("clang++","g++") if shutil.which(x)]
 assert len(compilers)==2,compilers
 with tempfile.TemporaryDirectory(prefix="fc27-context-zero-") as directory:
     p=Path(directory)
     for cc in compilers:
-        for label,branch,expected in (("current",actual,0),
-                                     ("negative_cycle",mutant_cycle,17),
-                                     ("negative_provenance",mutant_provenance,17)):
+        for label,branch,expected,harness in (("current",actual,0,cpp),
+                                     ("negative_cycle",mutant_cycle,17,cpp),
+                                     ("negative_provenance",mutant_provenance,17,cpp),
+                                     ("negative_exception_abi",actual,17,mismatch_cpp)):
             source=p/(cc.replace("+","p")+label+".cpp")
-            source.write_text(cpp.replace("__EXACT_MAINTAINED_CASE__",branch))
+            source.write_text(harness.replace("__EXACT_MAINTAINED_CASE__",branch))
             binary=p/(cc.replace("+","p")+label)
             build=subprocess.run([cc,"-std=c++20","-O1","-Wall","-Wextra","-Werror",
                 "-pedantic","-fsanitize=undefined","-fno-sanitize-recover=all",

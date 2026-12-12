@@ -6505,6 +6505,22 @@ def restore_fc27_neutral_and32(name, source):
     return source
 
 
+def restore_fc27_track_exception_reason(name, source):
+    # Reconstruct the exact sealed predecessor, without masking unrelated
+    # compiler changes or broadening historical allowlists.
+    if name.split("/")[-1] != "texture_pass.cpp":
+        return source
+    if blob(source.encode()) != "df566478c3f6ca63b213c0cf1c0be25d6ffcbf08":
+        return source
+    newer = 'throw NotImplementedException("Cyclic bindless handle expression is not implemented");'
+    older = 'throw NotImplementedException("Cyclic bindless handle expression");'
+    assert source.count(newer) == 1
+    predecessor = source.replace(newer, older, 1)
+    assert blob(predecessor.encode()) == "8599f57d94dae6124298c77d13038ea78e3b583f", (
+        "Unreviewed TrackCached exception predecessor", blob(predecessor.encode()))
+    return predecessor
+
+
 def restore_fc27_wide_cbuf_lane(name, source):
     # Recover the exact preceding reviewed texture owner on an audit COPY.
     # This preserves the sealed historical SPIR-V/texture receipt unchanged.
@@ -6530,6 +6546,7 @@ def restore_fc27_wide_cbuf_lane(name, source):
 
 
 def restore_packed_r16(name, source):
+    source = restore_fc27_track_exception_reason(name, source)
     source = restore_fc27_wide_cbuf_lane(name, source)
     source = restore_fc27_zero_mask_provenance_v2(name, source)
     source = restore_fc27_contextual_zero_mask(name, source)
