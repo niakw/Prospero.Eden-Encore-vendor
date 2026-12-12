@@ -7,7 +7,9 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cstddef>
 #include <cstdint>
+#include <type_traits>
 #include <span>
 #include <utility>
 #include <string_view>
@@ -76,10 +78,13 @@ public:
         return d;
     }
 
-    template <typename Read, typename Emit>
+    // A staged owner supplies before_dram_write for lazy rollback snapshots.
+    // Ordinary calls pass no callback and keep the original hot path.
     // `parameters` is the load FIFO; `emit` may append to it (MME_DMA_READ_FIFOED).
+    template <typename Read, typename Emit, typename BeforeDramWrite = std::nullptr_t>
     Result Execute(std::span<const Word> code, Word start,
-                   std::vector<Word>& parameters, Read read, Emit emit) {
+                   std::vector<Word>& parameters, Read read, Emit emit,
+                   BeforeDramWrite before_dram_write = nullptr) {
         std::array<Word, 24> regs{};
         Word initialized{}, carry{}, method{}, increment{};
         Word pc = start, loop_count{}, loop_start{}, loop_end{};
@@ -214,6 +219,8 @@ public:
                     break;
                 case 31:
                     if (x >= active_dram->size()) { fail("data RAM write out of bounds"); break; }
+                    if constexpr (!std::is_same_v<BeforeDramWrite, std::nullptr_t>)
+                        before_dram_write();
                     (*active_dram)[x] = y;
                     data_ram_writes.emplace_back(x, y);
                     break;

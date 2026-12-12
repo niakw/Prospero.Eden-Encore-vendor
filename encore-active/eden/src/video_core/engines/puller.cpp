@@ -1131,7 +1131,7 @@ void Puller::CallNative3D(DmaPusher& pusher, u32 method,
         const auto mme_dma_effect =
             [&](u32 address, u32 count, std::vector<u32>& fifo,
                 Tegra::NativeAmpereMacroState::DataRam& dram,
-                const auto& staged_read) -> bool {
+                const auto& staged_read, const auto& before_dram_write) -> bool {
                 constexpr u32 MemAddressA = 0x154;
                 constexpr u32 MemAddressB = 0x155;
                 constexpr u32 DataRamAddress = 0x156;
@@ -1182,6 +1182,10 @@ void Puller::CallNative3D(DmaPusher& pusher, u32 method,
                 if (address == DmaReadFifoed) {
                     fifo.insert(fifo.end(), data.begin(), data.begin() + words);
                 } else if (ram < dram.size()) {
+                    // DMA_READ changes DRAM; FIFOED modifies only the load FIFO.
+                    // Snapshot after the guest span is authenticated but before
+                    // the first RAM write, preserving rollback on late failure.
+                    before_dram_write();
                     // Clip at the DRAM boundary without ever forming an
                     // out-of-range iterator or wrapping a guest u32 cursor.
                     // ReadBlock above still authenticates the full GPU span

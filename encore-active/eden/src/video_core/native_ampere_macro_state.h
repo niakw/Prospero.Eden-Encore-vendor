@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <unordered_map>
@@ -129,7 +130,15 @@ public:
         Read read, Allowed allowed, Effect effect, Commit commit, Valid valid,
         Project project) {
         static constexpr std::size_t MaxPendingMethods = 65536;
-        const auto old_dram = *active_dram;
+        // Read-only macros should not copy the full 0xc00-word channel RAM.
+        // A first DWRITE or DMA RAM mutation snapshots it before any write.
+        std::optional<DataRam> old_dram;
+        const auto before_dram_write = [&] {
+            if (!old_dram) old_dram.emplace(*active_dram);
+        };
+        const auto restore_dram = [&] {
+            if (old_dram) *active_dram = *old_dram;
+        };
         std::vector<std::pair<Word, Word>> pending;
         std::unordered_map<Word, Word> shadow;
         const auto stage_read = [&](Word address) -> Word {
@@ -149,23 +158,27 @@ public:
                 address, value, std::span<const std::pair<Word, Word>>{pending});
             pending.emplace_back(address, value);
             shadow[address] = applied;
-            return effect(address, applied, fifo, *active_dram, stage_read);
+            // Effects modifying DRAM must call the snapshot hook BEFORE
+            // their first write. FIFO-only DMA need not save DRAM.
+            return effect(address, applied, fifo, *active_dram, stage_read,
+                          before_dram_write);
         };
         Result result{};
         bool validation_ok{};
         try {
             result = ExecuteWithMutableFifo(
-                macro_method, parameters, stage_read, stage_emit);
+                macro_method, parameters, stage_read, stage_emit,
+                before_dram_write);
             // Validation is part of staging. If the channel epoch or a
             // register-read validator throws, restore MME DRAM before the
             // caller rejects the invocation; no methods have been committed.
             if (result.success) validation_ok = valid();
         } catch (...) {
-            *active_dram = old_dram;
+            restore_dram();
             throw;
         }
         if (!result.success || !validation_ok) {
-            *active_dram = old_dram;
+            restore_dram();
             if (result.success)
                 return {false, result.pc, result.consumed,
                         "invalid guest MME register read"};
@@ -179,7 +192,7 @@ public:
             for (const auto& [address, value] : pending)
                 commit(address, value);
         } catch (...) {
-            *active_dram = old_dram;
+            restore_dram();
             throw;
         }
         return result;
@@ -199,7 +212,7 @@ public:
         Word macro_method, std::span<const Word> parameters,
         Read read, Allowed allowed, Commit commit, Valid valid) {
         const auto no_effect = [](Word, Word, std::vector<Word>&,
-                                  DataRam&, const auto&) { return true; };
+                                  DataRam&, const auto&, const auto&) { return true; };
         return ExecuteStagedWithEffects(
             macro_method, parameters, read, allowed, no_effect, commit, valid);
     }
@@ -209,10 +222,10 @@ public:
         return bank->uploaded;
     }
 private:
-    template<class Read, class Emit>
+    template<class Read, class Emit, class BeforeDramWrite = std::nullptr_t>
     [[nodiscard]] Result ExecuteWithMutableFifo(
         Word macro_method, std::span<const Word> parameters,
-        Read read, Emit emit) {
+        Read read, Emit emit, BeforeDramWrite before_dram_write = nullptr) {
         // NVIDIA exposes 256 CALL_MME_MACRO/CALL_MME_DATA method pairs
         // at 0xe00..0xfff, while the hardware position RAM has 128 entries.
         // The high half aliases the same position table, matching Eden's
@@ -236,15 +249,19 @@ private:
             return {false,start,0,"instruction outside uploaded RAM"};
         if(parameters.size()>MaxFifo)
             return {false,start,0,"native macro FIFO limit exceeded"};
-        std::vector<Word> fifo;
-        fifo.reserve(MaxFifo);
+        // Reuse the per-channel FIFO, as Lichii's native_macro engine does.
+        // The former reserve(MaxFifo) allocated 16 KiB on EVERY call,
+        // even for a three-word invocation with no DMA_READ_FIFOED.
+        auto& fifo = fifo_scratch;
+        fifo.clear();
+        fifo.reserve(parameters.size());
         fifo.insert(fifo.end(), parameters.begin(), parameters.end());
         interpreter.active_dram=active_dram;
         return interpreter.Execute(
             std::span<const Word>{bank->code.data(),bank->uploaded}, start, fifo, read,
             [&](Word address, Word value) {
                 return emit(address, value, fifo);
-            });
+            }, before_dram_write);
     }
     // Upload pointer registers are private to each GPU channel. Only the
     // instruction RAM and position table are process-shared: interleaved
@@ -254,6 +271,9 @@ private:
     std::shared_ptr<CodeBank> bank;
     TuringMacroInterpreter interpreter;
     DataRam owned_dram{};
+    // Never shared across channels. Cleared before each invocation;
+    // dynamic FIFOED appends may grow capacity only as needed.
+    std::vector<Word> fifo_scratch;
     DataRam* active_dram{};
 };
 // Process-scoped only: do not share these banks between KProcess lifetimes
