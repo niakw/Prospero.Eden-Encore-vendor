@@ -21,9 +21,9 @@ jobs:
           persist-credentials: false
       - name: Compile real selected fold with Clang and GCC
         run: python3 -B tests/fc27_bitwise_and_zero_fold_host.py
-      - name: Requalify historical NS1 shader witnesses (sealed ancestors)
+      - name: Requalify same-owner XMAD and bitfield constant propagation
         run: |
-          python3 -B tests/ns1_r23_72_subgroup_host.py
           python3 -B tests/fc27_xmad_pointer_fold_host.py
+          python3 -B tests/shader_bitfield_uextract_fold_host.py
       - name: Scope of qualification
         run: echo "Canonicalizer and selected previous shader witnesses only; FC27 PS5 gameplay UNTESTED." >> "$GITHUB_STEP_SUMMARY"
