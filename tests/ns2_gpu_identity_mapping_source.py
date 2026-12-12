@@ -63,7 +63,13 @@ assert "write_offset" not in code_bank and "position_pointer" not in code_bank
 for token in (
     "std::size_t write_offset{};",
     "std::size_t position_pointer{};",
-    "write_offset=std::size_t{instruction_index}*3;",
+    # Exactly the upstream word-level boundary: preserve final partial
+    # instruction words, and never wrap huge guest instruction pointers.
+    "const std::uint64_t start_word = std::uint64_t{instruction_index} * 3;",
+    "write_offset = start_word < bank->code.size()",
+    "static_cast<std::size_t>(start_word)",
+    ": bank->code.size();",
+    "if (write_offset >= bank->code.size()) return true;",
     "bank->code[write_offset++]=word;",
     "bank->uploaded=std::max(bank->uploaded,write_offset);",
     "position_pointer=index;",
