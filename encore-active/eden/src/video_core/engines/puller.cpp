@@ -1107,12 +1107,15 @@ void Puller::CallNative3D(DmaPusher& pusher, u32 method,
                 return 0;
             return engine.regs.reg_array[addr];
         };
-        const auto allowed = [](u32 addr, u32) {
+        u32 rejected_emitted_method = ~u32{0};
+        const auto allowed = [&](u32 addr, u32) {
             // TU104 MME outputs target the bound 3D engine, NOT GPFIFO
             // puller methods. The engine's 0x00..0x3f registers are part
             // of that address space (Lichii native MacroEngine::Execute).
             // Preserve the hard stop before recursive 0xe00+ macro calls.
-            return addr < Tegra::Engines::Maxwell3D::Regs::NUM_REGS;
+            const bool valid = addr < Tegra::Engines::Maxwell3D::Regs::NUM_REGS;
+            if (!valid) rejected_emitted_method = addr;
+            return valid;
         };
         const auto commit = [&](u32 addr, u32 value) {
             if (addr >= MAXWELL3D_REG_INDEX(load_mme.instruction_ptr) &&
@@ -1256,12 +1259,22 @@ void Puller::CallNative3D(DmaPusher& pusher, u32 method,
                                ? std::string_view{"unspecified MME rejection"}
                                : outcome.error;
             std::array<char, 256> detail{};
-            std::snprintf(detail.data(), detail.size(),
-                          "native MME interpreter or register access failure: "
-                          "cause=%.*s macro=0x%x pc=0x%x consumed=%zu/%zu",
-                          static_cast<int>((std::min)(cause.size(), std::size_t{96})),
-                          cause.data(), native_macro_method, outcome.pc,
-                          outcome.consumed, native_parameters.size());
+            const int written = std::snprintf(
+                detail.data(), detail.size(),
+                "native MME interpreter or register access failure: "
+                "cause=%.*s macro=0x%x pc=0x%x consumed=%zu/%zu",
+                static_cast<int>((std::min)(cause.size(), std::size_t{96})),
+                cause.data(), native_macro_method, outcome.pc,
+                outcome.consumed, native_parameters.size());
+            // Only on a rejected GPU-method output: report its register
+            // index once in the existing fatal message. The invoked macro
+            // number (e.g. 0xe18) is NOT necessarily the emitted method.
+            // No instruction words or guest memory contents are logged.
+            if (rejected_emitted_method != ~u32{0} && written >= 0 &&
+                static_cast<std::size_t>(written) < detail.size()) {
+                std::snprintf(detail.data() + written, detail.size() - written,
+                              " emitted=0x%x", rejected_emitted_method);
+            }
             fail(detail.data());
             return;
         }
