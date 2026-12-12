@@ -1094,10 +1094,17 @@ void Puller::CallNative3D(DmaPusher& pusher, u32 method,
         engine.ConsumeSink(pusher.system);
         bool bad_read{};
         const auto read=[&](u32 addr)->u32 {
-            if (addr>=Tegra::Engines::Maxwell3D::Regs::NUM_REGS) {
+            // Native C797 exposes 0xe00..0xfff as macro invocation
+            // methods, not ordinary readable registers. As in Lichii
+            // and Eglantine, MME_READ of that window yields zero rather
+            // than aborting the current guest macro. Keep the explicit
+            // out-of-range fault beyond the 0x1000 native method space.
+            if (addr >= 0x1000) {
                 bad_read=true;
                 return 0;
             }
+            if (addr >= Tegra::Engines::Maxwell3D::Regs::NUM_REGS)
+                return 0;
             return engine.regs.reg_array[addr];
         };
         const auto allowed = [](u32 addr, u32) {
