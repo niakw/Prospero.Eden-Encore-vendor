@@ -35,7 +35,7 @@ cpp=r'''
 #include <stdexcept>
 #include <utility>
 using u32=std::uint32_t;
-constexpr u32 DESCRIPTOR_MAX_COUNT=1024, DESCRIPTOR_SIZE=8;
+constexpr u32 DESCRIPTOR_SIZE=8;
 struct NotImplementedException:std::runtime_error {
     using std::runtime_error::runtime_error;
 };
