@@ -1324,6 +1324,13 @@ void Puller::CallNativeCompute(DmaPusher& pusher, u32 method,
                     break;
                 }
         }
+        // Lichii's C7C0 owner records every upload method in its native
+        // register file before changing code/position RAM. MME_READ of
+        // 0x45..0x48 must observe the last uploaded argument, not zero or
+        // an unrelated legacy Kepler value. Do not invoke the NS1 uploader.
+        if (!values.empty())
+            pusher.channel_state.payload->kepler_compute.regs.reg_array[method] =
+                values.back();
         return;
     }
     if (method >= 0xe00) {
