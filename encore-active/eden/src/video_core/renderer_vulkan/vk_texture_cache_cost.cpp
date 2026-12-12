@@ -3841,12 +3841,13 @@ Framebuffer::~Framebuffer() = default;
 /// rasterization. Vulkan requires matching sample counts for these attachments.
 static bool IsMixedSamplesTarget(std::span<ImageView*, NUM_RT> color_buffers,
                                  const ImageView* depth_buffer) {
-    if (depth_buffer == nullptr || depth_buffer->Samples() == VK_SAMPLE_COUNT_1_BIT) {
+    if (!depth_buffer || !depth_buffer->RenderTarget() ||
+        depth_buffer->Samples() == VK_SAMPLE_COUNT_1_BIT) {
         return false;
     }
     bool has_color = false;
     for (const ImageView* const color_buffer : color_buffers) {
-        if (color_buffer == nullptr) {
+        if (!color_buffer || !color_buffer->RenderTarget()) {
             continue;
         }
         if (color_buffer->Samples() != VK_SAMPLE_COUNT_1_BIT) {
@@ -3874,7 +3875,10 @@ void Framebuffer::CreateFramebuffer(TextureCacheRuntime& runtime,
     u32 height = (std::numeric_limits<u32>::max)();
     for (size_t index = 0; index < NUM_RT; ++index) {
         const ImageView* const color_buffer = color_buffers[index];
-        if (!color_buffer) {
+        // Failed allocation/creation can leave a non-null ImageView wrapper
+        // without a VkImageView. Vulkan cannot attach VK_NULL_HANDLE: treat
+        // that guest slot as absent, as Lichii's framebuffer does.
+        if (!color_buffer || !color_buffer->RenderTarget()) {
             renderpass_key.color_formats[index] = PixelFormat::Invalid;
             continue;
         }
@@ -3897,7 +3901,7 @@ void Framebuffer::CreateFramebuffer(TextureCacheRuntime& runtime,
     const size_t num_colors = attachments.size();
     VkImage depth_image = VK_NULL_HANDLE;
     VkImageAspectFlags depth_aspect_mask = 0;
-    if (depth_buffer) {
+    if (depth_buffer && depth_buffer->RenderTarget()) {
         width = (std::min)(width, is_rescaled ? resolution.ScaleUp(depth_buffer->size.width)
                                             : depth_buffer->size.width);
         height = (std::min)(height, is_rescaled ? resolution.ScaleUp(depth_buffer->size.height)
@@ -3998,7 +4002,7 @@ void Framebuffer::CreateMixedSamplesFramebuffer(TextureCacheRuntime& runtime,
     const size_t num_colors = attachments.size() - 1;
     boost::container::small_vector<VkImageView, NUM_RT * 2 + 2> mixed_attachments;
     for (const ImageView* const color_buffer : color_buffers) {
-        if (!color_buffer) {
+        if (!color_buffer || !color_buffer->RenderTarget()) {
             continue;
         }
         const VkFormat vk_format = MaxwellToVK::SurfaceFormat(runtime.device, FormatType::Optimal,
