@@ -44,6 +44,7 @@ struct ClearColorPipelineKey {
     VkRenderPass renderpass;
     u32 color_slot;
     u32 num_slots;
+    VkSampleCountFlagBits samples;
 };
 
 struct BlitDepthStencilPipelineKey {
@@ -54,6 +55,7 @@ struct BlitDepthStencilPipelineKey {
     u8 stencil_mask;
     u32 stencil_compare_mask;
     u32 stencil_ref;
+    VkSampleCountFlagBits samples;
 };
 
 enum class MSAACopyFormatClass : u32 {
