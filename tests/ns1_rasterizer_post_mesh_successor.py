@@ -621,6 +621,17 @@ POST_2026_12_11_RASTERIZER_INVERSE = [
 
 def restore_native_rasterizer_post_mesh(name: str, source: str) -> str:
 
+    # The Dec12 masked-colour-clear fix passes the actual nonzero MRT index
+    # to the blitter. Reverse ONLY its byte-pinned one-line successor on this
+    # historical audit copy. Never remove this fix from the live rasterizer.
+    if name.split("/")[-1] == "vulkan_rasterizer.cpp" and _git_blob(source) == "8a2a6b1f56dd015b1de192727b8d56977e236760":
+        current = "            blit_image.ClearColor(framebuffer, regs.clear_surface.RT, color_mask, regs.clear_color, dst_region);"
+        previous = "            blit_image.ClearColor(framebuffer, color_mask, regs.clear_color, dst_region);"
+        assert source.count(current) == 1, ("masked clear historical inverse drift", name)
+        source = source.replace(current, previous, 1)
+        assert _git_blob(source) == "9181284337bf81cbf2fb4a6f0eef050bfde6c732", (
+            "masked clear predecessor drift", name)
+
     # A strict whole-file inverse of subsequent source fixes through 11 Dec:
     # dynamic state pipeline lifetime, blending, presentation and sync.
     # Do NOT bypass the original mesh/descriptor assertions below.
