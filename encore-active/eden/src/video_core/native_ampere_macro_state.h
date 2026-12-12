@@ -85,16 +85,21 @@ public:
         position_pointer=index;
         return true;
     }
-    [[nodiscard]] bool BindPosition(Word start_pc) {
+    [[nodiscard]] bool BindPosition(Word start_pc, bool advance_out_of_range=true) {
         std::scoped_lock lock{bank->mutex};
         // A bind stores the instruction PC without executing it. Out-of-RAM
-        // entries can be uploaded (including unused/sentinel entries); only
-        // attempting to EXECUTE an invalid PC is an interpreter failure.
+        // entries may be uploaded as unused/sentinel entries; attempting to
+        // EXECUTE one still fails. Native 3D increments the upload register
+        // even past the table (Maxwell3D::ProcessMacroBind); native Compute
+        // only advances its private pointer for a valid slot (Lichii
+        // KeplerCompute::ProcessNativeMethod).
         if (position_pointer < bank->positions.size()) {
             bank->positions[position_pointer]=start_pc;
             bank->bound[position_pointer]=true;
+            ++position_pointer;
+        } else if (advance_out_of_range) {
+            ++position_pointer;
         }
-        ++position_pointer;
         return true;
     }
     template<class Read, class Emit>
