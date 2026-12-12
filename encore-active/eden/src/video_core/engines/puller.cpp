@@ -1272,14 +1272,22 @@ void Puller::CallNativeCompute(DmaPusher& pusher, u32 method,
     // guest explicitly selects a Compute upload via 0x45/0x47. Do not
     // manufacture an empty Compute macro bank for a 3D-shared invocation.
     // The chosen bank remains channel-local and both share the same DRAM.
-    if ((method == 0x45 || method == 0x47) && !native_compute) {
-        const auto banks = Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance()
-                               .AcquireNativeMacroBanks(&pusher.channel_state);
-        if (!banks)
-            pusher.FailNativeSubmission("Native Compute process code bank unavailable");
-        native_compute = std::make_unique<Tegra::NativeAmpereMacroState>(
-            &native_mme_dram, banks->compute);
-    }
+    // Uploads issued by the Compute MME itself can first select the
+    // Compute-only TU104 bank, just like direct GPFIFO writes. Lichii's
+    // ProcessNativeMethod switches the active macro owner on 0x45/0x47.
+    const auto select_compute_upload_bank = [&]() -> Tegra::NativeAmpereMacroState* {
+        if (!native_compute) {
+            const auto banks = Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance()
+                                   .AcquireNativeMacroBanks(&pusher.channel_state);
+            if (!banks)
+                pusher.FailNativeSubmission("Native Compute process code bank unavailable");
+            native_compute = std::make_unique<Tegra::NativeAmpereMacroState>(
+                &native_mme_dram, banks->compute);
+        }
+        return native_compute.get();
+    };
+    if (method == 0x45 || method == 0x47)
+        select_compute_upload_bank();
     if (!native_compute && !native_3d) {
         const auto banks = Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance()
                                .AcquireNativeMacroBanks(&pusher.channel_state);
@@ -1299,33 +1307,33 @@ void Puller::CallNativeCompute(DmaPusher& pusher, u32 method,
         // and silently ignoring all future methods on this guest channel.
         pusher.FailNativeSubmission(reason);
     };
-    if (!native_compute_macro_method && method >= 0x45 && method <= 0x48) {
-        if (method == 0x45) {
-            if (values.size() != 1 || !compute_macro->SetCodePointer(values[0]))
+    // Publish native Compute uploads through the SAME owner whether
+    // they arrive from the GPFIFO or from a staged MME-generated method.
+    // The Kepler NS1 CallMethod must never receive TU104 code words.
+    const auto upload_native = [&](u32 reg, u32 value) {
+        auto* const bank = (reg == 0x45 || reg == 0x47)
+                               ? select_compute_upload_bank()
+                               : (native_compute ? native_compute.get() : native_3d.get());
+        if (reg == 0x45) {
+            if (!bank->SetCodePointer(value))
                 fail("compute MME code pointer invalid");
-        } else if (method == 0x46) {
-            for (u32 value : values)
-                if (!compute_macro->PushCode(value)) {
-                    fail("compute MME upload exceeded code RAM");
-                    break;
-                }
-        } else if (method == 0x47) {
-            if (values.size() != 1 || !compute_macro->SetPositionPointer(values[0]))
+        } else if (reg == 0x46) {
+            if (!bank->PushCode(value))
+                fail("compute MME upload exceeded code RAM");
+        } else if (reg == 0x47) {
+            if (!bank->SetPositionPointer(value))
                 fail("compute MME position pointer invalid");
-        } else {
-            for (u32 value : values)
-                if (!compute_macro->BindPosition(value)) {
-                    fail("compute MME entry not uploaded");
-                    break;
-                }
+        } else if (reg == 0x48) {
+            if (!bank->BindPosition(value))
+                fail("compute MME entry not uploaded");
         }
-        // Lichii's C7C0 owner records every upload method in its native
-        // register file before changing code/position RAM. MME_READ of
-        // 0x45..0x48 must observe the last uploaded argument, not zero or
-        // an unrelated legacy Kepler value. Do not invoke the NS1 uploader.
-        if (!values.empty())
-            pusher.channel_state.payload->kepler_compute.regs.reg_array[method] =
-                values.back();
+        pusher.channel_state.payload->kepler_compute.regs.reg_array[reg] = value;
+    };
+    if (!native_compute_macro_method && method >= 0x45 && method <= 0x48) {
+        if ((method == 0x45 || method == 0x47) && values.size() != 1)
+            fail("invalid compute MME upload pointer packet");
+        for (u32 value : values)
+            upload_native(method, value);
         return;
     }
     if (method >= 0xe00) {
@@ -1380,6 +1388,11 @@ void Puller::CallNativeCompute(DmaPusher& pusher, u32 method,
                 // specialized native QMD owner already dispatches it.
                 engine.regs.reg_array[reg] = value;
                 ProcessNativeComputeQmd(pusher, reg, value, subchannel);
+            } else if (reg >= 0x45 && reg <= 0x48) {
+                // Native MME uploads can be generated by another macro.
+                // Direct and emitted writes must share the same TU104
+                // code/position owner, not the legacy Kepler uploader.
+                upload_native(reg, value);
             } else if (Tegra::NativeComputePlainRegister(reg)) {
                 // Commit the validated register snapshot in emission order.
                 if (reg >= NativeComputeLegacyEnd)
