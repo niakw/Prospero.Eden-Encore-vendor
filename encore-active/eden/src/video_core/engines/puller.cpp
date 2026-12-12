@@ -1024,59 +1024,46 @@ void Puller::CallNative3D(DmaPusher& pusher, u32 method,
                               draw.base_instance, draw.instances);
         }
     };
-    if (!native_macro_method) {
-        // C797 TU104 upload methods own a separate 96-bit code bank, but
-        // their ordinary Maxwell3D registers remain readable by MME_READ.
-        // Lichii/Eglantine publish the shadow-applied method value before
-        // uploading, and advance the visible instruction/bind cursors for
-        // each word. Bypassing that state leaves valid macro register reads
-        // stuck at zero even after the code and position RAM are populated.
-        // Never call the legacy Maxwell macro uploader for native code.
-        const auto upload_reg = [&](u32 address, u32 raw) -> u32 {
-            using Shadow = Tegra::Engines::Maxwell3D::Regs::ShadowRamControl;
-            const auto mode = engine.shadow_state.shadow_ram_control;
-            u32 applied = raw;
-            if (mode == Shadow::Track || mode == Shadow::TrackWithFilter)
-                engine.shadow_state.reg_array[address] = raw;
-            else if (mode == Shadow::Replay)
-                applied = engine.shadow_state.reg_array[address];
-            engine.regs.reg_array[address] = applied;
-            return applied;
-        };
-        if (method==MAXWELL3D_REG_INDEX(load_mme.instruction_ptr)) {
-            if (values.size()!=1 ||
-                !native_3d->SetCodePointer(upload_reg(method, values[0])))
+    // One C797 code/position RAM owner for BOTH GPFIFO uploads and method
+    // writes emitted by a guest MME macro. Upstream Maxwell3D::ProcessMethodCall
+    // dispatches those writes through its native macro owner, not the NS1
+    // Maxwell uploader. Keep shadow replay and visible cursor increments.
+    const auto upload_native = [&](u32 address, u32 raw) {
+        using Shadow = Tegra::Engines::Maxwell3D::Regs::ShadowRamControl;
+        const auto mode = engine.shadow_state.shadow_ram_control;
+        u32 value = raw;
+        if (mode == Shadow::Track || mode == Shadow::TrackWithFilter)
+            engine.shadow_state.reg_array[address] = raw;
+        else if (mode == Shadow::Replay)
+            value = engine.shadow_state.reg_array[address];
+        engine.regs.reg_array[address] = value;
+
+        if (address == MAXWELL3D_REG_INDEX(load_mme.instruction_ptr)) {
+            if (!native_3d->SetCodePointer(value))
                 fail("instruction pointer outside 96-bit code RAM");
-            return;
-        }
-        if (method==MAXWELL3D_REG_INDEX(load_mme.instruction)) {
-            for (u32 raw : values) {
-                const u32 value = upload_reg(method, raw);
-                if (!native_3d->PushCode(value)) {
-                    fail("native MME upload outside code RAM");
-                    return;
-                }
-                ++engine.regs.reg_array[MAXWELL3D_REG_INDEX(load_mme.instruction_ptr)];
-            }
-            return;
-        }
-        if (method==MAXWELL3D_REG_INDEX(load_mme.start_address_ptr)) {
-            if (values.size()!=1 ||
-                !native_3d->SetPositionPointer(upload_reg(method, values[0])))
+        } else if (address == MAXWELL3D_REG_INDEX(load_mme.instruction)) {
+            if (!native_3d->PushCode(value))
+                fail("native MME upload outside code RAM");
+            ++engine.regs.reg_array[MAXWELL3D_REG_INDEX(load_mme.instruction_ptr)];
+        } else if (address == MAXWELL3D_REG_INDEX(load_mme.start_address_ptr)) {
+            if (!native_3d->SetPositionPointer(value))
                 fail("invalid native macro bind pointer");
-            return;
+        } else if (address == MAXWELL3D_REG_INDEX(load_mme.start_address)) {
+            if (!native_3d->BindPosition(value))
+                fail("invalid 96-bit macro entry");
+            ++engine.regs.reg_array[MAXWELL3D_REG_INDEX(load_mme.start_address_ptr)];
         }
-        if (method==MAXWELL3D_REG_INDEX(load_mme.start_address)) {
-            for (u32 raw : values) {
-                const u32 value = upload_reg(method, raw);
-                if (!native_3d->BindPosition(value)) {
-                    fail("invalid 96-bit macro entry");
-                    return;
-                }
-                ++engine.regs.reg_array[MAXWELL3D_REG_INDEX(load_mme.start_address_ptr)];
-            }
-            return;
-        }
+    };
+    if (!native_macro_method &&
+        method >= MAXWELL3D_REG_INDEX(load_mme.instruction_ptr) &&
+        method <= MAXWELL3D_REG_INDEX(load_mme.start_address)) {
+        if ((method == MAXWELL3D_REG_INDEX(load_mme.instruction_ptr) ||
+             method == MAXWELL3D_REG_INDEX(load_mme.start_address_ptr)) &&
+            values.size() != 1)
+            fail("invalid native MME upload pointer packet");
+        for (u32 raw : values)
+            upload_native(method, raw);
+        return;
     }
     if (method>=0xe00) {
         if (method>=0x1000 || values.empty()) {
@@ -1118,7 +1105,15 @@ void Puller::CallNative3D(DmaPusher& pusher, u32 method,
             return addr < Tegra::Engines::Maxwell3D::Regs::NUM_REGS;
         };
         const auto commit = [&](u32 addr, u32 value) {
-            write_native_register(addr, value, true);
+            if (addr >= MAXWELL3D_REG_INDEX(load_mme.instruction_ptr) &&
+                addr <= MAXWELL3D_REG_INDEX(load_mme.start_address)) {
+                // Commit validated MME-generated uploads to the same TU104
+                // code/position RAM as direct GPFIFO uploads. The legacy
+                // Maxwell3D::CallMethod would update only NS1 macro state.
+                upload_native(addr, value);
+            } else {
+                write_native_register(addr, value, true);
+            }
         };
         const auto mme_dma_effect =
             [&](u32 address, u32 count, std::vector<u32>& fifo,
