@@ -6371,7 +6371,52 @@ def restore_quiet_shader_hash_owner(name, source):
     assert blob(source.encode()) == "24030483f32a7864c7901eb3c6b37294437144a2", ("quiet shader hash predecessor drift", name)
     return source
 
+def restore_fc27_error_receipt(name: str, source: str)->str:
+    """Reverse ONLY the reviewed per-PipelineCache diagnostic successor.
+
+    Keep the historical packed-R16 source oracle strict: verify complete
+    source blobs on both sides, then give its unchanged reverse routine the
+    byte-identical predecessor. This never edits the shipping owner.
+    """
+    if name != "vk_pipeline_cache_cost.cpp":
+        return source
+    predecessor = "75627a0cdcb65a97814047b9610e8377c7eb94ef"
+    successor = "6a4c480c4c457b28924a47b9e7e7b25f31601d39"
+    current = blob(source.encode())
+    if current == predecessor:
+        return source
+    assert current == successor, ("unreviewed FC27 reporter source", name, current)
+    replacements = (
+        (
+            "void ReportNativeShaderException(std::atomic<unsigned>& reported, const char* kind, u64 key,",
+            "void ReportNativeShaderException(const char* kind, u64 key,"
+        ),
+        (
+            "    // This cache lifetime owns its own bounded report budget. FC27 had 55\n"
+            "    // distinct failed graphics first uses; 24 process-global receipts were\n"
+            "    // insufficient even for one run and concealed the remaining causes.\n"
+            "    if (reported.fetch_add(1, std::memory_order_relaxed) >= 128) return;",
+            "    static std::atomic<unsigned> reported{0};\n"
+            "    if (reported.fetch_add(1, std::memory_order_relaxed) >= 24) return;"
+        ),
+        (
+            'ReportNativeShaderException(shader_error_receipts, "graphics", key.Hash(), exception);',
+            'ReportNativeShaderException("graphics", key.Hash(), exception);'
+        ),
+        (
+            'ReportNativeShaderException(shader_error_receipts, "compute", key.Hash(), exception);',
+            'ReportNativeShaderException("compute", key.Hash(), exception);'
+        ),
+    )
+    for newer, older in replacements:
+        assert source.count(newer) == 1, ("FC27 reporter reverse hunk drift", name, newer)
+        source = source.replace(newer, older, 1)
+    assert blob(source.encode()) == predecessor, ("FC27 reporter predecessor drift", name, blob(source.encode()))
+    return source
+
+
 def restore_packed_r16(name, source):
+    source = restore_fc27_error_receipt(name, source)
     # The PS5-only FC27 deterministic retry policy postdates this historical
     # dynamic-handle receipt. Reverse ONLY the exact selected reviewed owner
     # on an in-memory audit copy; keep the live retry fix and all old seals.

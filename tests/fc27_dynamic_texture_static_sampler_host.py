@@ -31,54 +31,10 @@ def git_blob(text: str)->str:
 successors=json.loads((ROOT/"tests/fc27_dynamic_pipeline_successors.json").read_text())
 assert successors["schema"]==1
 
-def restore_fc27_error_receipt(name: str, source: str)->str:
-    """Reverse ONLY the reviewed per-PipelineCache diagnostic successor.
-
-    Keep the historical packed-R16 source oracle strict: verify complete
-    source blobs on both sides, then give its unchanged reverse routine the
-    byte-identical predecessor. This never edits the shipping owner.
-    """
-    if name != "vk_pipeline_cache_cost.cpp":
-        return source
-    predecessor = "75627a0cdcb65a97814047b9610e8377c7eb94ef"
-    successor = "6a4c480c4c457b28924a47b9e7e7b25f31601d39"
-    current = git_blob(source)
-    if current == predecessor:
-        return source
-    assert current == successor, ("unreviewed FC27 reporter source", name, current)
-    replacements = (
-        (
-            "void ReportNativeShaderException(std::atomic<unsigned>& reported, const char* kind, u64 key,",
-            "void ReportNativeShaderException(const char* kind, u64 key,"
-        ),
-        (
-            "    // This cache lifetime owns its own bounded report budget. FC27 had 55\n"
-            "    // distinct failed graphics first uses; 24 process-global receipts were\n"
-            "    // insufficient even for one run and concealed the remaining causes.\n"
-            "    if (reported.fetch_add(1, std::memory_order_relaxed) >= 128) return;",
-            "    static std::atomic<unsigned> reported{0};\n"
-            "    if (reported.fetch_add(1, std::memory_order_relaxed) >= 24) return;"
-        ),
-        (
-            'ReportNativeShaderException(shader_error_receipts, "graphics", key.Hash(), exception);',
-            'ReportNativeShaderException("graphics", key.Hash(), exception);'
-        ),
-        (
-            'ReportNativeShaderException(shader_error_receipts, "compute", key.Hash(), exception);',
-            'ReportNativeShaderException("compute", key.Hash(), exception);'
-        ),
-    )
-    for newer, older in replacements:
-        assert source.count(newer) == 1, ("FC27 reporter reverse hunk drift", name, newer)
-        source = source.replace(newer, older, 1)
-    assert git_blob(source) == predecessor, ("FC27 reporter predecessor drift", name, git_blob(source))
-    return source
-
-
 def audited_source(path: Path)->str:
     # First replay the shared descriptor ABI receipts; then recover the
     # precise historical FC27 pipeline-owner snapshot. Do not waive hashes.
-    source=restore_packed_r16(path.name, restore_fc27_error_receipt(path.name, path.read_text()))
+    source=restore_packed_r16(path.name, path.read_text())
     record=successors["owners"][path.name]
     if git_blob(source)!=record["current"]:
         return source
