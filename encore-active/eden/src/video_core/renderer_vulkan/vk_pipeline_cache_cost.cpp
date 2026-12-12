@@ -165,12 +165,14 @@ struct ColdShaderMissTrace {
 // The normal LOG_ERROR shader exceptions are absent from quiet PS5 captures.
 // One bounded sample per failed first-use translation makes the already
 // recorded MISS key actionable; never instrument frame-time cache hits.
-void ReportNativeShaderException(const char* kind, u64 key,
+void ReportNativeShaderException(std::atomic<unsigned>& reported, const char* kind, u64 key,
                                  const std::exception& exception) noexcept {
     if (!::Eden::Performance::detailed_gpu_profile.load(std::memory_order_relaxed))
         return;
-    static std::atomic<unsigned> reported{0};
-    if (reported.fetch_add(1, std::memory_order_relaxed) >= 24) return;
+    // This cache lifetime owns its own bounded report budget. FC27 had 55
+    // distinct failed graphics first uses; 24 process-global receipts were
+    // insufficient even for one run and concealed the remaining causes.
+    if (reported.fetch_add(1, std::memory_order_relaxed) >= 128) return;
     char reason[161]{};
     const char* message = exception.what();
     for (std::size_t i = 0; i < sizeof(reason) - 1 && message && message[i]; ++i) {
@@ -2489,7 +2491,7 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
     if (::Eden::Performance::detailed_gpu_profile.load(std::memory_order_relaxed) &&
         !Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance()
              .CaptureGraphicsTicket(maxwell3d))
-        ReportNativeShaderException("graphics", key.Hash(), exception);
+        ReportNativeShaderException(shader_error_receipts, "graphics", key.Hash(), exception);
     // Failed first-use shaders can be retried. Do not rebuild their CFGs or
     // write .ash dumps on the normal quiet PS5 path: this is optional debug
     // work on the same GPU-owner thread that already failed translation.
@@ -2920,7 +2922,7 @@ std::unique_ptr<ComputePipeline> PipelineCache::CreateComputePipeline(
 #ifdef PS5_NATIVE
     GuestShaderRetryPolicy::ObserveFailure(exception.what());
     if (::Eden::Performance::detailed_gpu_profile.load(std::memory_order_relaxed))
-        ReportNativeShaderException("compute", key.Hash(), exception);
+        ReportNativeShaderException(shader_error_receipts, "compute", key.Hash(), exception);
 #endif
     LOG_ERROR(Render_Vulkan, "{}", exception.what());
     return nullptr;

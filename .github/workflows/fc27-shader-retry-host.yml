@@ -5,6 +5,8 @@ on:
     branches: [main]
     paths:
       - "encore-active/eden/src/video_core/renderer_vulkan/vk_pipeline_cache_cost.cpp"
+      - "encore-active/eden/src/video_core/renderer_vulkan/vk_pipeline_cache.h"
+      - "tests/fc27_shader_error_receipt_host.py"
       - "encore-active/eden/src/video_core/renderer_vulkan/guest_shader_retry_policy.h"
       - "tests/fc27_shader_retry_policy_host.cpp"
       - ".github/workflows/fc27-shader-retry-host.yml"
@@ -42,6 +44,8 @@ jobs:
               -Iencore-active/eden/src tests/fc27_shader_retry_policy_host.cpp -o "/tmp/fc27-retry-${cc}"
             "/tmp/fc27-retry-${cc}"
           done
+      - name: Test real per-cache exception reporting under bounded concurrency
+        run: python3 -B tests/fc27_shader_error_receipt_host.py
       - name: Scope of proof
         run: |
           echo "Only host source and retry policy validated; PS5 rendering, gameplay and frame pacing NOT TESTED." >> "$GITHUB_STEP_SUMMARY"
