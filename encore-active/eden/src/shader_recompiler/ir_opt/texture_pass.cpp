@@ -873,10 +873,11 @@ constexpr u32 HandleFieldMask(u32 width) {
     return width >= 32 ? ~0U : (1U << width) - 1U;
 }
 
-// A loop Phi can carry a handle through a pure SSA alias without changing it.
-// Such a backedge adds no new value: the non-recursive incoming operands still
-// have to agree exactly. Do not ignore arithmetic, selects or other cycles;
-// those could change the handle on each iteration.
+// A loop Phi can preserve a texture handle through SSA aliases and exact
+// integer identities. Ignore only backedges proved to carry the Phi unchanged:
+// OR/XOR/ADD 0, AND all-ones, MUL 1, or SHL 0. Non-neutral operations
+// can change the descriptor in later iterations and MUST still be rejected.
+// This is narrower than Lichii's general dynamic handle-program evaluator.
 bool IsUnchangedPhiBackedge(IR::Value incoming, const IR::Inst* phi) {
     boost::container::small_vector<const IR::Inst*, 16> visited;
     for (u32 depth = 0; depth < 16; ++depth) {
@@ -884,11 +885,44 @@ bool IsUnchangedPhiBackedge(IR::Value incoming, const IR::Inst* phi) {
         if (source == phi) return true;
         if (!source || std::ranges::find(visited, source) != visited.end()) return false;
         visited.push_back(source);
+        const auto follow_neutral_binary = [&](u32 neutral) {
+            const IR::Value lhs = source->Arg(0).Resolve();
+            const IR::Value rhs = source->Arg(1).Resolve();
+            if (lhs.IsImmediate() && lhs.Type() == IR::Type::U32 &&
+                lhs.U32() == neutral) {
+                incoming = rhs;
+                return true;
+            }
+            if (rhs.IsImmediate() && rhs.Type() == IR::Type::U32 &&
+                rhs.U32() == neutral) {
+                incoming = lhs;
+                return true;
+            }
+            return false;
+        };
         switch (source->GetOpcode()) {
         case IR::Opcode::Identity:
         case IR::Opcode::ConditionRef:
             incoming = source->Arg(0);
             break;
+        case IR::Opcode::BitwiseOr32:
+        case IR::Opcode::BitwiseXor32:
+        case IR::Opcode::IAdd32:
+            if (!follow_neutral_binary(0)) return false;
+            break;
+        case IR::Opcode::BitwiseAnd32:
+            if (!follow_neutral_binary(~u32{0})) return false;
+            break;
+        case IR::Opcode::IMul32:
+            if (!follow_neutral_binary(1)) return false;
+            break;
+        case IR::Opcode::ShiftLeftLogical32: {
+            const IR::Value rhs = source->Arg(1).Resolve();
+            if (!rhs.IsImmediate() || rhs.Type() != IR::Type::U32 ||
+                rhs.U32() != 0) return false;
+            incoming = source->Arg(0);
+            break;
+        }
         default:
             return false;
         }
