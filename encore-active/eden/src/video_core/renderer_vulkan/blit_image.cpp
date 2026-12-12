@@ -514,6 +514,18 @@ void RecordShaderReadBarrier(Scheduler& scheduler, const ImageView& image_view) 
     });
 }
 
+// VkSubpass color references are keyed by guest slot up to the last bound
+// attachment, not by the number of non-null render targets.
+[[nodiscard]] u32 NumColorSlots(const Framebuffer* framebuffer) {
+    u32 num_slots = 0;
+    for (u32 slot = 0; slot < VideoCommon::NUM_RT; ++slot) {
+        if (framebuffer->ColorAttachment(slot)) {
+            num_slots = slot + 1;
+        }
+    }
+    return num_slots;
+}
+
 [[nodiscard]] VkSampleCountFlagBits SampleCountFlag(u32 num_samples) {
     switch (num_samples) {
     case 2:
@@ -928,12 +940,18 @@ void BlitImageHelper::ConvertS8D24ToABGR8(const Framebuffer* dst_framebuffer,
     ConvertDepthStencil(*convert_s8d24_to_abgr8_pipeline, dst_framebuffer, src_image_view);
 }
 
-void BlitImageHelper::ClearColor(const Framebuffer* dst_framebuffer, u8 color_mask,
-                                 const std::array<f32, 4>& clear_color,
+void BlitImageHelper::ClearColor(const Framebuffer* dst_framebuffer, u32 color_slot,
+                                 u8 color_mask, const std::array<f32, 4>& clear_color,
                                  const Region2D& dst_region) {
-    const BlitImagePipelineKey key{
+    const u32 num_slots = NumColorSlots(dst_framebuffer);
+    if (color_slot >= VideoCommon::NUM_RT || num_slots <= color_slot ||
+        !dst_framebuffer->ColorAttachment(color_slot)) {
+        return; // Never create a pipeline with a nonexistent guest attachment.
+    }
+    const ClearColorPipelineKey key{
         .renderpass = dst_framebuffer->RenderPass(),
-        .operation = Tegra::Engines::Fermi2D::Operation::BlendPremult,
+        .color_slot = color_slot,
+        .num_slots = num_slots,
     };
     const VkPipeline pipeline = FindOrEmplaceClearColorPipeline(key);
     const VkPipelineLayout layout = *clear_color_pipeline_layout;
@@ -1371,14 +1389,18 @@ VkPipeline BlitImageHelper::FindOrEmplaceDepthStencilPipeline(const BlitImagePip
     return *blit_depth_stencil_pipelines.back();
 }
 
-VkPipeline BlitImageHelper::FindOrEmplaceClearColorPipeline(const BlitImagePipelineKey& key) {
+VkPipeline BlitImageHelper::FindOrEmplaceClearColorPipeline(const ClearColorPipelineKey& key) {
     const auto it = std::ranges::find(clear_color_keys, key);
     if (it != clear_color_keys.end()) {
         return *clear_color_pipelines[std::distance(clear_color_keys.begin(), it)];
     }
     clear_color_keys.push_back(key);
     const std::array stages = MakeStages(*clear_color_vert, *clear_color_frag);
-    const VkPipelineColorBlendAttachmentState color_blend_attachment_state{
+    // Only the selected guest slot may write; the other bound targets must
+    // preserve their values when a partial-channel clear is drawn.
+    std::array<VkPipelineColorBlendAttachmentState, VideoCommon::NUM_RT>
+        color_blend_attachment_states{};
+    color_blend_attachment_states[key.color_slot] = {
         .blendEnable = VK_TRUE,
         .srcColorBlendFactor = VK_BLEND_FACTOR_CONSTANT_COLOR,
         .dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR,
@@ -1395,8 +1417,8 @@ VkPipeline BlitImageHelper::FindOrEmplaceClearColorPipeline(const BlitImagePipel
         .flags = 0,
         .logicOpEnable = VK_FALSE,
         .logicOp = VK_LOGIC_OP_CLEAR,
-        .attachmentCount = 1,
-        .pAttachments = &color_blend_attachment_state,
+        .attachmentCount = key.num_slots,
+        .pAttachments = color_blend_attachment_states.data(),
         .blendConstants = {0.0f, 0.0f, 0.0f, 0.0f},
     };
     const VkPipelineInputAssemblyStateCreateInfo input_assembly_ci = GetPipelineInputAssemblyStateCreateInfo(device);
