@@ -16,14 +16,14 @@ end=src.index("    case IR::Opcode::CompositeExtractU32x3:",start)
 selected=src[start:end]
 for proof in ("source->GetOpcode() == IR::Opcode::GetCbufU32x2",
               "word->offset += 4U;", "if (element.U32() == 1)",
-              "DynamicDescriptorCount(word->offset, size_shift",
-              "DynamicDescriptorIndexLimit(word->dynamic_offset, size_shift)",
               "element.U32() < 2", "if (!word) return std::nullopt;"):
     assert proof in selected,proof
 start=src.index("u32 DynamicDescriptorCount(")
 end=src.index("// The elements a dynamic offset",start)
 count_helper=src[start:end]
 assert count_helper.count("max_cbuf_bytes - base_offset")==1
+# The upper lane does not consume another whole eight-byte table slot.
+assert "word->count =" not in selected
 cpp=r'''
 #include <algorithm>
 #include <array>
@@ -104,11 +104,14 @@ int main(){
     auto hi=probe(&wide,IR::Value::Imm(1));
     assert(lo && lo->index==2 && lo->offset==0x104 && lo->count==7);
     assert(hi && hi->index==2 && hi->offset==0x108 && hi->count==7);
-    env.dynamic=true;env.base=240;env.initial_count=2;
+    env.dynamic=true;env.base=240;
+    env.initial_count=DynamicDescriptorCount(240,3,16);
+    assert(env.initial_count==2);
     lo=probe(&wide,IR::Value::Imm(0));
     hi=probe(&wide,IR::Value::Imm(1));
     assert(lo && lo->offset==240 && lo->count==2);
-    assert(hi && hi->offset==244 && hi->count==1);
+    // Both 8-byte pairs fit: upper words end at 248 and 256.
+    assert(hi && hi->offset==244 && hi->count==2);
     env.base=64;env.initial_count=16;
     hi=probe(&wide,IR::Value::Imm(1));
     assert(hi && hi->offset==68 && hi->count==16);
@@ -126,13 +129,16 @@ int main(){
         catch(const NotImplementedException&){++denied;}
     }
     assert(denied==4);
-    std::puts("FC27_WIDE_CBUF_LANE_PASS fixed=2 dynamic_bounds=2 provenance_negative=4 ps5=NOT_TESTED");
+    std::puts("FC27_WIDE_CBUF_LANE_PASS fixed=2 shared_pair_extent=1 provenance_negative=4 ps5=NOT_TESTED");
 }
 '''.replace("__COUNT_HELPER__",count_helper).replace("__ACTUAL_CASE__",selected)
 assert "__ACTUAL_CASE__" not in cpp and "__COUNT_HELPER__" not in cpp
 mutants={"current":cpp,
          "wrong_lane":cpp.replace("word->offset += 4U;","word->offset += 8U;",1),
-         "first_lane_only":cpp.replace("element.U32() < 2","element.U32() == 0",1)}
+         "first_lane_only":cpp.replace("element.U32() < 2","element.U32() == 0",1),
+         "wrong_upper_extent":cpp.replace("word->offset += 4U;",
+              "word->offset += 4U; if (!word->dynamic_offset.IsEmpty()) "
+              "word->count = DynamicDescriptorCount(word->offset,3,16);",1)}
 compilers=[x for x in ("clang++","g++") if shutil.which(x)]
 assert compilers,"host compiler missing"
 with tempfile.TemporaryDirectory(prefix="fc27-wide-cbuf-") as tmp:
