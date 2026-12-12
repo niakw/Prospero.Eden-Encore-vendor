@@ -68,6 +68,9 @@ inline RegisterPressure PrepareRegisterPressure(const Instruction& input, u32 re
         operand(16); operand(24); operand(32); break;
     case 0x223: // FFMA uses a third real source register at bit 64.
         operand(16); operand(24); operand(32); operand(64); break;
+    // The 0xc08 FSEL B operand is a uniform register, not a GPR.
+    // Preserve only the genuine destination and A GPRs under spilling.
+    case 0xc08: operand(16); operand(24); break;
     case 0x80b: operand(24); break;
     case 0x20b: operand(24); operand(32); break;
     case 0x820: case 0x421: case 0x817:
