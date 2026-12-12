@@ -2589,16 +2589,24 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
             [[fallthrough]];
         case 0x305: case 0x905: case 0xb05: case 0xd05: { // F2I register/literal/CBUF/uniform source
             const u32 control = insn.words[2] & ~(opcode == 0xd05 ? 0x08000000U : 0U);
-            const bool half = opcode == 0x305 && control == 0x0010f000;
+            // Ampere F2I.U16.F16.TRUNC.NTZ is a half-float source
+            // converted to an unsigned 16-bit integer (Lichii #3373).
+            // It requires F16 extraction before Maxwell's F2I, unlike
+            // the similarly encoded F32 U16 form.
+            const bool half_short_trunc = opcode == 0x305 && control == 0x0010e800;
+            const bool half = (opcode == 0x305 && control == 0x0010f000) ||
+                              half_short_trunc;
             const bool small = control == 0x00212800;
             // 32-bit result: bits 78-79 round (RN/RM/RP/RZ, Maxwell's order), bit 80 FTZ.
             const bool word = (control & ~0x1c100U) == 0x00203000;
             // Truncating conversion to an 8- or 16-bit integer (destination size field, bits 75-76,
             // = 0 or 1).
             const bool byte = (control & ~0x100U) == 0x0021e000;
-            const bool short_word = (control & ~0x100U) == 0x0021e800;
+            const bool short_word = (control & ~0x100U) == 0x0021e800 ||
+                                    half_short_trunc;
             if ((!half && !small && !word && !byte && !short_word) ||
-                (opcode != 0xb05 && opcode != 0x905 && (insn.words[1] & 0xffffff00U))) {
+                (opcode != 0xb05 && opcode != 0x905 &&
+                 (insn.words[1] & ~(half_short_trunc ? 0x100000ffU : 0xffU)))) {
                 return fail(index, "native float-to-integer conversion mode");
             }
             const bool is_signed = insn.Bits(72, 1);
@@ -2611,7 +2619,11 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
                        opcode == 0x905 ? 252U : insn.Bits(32, 8);
             if (source == ~0U) return fail(index, "native uniform conversion source");
             if (half) {
-                extract_half({source, 2, false, false}, 0, 252);
+                // word1 bit 28 selects .H1 for F16 truncation; the
+                // default .H0 stays unchanged for legacy half modes.
+                const u32 swizzle = half_short_trunc && insn.Bits(60, 1)
+                                        ? 3U : 2U;
+                extract_half({source, swizzle, false, false}, 0, 252);
                 source = 252;
             }
             if (!is_signed) {
