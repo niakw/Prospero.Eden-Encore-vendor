@@ -25,6 +25,15 @@ struct Branch {
         return {BranchKind::DirectCall, 0xff};
     return {};
 }
+// A64 BL encodes a signed 26-bit PC-relative displacement in instruction
+// words. Return its ACTUAL destination, not the faulting thread's saved PC.
+// Call only after Decode() reports DirectCall. No guest memory access.
+[[nodiscard]] constexpr std::uint64_t DirectCallTarget(
+    std::uint32_t instruction, std::uint64_t instruction_pc) noexcept {
+    const std::int64_t raw = instruction & 0x03ffffffU;
+    const std::int64_t words = (raw ^ 0x02000000LL) - 0x02000000LL;
+    return instruction_pc + static_cast<std::uint64_t>(words * 4);
+}
 [[nodiscard]] constexpr const char* Name(BranchKind kind) noexcept {
     switch (kind) {
     case BranchKind::BranchRegister: return "br";

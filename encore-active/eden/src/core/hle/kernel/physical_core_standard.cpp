@@ -236,12 +236,23 @@ void PhysicalCore::RunThread(KernelCore& kernel, Kernel::KThread* thread) {
                         if (readable) {
                             const auto branch = ::Eden::GuestA64::Decode(opcode);
                             const u32 rn = branch.source_register;
-                            if (rn <= 30) {
+                            if (branch.kind == ::Eden::GuestA64::BranchKind::DirectCall) {
+                                // LR - 4 identifies a preceding BL, not necessarily
+                                // the jump that led to the unmapped guest PC. Report
+                                // the BL's actual signed PC-relative destination,
+                                // separately from the observed faulting PC.
+                                std::fprintf(stderr,
+                                    "EDEN_GUEST_FAULT_CALLSITE addr=0x%llx kind=bl rn=none bl_target=0x%llx fault_pc=0x%llx\n",
+                                    static_cast<unsigned long long>(candidate),
+                                    static_cast<unsigned long long>(
+                                        ::Eden::GuestA64::DirectCallTarget(opcode, candidate)),
+                                    static_cast<unsigned long long>(fault_context.pc));
+                            } else if (rn <= 30) {
                                 const u64 value = rn < 29 ? fault_context.r[rn] :
                                                   rn == 29 ? fault_context.fp :
                                                              fault_context.lr;
                                 std::fprintf(stderr,
-                                    "EDEN_GUEST_FAULT_CALLSITE addr=0x%llx kind=%s rn=%u current=0x%llx target=0x%llx\n",
+                                    "EDEN_GUEST_FAULT_CALLSITE addr=0x%llx kind=%s rn=%u current=0x%llx fault_pc=0x%llx\n",
                                     static_cast<unsigned long long>(candidate),
                                     ::Eden::GuestA64::Name(branch.kind),
                                     static_cast<unsigned>(rn),
@@ -249,7 +260,7 @@ void PhysicalCore::RunThread(KernelCore& kernel, Kernel::KThread* thread) {
                                     static_cast<unsigned long long>(fault_context.pc));
                             } else {
                                 std::fprintf(stderr,
-                                    "EDEN_GUEST_FAULT_CALLSITE addr=0x%llx kind=%s rn=none target=0x%llx\n",
+                                    "EDEN_GUEST_FAULT_CALLSITE addr=0x%llx kind=%s rn=none fault_pc=0x%llx\n",
                                     static_cast<unsigned long long>(candidate),
                                     ::Eden::GuestA64::Name(branch.kind),
                                     static_cast<unsigned long long>(fault_context.pc));
