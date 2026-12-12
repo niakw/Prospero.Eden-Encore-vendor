@@ -2023,11 +2023,14 @@ void Puller::CallEngineMultiMethod(DmaPusher& dma_pusher, u32 method, u32 subcha
             UNIMPLEMENTED_MSG("Ampere compute multimethod on non-native channel");
             return;
         }
-        if ((amount && !base_start) || amount > 4096) {
-            // The GPFIFO worker must never acknowledge a malformed native
-            // multiword command as executed. ASSERT_MSG/UNIMPLEMENTED_MSG
-            // may be compiled out in release builds, and returning here
-            // would advance the guest completion fence without a dispatch.
+        // GPFIFO CommandHeader::arg_count is 13 bits (up to 0x1fff words).
+        // A 4096-word cap rejected legal larger C7C0 MME code uploads before
+        // PushCode could validate their actual code-RAM bounds. Keep a hard
+        // packet-size/null-data stop here; the separate macro execution FIFO
+        // and 96-bit code RAM retain their own stricter bounds.
+        constexpr u32 MaxNativeGpMethodWords = (1u << 13) - 1u;
+        if ((amount && !base_start) || amount > MaxNativeGpMethodWords) {
+            // Malformed native submissions must never publish a guest fence.
             dma_pusher.FailNativeSubmission("Native Ampere Compute multiword payload invalid");
         }
         CallNativeCompute(dma_pusher, method,
