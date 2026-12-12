@@ -54,11 +54,14 @@ public:
         // beyond RAM. Both Lichii and Eglantine clamp that upload cursor
         // to the end of the code bank; treating the pointer as a fatal MME
         // error rejects otherwise valid native GPFIFO command streams.
-        // Compare before multiplying so an arbitrary 32-bit pointer cannot
-        // wrap into a live code slot.
-        write_offset = instruction_index >= MaxCodeWords / 3
-                           ? MaxCodeWords
-                           : std::size_t{instruction_index} * 3;
+        // Multiply in 64 bits: the final two RAM words at offsets
+        // 0x7ffe/0x7fff are valid upload targets even though they cannot
+        // form a complete 96-bit instruction. Match upstream's exact
+        // word-level bound without a 32-bit multiplication wrap.
+        const std::uint64_t start_word = std::uint64_t{instruction_index} * 3;
+        write_offset = start_word < bank->code.size()
+                           ? static_cast<std::size_t>(start_word)
+                           : bank->code.size();
         return true;
     }
     [[nodiscard]] bool PushCode(Word word) {
