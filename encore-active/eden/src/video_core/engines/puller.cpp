@@ -1334,7 +1334,7 @@ void Puller::CallNativeCompute(DmaPusher& pusher, u32 method,
             if (!bank->SetPositionPointer(value))
                 fail("compute MME position pointer invalid");
         } else if (reg == 0x48) {
-            if (!bank->BindPosition(value))
+            if (!bank->BindPosition(value, false))
                 fail("compute MME entry not uploaded");
         }
         pusher.channel_state.payload->kepler_compute.regs.reg_array[reg] = value;
