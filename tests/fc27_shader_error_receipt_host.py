@@ -40,6 +40,8 @@ namespace Vulkan {
 namespace {
 """ + function + r"""
 }
+} // namespace Vulkan
+using Vulkan::ReportNativeShaderException;
 int main() {
     std::atomic<unsigned> first{}, next{}, concurrent{};
     const std::runtime_error err{"Cyclic bindless handle expression is not implemented"};
@@ -66,7 +68,6 @@ int main() {
         });
     for (auto& worker : workers) worker.join();
     assert(concurrent.load() == 160);
-}
 }
 """
 compilers = [name for name in ("clang++", "g++") if shutil.which(name)]
