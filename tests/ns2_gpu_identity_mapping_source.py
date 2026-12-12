@@ -62,7 +62,7 @@ code_bank=native_mme_state.split("struct CodeBank {",1)[1].split("\n    };",1)[0
 assert "write_offset" not in code_bank and "position_pointer" not in code_bank
 for token in (
     "std::size_t write_offset{};",
-    "std::size_t position_pointer{};",
+    "Word position_pointer{};",
     # Exactly the upstream word-level boundary: preserve final partial
     # instruction words, and never wrap huge guest instruction pointers.
     "const std::uint64_t start_word = std::uint64_t{instruction_index} * 3;",
@@ -73,11 +73,23 @@ for token in (
     "bank->code[write_offset++]=word;",
     "bank->uploaded=std::max(bank->uploaded,write_offset);",
     "position_pointer=index;",
+    "if (position_pointer < bank->positions.size()) {",
     "bank->positions[position_pointer]=start_pc;",
     "bank->bound[position_pointer]=true;",
     "++position_pointer;",
+    "else if (advance_out_of_range) {",
 ):
     assert token in native_mme_state,token
+# TU104 C797 increments the guest-visible upload cursor even when the
+# position slot is not present; C7C0 preserves its private cursor outside
+# the table. Both accept invalid (unused) PC values at upload and reject
+# them only when the program actually executes.
+assert "bool BindPosition(Word start_pc, bool advance_out_of_range=true)" in native_mme_state
+assert "if (position_pointer>=bank->positions.size() ||" not in native_mme_state
+assert "start_pc>=MaxCodeWords/3) return false;" not in native_mme_state
+assert "if (!bank->BindPosition(value, false))" in puller
+assert "if (!native_3d->BindPosition(value))" in puller
+assert "if(std::size_t{start}*3+2>=bank->uploaded)" in native_mme_state
 native_channel_registry=(R/"encore-active/eden/src/core/hle/service/nvdrv/devices/native_gpu_channel_registry.h").read_text()
 for token in (
     "AcquireNativeMacroBanks(",
