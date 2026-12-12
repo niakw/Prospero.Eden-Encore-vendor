@@ -3635,12 +3635,30 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
                  (u64{immediate ? 0U : insn.Bits(62, 1)} << 49));
             break;
         }
+        case 0x920: { // AL2P: attribute byte address in Rd from Ra + 11-bit offset.
+            // Admit only the reviewed integer-address form. Other encoded
+            // modifiers remain unsafe for the Maxwell physical-address path.
+            if (insn.Bits(32, 8) || insn.Bits(51, 13) || insn.words[2])
+                return fail(index, "native attribute to physical mode");
+            emit(base(0xefa0000000000000ULL) | (u64{insn.Bits(24, 8)} << 8) |
+                 (u64{insn.Bits(40, 11)} << 20));
+            break;
+        }
         case 0x321: // ALD
         case 0x322: { // AST
-            if (insn.Bits(76, 2) || insn.Bits(79, 1)) return fail(index, "native indexed/patch attribute access");
+            // Physical mode consumes a complete AL2P address in Ra. Keep
+            // ordinary indexing, patch attributes and output modifiers
+            // rejected until their independent semantics are authenticated.
+            const bool physical = insn.Bits(77, 1) != 0;
             const u32 address = insn.Bits(40, 10);
+            const u32 indexing = insn.Bits(24, 8);
             const u32 components = insn.Bits(74, 2) + 1;
-            if (address % 4 || address + components * 4 > 0x400 || insn.Bits(24, 8) != 255) {
+            if (insn.Bits(76, 1) || insn.Bits(79, 1) ||
+                (physical && (address != 0 || indexing == 255))) {
+                return fail(index, "native indexed/patch attribute access");
+            }
+            if (address % 4 || address + components * 4 > 0x400 ||
+                (!physical && indexing != 255)) {
                 return fail(index, "native attribute address or indexing");
             }
             const u32 value_reg = opcode == 0x321 ? static_cast<u32>(dest) : insn.Bits(32, 8);
@@ -3648,6 +3666,10 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
                 return fail(index, "native attribute register range");
             const u32 vertex = opcode == 0x321 ? insn.Bits(32, 8) : insn.Bits(64, 8);
             if (opcode == 0x322 && value_reg == 255 && components > 1) {
+                // An indexed vector zero-store must not wrap RZ to R0, and
+                // splitting it would require a separate index increment.
+                // Keep physical RZ vectors unsupported until that exists.
+                if (physical) return fail(index, "native physical zero-vector store");
                 // Maxwell increments a vector store's source register, which would wrap RZ.
                 // Preserve the native all-zero vector by emitting scalar RZ stores instead.
                 for (u32 component = 0; component < components; ++component) {
@@ -3657,7 +3679,8 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
                 break;
             }
             const u64 translated = (opcode == 0x321 ? 0xefd8000000000000ULL : 0xeff0000000000000ULL) |
-                predicate | value_reg | (u64{255} << 8) | (u64{address} << 20) |
+                predicate | value_reg | (u64{physical ? indexing : 255U} << 8) |
+                (u64{address} << 20) |
                 (u64{vertex} << 39) | (u64{components - 1} << 47);
             result.instructions.push_back(translated);
             break;

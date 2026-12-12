@@ -56,6 +56,7 @@ struct OpInfo {
     // Pure attribute reads
     case 0x326: // IPA
     case 0x321: // ALD
+    case 0x920: // AL2P: integer attribute address
     case 0xb82: // LDC
     case 0x805: // CS2R
     case 0x301: // BREV

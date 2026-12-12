@@ -73,7 +73,7 @@ inline RegisterPressure PrepareRegisterPressure(const Instruction& input, u32 re
     case 0xc08: operand(16); operand(24); break;
     case 0x80b: operand(24); break;
     case 0x20b: operand(24); operand(32); break;
-    case 0x820: case 0x421: case 0x817:
+    case 0x820: case 0x421: case 0x817: case 0x920:
         operand(16); operand(24); break;
     case 0x812: case 0x823: case 0x824: case 0x831: case 0x424: case 0x624:
         operand(16); operand(24); operand(64); break;
