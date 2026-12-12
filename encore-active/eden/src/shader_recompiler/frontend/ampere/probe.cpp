@@ -36,6 +36,11 @@ constexpr IsaRow ReviewedCsmtest{"CSMTEST/predicate-only",
  // NAK's SM70 rows cover only 16 of the 24 immediate offset bits in the
  // NS2 Task/Mesh stage buffer encodings. The semantic decoder validates
  // all region, width, output and skew fields before the IR can use them.
+// NAK marks AST's unused destination byte as unknown. Observed native
+// AST encodings set that byte to RZ (0xff); the lowerer explicitly limits
+// it to the old zero value or RZ before any guest attribute write.
+constexpr IsaRow ReviewedPhysicalAst{"AST/physical-or-direct",
+    {0xffffffffU, 0x0003ffffU, 0x00003cffU, 0xfffffe00U}};
 constexpr IsaRow ReviewedIsbeRead{"ISBERD/task-mesh", 
     {0xffffffffU, 0xffffff00U, 0x0000f800U, 0xfffffe00U}};
 constexpr IsaRow ReviewedIsbeWrite{"ISBEWR/task-mesh",
@@ -53,6 +58,7 @@ const IsaRow* FindOpcodeRow(u32 op12) {
     case 0x957: return &ClearAtExit;
     case 0x59f: return &VerifiedSured;
     case 0x80d: return &ReviewedCsmtest;
+    case 0x322: return &ReviewedPhysicalAst;
     case 0x923: return &ReviewedIsbeRead;
     case 0x927: return &ReviewedIsbeWrite;
     case 0x243: return &ReviewedF2IP;

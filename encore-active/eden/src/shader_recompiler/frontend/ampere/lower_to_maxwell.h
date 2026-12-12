@@ -3661,6 +3661,10 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
                 (!physical && indexing != 255)) {
                 return fail(index, "native attribute address or indexing");
             }
+            // AST's unused destination byte is either zero (pinned NAK)
+            // or RZ (native driver encoding); other values are unreviewed.
+            if (opcode == 0x322 && dest != 0 && dest != 255)
+                return fail(index, "native AST reserved destination");
             const u32 value_reg = opcode == 0x321 ? static_cast<u32>(dest) : insn.Bits(32, 8);
             if (value_reg + components > reserved_register && !(opcode == 0x322 && value_reg == 255))
                 return fail(index, "native attribute register range");
