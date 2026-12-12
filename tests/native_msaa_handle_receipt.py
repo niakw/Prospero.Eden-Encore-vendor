@@ -6372,6 +6372,26 @@ def restore_quiet_shader_hash_owner(name, source):
     return source
 
 def restore_packed_r16(name, source):
+    # The PS5-only FC27 deterministic retry policy postdates this historical
+    # dynamic-handle receipt. Reverse ONLY the exact selected reviewed owner
+    # on an in-memory audit copy; keep the live retry fix and all old seals.
+    if name.split('/')[-1] == 'vk_pipeline_cache_cost.cpp' and blob(source.encode()) == '75627a0cdcb65a97814047b9610e8377c7eb94ef':
+        snippets = (
+            ('#ifdef PS5_NATIVE\n#include "video_core/renderer_vulkan/guest_shader_retry_policy.h"\n#endif\n', ''),
+            ('        GuestShaderRetryPolicy::BeginFirstUse();\n', ''),
+            ('        if (!pipeline && GuestShaderRetryPolicy::MayRetry()) {', '        if (!pipeline) {'),
+            ('    // A deterministic bindless IR cycle cannot recover two seconds later\n'
+             '    // with an unchanged shader key. Only the matching rejection is skipped;\n'
+             '    // all other failures retain their bounded retry.\n'
+             '    GuestShaderRetryPolicy::ObserveFailure(exception.what());\n', ''),
+            ('    GuestShaderRetryPolicy::ObserveFailure(exception.what());\n', ''),
+        )
+        expected=(1,2,2,1,1)
+        for (newer, older), occurrences in zip(snippets, expected):
+            assert source.count(newer)==occurrences, ('FC27 retry successor drift', newer)
+            source=source.replace(newer,older,occurrences)
+        assert blob(source.encode())=='3ed746ed9a037fac2c33e832ec4489e6c91bb64e', (
+            'FC27 retry predecessor drift', blob(source.encode()))
     source = restore_quiet_shader_hash_owner(name, source)
     source = restore_shader_reject_reason(name, source)
     source = restore_cbuf_handle_extent(name, source)
