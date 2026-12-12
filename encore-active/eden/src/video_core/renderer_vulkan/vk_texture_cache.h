@@ -322,7 +322,13 @@ public:
     }
 
     [[nodiscard]] bool HasAspectColorBit(size_t index) const noexcept {
-        return (image_ranges.at(rt_map[index]).aspectMask & VK_IMAGE_ASPECT_COLOR_BIT) != 0;
+        // rt_map is zero-initialized for absent guest RT slots. Reading the
+        // packed attachment 0 would falsely accept such a slot whenever a
+        // different target is bound. Resolve the real per-slot view and range
+        // recorded by CreateFramebuffer instead (Lichii's sparse-RT rule).
+        return index < NUM_RT &&
+               color_attachment_views[index] != VK_NULL_HANDLE &&
+               (color_attachment_ranges[index].aspectMask & VK_IMAGE_ASPECT_COLOR_BIT) != 0;
     }
 
     [[nodiscard]] bool HasAspectDepthBit() const noexcept {
