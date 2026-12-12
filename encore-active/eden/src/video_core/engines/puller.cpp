@@ -1154,13 +1154,12 @@ void Puller::CallNative3D(DmaPusher& pusher, u32 method,
                 // ReadBlock flushes GPU-dirty buffers before CPU access.
                 // Lichii/Eglantine cap TU104 MME_DMA_READ transfer size
                 // at 0x1000 words even when the guest writes a larger count.
-                // FIFOED has a separate bounded load FIFO: do not silently
-                // truncate its input or allow that FIFO to overrun.
-                if (address == DmaReadFifoed &&
-                    count > Tegra::NativeAmpereMacroState::MaxFifo) {
-                    native_dma_rejection = "MME FIFOED transfer exceeds limit";
-                    return false;
-                }
+                // The native macro's initial parameters and DMA-loaded
+                // words share a vector but not the *input argument* limit.
+                // Lichii/Eglantine cap EACH DMA at 0x1000 words; a caller
+                // with even one original parameter must still be able to
+                // append all 0x1000 words. Bound only aggregate memory.
+
                 const GPUVAddr source =
                     (GPUVAddr{staged_read(MemAddressA) & 0x1ffffffU} << 32) |
                     staged_read(MemAddressB);
@@ -1170,7 +1169,8 @@ void Puller::CallNative3D(DmaPusher& pusher, u32 method,
                 const std::size_t bytes = words * sizeof(u32);
                 const std::size_t ram = staged_read(DataRamAddress);
                 if (address == DmaReadFifoed &&
-                    words > Tegra::NativeAmpereMacroState::MaxFifo - fifo.size()) {
+                    (fifo.size() > Tegra::NativeAmpereMacroState::MaxDynamicFifo ||
+                     words > Tegra::NativeAmpereMacroState::MaxDynamicFifo - fifo.size())) {
                     native_dma_rejection = "MME DMA load FIFO exhausted";
                     return false;
                 }

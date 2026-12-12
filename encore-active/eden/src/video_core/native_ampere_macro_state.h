@@ -30,7 +30,14 @@ public:
     // Keep Compute uploads in their independent process-shared code bank.
     static constexpr std::size_t MaxCodeWords=0x8000;
     static constexpr std::size_t MaxPositions=0x80;
+    // Macro trigger arguments use the 0x1000-word input FIFO limit.
+    // TU104 MME_DMA_READ_FIFOED can append a *separate* 0x1000-word
+    // transfer to that FIFO (Lichii/Eglantine); it is incorrect to
+    // reject such a transfer merely because the trigger has parameters.
+    // Bound the aggregate per-invocation FIFO to 256 KiB (16 transfers)
+    // so a guest loop cannot accumulate unbounded process memory.
     static constexpr std::size_t MaxFifo=4096;
+    static constexpr std::size_t MaxDynamicFifo=16*MaxFifo;
     struct CodeBank {
         mutable std::mutex mutex;
         std::array<Word,MaxCodeWords> code{};
