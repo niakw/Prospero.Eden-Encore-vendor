@@ -23,6 +23,35 @@ def restore_shared_native_tic_retry(source):
  owner=owner.replace(new_guard,"#ifdef PS5_NATIVE").replace(delta,"")
  return source[:start]+owner+source[end:]
 
+def restore_absent_rt_slot_guard(source):
+ # The PS5-selected framebuffer header added a precise null-slot guard
+ # in commit 6e79d19 (Dec 12). Reverse only this audited delta, then
+ # run all older historical packed-R16/TIR source contracts unchanged.
+ def sha1_blob(text):
+  data=text.encode()
+  return hashlib.sha1(b"blob "+str(len(data)).encode()+b"\x00"+data).hexdigest()
+ after="6fe691f3479d62eabf8d4188c3f4d026e923e0a4"
+ before="5a1c63de8aa069a578a7f902b450bba5b83f34ae"
+ if sha1_blob(source)==before:
+  return source
+ assert sha1_blob(source)==after, ("Unexpected Vulkan RT header owner drift",sha1_blob(source))
+ current=("    [[nodiscard]] bool HasAspectColorBit(size_t index) const noexcept {\n"
+          "        // rt_map is zero-initialized for absent guest RT slots. Reading the\n"
+          "        // packed attachment 0 would falsely accept such a slot whenever a\n"
+          "        // different target is bound. Resolve the real per-slot view and range\n"
+          "        // recorded by CreateFramebuffer instead (Lichii's sparse-RT rule).\n"
+          "        return index < NUM_RT &&\n"
+          "               color_attachment_views[index] != VK_NULL_HANDLE &&\n"
+          "               (color_attachment_ranges[index].aspectMask & VK_IMAGE_ASPECT_COLOR_BIT) != 0;\n"
+          "    }\n")
+ original=("    [[nodiscard]] bool HasAspectColorBit(size_t index) const noexcept {\n"
+           "        return (image_ranges.at(rt_map[index]).aspectMask & VK_IMAGE_ASPECT_COLOR_BIT) != 0;\n"
+           "    }\n")
+ assert source.count(current)==1, "Missing exact reviewed RT-slot guard"
+ prior=source.replace(current,original,1)
+ assert sha1_blob(prior)==before, "RT-slot historical blob mismatch"
+ return prior
+
 def restore_failed_render_target_views(source):
  # Undo only the reviewed Dec 12 VK_NULL_HANDLE admission guards on an
  # AUDIT COPY; never modify live Vulkan source to satisfy a predecessor seal.
@@ -91,6 +120,8 @@ for name,expected in files.items():
    # subsequent independent Linux TIC inverse changes the whole-file SHA.
    source=restore_f07_texture_upload_phase_owner("texture_cache.h", source)
    source=restore_shared_native_tic_retry(source)
+  if Path(name).name == "vk_texture_cache.h":
+   source=restore_absent_rt_slot_guard(source)
   raw=restore_native_qmd_image_write(Path(name).name, source).encode()
  sha=hashlib.sha1(b"blob "+str(len(raw)).encode()+bytes([0])+raw).hexdigest()
  # Normalize the reviewed all-graphics texture upload delta before older receipts.
