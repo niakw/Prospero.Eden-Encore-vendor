@@ -1786,6 +1786,10 @@ void Puller::ProcessNativeComputeQmdAt(DmaPusher& pusher, GPUVAddr address,
         !session || !pusher.rasterizer) {
         pusher.FailNativeSubmission("Native QMD3 has no authenticated GPU process or engine");
     }
+    // Both PCAS and inline QMD3 reach this authenticated native launch.
+    // Neither calls KeplerCompute's legacy launch; drop its upload history
+    // without touching the actual DMA upload state or NS1 dispatch.
+    pusher.channel_state.payload->kepler_compute.RetireNativeUploads();
     auto read = [&](u64 addr, Tegra::NativeQmdScheduler::Descriptor& data) {
         // Avoid passing an overflowing or non-49-bit GPU range to the
         // page-table walker, including dependent guest-supplied QMD VAs.
