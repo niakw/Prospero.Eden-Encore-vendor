@@ -944,6 +944,59 @@ bool IsUnchangedPhiBackedge(IR::Value incoming, const IR::Inst* phi) {
     return false;
 }
 
+// A loop applying an AND/OR mask does not change the descriptor if EVERY
+// initial value already satisfies that mask. This is a fixed-point proof,
+// not a fallback to the first reachable CBUF. Only a two-arm Phi with one
+// direct masked backedge and an explicitly constrained seed is supported.
+bool IsIdempotentMaskedPhiBackedge(IR::Value incoming, const IR::Inst* phi) {
+    if (phi->NumArgs() != 2) return false;
+    const auto* operation = incoming.TryInstRecursive();
+    if (!operation) return false;
+    const auto opcode = operation->GetOpcode();
+    if (opcode != IR::Opcode::BitwiseAnd32 &&
+        opcode != IR::Opcode::BitwiseOr32) return false;
+    const auto lhs = operation->Arg(0).Resolve();
+    const auto rhs = operation->Arg(1).Resolve();
+    const IR::Value constant = lhs.IsImmediate() ? lhs : rhs;
+    const IR::Value value = lhs.IsImmediate() ? rhs : lhs;
+    if (!constant.IsImmediate() || constant.Type() != IR::Type::U32 ||
+        !IsUnchangedPhiBackedge(value, phi)) return false;
+    const u32 fixed_bits = constant.U32();
+    const auto seed_satisfies = [&](IR::Value seed) {
+        seed = seed.Resolve();
+        if (seed.IsImmediate()) {
+            if (seed.Type() != IR::Type::U32) return false;
+            const u32 raw = seed.U32();
+            return opcode == IR::Opcode::BitwiseAnd32
+                ? (raw & ~fixed_bits) == 0
+                : (raw & fixed_bits) == fixed_bits;
+        }
+        const auto* source = seed.TryInstRecursive();
+        if (!source || source->GetOpcode() != opcode) return false;
+        const auto a = source->Arg(0).Resolve();
+        const auto b = source->Arg(1).Resolve();
+        const IR::Value seed_constant = a.IsImmediate() ? a : b;
+        const IR::Value seed_value = a.IsImmediate() ? b : a;
+        if (!seed_constant.IsImmediate() ||
+            seed_constant.Type() != IR::Type::U32 ||
+            seed_value.IsImmediate()) return false;
+        const u32 seed_bits = seed_constant.U32();
+        return opcode == IR::Opcode::BitwiseAnd32
+            ? (seed_bits & ~fixed_bits) == 0
+            : (seed_bits & fixed_bits) == fixed_bits;
+    };
+    u32 backedges{};
+    for (size_t arg = 0; arg < phi->NumArgs(); ++arg) {
+        const auto candidate = phi->Arg(arg).Resolve();
+        if (candidate.TryInstRecursive() == operation) {
+            ++backedges;
+        } else if (!seed_satisfies(candidate)) {
+            return false;
+        }
+    }
+    return backedges == 1;
+}
+
 std::optional<ConstBufferAddr> TryGetConstBuffer(const IR::Inst* inst, Environment& env, const HostTranslateInfo& host_info, const IR::Block* block) {
     // As in the upstream handle tracker, a memory load's operands describe
     // its address, not the value it returned. Encore has no general memory
@@ -978,7 +1031,8 @@ std::optional<ConstBufferAddr> TryGetConstBuffer(const IR::Inst* inst, Environme
             // A direct/identity loop backedge cannot change the SSA value.
             // Skip only that proven invariant; every other incoming arm is
             // tracked and compared before publishing a descriptor.
-            if (IsUnchangedPhiBackedge(inst->Arg(arg), inst)) continue;
+            if (IsUnchangedPhiBackedge(inst->Arg(arg), inst) ||
+                IsIdempotentMaskedPhiBackedge(inst->Arg(arg), inst)) continue;
             const auto incoming = ResolveTextureHandleValue(inst->Arg(arg), block);
             const auto* source = incoming.TryInstRecursive();
             if (source && source->GetOpcode() == IR::Opcode::UndefU32) continue;

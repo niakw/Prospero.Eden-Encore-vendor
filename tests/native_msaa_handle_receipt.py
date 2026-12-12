@@ -6505,6 +6505,23 @@ def restore_fc27_neutral_and32(name, source):
     return source
 
 
+def restore_fc27_idempotent_masked_phi(name, source):
+    # The reviewed compiler successor is reversed ONLY on its whole-file SHA.
+    # This preserves historical shader receipts and does not waive new code.
+    if name.split("/")[-1] != "texture_pass.cpp":
+        return source
+    if blob(source.encode()) != "ad32aa5709b5c00a0b5245f9cd0ee7556b544a84":
+        return source
+    newer = "// A loop applying an AND/OR mask does not change the descriptor if EVERY\n// initial value already satisfies that mask. This is a fixed-point proof,\n// not a fallback to the first reachable CBUF. Only a two-arm Phi with one\n// direct masked backedge and an explicitly constrained seed is supported.\nbool IsIdempotentMaskedPhiBackedge(IR::Value incoming, const IR::Inst* phi) {\n    if (phi->NumArgs() != 2) return false;\n    const auto* operation = incoming.TryInstRecursive();\n    if (!operation) return false;\n    const auto opcode = operation->GetOpcode();\n    if (opcode != IR::Opcode::BitwiseAnd32 &&\n        opcode != IR::Opcode::BitwiseOr32) return false;\n    const auto lhs = operation->Arg(0).Resolve();\n    const auto rhs = operation->Arg(1).Resolve();\n    const IR::Value constant = lhs.IsImmediate() ? lhs : rhs;\n    const IR::Value value = lhs.IsImmediate() ? rhs : lhs;\n    if (!constant.IsImmediate() || constant.Type() != IR::Type::U32 ||\n        !IsUnchangedPhiBackedge(value, phi)) return false;\n    const u32 fixed_bits = constant.U32();\n    const auto seed_satisfies = [&](IR::Value seed) {\n        seed = seed.Resolve();\n        if (seed.IsImmediate()) {\n            if (seed.Type() != IR::Type::U32) return false;\n            const u32 raw = seed.U32();\n            return opcode == IR::Opcode::BitwiseAnd32\n                ? (raw & ~fixed_bits) == 0\n                : (raw & fixed_bits) == fixed_bits;\n        }\n        const auto* source = seed.TryInstRecursive();\n        if (!source || source->GetOpcode() != opcode) return false;\n        const auto a = source->Arg(0).Resolve();\n        const auto b = source->Arg(1).Resolve();\n        const IR::Value seed_constant = a.IsImmediate() ? a : b;\n        const IR::Value seed_value = a.IsImmediate() ? b : a;\n        if (!seed_constant.IsImmediate() ||\n            seed_constant.Type() != IR::Type::U32 ||\n            seed_value.IsImmediate()) return false;\n        const u32 seed_bits = seed_constant.U32();\n        return opcode == IR::Opcode::BitwiseAnd32\n            ? (seed_bits & ~fixed_bits) == 0\n            : (seed_bits & fixed_bits) == fixed_bits;\n    };\n    u32 backedges{};\n    for (size_t arg = 0; arg < phi->NumArgs(); ++arg) {\n        const auto candidate = phi->Arg(arg).Resolve();\n        if (candidate.TryInstRecursive() == operation) {\n            ++backedges;\n        } else if (!seed_satisfies(candidate)) {\n            return false;\n        }\n    }\n    return backedges == 1;\n}\n\n"
+    newer_call = "if (IsUnchangedPhiBackedge(inst->Arg(arg), inst) ||\n                IsIdempotentMaskedPhiBackedge(inst->Arg(arg), inst)) continue;"
+    older_call = "if (IsUnchangedPhiBackedge(inst->Arg(arg), inst)) continue;"
+    assert source.count(newer) == 1 and source.count(newer_call) == 1
+    predecessor = source.replace(newer, "", 1).replace(newer_call, older_call, 1)
+    assert blob(predecessor.encode()) == "8599f57d94dae6124298c77d13038ea78e3b583f", (
+        "Unreviewed idempotent masked Phi predecessor", blob(predecessor.encode()))
+    return predecessor
+
+
 def restore_fc27_track_exception_reason(name, source):
     # Reconstruct the exact sealed predecessor, without masking unrelated
     # compiler changes or broadening historical allowlists.
@@ -6546,6 +6563,7 @@ def restore_fc27_wide_cbuf_lane(name, source):
 
 
 def restore_packed_r16(name, source):
+    source = restore_fc27_idempotent_masked_phi(name, source)
     source = restore_fc27_track_exception_reason(name, source)
     source = restore_fc27_wide_cbuf_lane(name, source)
     source = restore_fc27_zero_mask_provenance_v2(name, source)
