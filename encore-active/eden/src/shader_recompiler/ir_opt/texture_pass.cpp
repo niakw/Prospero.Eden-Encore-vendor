@@ -875,7 +875,8 @@ constexpr u32 HandleFieldMask(u32 width) {
 
 // A loop Phi can preserve a texture handle through SSA aliases and exact
 // integer identities. Ignore only backedges proved to carry the Phi unchanged:
-// OR/XOR/ADD 0, AND all-ones, MUL 1, or SHL 0. Non-neutral operations
+// OR/XOR/ADD 0, SUB 0 (rhs), AND all-ones, MUL 1, or any 32-bit shift by 0.
+// Non-neutral operations
 // can change the descriptor in later iterations and MUST still be rejected.
 // This is narrower than Lichii's general dynamic handle-program evaluator.
 bool IsUnchangedPhiBackedge(IR::Value incoming, const IR::Inst* phi) {
@@ -916,7 +917,19 @@ bool IsUnchangedPhiBackedge(IR::Value incoming, const IR::Inst* phi) {
         case IR::Opcode::IMul32:
             if (!follow_neutral_binary(1)) return false;
             break;
-        case IR::Opcode::ShiftLeftLogical32: {
+        case IR::Opcode::ISub32: {
+            // x - 0 == x; 0 - x is NOT an identity.
+            const IR::Value rhs = source->Arg(1).Resolve();
+            if (!rhs.IsImmediate() || rhs.Type() != IR::Type::U32 ||
+                rhs.U32() != 0) return false;
+            incoming = source->Arg(0);
+            break;
+        }
+        case IR::Opcode::ShiftLeftLogical32:
+        case IR::Opcode::ShiftRightLogical32:
+        case IR::Opcode::ShiftRightArithmetic32: {
+            // All 32-bit shifts preserve their input only at shift zero.
+            // Any non-zero shift may alter a texture's descriptor index.
             const IR::Value rhs = source->Arg(1).Resolve();
             if (!rhs.IsImmediate() || rhs.Type() != IR::Type::U32 ||
                 rhs.U32() != 0) return false;
