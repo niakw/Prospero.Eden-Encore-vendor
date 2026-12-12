@@ -1367,11 +1367,20 @@ void Puller::CallNativeCompute(DmaPusher& pusher, u32 method,
         static_assert(Tegra::Engines::KeplerCompute::Regs::NUM_REGS ==
                           NativeComputeLegacyEnd,
                       "Native Compute upper method window must not alter NS1 Kepler ABI");
+        // C7C0's native register array in Lichii/Eglantine has 0x1000
+        // entries. Macro invocation methods 0xe00..0xfff are handled
+        // before any register publication and therefore read as zero;
+        // they are NOT ordinary writable methods. Reject only an actual
+        // out-of-range MME_READ (>= 0x1000), keeping emitted methods
+        // constrained to the separate 0x000..0xdff window below.
+        constexpr u32 NativeComputeReadRegisterEnd = 0x1000;
         const auto read = [&](u32 index) -> u32 {
-            if (index >= NativeComputeRegisterEnd) {
+            if (index >= NativeComputeReadRegisterEnd) {
                 invalid_compute_register_read = true;
                 return 0;
             }
+            if (index >= NativeComputeRegisterEnd)
+                return 0;
             if (index >= NativeComputeLegacyEnd)
                 return native_compute_upper_registers[index - NativeComputeLegacyEnd];
             return engine.regs.reg_array[index];
