@@ -10,6 +10,9 @@
 #include <cstdio>
 #include <exception>
 #include <stdexcept>
+#ifdef PS5_NATIVE
+#include "video_core/renderer_vulkan/guest_shader_retry_policy.h"
+#endif
 // ENCORE_PS5_CACHE_DIAG_BEGIN
 #include <filesystem>
 // ENCORE_PS5_CACHE_DIAG_END
@@ -1316,12 +1319,13 @@ ComputePipeline* PipelineCache::CurrentComputePipeline() {
 #endif
 #ifdef PS5_NATIVE
         ColdShaderMissTrace cold_miss{"compute", key.Hash(), false};
+        GuestShaderRetryPolicy::BeginFirstUse();
 #endif
         pipeline = CreateComputePipeline(key, shader);
 #ifdef PS5_NATIVE
         first_use_compute_cost.Stop();
         cold_miss.Complete(static_cast<bool>(pipeline));
-        if (!pipeline) {
+        if (!pipeline && GuestShaderRetryPolicy::MayRetry()) {
             // Bound recovery metadata without starving the latest failed
             // compute shaders after 32 earlier failed keys. This scan runs
             // ONLY on a new null pipeline, not per compute dispatch.
@@ -1863,12 +1867,13 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipelineSlowPath() {
 #endif
 #ifdef PS5_NATIVE
         ColdShaderMissTrace cold_miss{"graphics", graphics_key.Hash(), false};
+        GuestShaderRetryPolicy::BeginFirstUse();
 #endif
         pipeline = CreateGraphicsPipeline();
 #ifdef PS5_NATIVE
         first_use_cpu_phase.Stop();
         cold_miss.Complete(static_cast<bool>(pipeline));
-        if (!pipeline) {
+        if (!pipeline && GuestShaderRetryPolicy::MayRetry()) {
             // Failed-key retry metadata is capped, but a burst of >=64
             // failures must not permanently deny NEW shaders their one
             // delayed recovery attempt. Rotate only on failure, never on a
@@ -2475,6 +2480,10 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
 
 } catch (const Shader::Exception& exception) {
 #ifdef PS5_NATIVE
+    // A deterministic bindless IR cycle cannot recover two seconds later
+    // with an unchanged shader key. Only the matching rejection is skipped;
+    // all other failures retain their bounded retry.
+    GuestShaderRetryPolicy::ObserveFailure(exception.what());
     // Retain NS1 guest translation failures; native Ampere has its own
     // authenticated diagnostics. Never spend the cap on unrelated NS2 titles.
     if (::Eden::Performance::detailed_gpu_profile.load(std::memory_order_relaxed) &&
@@ -2909,6 +2918,7 @@ std::unique_ptr<ComputePipeline> PipelineCache::CreateComputePipeline(
 
 } catch (const Shader::Exception& exception) {
 #ifdef PS5_NATIVE
+    GuestShaderRetryPolicy::ObserveFailure(exception.what());
     if (::Eden::Performance::detailed_gpu_profile.load(std::memory_order_relaxed))
         ReportNativeShaderException("compute", key.Hash(), exception);
 #endif
