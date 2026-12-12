@@ -84,7 +84,7 @@ public:
     template <typename Read, typename Emit, typename BeforeDramWrite = std::nullptr_t>
     Result Execute(std::span<const Word> code, Word start,
                    std::vector<Word>& parameters, Read read, Emit emit,
-                   BeforeDramWrite before_dram_write = nullptr) {
+                   [[maybe_unused]] BeforeDramWrite before_dram_write = nullptr) {
         std::array<Word, 24> regs{};
         Word initialized{}, carry{}, method{}, increment{};
         Word pc = start, loop_count{}, loop_start{}, loop_end{};
