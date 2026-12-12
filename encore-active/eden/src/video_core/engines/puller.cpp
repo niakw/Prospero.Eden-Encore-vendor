@@ -1128,6 +1128,12 @@ void Puller::CallNative3D(DmaPusher& pusher, u32 method,
                 write_native_register(addr, value, true);
             }
         };
+        // The TU104 interpreter reports any failed emit callback as
+        // "unsupported emitted method", whether the rejected operation
+        // was a method address or a guest DMA transfer. Preserve its
+        // already-fatal one-line receipt but identify the first DMA fault
+        // without exposing guest addresses or dumping macro code.
+        const char* native_dma_rejection = nullptr;
         const auto mme_dma_effect =
             [&](u32 address, u32 count, std::vector<u32>& fifo,
                 Tegra::NativeAmpereMacroState::DataRam& dram,
@@ -1151,8 +1157,10 @@ void Puller::CallNative3D(DmaPusher& pusher, u32 method,
                 // FIFOED has a separate bounded load FIFO: do not silently
                 // truncate its input or allow that FIFO to overrun.
                 if (address == DmaReadFifoed &&
-                    count > Tegra::NativeAmpereMacroState::MaxFifo)
+                    count > Tegra::NativeAmpereMacroState::MaxFifo) {
+                    native_dma_rejection = "MME FIFOED transfer exceeds limit";
                     return false;
+                }
                 const GPUVAddr source =
                     (GPUVAddr{staged_read(MemAddressA) & 0x1ffffffU} << 32) |
                     staged_read(MemAddressB);
@@ -1162,23 +1170,29 @@ void Puller::CallNative3D(DmaPusher& pusher, u32 method,
                 const std::size_t bytes = words * sizeof(u32);
                 const std::size_t ram = staged_read(DataRamAddress);
                 if (address == DmaReadFifoed &&
-                    words > Tegra::NativeAmpereMacroState::MaxFifo - fifo.size())
+                    words > Tegra::NativeAmpereMacroState::MaxFifo - fifo.size()) {
+                    native_dma_rejection = "MME DMA load FIFO exhausted";
                     return false;
+                }
                 // TU104 MME_DMA_READ writes only in-range DRAM words. Lichii
                 // and Eglantine ignore the tail past 0xc00 instead of
                 // terminating the macro; the FIFOED variant still has its
                 // independent, strict bounded FIFO admission above.
                 if (bytes == 0)
                     return true;
-                if (!pusher.memory_manager.IsFullyMappedRange(source, bytes))
+                if (!pusher.memory_manager.IsFullyMappedRange(source, bytes)) {
+                    native_dma_rejection = "MME DMA guest range unmapped";
                     return false;
+                }
 
                 std::array<u32, Tegra::NativeAmpereMacroState::MaxFifo> data{};
                 pusher.memory_manager.ReadBlock(source, data.data(), bytes);
                 // A concurrent unmap/remap must not turn a validated native MME
                 // read into a silent zero/foreign-page fetch.
-                if (!pusher.memory_manager.IsFullyMappedRange(source, bytes))
+                if (!pusher.memory_manager.IsFullyMappedRange(source, bytes)) {
+                    native_dma_rejection = "MME DMA guest mapping changed";
                     return false;
+                }
                 if (address == DmaReadFifoed) {
                     fifo.insert(fifo.end(), data.begin(), data.begin() + words);
                 } else if (ram < dram.size()) {
@@ -1259,6 +1273,8 @@ void Puller::CallNative3D(DmaPusher& pusher, u32 method,
             // contains no guest instructions, addresses or parameter values.
             const std::string_view cause =
                 bad_read ? std::string_view{"invalid guest MME register read"}
+                         : native_dma_rejection
+                               ? std::string_view{native_dma_rejection}
                          : outcome.error.empty()
                                ? std::string_view{"unspecified MME rejection"}
                                : outcome.error;
