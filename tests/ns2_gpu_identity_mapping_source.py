@@ -44,8 +44,8 @@ for token in (
     "std::shared_ptr<CodeBank> bank;",
     "std::scoped_lock lock{bank->mutex};",
     "std::uint8_t initial_instruction_writes{};",
-    "if (write_offset < 3)",
-    "1u << write_offset",
+    "if (bank->write_offset < 3)",
+    "1u << bank->write_offset",
     "if (!bank->bound[index] && bank->initial_instruction_writes != 0x7u)",
     "bank->positions[index]",
     "std::span<const Word>{bank->code.data(),bank->uploaded}",
@@ -55,23 +55,21 @@ for token in (
     "struct NativeAmpereMacroBanks {",
 ):
     assert token in native_mme_state,token
-# Lichii stores MME upload pointers in Maxwell3D::Regs (per channel),
-# although code/position RAM is shared by the process. Requiring bank-local
-# pointers here would reintroduce cross-channel upload corruption.
+# Lichii's NativeMacroContext owns one MacroEngine (and native_write_offset)
+# per process bank. Maxwell's visible upload pointer is still per channel,
+# but that register must not turn the *native code stream* cursor into
+# independent per-channel state. The PS5 owner now shares code and cursor.
 code_bank=native_mme_state.split("struct CodeBank {",1)[1].split("\n    };",1)[0]
-assert "write_offset" not in code_bank and "position_pointer" not in code_bank
+assert "std::size_t write_offset{};" in code_bank
+assert "position_pointer" not in code_bank
+private_state=native_mme_state.split("\nprivate:",1)[1]
+assert "Word position_pointer{};" in private_state
+assert "    std::size_t write_offset{};" not in private_state
 for token in (
-    "std::size_t write_offset{};",
-    "Word position_pointer{};",
-    # Exactly the upstream word-level boundary: preserve final partial
-    # instruction words, and never wrap huge guest instruction pointers.
-    "const std::uint64_t start_word = std::uint64_t{instruction_index} * 3;",
-    "write_offset = start_word < bank->code.size()",
-    "static_cast<std::size_t>(start_word)",
-    ": bank->code.size();",
-    "if (write_offset >= bank->code.size()) return true;",
-    "bank->code[write_offset++]=word;",
-    "bank->uploaded=std::max(bank->uploaded,write_offset);",
+    "bank->write_offset = start_word < bank->code.size()",
+    "if (bank->write_offset >= bank->code.size()) return true;",
+    "bank->code[bank->write_offset++]=word;",
+    "bank->uploaded=std::max(bank->uploaded,bank->write_offset);",
     "position_pointer=index;",
     "if (position_pointer < bank->positions.size()) {",
     "bank->positions[position_pointer]=start_pc;",
@@ -80,6 +78,11 @@ for token in (
     "else if (advance_out_of_range) {",
 ):
     assert token in native_mme_state,token
+# Exactly the upstream word-level boundary: preserve final partial
+# instruction words without wrapping large guest instruction pointers.
+assert "const std::uint64_t start_word = std::uint64_t{instruction_index} * 3;" in native_mme_state
+assert "static_cast<std::size_t>(start_word)" in native_mme_state
+assert ": bank->code.size();" in native_mme_state
 # TU104 C797 increments the guest-visible upload cursor even when the
 # position slot is not present; C7C0 preserves its private cursor outside
 # the table. Both accept invalid (unused) PC values at upload and reject
