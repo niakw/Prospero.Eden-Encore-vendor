@@ -873,6 +873,29 @@ constexpr u32 HandleFieldMask(u32 width) {
     return width >= 32 ? ~0U : (1U << width) - 1U;
 }
 
+// A loop Phi can carry a handle through a pure SSA alias without changing it.
+// Such a backedge adds no new value: the non-recursive incoming operands still
+// have to agree exactly. Do not ignore arithmetic, selects or other cycles;
+// those could change the handle on each iteration.
+bool IsUnchangedPhiBackedge(IR::Value incoming, const IR::Inst* phi) {
+    boost::container::small_vector<const IR::Inst*, 16> visited;
+    for (u32 depth = 0; depth < 16; ++depth) {
+        const IR::Inst* const source = incoming.TryInstRecursive();
+        if (source == phi) return true;
+        if (!source || std::ranges::find(visited, source) != visited.end()) return false;
+        visited.push_back(source);
+        switch (source->GetOpcode()) {
+        case IR::Opcode::Identity:
+        case IR::Opcode::ConditionRef:
+            incoming = source->Arg(0);
+            break;
+        default:
+            return false;
+        }
+    }
+    return false;
+}
+
 std::optional<ConstBufferAddr> TryGetConstBuffer(const IR::Inst* inst, Environment& env, const HostTranslateInfo& host_info, const IR::Block* block) {
     // As in the upstream handle tracker, a memory load's operands describe
     // its address, not the value it returned. Encore has no general memory
@@ -904,6 +927,10 @@ std::optional<ConstBufferAddr> TryGetConstBuffer(const IR::Inst* inst, Environme
         // constraint; every defined arm must reflect the same expression.
         std::optional<ConstBufferAddr> chosen;
         for (size_t arg = 0; arg < inst->NumArgs(); ++arg) {
+            // A direct/identity loop backedge cannot change the SSA value.
+            // Skip only that proven invariant; every other incoming arm is
+            // tracked and compared before publishing a descriptor.
+            if (IsUnchangedPhiBackedge(inst->Arg(arg), inst)) continue;
             const auto incoming = ResolveTextureHandleValue(inst->Arg(arg), block);
             const auto* source = incoming.TryInstRecursive();
             if (source && source->GetOpcode() == IR::Opcode::UndefU32) continue;
