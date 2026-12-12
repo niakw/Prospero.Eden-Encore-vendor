@@ -1089,13 +1089,11 @@ void Puller::CallNative3D(DmaPusher& pusher, u32 method,
                 return;
             }
             native_macro_method=method;
-        } else if (method != native_macro_method && method != native_macro_method + 1u) {
-            // A non-incrementing GPFIFO packet can be split across DMA entries.
-            // Its next chunk repeats the trigger method, not MME_DATA (+1).
-            // Both are continuations of this already-started invocation.
-            fail("macro FIFO continuation method mismatch");
-            return;
         }
+        // Maxwell3D::ProcessMacro upstream keeps the first trigger as the
+        // active program while ALL later 0xe00..0xfff writes are its FIFO,
+        // including packets addressed to another macro pair. The last-call
+        // boundary, not the continuation method number, ends that invocation.
         if (values.size() > Tegra::NativeAmpereMacroState::MaxFifo -
                              native_parameters.size()) {
             fail("native macro FIFO capacity exceeded");
@@ -1339,13 +1337,10 @@ void Puller::CallNativeCompute(DmaPusher& pusher, u32 method,
                 return;
             }
             native_compute_macro_method = method;
-        } else if (method != native_compute_macro_method &&
-                   method != native_compute_macro_method + 1u) {
-            // Non-incrementing split GPFIFO payloads retain the same method;
-            // incremental parameter packets use the following MME_DATA method.
-            fail("compute MME FIFO continuation method mismatch");
-            return;
         }
+        // As for C797, C7C0 macro FIFO continuations may target any
+        // 0xe00..0xfff method. Preserve the initial program/position until
+        // the final packet; do not reinterpret a continuation as a new call.
         if (values.size() > Tegra::NativeAmpereMacroState::MaxFifo -
                                  native_compute_parameters.size()) {
             fail("compute MME FIFO limit");
