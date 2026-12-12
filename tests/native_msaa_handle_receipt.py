@@ -4835,6 +4835,13 @@ def restore_track_depth(name, source):
         source = source.replace(phi_guard, '', 1)
         assert blob(source.encode()) == 'fdc7dff37143507eb71814e61168f0cc5b580f36', (
             'FC27 pre-neutral-phi source receipt drift', blob(source.encode()))
+    # Dec 7 storage-budget successor is older than the frozen track-depth
+    # receipt. Replay its independently sealed inverse, then the existing
+    # right-shift and recursive-tracking predecessors, all on the audit copy.
+    if name == 'texture_pass.cpp' and blob(source.encode()) == 'fdc7dff37143507eb71814e61168f0cc5b580f36':
+        source = restore_stage_storage_budget(name, source)
+        assert blob(source.encode()) == '6a64a0c587da3789928efa1a6a3f7452487bd4e7', (
+            'FC27 stage storage budget predecessor drift', blob(source.encode()))
     source = restore_right_shift(name, source)
     if name == 'texture_pass.cpp' and blob(source.encode()) == 'cf7a61e510839a648006d462dd278af7ff27fddb':
         before = "        if (lhs->has_secondary || rhs->has_secondary) {\n            return std::nullopt;\n        }\n        // Count may already be clamped to one."
