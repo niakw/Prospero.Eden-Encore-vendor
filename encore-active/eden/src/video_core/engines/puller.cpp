@@ -1025,30 +1025,56 @@ void Puller::CallNative3D(DmaPusher& pusher, u32 method,
         }
     };
     if (!native_macro_method) {
+        // C797 TU104 upload methods own a separate 96-bit code bank, but
+        // their ordinary Maxwell3D registers remain readable by MME_READ.
+        // Lichii/Eglantine publish the shadow-applied method value before
+        // uploading, and advance the visible instruction/bind cursors for
+        // each word. Bypassing that state leaves valid macro register reads
+        // stuck at zero even after the code and position RAM are populated.
+        // Never call the legacy Maxwell macro uploader for native code.
+        const auto upload_reg = [&](u32 address, u32 raw) -> u32 {
+            using Shadow = Tegra::Engines::Maxwell3D::Regs::ShadowRamControl;
+            const auto mode = engine.shadow_state.shadow_ram_control;
+            u32 applied = raw;
+            if (mode == Shadow::Track || mode == Shadow::TrackWithFilter)
+                engine.shadow_state.reg_array[address] = raw;
+            else if (mode == Shadow::Replay)
+                applied = engine.shadow_state.reg_array[address];
+            engine.regs.reg_array[address] = applied;
+            return applied;
+        };
         if (method==MAXWELL3D_REG_INDEX(load_mme.instruction_ptr)) {
-            if (values.size()!=1 || !native_3d->SetCodePointer(values[0]))
+            if (values.size()!=1 ||
+                !native_3d->SetCodePointer(upload_reg(method, values[0])))
                 fail("instruction pointer outside 96-bit code RAM");
             return;
         }
         if (method==MAXWELL3D_REG_INDEX(load_mme.instruction)) {
-            for (u32 value:values)
+            for (u32 raw : values) {
+                const u32 value = upload_reg(method, raw);
                 if (!native_3d->PushCode(value)) {
                     fail("native MME upload outside code RAM");
                     return;
                 }
+                ++engine.regs.reg_array[MAXWELL3D_REG_INDEX(load_mme.instruction_ptr)];
+            }
             return;
         }
         if (method==MAXWELL3D_REG_INDEX(load_mme.start_address_ptr)) {
-            if (values.size()!=1 || !native_3d->SetPositionPointer(values[0]))
+            if (values.size()!=1 ||
+                !native_3d->SetPositionPointer(upload_reg(method, values[0])))
                 fail("invalid native macro bind pointer");
             return;
         }
         if (method==MAXWELL3D_REG_INDEX(load_mme.start_address)) {
-            for (u32 value:values)
+            for (u32 raw : values) {
+                const u32 value = upload_reg(method, raw);
                 if (!native_3d->BindPosition(value)) {
                     fail("invalid 96-bit macro entry");
                     return;
                 }
+                ++engine.regs.reg_array[MAXWELL3D_REG_INDEX(load_mme.start_address_ptr)];
+            }
             return;
         }
     }
