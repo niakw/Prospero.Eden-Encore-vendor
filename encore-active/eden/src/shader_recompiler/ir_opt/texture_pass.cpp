@@ -528,7 +528,7 @@ static inline std::optional<ConstBufferAddr> TrackCached(const IR::Value& v, Env
     if (const IR::Inst* key = resolved.TryInstRecursive()) {
         if (auto it = env.track_cache.find(key); it != env.track_cache.end()) {
             if (!it->second)
-                throw NotImplementedException("Cyclic bindless handle expression is not implemented");
+                throw NotImplementedException("Cyclic bindless handle expression");
             return it->second;
         }
         // Each BFS has its own visited set, but the mask/OR/shift visitors

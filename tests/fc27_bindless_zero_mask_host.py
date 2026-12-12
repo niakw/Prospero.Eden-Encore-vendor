@@ -29,9 +29,20 @@ track_scope=src[src.index("static inline std::optional<ConstBufferAddr> TrackCac
 match=re.search(r'throw NotImplementedException\("([^"]+)"\);',track_scope)
 assert match, "live active-path exception missing"
 active_reason=match.group(1)
-assert active_reason=="Cyclic bindless handle expression is not implemented",active_reason
+assert active_reason=="Cyclic bindless handle expression",active_reason
+# NotImplementedException appends this suffix inside its real constructor.
+# A std::runtime_error stand-in hid the fact that the previous "fix"
+# doubled that suffix and BROKE the production catch and retry policy.
+exception_header=(root/"encore-active/eden/src/shader_recompiler/exception.h").read_text()
+owner=exception_header[exception_header.index("class NotImplementedException"):]
+suffix_match=re.search(r'Append\("([^"]+)"\);',owner)
+assert suffix_match, "real exception suffix missing"
+suffix=suffix_match.group(1)
+assert suffix==" is not implemented",suffix
+full_reason=active_reason+suffix
+assert full_reason in actual, "AND32 catch rejects real exception message"
 retry=(root/"encore-active/eden/src/video_core/renderer_vulkan/guest_shader_retry_policy.h").read_text()
-assert f'reason == "{active_reason}"' in retry, "shader retry ABI mismatch"
+assert f'reason == "{full_reason}"' in retry, "shader retry ABI mismatch"
 assert actual.count("std::string_view{exception.what()}")==1
 assert actual.index("lhs = TrackCached(op1, env, host_info, block)") < actual.index("if (!lhs) throw")
 assert "#include <string_view>" in src
@@ -60,11 +71,13 @@ cpp=r"""
 #include <cstdio>
 #include <optional>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <utility>
 using u32=std::uint32_t;
 struct NotImplementedException : std::runtime_error {
-    using std::runtime_error::runtime_error;
+    explicit NotImplementedException(const char* msg)
+        : std::runtime_error(std::string{msg} + "__REAL_SUFFIX__") {}
 };
 namespace IR {
 struct Block {};
@@ -166,7 +179,7 @@ int main() {
     bool denied=false;
     try { (void)Probe(&other_failure,env,info,&block); }
     catch (const NotImplementedException& e) {
-        denied=std::string_view{e.what()}=="Unsupported bindless handle";
+        denied=std::string_view{e.what()}=="Unsupported bindless handle__REAL_SUFFIX__";
     }
     assert(denied);
     // A nonzero mask is NOT permission to discard a cyclic source.
@@ -199,9 +212,12 @@ int main() {
 """
 # Compile the actual live throw reason, never a conveniently-correct mock.
 cpp=cpp.replace("__TRACK_CYCLIC_REASON__",json.dumps(active_reason))
-mismatch_cpp=cpp.replace(json.dumps(active_reason),
-                          json.dumps("Cyclic bindless handle expression"),1)
+cpp=cpp.replace("__REAL_SUFFIX__",suffix)
+# Mutate only the tracked throw, not the C++ suffix constructor.
+mismatch_cpp=cpp.replace("throw NotImplementedException("+json.dumps(active_reason)+");",
+                          "throw NotImplementedException("+json.dumps(full_reason)+");",1)
 assert cpp!=mismatch_cpp and "__TRACK_CYCLIC_REASON__" not in cpp
+assert "__REAL_SUFFIX__" not in cpp
 compilers=[x for x in ("clang++","g++") if shutil.which(x)]
 assert len(compilers)==2,compilers
 with tempfile.TemporaryDirectory(prefix="fc27-context-zero-") as directory:
