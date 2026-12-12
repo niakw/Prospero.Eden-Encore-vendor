@@ -16,18 +16,27 @@ start=src.index("    case IR::Opcode::BitwiseAnd32: {")
 end=src.index("    case IR::Opcode::CompositeExtractU32x2: {",start)
 actual=src[start:end]
 assert src.count("    case IR::Opcode::BitwiseAnd32: {")==1
-assert actual.count("if (op2.IsImmediate() && op2.U32() == 0)")==1
-assert actual.index("return LiteralHandle(0);") < actual.index("const auto lhs = TrackCached(")
+assert actual.count("std::optional<ConstBufferAddr> lhs;")==1
+assert actual.count("Cyclic bindless handle expression is not implemented")==1
+assert actual.count("std::string_view{exception.what()}")==1
+assert actual.index("lhs = TrackCached(op1, env, host_info, block)") < actual.index("if (!lhs) throw")
+assert "#include <string_view>" in src
 assert "ResolveTextureHandleValue(inst->Arg(0), block)" in actual
 assert "ResolveTextureHandleValue(inst->Arg(1), block)" in actual
 # A proved static Select/Phi/vector lane can turn a non-immediate operand
 # into an immediate only in the texture-tracking block context.
 assert "IR::Value ResolveTextureHandleValue(IR::Value value, const IR::Block* block)" in src
 assert "if (condition.IsImmediate())" in src and "ResolveConditionalPhi(value, block)" in src
-guard_start=actual.index("        // A mask proven zero after")
-guard_end=actual.index("        if (!op2.IsImmediate() && !op1.IsImmediate()) {",guard_start)
-mutant=actual[:guard_start]+actual[guard_end:]
-assert "return LiteralHandle(0);" not in mutant
+guard_start=actual.index("        // Even a zero-masked handle")
+guard_end=actual.index("        if (!lhs) throw NotImplementedException",guard_start)
+guard=actual[guard_start:guard_end]
+original="        std::optional lhs{TrackCached(op1, env, host_info, block)};\n"
+assert actual.count(guard)==1 and actual.count(original)==0
+mutant_cycle=actual.replace(guard,original,1)
+mutant_provenance=actual.replace(guard,
+    "        if (op2.IsImmediate() && op2.U32() == 0) return LiteralHandle(0);\n"+original,1)
+assert "std::string_view{exception.what()}" not in mutant_cycle
+assert "std::string_view{exception.what()}" not in mutant_provenance
 
 cpp=r"""
 #include <array>
@@ -37,6 +46,7 @@ cpp=r"""
 #include <cstdio>
 #include <optional>
 #include <stdexcept>
+#include <string_view>
 #include <utility>
 using u32=std::uint32_t;
 struct NotImplementedException : std::runtime_error {
@@ -46,7 +56,7 @@ namespace IR {
 struct Block {};
 enum class Opcode { BitwiseAnd32 };
 struct Value {
-    enum class Kind { Immediate, Dynamic, Cyclic, ContextualZero };
+    enum class Kind { Immediate, Dynamic, Cyclic, ContextualZero, Unsupported };
     Kind kind{Kind::Immediate};
     u32 word{};
     Value() = default;
@@ -83,7 +93,10 @@ std::optional<ConstBufferAddr> TrackCached(
     const IR::Value& value, Environment&, const HostTranslateInfo&, const IR::Block*) {
     ++tracks;
     if (value.kind==IR::Value::Kind::Cyclic) {
-        throw NotImplementedException("Cyclic bindless handle expression");
+        throw NotImplementedException("Cyclic bindless handle expression is not implemented");
+    }
+    if (value.kind==IR::Value::Kind::Unsupported) {
+        throw NotImplementedException("Unsupported bindless handle");
     }
     if (value.IsImmediate()) return LiteralHandle(value.U32());
     return ConstBufferAddr{.index=2,.offset=0x100,.literal_bits=0x40};
@@ -109,14 +122,23 @@ int main() {
     const auto poison=V::Tagged(V::Kind::Cyclic);
     const auto zero=V::Tagged(V::Kind::ContextualZero);
     const auto dynamic=V::Tagged(V::Kind::Dynamic);
+    const auto unsupported=V::Tagged(V::Kind::Unsupported);
     const auto expect_zero=[&](V a,V b) {
         tracks=0;
         const IR::Inst inst{{a,b}};
         const auto result=Probe(&inst,env,info,&block);
-        assert(result && result->index==IMMEDIATE_HANDLE_CBUF_INDEX);
-        assert(result->offset==0 && tracks==0);
+        if (!result || result->index!=IMMEDIATE_HANDLE_CBUF_INDEX ||
+            result->offset!=0 || tracks!=1)
+            throw NotImplementedException("zero cycle did not resolve exactly");
     };
     try {
+        // A zero mask is NOT permission to forget a valid dynamic CBUF.
+        const IR::Inst provenance{{dynamic,V{0}}};
+        tracks=0;
+        const auto preserved=Probe(&provenance,env,info,&block);
+        if (!preserved || preserved->index!=2 || preserved->offset!=0x100 ||
+            preserved->primary_mask!=0 || preserved->literal_bits!=0 || tracks!=1)
+            throw NotImplementedException("CBUF zero provenance lost");
         expect_zero(poison,V{0});
         expect_zero(V{0},poison);
         expect_zero(poison,zero);
@@ -125,6 +147,14 @@ int main() {
         std::fputs("FC27_BINDLESS_CONTEXT_ZERO_REGRESSION\n",stderr);
         return 17;
     }
+    // A different unsupported expression must still be rejected.
+    const IR::Inst other_failure{{unsupported,V{0}}};
+    bool denied=false;
+    try { (void)Probe(&other_failure,env,info,&block); }
+    catch (const NotImplementedException& e) {
+        denied=std::string_view{e.what()}=="Unsupported bindless handle";
+    }
+    assert(denied);
     // A nonzero mask is NOT permission to discard a cyclic source.
     const IR::Inst still_cyclic{{poison,V{0xff}}};
     bool rejected=false;
@@ -150,7 +180,7 @@ int main() {
     try { (void)Probe(&two_variables,env,info,&block); }
     catch (const NotImplementedException&) {rejected=true;}
     assert(rejected);
-    std::puts("FC27_BINDLESS_CONTEXT_ZERO_PASS masks=4 context=1 dynamic=1 cycle_negative=1 cbuf_frozen=0 ps5=NOT_TESTED");
+    std::puts("FC27_BINDLESS_CONTEXT_ZERO_PASS masks=4 context=1 cbuf_provenance=1 cycle_negative=1 unrelated_error_rejected=1 ps5=NOT_TESTED");
 }
 """
 compilers=[x for x in ("clang++","g++") if shutil.which(x)]
@@ -158,7 +188,9 @@ assert len(compilers)==2,compilers
 with tempfile.TemporaryDirectory(prefix="fc27-context-zero-") as directory:
     p=Path(directory)
     for cc in compilers:
-        for label,branch,expected in (("current",actual,0),("negative",mutant,17)):
+        for label,branch,expected in (("current",actual,0),
+                                     ("negative_cycle",mutant_cycle,17),
+                                     ("negative_provenance",mutant_provenance,17)):
             source=p/(cc.replace("+","p")+label+".cpp")
             source.write_text(cpp.replace("__EXACT_MAINTAINED_CASE__",branch))
             binary=p/(cc.replace("+","p")+label)
@@ -169,7 +201,7 @@ with tempfile.TemporaryDirectory(prefix="fc27-context-zero-") as directory:
             assert build.returncode==0,(cc,label,build.stderr[-4000:])
             run=subprocess.run([str(binary)],capture_output=True,text=True,timeout=20)
             assert run.returncode==expected,(cc,label,run.returncode,run.stderr[-2000:])
-            if label=="negative":
+            if label.startswith("negative"):
                 assert "FC27_BINDLESS_CONTEXT_ZERO_REGRESSION" in run.stderr
             else:
                 assert "FC27_BINDLESS_CONTEXT_ZERO_PASS" in run.stdout

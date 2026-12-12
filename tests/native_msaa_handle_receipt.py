@@ -6415,6 +6415,32 @@ def restore_fc27_error_receipt(name: str, source: str)->str:
     return source
 
 
+def restore_fc27_zero_mask_provenance_v2(name, source):
+    """Reverse only the selected CBUF-provenance-preserving zero mask successor."""
+    if name != "texture_pass.cpp":
+        return source
+    predecessor = "eb1a18bf741aa4e0f45308e46567e5b746fe5b33"
+    successor = "bb0a008d046889822d40cb1552c76d33d5759522"
+    digest = blob(source.encode())
+    if digest == predecessor:
+        return source
+    assert digest == successor, ("unreviewed zero-mask provenance owner", name, digest)
+    new_tracker = "        // Even a zero-masked handle must retain its CBUF source for\n        // descriptor reflection and TIC identity. Track valid descriptors\n        // normally, and short-circuit ONLY an exact proven zero mask when\n        // the irrelevant SSA dependency is a known deterministic cycle.\n        std::optional<ConstBufferAddr> lhs;\n        try {\n            lhs = TrackCached(op1, env, host_info, block);\n        } catch (const NotImplementedException& exception) {\n            if (op2.IsImmediate() && op2.U32() == 0 &&\n                std::string_view{exception.what()} ==\n                    \"Cyclic bindless handle expression is not implemented\") {\n                return LiteralHandle(0);\n            }\n            throw;\n        }"
+    old_tracker = "        std::optional lhs{TrackCached(op1, env, host_info, block)};"
+    new_entry = "        if (op1.IsImmediate()) {\n            std::swap(op1, op2);\n        }\n        if (!op2.IsImmediate() && !op1.IsImmediate()) {"
+    old_entry = "        if (op1.IsImmediate()) {\n            std::swap(op1, op2);\n        }\n        // A mask proven zero after the block-aware Phi/select/vector resolver\n        // annihilates this handle. Do not descend into an unrelated cyclic\n        // SSA operand that cannot affect the result. No CBUF value is frozen.\n        if (op2.IsImmediate() && op2.U32() == 0) {\n            return LiteralHandle(0);\n        }\n        if (!op2.IsImmediate() && !op1.IsImmediate()) {"
+    assert source.count(new_tracker) == 1 and old_tracker not in source, ("zero-mask tracker drift", name)
+    source = source.replace(new_tracker, old_tracker, 1)
+    assert source.count(new_entry) == 1 and old_entry not in source, ("zero-mask entry drift", name)
+    source = source.replace(new_entry, old_entry, 1)
+    added_header = "#include <optional>\n#include <string_view>\n"
+    old_header = "#include <optional>\n"
+    assert source.count(added_header) == 1, ("zero-mask added header drift", name)
+    source = source.replace(added_header, old_header, 1)
+    assert blob(source.encode()) == predecessor, ("zero-mask provenance inverse mismatch", name)
+    return source
+
+
 def restore_fc27_contextual_zero_mask(name, source):
     """Precisely reverse an exact selected contextual AND-zero fix for legacy receipts."""
     if name != "texture_pass.cpp":
@@ -6480,6 +6506,7 @@ def restore_fc27_neutral_and32(name, source):
 
 
 def restore_packed_r16(name, source):
+    source = restore_fc27_zero_mask_provenance_v2(name, source)
     source = restore_fc27_contextual_zero_mask(name, source)
     source = restore_fc27_or_xor(name, source)
     source = restore_fc27_neutral_and32(name, source)

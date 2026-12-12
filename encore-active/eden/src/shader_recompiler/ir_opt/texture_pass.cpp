@@ -8,6 +8,7 @@
 #include <array>
 #include <bit>
 #include <optional>
+#include <string_view>
 #include "common/container/unordered_map.h"
 #include <tuple>
 #include <limits>
@@ -1221,12 +1222,6 @@ std::optional<ConstBufferAddr> TryGetConstBuffer(const IR::Inst* inst, Environme
         if (op1.IsImmediate()) {
             std::swap(op1, op2);
         }
-        // A mask proven zero after the block-aware Phi/select/vector resolver
-        // annihilates this handle. Do not descend into an unrelated cyclic
-        // SSA operand that cannot affect the result. No CBUF value is frozen.
-        if (op2.IsImmediate() && op2.U32() == 0) {
-            return LiteralHandle(0);
-        }
         if (!op2.IsImmediate() && !op1.IsImmediate()) {
             // Prefer a descriptor expression valid for every CBUF value.
             // If that is not representable, retain the established
@@ -1245,7 +1240,21 @@ std::optional<ConstBufferAddr> TryGetConstBuffer(const IR::Inst* inst, Environme
                 throw NotImplementedException("Distinct variable bindless handle AND terms");
             }
         }
-        std::optional lhs{TrackCached(op1, env, host_info, block)};
+        // Even a zero-masked handle must retain its CBUF source for
+        // descriptor reflection and TIC identity. Track valid descriptors
+        // normally, and short-circuit ONLY an exact proven zero mask when
+        // the irrelevant SSA dependency is a known deterministic cycle.
+        std::optional<ConstBufferAddr> lhs;
+        try {
+            lhs = TrackCached(op1, env, host_info, block);
+        } catch (const NotImplementedException& exception) {
+            if (op2.IsImmediate() && op2.U32() == 0 &&
+                std::string_view{exception.what()} ==
+                    "Cyclic bindless handle expression is not implemented") {
+                return LiteralHandle(0);
+            }
+            throw;
+        }
         if (!lhs) throw NotImplementedException("Unresolved bindless handle mask operand");
         if (lhs) {
             if (lhs->index == IMMEDIATE_HANDLE_CBUF_INDEX)
