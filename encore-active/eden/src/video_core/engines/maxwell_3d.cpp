@@ -653,18 +653,25 @@ void Maxwell3D::ProcessCBBind(size_t stage_index) {
 }
 
 void Maxwell3D::ProcessCBMultiData(const u32* start_base, u32 amount) {
-    // Write the input value to the current const buffer at the current position.
+    // The guest CBUF has a declared size. An offset valid at the start
+    // of a multi-method burst does not authorize the whole burst: an
+    // unbounded WriteBlockCached can corrupt adjacent GPU buffers.
+    // Lichii/Eglantine preserve the full guest cursor advance while
+    // dropping only the overflowing words.
     const GPUVAddr buffer_address = regs.const_buffer.Address();
     ASSERT(buffer_address != 0);
+    const size_t copy_size = size_t{amount} * sizeof(u32);
+    const size_t offset = regs.const_buffer.offset;
+    const size_t room = offset < regs.const_buffer.size
+                            ? size_t{regs.const_buffer.size} - offset : 0;
+    const size_t write_size = (std::min)(copy_size, room / sizeof(u32) * sizeof(u32));
+    if (write_size != 0) {
+        const GPUVAddr address{buffer_address + offset};
+        memory_manager.WriteBlockCached(address, start_base, write_size);
+    }
 
-    // Don't allow writing past the end of the buffer.
-    ASSERT(regs.const_buffer.offset <= regs.const_buffer.size);
-
-    const GPUVAddr address{buffer_address + regs.const_buffer.offset};
-    const size_t copy_size = amount * sizeof(u32);
-    memory_manager.WriteBlockCached(address, start_base, copy_size);
-
-    // Increment the current buffer position.
+    // Do not collapse the guest cursor onto the clipped host write:
+    // subsequent CBUF data words must not overwrite previously accepted data.
     regs.const_buffer.offset += static_cast<u32>(copy_size);
 }
 
