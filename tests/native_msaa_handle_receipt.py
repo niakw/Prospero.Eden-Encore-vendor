@@ -6415,7 +6415,30 @@ def restore_fc27_error_receipt(name: str, source: str)->str:
     return source
 
 
+def restore_fc27_neutral_and32(name, source):
+    """Review only the exact live neutral AND32 successor; restore historic oracle bytes."""
+    if name != "constant_propagation_pass.cpp":
+        return source
+    predecessor = "debf2185642e6b16b0b910d8cb65fae4be328113"
+    successor = "b9fc38084037097a7f086e479ee0ab2aa69e1688"
+    digest = blob(source.encode())
+    if digest == predecessor:
+        return source
+    assert digest == successor, ("unreviewed AND32 owner", name, digest)
+    newer = "// A dynamic word masked to zero is independent of every Phi or memory load\n// feeding it. Canonicalize it before TexturePass traces bindless handle SSA;\n// the prior all-immediate-only fold left cycles that can never affect the handle.\n// The no-pseudo guard preserves the instruction's flags/side effects contract.\nvoid FoldBitwiseAnd32(IR::Inst& inst) {\n    if (FoldWhenAllImmediates(inst, [](u32 a, u32 b) { return a & b; })) {\n        return;\n    }\n    if (inst.HasAssociatedPseudoOperation()) return;\n    const IR::Value lhs{inst.Arg(0).Resolve()};\n    const IR::Value rhs{inst.Arg(1).Resolve()};\n    if (lhs == rhs) {\n        inst.ReplaceUsesWith(lhs);\n        return;\n    }\n    for (size_t arg = 0; arg < 2; ++arg) {\n        const IR::Value mask{inst.Arg(arg).Resolve()};\n        if (!mask.IsImmediate()) continue;\n        if (mask.U32() == 0) {\n            inst.ReplaceUsesWith(IR::Value{u32{0}});\n            return;\n        }\n        if (mask.U32() == ~u32{0}) {\n            inst.ReplaceUsesWith(inst.Arg(1 - arg));\n            return;\n        }\n    }\n}\n\n"
+    older = ""
+    assert source.count(newer) == 1, ("AND32 helper inverse drift", name)
+    source = source.replace(newer, older, 1)
+    new_case = "    case IR::Opcode::BitwiseAnd32:\n        return FoldBitwiseAnd32(inst);"
+    old_case = "    case IR::Opcode::BitwiseAnd32:\n        FoldWhenAllImmediates(inst, [](u32 a, u32 b) { return a & b; });\n        return;"
+    assert source.count(new_case) == 1 and old_case not in source
+    source = source.replace(new_case, old_case, 1)
+    assert blob(source.encode()) == predecessor, ("AND32 predecessor drift", name)
+    return source
+
+
 def restore_packed_r16(name, source):
+    source = restore_fc27_neutral_and32(name, source)
     source = restore_fc27_error_receipt(name, source)
     # The PS5-only FC27 deterministic retry policy postdates this historical
     # dynamic-handle receipt. Reverse ONLY the exact selected reviewed owner

@@ -1,0 +1,29 @@
+name: Maxwell neutral AND32 source-extracted host contract
+on:
+  push:
+    branches: [main]
+    paths:
+      - "encore-active/eden/src/shader_recompiler/ir_opt/constant_propagation_pass.cpp"
+      - "tests/fc27_bitwise_and_zero_fold_host.py"
+      - "tests/native_msaa_handle_receipt.py"
+      - ".github/workflows/fc27-bitwise-and-zero-fold.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  source-extracted:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Checkout selected vendor source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Compile real selected fold with Clang and GCC
+        run: python3 -B tests/fc27_bitwise_and_zero_fold_host.py
+      - name: Requalify historical NS1 shader witnesses (sealed ancestors)
+        run: |
+          python3 -B tests/ns1_r23_72_subgroup_host.py
+          python3 -B tests/fc27_xmad_pointer_fold_host.py
+      - name: Scope of qualification
+        run: echo "Canonicalizer and selected previous shader witnesses only; FC27 PS5 gameplay UNTESTED." >> "$GITHUB_STEP_SUMMARY"

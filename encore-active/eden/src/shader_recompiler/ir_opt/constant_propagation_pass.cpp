@@ -412,6 +412,35 @@ void FoldIMul32(IR::Inst& inst) {
     }
 }
 
+// A dynamic word masked to zero is independent of every Phi or memory load
+// feeding it. Canonicalize it before TexturePass traces bindless handle SSA;
+// the prior all-immediate-only fold left cycles that can never affect the handle.
+// The no-pseudo guard preserves the instruction's flags/side effects contract.
+void FoldBitwiseAnd32(IR::Inst& inst) {
+    if (FoldWhenAllImmediates(inst, [](u32 a, u32 b) { return a & b; })) {
+        return;
+    }
+    if (inst.HasAssociatedPseudoOperation()) return;
+    const IR::Value lhs{inst.Arg(0).Resolve()};
+    const IR::Value rhs{inst.Arg(1).Resolve()};
+    if (lhs == rhs) {
+        inst.ReplaceUsesWith(lhs);
+        return;
+    }
+    for (size_t arg = 0; arg < 2; ++arg) {
+        const IR::Value mask{inst.Arg(arg).Resolve()};
+        if (!mask.IsImmediate()) continue;
+        if (mask.U32() == 0) {
+            inst.ReplaceUsesWith(IR::Value{u32{0}});
+            return;
+        }
+        if (mask.U32() == ~u32{0}) {
+            inst.ReplaceUsesWith(inst.Arg(1 - arg));
+            return;
+        }
+    }
+}
+
 void FoldISub32(IR::Inst& inst) {
     if (FoldWhenAllImmediates(inst, [](u32 a, u32 b) { return a - b; })) {
         return;
@@ -1128,8 +1157,7 @@ void ConstantPropagation(Environment& env, IR::Block& block, IR::Inst& inst) {
         FoldWhenAllImmediates(inst, [](u32 a, u32 b) { return a != b; });
         return;
     case IR::Opcode::BitwiseAnd32:
-        FoldWhenAllImmediates(inst, [](u32 a, u32 b) { return a & b; });
-        return;
+        return FoldBitwiseAnd32(inst);
     case IR::Opcode::BitwiseOr32:
         FoldWhenAllImmediates(inst, [](u32 a, u32 b) { return a | b; });
         return;
