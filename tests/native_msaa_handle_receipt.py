@@ -6415,6 +6415,30 @@ def restore_fc27_error_receipt(name: str, source: str)->str:
     return source
 
 
+def restore_fc27_or_xor(name, source):
+    """Precisely reverse the selected algebraic OR/XOR fold for historical oracles."""
+    if name != "constant_propagation_pass.cpp":
+        return source
+    predecessor = "b9fc38084037097a7f086e479ee0ab2aa69e1688"
+    successor = "6f9d4367849c1a6877d270443f7f0dbbcb640f6d"
+    digest = blob(source.encode())
+    if digest == predecessor:
+        return source
+    assert digest == successor, ("unreviewed OR/XOR owner", name, digest)
+    new_functions = "// Proven 32-bit identities must be canonical before TexturePass recursively\n// tracks bindless handle SSA. No CBUF snapshot specialization is involved;\n// never replace instructions carrying associated pseudo-operations.\nvoid FoldBitwiseOr32(IR::Inst& inst) {\n    if (FoldWhenAllImmediates(inst, [](u32 a, u32 b) { return a | b; })) {\n        return;\n    }\n    if (inst.HasAssociatedPseudoOperation()) return;\n    const IR::Value lhs{inst.Arg(0).Resolve()};\n    const IR::Value rhs{inst.Arg(1).Resolve()};\n    if (lhs == rhs) {\n        inst.ReplaceUsesWith(lhs);\n        return;\n    }\n    for (size_t arg = 0; arg < 2; ++arg) {\n        const IR::Value word{inst.Arg(arg).Resolve()};\n        if (!word.IsImmediate()) continue;\n        if (word.U32() == ~u32{0}) {\n            inst.ReplaceUsesWith(IR::Value{~u32{0}});\n            return;\n        }\n        if (word.U32() == 0) {\n            inst.ReplaceUsesWith(inst.Arg(1 - arg));\n            return;\n        }\n    }\n}\n\nvoid FoldBitwiseXor32(IR::Inst& inst) {\n    if (FoldWhenAllImmediates(inst, [](u32 a, u32 b) { return a ^ b; })) {\n        return;\n    }\n    if (inst.HasAssociatedPseudoOperation()) return;\n    const IR::Value lhs{inst.Arg(0).Resolve()};\n    const IR::Value rhs{inst.Arg(1).Resolve()};\n    if (lhs == rhs) {\n        inst.ReplaceUsesWith(IR::Value{u32{0}});\n        return;\n    }\n    for (size_t arg = 0; arg < 2; ++arg) {\n        const IR::Value word{inst.Arg(arg).Resolve()};\n        if (word.IsImmediate() && word.U32() == 0) {\n            inst.ReplaceUsesWith(inst.Arg(1 - arg));\n            return;\n        }\n    }\n}\n\n"
+    assert source.count(new_functions) == 1, ("OR/XOR helper drift", name)
+    source = source.replace(new_functions, "", 1)
+    replacements = (
+        ("    case IR::Opcode::BitwiseOr32:\n        return FoldBitwiseOr32(inst);", "    case IR::Opcode::BitwiseOr32:\n        FoldWhenAllImmediates(inst, [](u32 a, u32 b) { return a | b; });\n        return;"),
+        ("    case IR::Opcode::BitwiseXor32:\n        return FoldBitwiseXor32(inst);", "    case IR::Opcode::BitwiseXor32:\n        FoldWhenAllImmediates(inst, [](u32 a, u32 b) { return a ^ b; });\n        return;"),
+    )
+    for newer, older in replacements:
+        assert source.count(newer) == 1 and older not in source, ("OR/XOR dispatch drift", name)
+        source = source.replace(newer, older, 1)
+    assert blob(source.encode()) == predecessor, ("OR/XOR inverse mismatch", name)
+    return source
+
+
 def restore_fc27_neutral_and32(name, source):
     """Review only the exact live neutral AND32 successor; restore historic oracle bytes."""
     if name != "constant_propagation_pass.cpp":
@@ -6438,6 +6462,7 @@ def restore_fc27_neutral_and32(name, source):
 
 
 def restore_packed_r16(name, source):
+    source = restore_fc27_or_xor(name, source)
     source = restore_fc27_neutral_and32(name, source)
     source = restore_fc27_error_receipt(name, source)
     # The PS5-only FC27 deterministic retry policy postdates this historical

@@ -412,6 +412,54 @@ void FoldIMul32(IR::Inst& inst) {
     }
 }
 
+// Proven 32-bit identities must be canonical before TexturePass recursively
+// tracks bindless handle SSA. No CBUF snapshot specialization is involved;
+// never replace instructions carrying associated pseudo-operations.
+void FoldBitwiseOr32(IR::Inst& inst) {
+    if (FoldWhenAllImmediates(inst, [](u32 a, u32 b) { return a | b; })) {
+        return;
+    }
+    if (inst.HasAssociatedPseudoOperation()) return;
+    const IR::Value lhs{inst.Arg(0).Resolve()};
+    const IR::Value rhs{inst.Arg(1).Resolve()};
+    if (lhs == rhs) {
+        inst.ReplaceUsesWith(lhs);
+        return;
+    }
+    for (size_t arg = 0; arg < 2; ++arg) {
+        const IR::Value word{inst.Arg(arg).Resolve()};
+        if (!word.IsImmediate()) continue;
+        if (word.U32() == ~u32{0}) {
+            inst.ReplaceUsesWith(IR::Value{~u32{0}});
+            return;
+        }
+        if (word.U32() == 0) {
+            inst.ReplaceUsesWith(inst.Arg(1 - arg));
+            return;
+        }
+    }
+}
+
+void FoldBitwiseXor32(IR::Inst& inst) {
+    if (FoldWhenAllImmediates(inst, [](u32 a, u32 b) { return a ^ b; })) {
+        return;
+    }
+    if (inst.HasAssociatedPseudoOperation()) return;
+    const IR::Value lhs{inst.Arg(0).Resolve()};
+    const IR::Value rhs{inst.Arg(1).Resolve()};
+    if (lhs == rhs) {
+        inst.ReplaceUsesWith(IR::Value{u32{0}});
+        return;
+    }
+    for (size_t arg = 0; arg < 2; ++arg) {
+        const IR::Value word{inst.Arg(arg).Resolve()};
+        if (word.IsImmediate() && word.U32() == 0) {
+            inst.ReplaceUsesWith(inst.Arg(1 - arg));
+            return;
+        }
+    }
+}
+
 // A dynamic word masked to zero is independent of every Phi or memory load
 // feeding it. Canonicalize it before TexturePass traces bindless handle SSA;
 // the prior all-immediate-only fold left cycles that can never affect the handle.
@@ -1159,11 +1207,9 @@ void ConstantPropagation(Environment& env, IR::Block& block, IR::Inst& inst) {
     case IR::Opcode::BitwiseAnd32:
         return FoldBitwiseAnd32(inst);
     case IR::Opcode::BitwiseOr32:
-        FoldWhenAllImmediates(inst, [](u32 a, u32 b) { return a | b; });
-        return;
+        return FoldBitwiseOr32(inst);
     case IR::Opcode::BitwiseXor32:
-        FoldWhenAllImmediates(inst, [](u32 a, u32 b) { return a ^ b; });
-        return;
+        return FoldBitwiseXor32(inst);
     case IR::Opcode::BitFieldUExtract:
         FoldWhenAllImmediates(inst, [](u32 base, u32 shift, u32 count) {
             // An empty field, or one that starts past the word, is 0. A field that runs past bit 31
