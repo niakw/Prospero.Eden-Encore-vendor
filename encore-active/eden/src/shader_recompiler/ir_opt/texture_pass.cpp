@@ -1221,6 +1221,12 @@ std::optional<ConstBufferAddr> TryGetConstBuffer(const IR::Inst* inst, Environme
         if (op1.IsImmediate()) {
             std::swap(op1, op2);
         }
+        // A mask proven zero after the block-aware Phi/select/vector resolver
+        // annihilates this handle. Do not descend into an unrelated cyclic
+        // SSA operand that cannot affect the result. No CBUF value is frozen.
+        if (op2.IsImmediate() && op2.U32() == 0) {
+            return LiteralHandle(0);
+        }
         if (!op2.IsImmediate() && !op1.IsImmediate()) {
             // Prefer a descriptor expression valid for every CBUF value.
             // If that is not representable, retain the established

@@ -6415,6 +6415,24 @@ def restore_fc27_error_receipt(name: str, source: str)->str:
     return source
 
 
+def restore_fc27_contextual_zero_mask(name, source):
+    """Precisely reverse an exact selected contextual AND-zero fix for legacy receipts."""
+    if name != "texture_pass.cpp":
+        return source
+    predecessor = "7c81c867921e61848252dc1b44ace012a9e0e8d5"
+    successor = "eb1a18bf741aa4e0f45308e46567e5b746fe5b33"
+    digest = blob(source.encode())
+    if digest == predecessor:
+        return source
+    assert digest == successor, ("unreviewed bindless context owner", name, digest)
+    new_hunk = "        if (op1.IsImmediate()) {\n            std::swap(op1, op2);\n        }\n        // A mask proven zero after the block-aware Phi/select/vector resolver\n        // annihilates this handle. Do not descend into an unrelated cyclic\n        // SSA operand that cannot affect the result. No CBUF value is frozen.\n        if (op2.IsImmediate() && op2.U32() == 0) {\n            return LiteralHandle(0);\n        }\n        if (!op2.IsImmediate() && !op1.IsImmediate()) {"
+    old_hunk = "        if (op1.IsImmediate()) {\n            std::swap(op1, op2);\n        }\n        if (!op2.IsImmediate() && !op1.IsImmediate()) {"
+    assert source.count(new_hunk) == 1 and old_hunk not in source, ("zero-mask hunk drift", name)
+    restored = source.replace(new_hunk, old_hunk, 1)
+    assert blob(restored.encode()) == predecessor, ("zero-mask inverse mismatch", name)
+    return restored
+
+
 def restore_fc27_or_xor(name, source):
     """Precisely reverse the selected algebraic OR/XOR fold for historical oracles."""
     if name != "constant_propagation_pass.cpp":
@@ -6462,6 +6480,7 @@ def restore_fc27_neutral_and32(name, source):
 
 
 def restore_packed_r16(name, source):
+    source = restore_fc27_contextual_zero_mask(name, source)
     source = restore_fc27_or_xor(name, source)
     source = restore_fc27_neutral_and32(name, source)
     source = restore_fc27_error_receipt(name, source)
