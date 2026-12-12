@@ -1143,12 +1143,19 @@ void Puller::CallNative3D(DmaPusher& pusher, u32 method,
                 // fail the fully-mapped-range check below, never alias into
                 // a valid low GPU page and read unrelated guest memory.
                 // ReadBlock flushes GPU-dirty buffers before CPU access.
-                if (count > Tegra::NativeAmpereMacroState::MaxFifo)
+                // Lichii/Eglantine cap TU104 MME_DMA_READ transfer size
+                // at 0x1000 words even when the guest writes a larger count.
+                // FIFOED has a separate bounded load FIFO: do not silently
+                // truncate its input or allow that FIFO to overrun.
+                if (address == DmaReadFifoed &&
+                    count > Tegra::NativeAmpereMacroState::MaxFifo)
                     return false;
                 const GPUVAddr source =
                     (GPUVAddr{staged_read(MemAddressA) & 0x1ffffffU} << 32) |
                     staged_read(MemAddressB);
-                const std::size_t words = count;
+                const std::size_t words =
+                    (std::min)(std::size_t{count},
+                               Tegra::NativeAmpereMacroState::MaxFifo);
                 const std::size_t bytes = words * sizeof(u32);
                 const std::size_t ram = staged_read(DataRamAddress);
                 if (address == DmaReadFifoed &&
