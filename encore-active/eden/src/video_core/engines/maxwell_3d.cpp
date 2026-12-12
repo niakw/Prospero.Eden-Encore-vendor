@@ -507,7 +507,13 @@ void Maxwell3D::ProcessMacroUpload(u32 data) {
 }
 
 void Maxwell3D::ProcessMacroBind(u32 data) {
-    macro_positions[regs.load_mme.start_address_ptr++] = data;
+    // The guest-visible cursor still advances for out-of-range macro binds.
+    // Lichii and Eglantine ignore the write beyond the 0x80-entry table;
+    // unguarded indexing here corrupts adjacent Maxwell3D state.
+    const u32 index = regs.load_mme.start_address_ptr++;
+    if (index < macro_positions.size()) {
+        macro_positions[index] = data;
+    }
 }
 
 void Maxwell3D::ProcessFirmwareCall4() {
