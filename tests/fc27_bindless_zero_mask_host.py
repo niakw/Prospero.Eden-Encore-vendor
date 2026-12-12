@@ -26,7 +26,7 @@ assert actual.count("Cyclic bindless handle expression is not implemented")==1
 track_scope=src[src.index("static inline std::optional<ConstBufferAddr> TrackCached("):
                 src.index("std::optional<ConstBufferAddr> TryGetConstBuffer(", 
                           src.index("static inline std::optional<ConstBufferAddr> TrackCached("))]
-match=re.search(r'throw NotImplementedException\\("([^"]+)"\\);',track_scope)
+match=re.search(r'throw NotImplementedException\("([^"]+)"\);',track_scope)
 assert match, "live active-path exception missing"
 active_reason=match.group(1)
 assert active_reason=="Cyclic bindless handle expression is not implemented",active_reason
