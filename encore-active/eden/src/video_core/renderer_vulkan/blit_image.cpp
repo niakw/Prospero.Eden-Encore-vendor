@@ -519,7 +519,7 @@ void RecordShaderReadBarrier(Scheduler& scheduler, const ImageView& image_view) 
 [[nodiscard]] u32 NumColorSlots(const Framebuffer* framebuffer) {
     u32 num_slots = 0;
     for (u32 slot = 0; slot < VideoCommon::NUM_RT; ++slot) {
-        if (framebuffer->ColorAttachment(slot)) {
+        if (framebuffer->ColorAttachmentView(slot) != VK_NULL_HANDLE) {
             num_slots = slot + 1;
         }
     }
@@ -945,7 +945,7 @@ void BlitImageHelper::ClearColor(const Framebuffer* dst_framebuffer, u32 color_s
                                  const Region2D& dst_region) {
     const u32 num_slots = NumColorSlots(dst_framebuffer);
     if (color_slot >= VideoCommon::NUM_RT || num_slots <= color_slot ||
-        !dst_framebuffer->ColorAttachment(color_slot)) {
+        dst_framebuffer->ColorAttachmentView(color_slot) == VK_NULL_HANDLE) {
         return; // Never create a pipeline with a nonexistent guest attachment.
     }
     const ClearColorPipelineKey key{
