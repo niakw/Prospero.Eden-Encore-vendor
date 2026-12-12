@@ -50,13 +50,22 @@ public:
     NativeAmpereMacroState& operator=(const NativeAmpereMacroState&)=delete;
     [[nodiscard]] bool SetCodePointer(Word instruction_index) {
         std::scoped_lock lock{bank->mutex};
-        if (instruction_index>=MaxCodeWords/3) return false;
-        write_offset=std::size_t{instruction_index}*3;
+        // TU104 ignores code writes when the guest selects an instruction
+        // beyond RAM. Both Lichii and Eglantine clamp that upload cursor
+        // to the end of the code bank; treating the pointer as a fatal MME
+        // error rejects otherwise valid native GPFIFO command streams.
+        // Compare before multiplying so an arbitrary 32-bit pointer cannot
+        // wrap into a live code slot.
+        write_offset = instruction_index >= MaxCodeWords / 3
+                           ? MaxCodeWords
+                           : std::size_t{instruction_index} * 3;
         return true;
     }
     [[nodiscard]] bool PushCode(Word word) {
         std::scoped_lock lock{bank->mutex};
-        if (write_offset>=bank->code.size()) return false;
+        // A saturated upload cursor is a hardware no-op, not an access
+        // beyond RAM and not a failed GPU submission.
+        if (write_offset >= bank->code.size()) return true;
         if (write_offset < 3)
             bank->initial_instruction_writes |=
                 static_cast<std::uint8_t>(1u << write_offset);
