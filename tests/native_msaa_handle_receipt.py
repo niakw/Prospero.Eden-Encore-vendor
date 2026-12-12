@@ -4812,6 +4812,29 @@ def restore_right_shift(name, source):
 
 def restore_track_depth(name, source):
     name = name.split('/')[-1]
+    # FC27 Dec12 neutral-loop Phi reasoning is a reviewed ADDITION after
+    # the frozen dynamic-handle receipts. Invert only the exact current
+    # source blob on the historical audit copy, never the active renderer.
+    # This recovers the full previous blob before replaying older receipts.
+    if name == 'texture_pass.cpp' and blob(source.encode()) == '7c81c867921e61848252dc1b44ace012a9e0e8d5':
+        helper_start = source.index('// A loop Phi can preserve a texture handle through SSA aliases')
+        helper_end = source.index('std::optional<ConstBufferAddr> TryGetConstBuffer(', helper_start)
+        helper = source[helper_start:helper_end]
+        assert helper.count('bool IsUnchangedPhiBackedge(') == 1
+        assert 'case IR::Opcode::ISub32:' in helper
+        assert 'case IR::Opcode::ShiftRightLogical32:' in helper
+        assert 'case IR::Opcode::ShiftRightArithmetic32:' in helper
+        source = source[:helper_start] + source[helper_end:]
+        phi_guard = (
+            '            // A direct/identity loop backedge cannot change the SSA value.\n'
+            '            // Skip only that proven invariant; every other incoming arm is\n'
+            '            // tracked and compared before publishing a descriptor.\n'
+            '            if (IsUnchangedPhiBackedge(inst->Arg(arg), inst)) continue;\n'
+        )
+        assert source.count(phi_guard) == 1, 'FC27 reviewed Phi guard drift'
+        source = source.replace(phi_guard, '', 1)
+        assert blob(source.encode()) == 'fdc7dff37143507eb71814e61168f0cc5b580f36', (
+            'FC27 pre-neutral-phi source receipt drift', blob(source.encode()))
     source = restore_right_shift(name, source)
     if name == 'texture_pass.cpp' and blob(source.encode()) == 'cf7a61e510839a648006d462dd278af7ff27fddb':
         before = "        if (lhs->has_secondary || rhs->has_secondary) {\n            return std::nullopt;\n        }\n        // Count may already be clamped to one."
