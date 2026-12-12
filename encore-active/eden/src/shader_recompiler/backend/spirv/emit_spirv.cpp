@@ -654,30 +654,6 @@ void PatchMeshInstructions(std::vector<u32>& code, const EmitContext& ctx) {
         if (count == 0 || count > code.size() - pos) {
             throw LogicError("Malformed native Task/Mesh SPIR-V instruction");
         }
-        // The pinned Sirit 1.0.5 OpAtomicStore helper mistakenly uses OpId,
-        // which appends a result ID to a void SPIR-V instruction. Its six-word
-        // encoding is invalid; the Task/Mesh prologue requires five words:
-        // pointer, scope, semantics, value. Normalize only this exact Sirit
-        // successor, preserving the four operands and the existing barrier.
-        // Do not change the frozen third-party tree or turn a racy OpStore
-        // into an atomic. Future corrected Sirit (five words) is accepted.
-        if ((code[pos] & 0xffffU) == static_cast<u32>(spv::Op::OpAtomicStore)) {
-            if (count == 6) {
-                const u32 injected_result = code[pos + 1];
-                if (injected_result == 0 || injected_result >= code[3]) {
-                    throw LogicError("Malformed native Task/Mesh Sirit atomic ID");
-                }
-                patched.push_back((5U << 16) | static_cast<u32>(spv::Op::OpAtomicStore));
-                patched.insert(patched.end(),
-                               code.cbegin() + static_cast<std::vector<u32>::difference_type>(pos + 2),
-                               code.cbegin() + static_cast<std::vector<u32>::difference_type>(pos + 6));
-                pos += 6;
-                continue;
-            }
-            if (count != 5) {
-                throw LogicError("Invalid native Task/Mesh atomic store width");
-            }
-        }
         if (ctx.stage == Stage::Task && pos + 6 < code.size() &&
             code[pos] == store &&
             code[pos + 1] == ctx.mesh_tasks_marker[0].value &&

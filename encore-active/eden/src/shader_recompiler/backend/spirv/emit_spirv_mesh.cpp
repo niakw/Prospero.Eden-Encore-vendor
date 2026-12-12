@@ -267,8 +267,8 @@ void EmitMeshPrologue(EmitContext& ctx) {
     // All invocations enter this prologue. A non-atomic store to one shared
     // word races even if every invocation writes the same zero. Initialize
     // atomically at Workgroup scope, then retain the execution/memory barrier
-    // before guest ISBE access. TaskPayloadWorkgroupEXT and Workgroup permit
-    // 32-bit atomic stores (VUID-StandaloneSpirv-None-04686).
+    // before guest ISBE access. TaskPayloadWorkgroupEXT and Workgroup support
+    // 32-bit atomics (VUID-StandaloneSpirv-None-04686).
     // No new branch: the original entry block remains a phi predecessor.
     Id pointer{};
     if (ctx.stage == Stage::Task) {
@@ -280,7 +280,12 @@ void EmitMeshPrologue(EmitContext& ctx) {
         return;
     }
     const Id scope{ctx.Const(static_cast<u32>(spv::Scope::Workgroup))};
-    ctx.OpAtomicStore(pointer, scope, ctx.u32_zero_value, ctx.u32_zero_value);
+    // Pinned Sirit 1.0.5 serializes OpAtomicStore incorrectly: OpId adds
+    // an illegal result ID and Reserve(5) loses the final operand. Use the
+    // correctly encoded OpAtomicExchange (seven words) to publish the same
+    // zero value. Its previous-value result is intentionally unused.
+    static_cast<void>(ctx.OpAtomicExchange(ctx.U32[1], pointer, scope,
+                                           ctx.u32_zero_value, ctx.u32_zero_value));
     Barrier(ctx);
 }
 
