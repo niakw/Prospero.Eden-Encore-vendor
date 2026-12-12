@@ -1404,10 +1404,28 @@ void Puller::CallNativeCompute(DmaPusher& pusher, u32 method,
             fail("native Compute MME staging/commit exception");
             return;
         }
+        if (!result.success || invalid_compute_register_read) {
+            // Retain the FIRST C7C0 interpreter failure before fail() clears
+            // this invocation. This is emitted only on the fatal guest path:
+            // no per-method logging and no guest memory/instruction dump.
+            const std::string_view cause =
+                invalid_compute_register_read
+                    ? std::string_view{"invalid guest MME register read"}
+                    : result.error.empty()
+                          ? std::string_view{"unspecified MME rejection"}
+                          : result.error;
+            std::array<char, 256> detail{};
+            std::snprintf(detail.data(), detail.size(),
+                          "compute MME interpreter or register access rejected: "
+                          "cause=%.*s macro=0x%x pc=0x%x consumed=%zu/%zu",
+                          static_cast<int>((std::min)(cause.size(), std::size_t{96})),
+                          cause.data(), native_compute_macro_method, result.pc,
+                          result.consumed, native_compute_parameters.size());
+            fail(detail.data());
+            return;
+        }
         native_compute_macro_method = 0;
         native_compute_parameters.clear();
-        if (!result.success || invalid_compute_register_read)
-            fail("compute MME interpreter or register access rejected");
         return;
     }
     if (native_compute_macro_method) {
