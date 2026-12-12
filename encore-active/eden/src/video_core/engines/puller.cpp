@@ -1151,12 +1151,13 @@ void Puller::CallNative3D(DmaPusher& pusher, u32 method,
                 const std::size_t words = count;
                 const std::size_t bytes = words * sizeof(u32);
                 const std::size_t ram = staged_read(DataRamAddress);
-                if (address == DmaReadFifoed) {
-                    if (words > Tegra::NativeAmpereMacroState::MaxFifo - fifo.size())
-                        return false;
-                } else if (ram > dram.size() || words > dram.size() - ram) {
+                if (address == DmaReadFifoed &&
+                    words > Tegra::NativeAmpereMacroState::MaxFifo - fifo.size())
                     return false;
-                }
+                // TU104 MME_DMA_READ writes only in-range DRAM words. Lichii
+                // and Eglantine ignore the tail past 0xc00 instead of
+                // terminating the macro; the FIFOED variant still has its
+                // independent, strict bounded FIFO admission above.
                 if (bytes == 0)
                     return true;
                 if (!pusher.memory_manager.IsFullyMappedRange(source, bytes))
@@ -1170,8 +1171,13 @@ void Puller::CallNative3D(DmaPusher& pusher, u32 method,
                     return false;
                 if (address == DmaReadFifoed) {
                     fifo.insert(fifo.end(), data.begin(), data.begin() + words);
-                } else {
-                    std::copy_n(data.begin(), words, dram.begin() + ram);
+                } else if (ram < dram.size()) {
+                    // Clip at the DRAM boundary without ever forming an
+                    // out-of-range iterator or wrapping a guest u32 cursor.
+                    // ReadBlock above still authenticates the full GPU span
+                    // and flushes its cache-backed contents before copying.
+                    std::copy_n(data.begin(), (std::min)(words, dram.size() - ram),
+                                dram.begin() + ram);
                 }
                 return true;
             };
