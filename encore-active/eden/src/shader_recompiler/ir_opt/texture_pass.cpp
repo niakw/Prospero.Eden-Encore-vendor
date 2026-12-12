@@ -1270,14 +1270,32 @@ std::optional<ConstBufferAddr> TryGetConstBuffer(const IR::Inst* inst, Environme
         break;
     }
     case IR::Opcode::CompositeExtractU32x2: {
-        // A wide CBUF load needs its original eight-byte span and lane.
-        // Preserve the historical low lane only for the exact direct load;
-        // never fall through to a different word for lane one.
+        // The two words of GetCbufU32x2 come from the original guest byte
+        // offset and that offset + 4. Reflect exactly the selected word;
+        // never use the other lane's TIC identity. Refuse indirect vectors.
         const auto element = inst->Arg(1).Resolve();
         const auto* source = inst->Arg(0).TryInstRecursive();
-        if (element.IsImmediate() && element.U32() == 0 && source &&
+        if (element.IsImmediate() && element.U32() < 2 && source &&
             source->GetOpcode() == IR::Opcode::GetCbufU32x2) {
-            return TryGetConstBuffer(source, env, host_info, block);
+            auto word = TryGetConstBuffer(source, env, host_info, block);
+            if (!word) return std::nullopt;
+            if (element.U32() == 1) {
+                word->offset += 4U;
+                if (!word->dynamic_offset.IsEmpty()) {
+                    // The upper lane starts four bytes later in each pair;
+                    // recompute the bounded table extent from that address.
+                    const u32 size_shift = DynamicDescriptorSizeShift(word->dynamic_offset);
+                    const u32 sampled_limit = (std::max)(
+                        1U, (std::min)(host_info.max_per_stage_descriptor_sampled_images,
+                                        host_info.max_descriptor_set_sampled_images));
+                    const u32 resource_limit = (std::max)(1U, host_info.max_per_stage_resources);
+                    word->count = (std::min)(
+                        DynamicDescriptorCount(word->offset, size_shift,
+                            (std::min)({DESCRIPTOR_MAX_COUNT, sampled_limit, resource_limit})),
+                        DynamicDescriptorIndexLimit(word->dynamic_offset, size_shift));
+                }
+            }
+            return word;
         }
         throw NotImplementedException("Bindless handle from unresolved wide load");
     }

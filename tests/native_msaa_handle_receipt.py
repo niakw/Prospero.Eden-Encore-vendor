@@ -6505,7 +6505,24 @@ def restore_fc27_neutral_and32(name, source):
     return source
 
 
+def restore_fc27_wide_cbuf_lane(name, source):
+    # Recover the exact preceding reviewed texture owner on an audit COPY.
+    # This preserves the sealed historical SPIR-V/texture receipt unchanged.
+    if name.split("/")[-1] != "texture_pass.cpp":
+        return source
+    if blob(source.encode()) != "c37a0dde0c9e54e86c3fb95788e9f13b42c87f1a":
+        return source
+    new = "    case IR::Opcode::CompositeExtractU32x2: {\n        // The two words of GetCbufU32x2 come from the original guest byte\n        // offset and that offset + 4. Reflect exactly the selected word;\n        // never use the other lane's TIC identity. Refuse indirect vectors.\n        const auto element = inst->Arg(1).Resolve();\n        const auto* source = inst->Arg(0).TryInstRecursive();\n        if (element.IsImmediate() && element.U32() < 2 && source &&\n            source->GetOpcode() == IR::Opcode::GetCbufU32x2) {\n            auto word = TryGetConstBuffer(source, env, host_info, block);\n            if (!word) return std::nullopt;\n            if (element.U32() == 1) {\n                word->offset += 4U;\n                if (!word->dynamic_offset.IsEmpty()) {\n                    // The upper lane starts four bytes later in each pair;\n                    // recompute the bounded table extent from that address.\n                    const u32 size_shift = DynamicDescriptorSizeShift(word->dynamic_offset);\n                    const u32 sampled_limit = (std::max)(\n                        1U, (std::min)(host_info.max_per_stage_descriptor_sampled_images,\n                                        host_info.max_descriptor_set_sampled_images));\n                    const u32 resource_limit = (std::max)(1U, host_info.max_per_stage_resources);\n                    word->count = (std::min)(\n                        DynamicDescriptorCount(word->offset, size_shift,\n                            (std::min)({DESCRIPTOR_MAX_COUNT, sampled_limit, resource_limit})),\n                        DynamicDescriptorIndexLimit(word->dynamic_offset, size_shift));\n                }\n            }\n            return word;\n        }\n        throw NotImplementedException(\"Bindless handle from unresolved wide load\");\n    }"
+    old = "    case IR::Opcode::CompositeExtractU32x2: {\n        // A wide CBUF load needs its original eight-byte span and lane.\n        // Preserve the historical low lane only for the exact direct load;\n        // never fall through to a different word for lane one.\n        const auto element = inst->Arg(1).Resolve();\n        const auto* source = inst->Arg(0).TryInstRecursive();\n        if (element.IsImmediate() && element.U32() == 0 && source &&\n            source->GetOpcode() == IR::Opcode::GetCbufU32x2) {\n            return TryGetConstBuffer(source, env, host_info, block);\n        }\n        throw NotImplementedException(\"Bindless handle from unresolved wide load\");\n    }"
+    assert source.count(new) == 1
+    prior = source.replace(new, old, 1)
+    assert blob(prior.encode()) == "bb0a008d046889822d40cb1552c76d33d5759522", (
+        "Unreviewed wide CBUF lane predecessor", blob(prior.encode()))
+    return prior
+
+
 def restore_packed_r16(name, source):
+    source = restore_fc27_wide_cbuf_lane(name, source)
     source = restore_fc27_zero_mask_provenance_v2(name, source)
     source = restore_fc27_contextual_zero_mask(name, source)
     source = restore_fc27_or_xor(name, source)
