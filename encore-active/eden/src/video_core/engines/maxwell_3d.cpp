@@ -286,9 +286,20 @@ size_t Maxwell3D::EstimateIndexBufferSize() {
     if (end_address <= start_address) {
         return 0;
     }
-    const u64 upper_cap = u64{GetMaxCurrentVertices()} * 4ULL * byte_size;
-    const auto lower_cap = std::min<size_t>(size_t(end_address - start_address), upper_cap);
-    return std::min<size_t>(memory_manager.GetMemoryLayoutSize(start_address, byte_size * max_size) / byte_size, lower_cap);
+    // HLE indexed-indirect draw counts are *indices*, not bytes. Dividing
+    // both the address span and the memory layout by the element width is
+    // required: the former used to admit up to 4x too many 32-bit indices.
+    const u64 index_range = (end_address - start_address) / byte_size;
+    const u32 max_vertices = GetMaxCurrentVertices();
+    // Vertex pulling does not enable classic vertex streams. A zero vertex
+    // count therefore means "no vertex cap available", not "zero indices".
+    // This also preserves indirect-draw batching rather than switching to
+    // the much slower HLE fallback (Eden upstream #4892).
+    const u64 vertex_cap = max_vertices ? u64{max_vertices} * 4ULL : index_range;
+    const u64 index_cap = std::min(index_range, vertex_cap);
+    return std::min<size_t>(
+        memory_manager.GetMemoryLayoutSize(start_address, byte_size * max_size) / byte_size,
+        static_cast<size_t>(index_cap));
 }
 
 u32 Maxwell3D::ProcessShadowRam(u32 method, u32 argument) {
