@@ -1060,10 +1060,10 @@ void Puller::CallNative3D(DmaPusher& pusher, u32 method,
     if (!native_macro_method &&
         method >= MAXWELL3D_REG_INDEX(load_mme.instruction_ptr) &&
         method <= MAXWELL3D_REG_INDEX(load_mme.start_address)) {
-        if ((method == MAXWELL3D_REG_INDEX(load_mme.instruction_ptr) ||
-             method == MAXWELL3D_REG_INDEX(load_mme.start_address_ptr)) &&
-            values.size() != 1)
-            fail("invalid native MME upload pointer packet");
+        // GPFIFO non-incrementing packets may repeat a pointer register.
+        // Lichii Maxwell3D::CallMultiMethod forwards every argument through
+        // CallMethod, so each guest-selected upload cursor takes effect in
+        // sequence; the final register readback is the last written value.
         for (u32 raw : values)
             upload_native(method, raw);
         return;
@@ -1340,8 +1340,9 @@ void Puller::CallNativeCompute(DmaPusher& pusher, u32 method,
         pusher.channel_state.payload->kepler_compute.regs.reg_array[reg] = value;
     };
     if (!native_compute_macro_method && method >= 0x45 && method <= 0x48) {
-        if ((method == 0x45 || method == 0x47) && values.size() != 1)
-            fail("invalid compute MME upload pointer packet");
+        // As in Lichii KeplerCompute::CallMultiMethod, a non-incrementing
+        // GPFIFO packet can write the same MME upload pointer repeatedly.
+        // Replay each guest word rather than retiring a valid GPU channel.
         for (u32 value : values)
             upload_native(method, value);
         return;
