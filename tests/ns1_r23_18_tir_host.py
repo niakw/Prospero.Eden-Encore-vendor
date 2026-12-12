@@ -23,6 +23,53 @@ def restore_shared_native_tic_retry(source):
  owner=owner.replace(new_guard,"#ifdef PS5_NATIVE").replace(delta,"")
  return source[:start]+owner+source[end:]
 
+def restore_failed_render_target_views(source):
+ # Undo only the reviewed Dec 12 VK_NULL_HANDLE admission guards on an
+ # AUDIT COPY; never modify live Vulkan source to satisfy a predecessor seal.
+ def sha1_blob(text):
+  data=text.encode()
+  return hashlib.sha1(b"blob "+str(len(data)).encode()+b"\x00"+data).hexdigest()
+ if sha1_blob(source)=="3e90f8fc7f8b00d746baad262e34e432acb3d6c2":
+  return source
+ assert sha1_blob(source)=="01e1289b1200791230d3580fdf6368a6dd7f776d", (
+  "Unexpected Vulkan framebuffer view owner drift",sha1_blob(source))
+ sections=[
+  ("static bool IsMixedSamplesTarget(", "void Framebuffer::CreateFramebuffer(",
+   [
+    ("    if (!depth_buffer || !depth_buffer->RenderTarget() ||\n"
+     "        depth_buffer->Samples() == VK_SAMPLE_COUNT_1_BIT) {",
+     "    if (depth_buffer == nullptr || depth_buffer->Samples() == VK_SAMPLE_COUNT_1_BIT) {"),
+    ("        if (!color_buffer || !color_buffer->RenderTarget()) {",
+     "        if (color_buffer == nullptr) {")
+   ]),
+  ("void Framebuffer::CreateFramebuffer(", "void Framebuffer::CreateMixedSamplesFramebuffer(",
+   [
+    ("        // Failed allocation/creation can leave a non-null ImageView wrapper\n"
+     "        // without a VkImageView. Vulkan cannot attach VK_NULL_HANDLE: treat\n"
+     "        // that guest slot as absent, as Lichii's framebuffer does.\n"
+     "        if (!color_buffer || !color_buffer->RenderTarget()) {",
+     "        if (!color_buffer) {"),
+    ("    if (depth_buffer && depth_buffer->RenderTarget()) {",
+     "    if (depth_buffer) {")
+   ]),
+  ("void Framebuffer::CreateMixedSamplesFramebuffer(", None,
+   [
+    ("        if (!color_buffer || !color_buffer->RenderTarget()) {",
+     "        if (!color_buffer) {")
+   ]),
+ ]
+ for start,end,replacements in sections:
+  a=source.index(start)
+  b=source.index(end,a+len(start)) if end else len(source)
+  part=source[a:b]
+  for new,old in replacements:
+   assert part.count(new)==1,("RT view successor drift",start,new)
+   part=part.replace(new,old,1)
+  source=source[:a]+part+source[b:]
+ assert sha1_blob(source)=="3e90f8fc7f8b00d746baad262e34e432acb3d6c2", (
+   "RT view history cannot be reproduced",sha1_blob(source))
+ return source
+
 files={
 "encore-active/eden/src/video_core/renderer_vulkan/fixed_pipeline_state.cpp":"49d707e08245b7a7f485e57b8d38185afe28d6f0",
 "encore-active/eden/src/video_core/renderer_vulkan/vk_texture_cache_cost.cpp":"2b344e2c9adce18a7037194cc4d5f81a5c6df144",
@@ -34,7 +81,8 @@ for name,expected in files.items():
  if Path(name).name == "vk_texture_cache_cost.cpp":
   # Revert only the exact reviewed native owner successor, then replay
   # all original historical R23 predecessor assertions unchanged.
-  normalized=restore_native_cost_physical_views(Path(name).name, raw.decode())
+  view_normalized=restore_failed_render_target_views(raw.decode())
+  normalized=restore_native_cost_physical_views(Path(name).name, view_normalized)
   raw=restore_texture_sync_20261206(Path(name).name, normalized).encode()
  if Path(name).name in ("vk_texture_cache.h", "texture_cache.h"):
   source=raw.decode()
