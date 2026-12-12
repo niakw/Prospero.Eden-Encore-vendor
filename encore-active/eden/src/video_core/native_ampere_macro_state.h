@@ -35,6 +35,10 @@ public:
         mutable std::mutex mutex;
         std::array<Word,MaxCodeWords> code{};
         std::size_t uploaded{};
+        // Lichii NativeMacroContext::engine owns one code-upload cursor per
+        // process MME bank, not one cursor per GPU channel. All upload
+        // producers share both the 96-bit instruction RAM and its cursor.
+        std::size_t write_offset{};
         // Unbound position entries reset to PC 0 on TU104. Only allow
         // their implicit default after all three 32-bit words of the
         // first instruction were actually uploaded; a high-bank upload
@@ -60,21 +64,21 @@ public:
         // form a complete 96-bit instruction. Match upstream's exact
         // word-level bound without a 32-bit multiplication wrap.
         const std::uint64_t start_word = std::uint64_t{instruction_index} * 3;
-        write_offset = start_word < bank->code.size()
-                           ? static_cast<std::size_t>(start_word)
-                           : bank->code.size();
+        bank->write_offset = start_word < bank->code.size()
+                                 ? static_cast<std::size_t>(start_word)
+                                 : bank->code.size();
         return true;
     }
     [[nodiscard]] bool PushCode(Word word) {
         std::scoped_lock lock{bank->mutex};
         // A saturated upload cursor is a hardware no-op, not an access
         // beyond RAM and not a failed GPU submission.
-        if (write_offset >= bank->code.size()) return true;
-        if (write_offset < 3)
+        if (bank->write_offset >= bank->code.size()) return true;
+        if (bank->write_offset < 3)
             bank->initial_instruction_writes |=
-                static_cast<std::uint8_t>(1u << write_offset);
-        bank->code[write_offset++]=word;
-        bank->uploaded=std::max(bank->uploaded,write_offset);
+                static_cast<std::uint8_t>(1u << bank->write_offset);
+        bank->code[bank->write_offset++]=word;
+        bank->uploaded=std::max(bank->uploaded,bank->write_offset);
         return true;
     }
     [[nodiscard]] bool SetPositionPointer(Word index) {
@@ -263,10 +267,9 @@ private:
                 return emit(address, value, fifo);
             }, before_dram_write);
     }
-    // Upload pointer registers are private to each GPU channel. Only the
-    // instruction RAM and position table are process-shared: interleaved
-    // uploads from two channels must not advance one another's cursors.
-    std::size_t write_offset{};
+    // The guest-visible position-table pointer is per channel (a Maxwell3D
+    // register); code/entry RAM and the MME code-upload cursor are process
+    // shared through CodeBank, matching Lichii and Eglantine.
     Word position_pointer{};
     std::shared_ptr<CodeBank> bank;
     TuringMacroInterpreter interpreter;
