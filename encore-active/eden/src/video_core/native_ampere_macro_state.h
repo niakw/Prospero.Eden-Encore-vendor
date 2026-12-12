@@ -78,16 +78,22 @@ public:
     }
     [[nodiscard]] bool SetPositionPointer(Word index) {
         std::scoped_lock lock{bank->mutex};
-        if (index>=bank->positions.size()) return false;
+        // TU104 accepts any position-table upload cursor. Lichii's
+        // Maxwell3D::ProcessMacroBind ignores writes beyond its 0x80-entry
+        // table but advances the guest-visible u32 cursor regardless.
+        // Rejecting the pointer here would abort an otherwise valid GPFIFO.
         position_pointer=index;
         return true;
     }
     [[nodiscard]] bool BindPosition(Word start_pc) {
         std::scoped_lock lock{bank->mutex};
-        if (position_pointer>=bank->positions.size() ||
-            start_pc>=MaxCodeWords/3) return false;
-        bank->positions[position_pointer]=start_pc;
-        bank->bound[position_pointer]=true;
+        // A bind stores the instruction PC without executing it. Out-of-RAM
+        // entries can be uploaded (including unused/sentinel entries); only
+        // attempting to EXECUTE an invalid PC is an interpreter failure.
+        if (position_pointer < bank->positions.size()) {
+            bank->positions[position_pointer]=start_pc;
+            bank->bound[position_pointer]=true;
+        }
         ++position_pointer;
         return true;
     }
@@ -239,7 +245,7 @@ private:
     // instruction RAM and position table are process-shared: interleaved
     // uploads from two channels must not advance one another's cursors.
     std::size_t write_offset{};
-    std::size_t position_pointer{};
+    Word position_pointer{};
     std::shared_ptr<CodeBank> bank;
     TuringMacroInterpreter interpreter;
     DataRam owned_dram{};
