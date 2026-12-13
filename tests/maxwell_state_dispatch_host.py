@@ -23,7 +23,12 @@ def section(text: str, begin: str, end: str) -> str:
     return text[at:stop]
 
 def cases(text: str) -> set[str]:
-    return set(re.findall(r"^\s*case\s+(.+?)\s*:", text, re.MULTILINE))
+    # The final case colon is distinct from C++ scope operators (RootTables::).
+    # Accept both bare case labels and labels opening a block on that line.
+    matches = re.findall(
+        r"^\s*case\s+(.+)\s*:\s*(?:\{\s*)?(?://[^\n]*)?$",
+        text, re.MULTILINE)
+    return {match.strip() for match in matches}
 
 mask = section(CPP, "bool Maxwell3D::IsMethodExecutable(", "void Maxwell3D::ProcessMacro(")
 handler = section(CPP, "void Maxwell3D::ProcessMethodCall(", "void Maxwell3D::CallMacroMethod(")
@@ -35,7 +40,7 @@ known = cases(mask)
 handled = cases(handler) | cases(draw)
 missing = handled - known
 assert not missing, f"Executable mask silently skips handlers: {sorted(missing)}"
-assert len(handled) >= 55, f"Handler inventory truncated: {len(handled)}"
+assert len(handled) >= 57, f"Handler inventory truncated: {len(handled)}"
 assert known - handled == {"MAXWELL3D_REG_INDEX(topology_override)"}, (
     "Unexpected extraneous executable-mask entries", known - handled)
 assert "execution_mask.reset();" in CPP
