@@ -63,8 +63,10 @@ mutant_provenance=actual.replace(guard,
 bank1_condition="mask && *mask == 0"
 assert actual.count(bank1_condition)==2
 mutant_bank1=actual.replace(bank1_condition,"mask && *mask == ~u32{0}",2)
-assert "std::string_view{exception.what()}" not in mutant_cycle
-assert "std::string_view{exception.what()}" not in mutant_provenance
+# The first (bank-1) exception guard must stay: only the later exact
+# literal-zero recovery is mutated in these two negative probes.
+assert mutant_cycle.count("std::string_view{exception.what()}")==1
+assert mutant_provenance.count("std::string_view{exception.what()}")==1
 
 cpp=r"""
 #include <array>
