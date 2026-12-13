@@ -6415,37 +6415,45 @@ def restore_fc27_error_receipt(name: str, source: str)->str:
     return source
 
 
-def restore_fc27_zero_mask_provenance_v2(name, source):
-    """Reverse exact selected Select-Phi and zero-mask successors in sequence.
-
-    Only the reviewed one-case successor is accepted. A changed texture
-    owner still fails this historical receipt; no hash-skip exemptions.
+def restore_fc27_select_phi_identity(name, source):
+    """Undo only the reviewed pure identical-arm SelectU32 backedge before
+    every earlier whole-file SHA-gated FC27 shader predecessor is replayed.
+    Unknown source revisions must remain rejected by the historic chain.
     """
+    if name.split("/")[-1] != "texture_pass.cpp":
+        return source
+    predecessor = "ad32aa5709b5c00a0b5245f9cd0ee7556b544a84"
+    successor = "10f45639ee86d61f84ac2d3f75ea0df5d78b0a96"
+    if blob(source.encode()) != successor:
+        return source
+    select_case = (
+        "        case IR::Opcode::SelectU32: {\n"
+        "            // A select with identical SSA arms is the same value for either\n"
+        "            // condition, even when the condition is dynamic. In particular,\n"
+        "            // Select(cond, Phi, Phi) is a neutral loop backedge, not a\n"
+        "            // cyclic texture descriptor requiring a second handle source.\n"
+        "            const IR::Value lhs = source->Arg(1).Resolve();\n"
+        "            const IR::Value rhs = source->Arg(2).Resolve();\n"
+        "            if (lhs != rhs) return false;\n"
+        "            incoming = lhs;\n"
+        "            break;\n"
+        "        }\n"
+    )
+    assert source.count(select_case) == 1, (
+        "unreviewed Select-Phi inverse hunk",name)
+    restored = source.replace(select_case,"",1)
+    assert blob(restored.encode()) == predecessor, (
+        "Select-Phi immediate historical predecessor drift",name,blob(restored.encode()))
+    return restored
+
+
+def restore_fc27_zero_mask_provenance_v2(name, source):
+    """Reverse only the selected CBUF-provenance-preserving zero mask successor."""
     if name != "texture_pass.cpp":
         return source
     predecessor = "eb1a18bf741aa4e0f45308e46567e5b746fe5b33"
     successor = "bb0a008d046889822d40cb1552c76d33d5759522"
-    select_successor = "10f45639ee86d61f84ac2d3f75ea0df5d78b0a96"
     digest = blob(source.encode())
-    if digest == select_successor:
-        select_case = (
-            "        case IR::Opcode::SelectU32: {\n"
-            "            // A select with identical SSA arms is the same value for either\n"
-            "            // condition, even when the condition is dynamic. In particular,\n"
-            "            // Select(cond, Phi, Phi) is a neutral loop backedge, not a\n"
-            "            // cyclic texture descriptor requiring a second handle source.\n"
-            "            const IR::Value lhs = source->Arg(1).Resolve();\n"
-            "            const IR::Value rhs = source->Arg(2).Resolve();\n"
-            "            if (lhs != rhs) return false;\n"
-            "            incoming = lhs;\n"
-            "            break;\n"
-            "        }\n"
-        )
-        assert source.count(select_case) == 1, (
-            "unreviewed FC27 Select-Phi inverse hunk",name)
-        source = source.replace(select_case,"",1)
-        digest = blob(source.encode())
-        assert digest == successor, ("Select-Phi historical predecessor drift",name,digest)
     if digest == predecessor:
         return source
     assert digest == successor, ("unreviewed zero-mask provenance owner", name, digest)
@@ -6604,6 +6612,7 @@ def restore_fc27_wide_cbuf_lane(name, source):
 
 
 def restore_packed_r16(name, source):
+    source = restore_fc27_select_phi_identity(name, source)
     source = restore_fc27_idempotent_masked_phi(name, source)
     source = restore_fc27_track_exception_reason(name, source)
     source = restore_fc27_wide_cbuf_lane(name, source)
