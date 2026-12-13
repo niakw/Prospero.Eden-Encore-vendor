@@ -797,9 +797,9 @@ _detach = _producer.split("Status BufferQueueProducer::DetachBuffer(", 1)[1].spl
     "Status BufferQueueProducer::DetachNextBuffer(", 1)[0]
 assert "slots[slot].buffer_state != BufferState::Dequeued" in _detach
 assert "core->FreeBufferLocked(slot);" in _detach
-assert _present.index("if(c->producer->QueueBuffer(idx,input,&output)==") < (
-    _present.index("c->producer->DetachBuffer(idx)") <
-    _present.index("c->producer->CancelBuffer(idx,input.fence);"))
+assert (_present.index("if(c->producer->QueueBuffer(idx,input,&output)==") <
+        _present.index("c->producer->DetachBuffer(idx)") <
+        _present.index("c->producer->CancelBuffer(idx,input.fence);"))
 assert _present.count("c->producer->DetachBuffer(idx)") == 1
 assert "}else if(attached==android::Status::WouldBlock){" in _present
 assert "result=Kernel::ResultBusy;" in _present
