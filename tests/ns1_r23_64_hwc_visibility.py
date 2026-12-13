@@ -9,10 +9,11 @@ p=Path(__file__).resolve().parents[1]/"encore-active/eden/src/core/hle/service/n
 s=p.read_text()
 raw=p.read_bytes()
 sha=hashlib.sha1(b"blob "+str(len(raw)).encode()+bytes([0])+raw).hexdigest()
-assert sha=="644a7cc5665e201f8cfe64508fda404a44bf7b94",sha
+assert sha=="7daed9976d7576ef7339d65848770d8161e11bc5",sha
 assert "const bool no_visible_layers = std::none_of(" in s
+assert "!display.pending_removals.contains(layer->consumer_id)" in s
 assert "display.stack.layers.begin(), display.stack.layers.end()," in s
-assert "if (!layer->visible) {\n            continue;\n        }" in s
+assert "display.pending_removals.contains(layer->consumer_id)" in s
 assert s.index("if (!nvdisp.TryWaitForComposite()) {") < s.index("this->ReleaseFramebuffersLocked(display);")
 assert (s.index("if (!nvdisp.TryWaitForComposite()) {") <
         s.index("this->ReleaseFramebuffersLocked(display);") <

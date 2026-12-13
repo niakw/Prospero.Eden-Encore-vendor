@@ -72,8 +72,7 @@ bool SurfaceFlinger::ComposeDisplay(s32* out_swap_interval, f32* out_compose_spe
     // Keep an invisible consumer in the display stack until the VSync owner
     // observes the *real* composite GPU retirement, then return its image
     // to the producer before any new composition can be submitted.
-    if (std::any_of(display->stack.layers.begin(), display->stack.layers.end(),
-                    [](const auto& layer) { return layer->pending_removal; })) {
+    if (!display->pending_removals.empty()) {
         if (!gpu->TryWaitForComposite()) {
             // Do not feed another ready layer into the compositor while a
             // closed one is awaiting retirement: continuous new presents
@@ -84,13 +83,26 @@ bool SurfaceFlinger::ComposeDisplay(s32* out_swap_interval, f32* out_compose_spe
         }
         auto& layers = display->stack.layers;
         for (auto it = layers.begin(); it != layers.end();) {
-            if ((*it)->pending_removal) {
-                m_composer.RemoveLayerLocked(*display, (*it)->consumer_id);
+            if (display->pending_removals.contains((*it)->consumer_id)) {
+                const s32 id = (*it)->consumer_id;
+                // The same BufferItemConsumer may be attached elsewhere.
+                // Only its last display is allowed to release its shared
+                // acquired slot after the GPU composite retires.
+                const bool still_attached = std::any_of(
+                    m_displays.begin(), m_displays.end(),
+                    [display, id](const auto& other) {
+                        return &other != display &&
+                               other.stack.FindLayer(id) != nullptr;
+                    });
+                if (!still_attached) {
+                    m_composer.RemoveLayerLocked(*display, id);
+                }
                 it = layers.erase(it);
             } else {
                 ++it;
             }
         }
+        display->pending_removals.clear();
     }
     if (!display->stack.HasLayers()) {
 #if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
@@ -156,11 +168,10 @@ void SurfaceFlinger::AddLayerToDisplayStack(u64 display_id, s32 consumer_binder_
             [consumer_binder_id](const auto& layer) {
                 return layer->consumer_id == consumer_binder_id;
             }); attached != display->stack.layers.end()) {
-        // Close/Open can happen before the prior composite retires. Reuse
-        // the same still-owned consumer; don't create a duplicate layer.
-        if (*attached == layer && layer->pending_removal) {
-            layer->pending_removal = false;
-            layer->visible = layer->visible_before_pending;
+        // A close/reopen race cancels only this display's pending
+        // removal; other displays retain their own lifecycle.
+        if (*attached == layer) {
+            display->pending_removals.erase(consumer_binder_id);
         }
         return;
     }
@@ -188,27 +199,31 @@ void SurfaceFlinger::RemoveLayerFromDisplayStack(u64 display_id, s32 consumer_bi
     // Retain the actual BufferItemConsumer and queued image until VSync
     // observes complete GPU retirement, never only CPU command submission.
     auto* const gpu = nvdrv->GetDevice<Nvidia::Devices::nvdisp_disp0>(disp_fd);
-    if ((*attached)->pending_removal) {
+    if (display->pending_removals.contains(consumer_binder_id)) {
         return;
     }
     if (!gpu->TryWaitForComposite()) {
-        (*attached)->visible_before_pending = (*attached)->visible;
-        (*attached)->visible = false;
-        (*attached)->pending_removal = true;
+        // Keep the shared Layer's visibility intact for other displays.
+        // This display's composer skips it until retirement completes.
+        display->pending_removals.insert(consumer_binder_id);
         return;
     }
-    m_composer.RemoveLayerLocked(*display, consumer_binder_id);
+    const bool still_attached = std::any_of(
+        m_displays.begin(), m_displays.end(),
+        [display, consumer_binder_id](const auto& other) {
+            return &other != display &&
+                   other.stack.FindLayer(consumer_binder_id) != nullptr;
+        });
+    if (!still_attached) {
+        m_composer.RemoveLayerLocked(*display, consumer_binder_id);
+    }
     std::erase_if(display->stack.layers,
                   [&](auto& layer) { return layer->consumer_id == consumer_binder_id; });
 }
 
 void SurfaceFlinger::SetLayerVisibility(s32 consumer_binder_id, bool visible) {
     if (const auto layer = this->FindLayer(consumer_binder_id); layer != nullptr) {
-        if (layer->pending_removal) {
-            layer->visible_before_pending = visible;
-        } else {
-            layer->visible = visible;
-        }
+        layer->visible = visible;
         return;
     }
 }

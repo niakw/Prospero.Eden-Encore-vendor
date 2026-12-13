@@ -66,7 +66,10 @@ u32 HardwareComposer::ComposeLocked(f32* out_speed_scale, Display& display,
     // Always check the previous composite before handling visibility.
     const bool no_visible_layers = std::none_of(
         display.stack.layers.begin(), display.stack.layers.end(),
-        [](const auto& layer) { return layer->visible; });
+        [&display](const auto& layer) {
+            return layer->visible &&
+                   !display.pending_removals.contains(layer->consumer_id);
+        });
 
 #if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
     std::fputs("EDEN_HOST_FRAME stage=composer_wait_previous_enter\n", stderr);
@@ -96,7 +99,8 @@ u32 HardwareComposer::ComposeLocked(f32* out_speed_scale, Display& display,
 
     // Acquire all necessary framebuffers.
     for (auto& layer : display.stack.layers) {
-        if (!layer->visible) {
+        if (!layer->visible ||
+            display.pending_removals.contains(layer->consumer_id)) {
             continue;
         }
         auto consumer_id = layer->consumer_id;

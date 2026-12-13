@@ -6,6 +6,8 @@
 
 #pragma once
 
+#include <unordered_set>
+
 #include "core/hle/service/nvnflinger/buffer_item_consumer.h"
 #include "core/hle/service/nvnflinger/hwc_layer.h"
 
@@ -25,10 +27,6 @@ struct Layer {
     s32 consumer_id;
     LayerBlending blending;
     bool visible;
-    // A close must make the layer logically invisible immediately, while
-    // retaining its consumer until the previous GPU composite is retired.
-    bool pending_removal{};
-    bool visible_before_pending{true};
     s32 z_index;
     bool is_overlay;
     u32 layer_stack_mask;
@@ -59,6 +57,9 @@ struct Display {
 
     u64 id;
     LayerStack stack;
+    // A Layer can be attached to more than one display. A deferred close
+    // belongs to this display's stack, never to the shared Layer object.
+    std::unordered_set<s32> pending_removals;
 };
 
 } // namespace Service::Nvnflinger
