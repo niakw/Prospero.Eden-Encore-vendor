@@ -145,7 +145,7 @@ int main() {
 def execute(tmp,cc,name,body,legacy=False):
     source=tmp/(name+"-"+cc.replace("+","p")+("-old" if legacy else "-fixed")+".cpp")
     exe=source.with_suffix(".bin")
-    source.write_text(template.replace("QUEUE",body))
+    source.write_text(template.replace("\nQUEUE\n","\n"+body+"\n"))
     subprocess.run([cc,"-std=c++20","-O1","-g0","-pthread",
                     "-Wall","-Wextra","-Werror",
                     "-fsanitize=address,undefined","-fno-sanitize-recover=all",
