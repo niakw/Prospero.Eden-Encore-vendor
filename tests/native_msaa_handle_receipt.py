@@ -6030,6 +6030,11 @@ def restore_graphics_indirect_upload_successor(name, source):
     return source
 
 def restore_literal_bits(name, source):
+    # This function is the immediate source-blob seal. Normalize later
+    # reviewed queued-builder lifetime edits here, before any old descriptor
+    # hunk is checked; the active runtime is never changed.
+    source = restore_compute_first_use_lifetime_history(name, source)
+    source = restore_graphics_first_use_lease_history(name, source)
     source = restore_graphics_indirect_upload_successor(name, source)
     source = restore_graphics_cbuf_scope_move(name, source)
     source = restore_guest_handle_mapping_successor(name, source)
@@ -6790,8 +6795,6 @@ def restore_graphics_first_use_lease_history(name, source):
 
 
 def restore_packed_r16(name, source):
-    source = restore_compute_first_use_lifetime_history(name, source)
-    source = restore_graphics_first_use_lease_history(name, source)
     source = restore_fc27_masked_dead_cbuf_pair(name, source)
     source = restore_fc27_fixed_cbuf_or_canonicalization(name, source)
     source = restore_fc27_effective_phi_mask(name, source)
