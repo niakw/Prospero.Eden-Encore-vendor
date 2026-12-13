@@ -38,18 +38,23 @@ Container::Container(Core::System& system) {
 }
 
 Container::~Container() {
+    // Core::System's selected PS5 shutdown destroys the GPU and waits for
+    // Vulkan retirement before services.reset(). The stop-token callback
+    // runs EARLIER, while the GPU may still own the guest GraphicBuffers.
+    // Only the final service destructor is allowed to release those buffers.
     this->OnTerminate();
+    std::scoped_lock lk{m_lock};
+    m_surface_flinger->MarkGpuRetiredForServiceTeardown();
+    m_layers.ForEachLayer([&](auto& layer) { this->DestroyLayerLocked(layer.GetId()); });
+    m_displays.ForEachDisplay(
+        [&](auto& display) { m_surface_flinger->RemoveDisplay(display.GetId()); });
 }
 
 void Container::OnTerminate() {
     std::scoped_lock lk{m_lock};
-
+    // std::stop_callback fires before the GPU renderer has been destroyed.
+    // Quiesce VI immediately, but never abandon a live Vulkan composite.
     m_is_shut_down = true;
-
-    m_layers.ForEachLayer([&](auto& layer) { this->DestroyLayerLocked(layer.GetId()); });
-
-    m_displays.ForEachDisplay(
-        [&](auto& display) { m_surface_flinger->RemoveDisplay(display.GetId()); });
 }
 
 SharedBufferManager* Container::GetSharedBufferManager() {
@@ -274,6 +279,9 @@ Result Container::CloseLayerLocked(u64 layer_id) {
 bool Container::ComposeOnDisplay(s32* out_swap_interval, f32* out_compose_speed_scale,
                                  u64 display_id) {
     std::scoped_lock lk{m_lock};
+    if (m_is_shut_down) {
+        return false;
+    }
     return m_surface_flinger->ComposeDisplay(out_swap_interval, out_compose_speed_scale,
                                              display_id);
 }

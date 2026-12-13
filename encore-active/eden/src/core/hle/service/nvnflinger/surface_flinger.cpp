@@ -41,7 +41,19 @@ void SurfaceFlinger::AddDisplay(u64 display_id) {
     m_displays.emplace_back(display_id);
 }
 
+void SurfaceFlinger::MarkGpuRetiredForServiceTeardown() {
+    // The normal close/reopen path still waits for the real Vulkan queue.
+    // This phase is entered only by the VI container destructor after the
+    // selected Core::System has destroyed the GPU/renderer and waited idle.
+    m_gpu_retired_for_service_teardown = m_system.IsShuttingDown();
+}
+
 void SurfaceFlinger::RemoveDisplay(u64 display_id) {
+    if (m_system.IsShuttingDown() && !m_gpu_retired_for_service_teardown) {
+        // Shutdown was requested but the renderer still owns its images.
+        // Leave the stack for the final post-GPU service destructor.
+        return;
+    }
     // Closing a display must release the previously acquired BufferQueue slots.
     // A bare erase leaves the compositor holding them forever. Wait for the
     // prior GPU composite first: freeing a live image would corrupt its fence.
@@ -50,7 +62,9 @@ void SurfaceFlinger::RemoveDisplay(u64 display_id) {
             continue;
         }
         if (!display.stack.layers.empty()) {
-            nvdrv->GetDevice<Nvidia::Devices::nvdisp_disp0>(disp_fd)->WaitForComposite();
+            if (!m_gpu_retired_for_service_teardown) {
+                nvdrv->GetDevice<Nvidia::Devices::nvdisp_disp0>(disp_fd)->WaitForComposite();
+            }
             for (const auto& layer : display.stack.layers) {
                 const s32 id = layer->consumer_id;
                 // Layers and their acquired GPU buffer are shared between
@@ -77,7 +91,9 @@ void SurfaceFlinger::RemoveDisplay(u64 display_id) {
 bool SurfaceFlinger::ComposeDisplay(s32* out_swap_interval, f32* out_compose_speed_scale,
                                     u64 display_id) {
     auto* const display = this->FindDisplay(display_id);
-    if (!display) {
+    if (!display || m_system.IsShuttingDown()) {
+        // The global stop token can fire before the renderer is destroyed.
+        // No VSync path may access the GPU in that interval.
         return false;
     }
     auto* const gpu = nvdrv->GetDevice<Nvidia::Devices::nvdisp_disp0>(disp_fd);
@@ -211,16 +227,22 @@ void SurfaceFlinger::RemoveLayerFromDisplayStack(u64 display_id, s32 consumer_bi
     // prevent the guest from making the progress required by that fence.
     // Retain the actual BufferItemConsumer and queued image until VSync
     // observes complete GPU retirement, never only CPU command submission.
-    auto* const gpu = nvdrv->GetDevice<Nvidia::Devices::nvdisp_disp0>(disp_fd);
-    if (display->pending_removals.contains(consumer_binder_id)) {
-        return;
+    if (!m_gpu_retired_for_service_teardown) {
+        if (display->pending_removals.contains(consumer_binder_id) ||
+            m_system.IsShuttingDown()) {
+            // Guest/stop-token close while Vulkan may still be in flight:
+            // never release or consult a potentially destroyed GPU owner.
+            display->pending_removals.insert(consumer_binder_id);
+            return;
+        }
+        auto* const gpu = nvdrv->GetDevice<Nvidia::Devices::nvdisp_disp0>(disp_fd);
+        if (!gpu->TryWaitForComposite()) {
+            // This display's compositor excludes the layer until retirement.
+            display->pending_removals.insert(consumer_binder_id);
+            return;
+        }
     }
-    if (!gpu->TryWaitForComposite()) {
-        // Keep the shared Layer's visibility intact for other displays.
-        // This display's composer skips it until retirement completes.
-        display->pending_removals.insert(consumer_binder_id);
-        return;
-    }
+    // Final service teardown is only reached after GPU/renderer destruction.
     const bool still_attached = std::any_of(
         m_displays.begin(), m_displays.end(),
         [display, consumer_binder_id](auto& other) {
