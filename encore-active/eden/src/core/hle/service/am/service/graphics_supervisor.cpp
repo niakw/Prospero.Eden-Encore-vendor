@@ -1292,7 +1292,7 @@ private:
         if(p[0]==0xda&&p[1]==2){
             Client* c=Find(W(p,2));result=Kernel::ResultNotFound;
             if(c){
-                Release();
+                Release(true);
                 result=Kernel::ResultBusy;
                 if(std::ranges::none_of(c->queued,[](auto x){return x.has_value();})){
                     if(c->layer&&m_vi)m_vi->GetContainer()->DestroyManagedLayer(*c->layer);
@@ -1354,7 +1354,7 @@ private:
         IPC::ResponseBuilder rb{ctx,2};rb.Push(result.raw);
     }
     void Availability(HLERequestContext& ctx) {
-        Release();
+        Release(true);
         const auto* p=ctx.CommandBuffer();Result result=Kernel::ResultInvalidCombination;
         u64 mask{};
         if(p[0]==0xe4&&p[1]==2){
@@ -1466,7 +1466,11 @@ private:
         }
         IPC::ResponseBuilder rb{ctx,2};rb.Push(result.raw);
     }
-    void Release(bool nonblocking = false) {
+    // Never park a VI2 service request behind producer buffer allocation:
+    // the 1 ms CoreTiming release poll needs the same service lock to retire
+    // those buffers and wake the guest. A busy producer is retried by that
+    // poll; only a detached, fence-complete buffer becomes available.
+    void Release(bool nonblocking) {
         for (auto& c : m_clients) {
             if (!c.producer) continue;
 #if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
@@ -1552,7 +1556,7 @@ private:
         u64 mask{};
         std::array<u32,4> dependency{};
         if(p[0]==0xf5&&p[1]==24){
-            Release();
+            Release(true);
             Client* c=Find(W(p,2));result=Kernel::ResultNotFound;
             if(c){
                 const u32 slot=GraphicsSupervisorProtocol::DecodeBufferSlot(p[4]);
