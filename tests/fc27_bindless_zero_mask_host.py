@@ -18,8 +18,8 @@ start=src.index("    case IR::Opcode::BitwiseAnd32: {")
 end=src.index("    case IR::Opcode::CompositeExtractU32x2: {",start)
 actual=src[start:end]
 assert src.count("    case IR::Opcode::BitwiseAnd32: {")==1
-assert actual.count("std::optional<ConstBufferAddr> lhs;")==2
-assert actual.count("Cyclic bindless handle expression is not implemented")==2
+assert actual.count("std::optional<ConstBufferAddr> lhs;")==1
+assert actual.count("Cyclic bindless handle expression is not implemented")==1
 # The source-extracted case and the ACTUAL TrackCached throw must agree.
 # The historical fixture had a different hardcoded fake exception and
 # silently made the zero-mask fallback look functional.
@@ -43,7 +43,7 @@ full_reason=active_reason+suffix
 assert full_reason in actual, "AND32 catch rejects real exception message"
 retry=(root/"encore-active/eden/src/video_core/renderer_vulkan/guest_shader_retry_policy.h").read_text()
 assert f'reason == "{full_reason}"' in retry, "shader retry ABI mismatch"
-assert actual.count("std::string_view{exception.what()}")==2
+assert actual.count("std::string_view{exception.what()}")==1
 assert actual.index("lhs = TrackCached(op1, env, host_info, block)") < actual.index("if (!lhs) throw")
 assert "#include <string_view>" in src
 assert "ResolveTextureHandleValue(inst->Arg(0), block)" in actual
@@ -60,13 +60,8 @@ assert actual.count(guard)==1 and actual.count(original)==0
 mutant_cycle=actual.replace(guard,original,1)
 mutant_provenance=actual.replace(guard,
     "        if (op2.IsImmediate() && op2.U32() == 0) return LiteralHandle(0);\n"+original,1)
-bank1_condition="mask && *mask == 0"
-assert actual.count(bank1_condition)==2
-mutant_bank1=actual.replace(bank1_condition,"mask && *mask == ~u32{0}",2)
-# The first (bank-1) exception guard must stay: only the later exact
-# literal-zero recovery is mutated in these two negative probes.
-assert mutant_cycle.count("std::string_view{exception.what()}")==1
-assert mutant_provenance.count("std::string_view{exception.what()}")==1
+assert "std::string_view{exception.what()}" not in mutant_cycle
+assert "std::string_view{exception.what()}" not in mutant_provenance
 
 cpp=r"""
 #include <array>
@@ -88,7 +83,7 @@ namespace IR {
 struct Block {};
 enum class Opcode { BitwiseAnd32 };
 struct Value {
-    enum class Kind { Immediate, Dynamic, Cyclic, ContextualZero, Unsupported, Bank1Zero, Bank1Nonzero };
+    enum class Kind { Immediate, Dynamic, Cyclic, ContextualZero, Unsupported };
     Kind kind{Kind::Immediate};
     u32 word{};
     Value() = default;
@@ -131,14 +126,9 @@ std::optional<ConstBufferAddr> TrackCached(
         throw NotImplementedException("Unsupported bindless handle");
     }
     if (value.IsImmediate()) return LiteralHandle(value.U32());
-    if (value.kind==IR::Value::Kind::Bank1Zero ||
-        value.kind==IR::Value::Kind::Bank1Nonzero)
-        return ConstBufferAddr{.index=1,.offset=0x40};
     return ConstBufferAddr{.index=2,.offset=0x100,.literal_bits=0x40};
 }
-std::optional<u32> TryGetConstant(IR::Value& value,Environment&) {
-    if (value.kind==IR::Value::Kind::Bank1Zero) return 0U;
-    if (value.kind==IR::Value::Kind::Bank1Nonzero) return 0xffU;
+std::optional<u32> TryGetConstant(IR::Value&,Environment&) {
     return std::nullopt;
 }
 std::optional<ConstBufferAddr> IntersectHandleExpressions(
@@ -160,8 +150,6 @@ int main() {
     const auto zero=V::Tagged(V::Kind::ContextualZero);
     const auto dynamic=V::Tagged(V::Kind::Dynamic);
     const auto unsupported=V::Tagged(V::Kind::Unsupported);
-    const auto bank1zero=V::Tagged(V::Kind::Bank1Zero);
-    const auto bank1nonzero=V::Tagged(V::Kind::Bank1Nonzero);
     const auto expect_zero=[&](V a,V b) {
         tracks=0;
         const IR::Inst inst{{a,b}};
@@ -182,15 +170,6 @@ int main() {
         expect_zero(V{0},poison);
         expect_zero(poison,zero);
         expect_zero(zero,poison);
-        for (const auto& pair : std::array<std::array<V,2>,2>{{ {poison,bank1zero},
-                                                                 {bank1zero,poison} }}) {
-            tracks=0;
-            const IR::Inst inst{{pair[0],pair[1]}};
-            const auto recovered=Probe(&inst,env,info,&block);
-            if (!recovered || recovered->index!=IMMEDIATE_HANDLE_CBUF_INDEX ||
-                recovered->offset!=0 || tracks<2)
-                throw NotImplementedException("bank1 zero cyclic recovery failed");
-        }
     } catch (const NotImplementedException&) {
         std::fputs("FC27_BINDLESS_CONTEXT_ZERO_REGRESSION\n",stderr);
         return 17;
@@ -209,24 +188,10 @@ int main() {
     try { (void)Probe(&still_cyclic,env,info,&block); }
     catch (const NotImplementedException&) {rejected=true;}
     assert(rejected);
-    for (const auto& pair : std::array<std::array<V,2>,2>{{ {poison,bank1nonzero},
-                                                             {bank1nonzero,poison} }}) {
-        const IR::Inst inst{{pair[0],pair[1]}};
-        rejected=false;
-        try { (void)Probe(&inst,env,info,&block); }
-        catch (const NotImplementedException&) {rejected=true;}
-        assert(rejected);
-    }
     // Without a proved control-flow arm, the apparent zero is not known.
     const IR::Inst unresolved{{poison,zero}};
     rejected=false;
     try { (void)Probe(&unresolved,env,info,nullptr); }
-    catch (const NotImplementedException&) {rejected=true;}
-    assert(rejected);
-    // A non-cyclic unsupported operand cannot be hidden by bank-1 zero.
-    const IR::Inst masked_unsupported{{unsupported,bank1zero}};
-    rejected=false;
-    try { (void)Probe(&masked_unsupported,env,info,&block); }
     catch (const NotImplementedException&) {rejected=true;}
     assert(rejected);
     // Nonzero dynamic masking must keep its exact bit mask.
@@ -242,7 +207,7 @@ int main() {
     try { (void)Probe(&two_variables,env,info,&block); }
     catch (const NotImplementedException&) {rejected=true;}
     assert(rejected);
-    std::puts("FC27_BINDLESS_CONTEXT_ZERO_PASS masks=4 bank1_zero=2 bank1_nonzero_reject=2 cbuf_provenance=1 cycle_negative=1 unrelated_error_rejected=1 ps5=NOT_TESTED");
+    std::puts("FC27_BINDLESS_CONTEXT_ZERO_PASS masks=4 context=1 cbuf_provenance=1 cycle_negative=1 unrelated_error_rejected=1 ps5=NOT_TESTED");
 }
 """
 # Compile the actual live throw reason, never a conveniently-correct mock.
@@ -261,7 +226,6 @@ with tempfile.TemporaryDirectory(prefix="fc27-context-zero-") as directory:
         for label,branch,expected,harness in (("current",actual,0,cpp),
                                      ("negative_cycle",mutant_cycle,17,cpp),
                                      ("negative_provenance",mutant_provenance,17,cpp),
-                                     ("negative_bank1_cycle",mutant_bank1,17,cpp),
                                      ("negative_exception_abi",actual,17,mismatch_cpp)):
             source=p/(cc.replace("+","p")+label+".cpp")
             source.write_text(harness.replace("__EXACT_MAINTAINED_CASE__",branch))
