@@ -153,6 +153,17 @@ ComputePipeline::ComputePipeline(const Device& device_, Scheduler& scheduler, vk
     }
 }
 
+ComputePipeline::~ComputePipeline() {
+    // The portable worker also holds this pipeline while compiling: wait
+    // until build callback publication before freeing shader/layout handles.
+    if (!is_built.load(std::memory_order_acquire)) {
+        std::unique_lock lock{build_mutex};
+        build_condvar.wait(lock, [this] {
+            return is_built.load(std::memory_order_acquire);
+        });
+    }
+}
+
 bool ComputePipeline::Configure(Tegra::Engines::KeplerCompute& kepler_compute,
                                 Tegra::MemoryManager& gpu_memory, Scheduler& scheduler,
                                 BufferCache& buffer_cache, TextureCache& texture_cache) {
