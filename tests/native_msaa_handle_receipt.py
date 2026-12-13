@@ -6459,6 +6459,23 @@ def restore_fc27_contextual_zero_mask(name, source):
     return restored
 
 
+def restore_fc27_self_subtraction(name, source):
+    """Audit-only inverse: preserve the historical IR oracle exactly."""
+    if name != "constant_propagation_pass.cpp":
+        return source
+    predecessor = "6f9d4367849c1a6877d270443f7f0dbbcb640f6d"
+    successor = "778db5835f835a4c007f9122cc4c14b85a95f7c3"
+    digest = blob(source.encode())
+    if digest == predecessor:
+        return source
+    assert digest == successor, ("unreviewed Maxwell ISub32 owner", name, digest)
+    added = "    // x - x is exactly zero for any 32-bit SSA value, including changing CBUF\n    // sources and loop-carried values. Never fold through a carry/overflow\n    // pseudo-operation that still depends on this instruction.\n    if (inst.HasAssociatedPseudoOperation()) return;\n    if (inst.Arg(0).Resolve() == inst.Arg(1).Resolve()) {\n        inst.ReplaceUsesWith(IR::Value{u32{0}});\n        return;\n    }\n"
+    assert source.count(added) == 1, ("Maxwell ISub32 inverse hunk drift", name)
+    restored = source.replace(added, "", 1)
+    assert blob(restored.encode()) == predecessor, ("Maxwell ISub32 predecessor drift", name)
+    return restored
+
+
 def restore_fc27_or_xor(name, source):
     """Precisely reverse the selected algebraic OR/XOR fold for historical oracles."""
     if name != "constant_propagation_pass.cpp":
@@ -6568,6 +6585,7 @@ def restore_packed_r16(name, source):
     source = restore_fc27_wide_cbuf_lane(name, source)
     source = restore_fc27_zero_mask_provenance_v2(name, source)
     source = restore_fc27_contextual_zero_mask(name, source)
+    source = restore_fc27_self_subtraction(name, source)
     source = restore_fc27_or_xor(name, source)
     source = restore_fc27_neutral_and32(name, source)
     source = restore_fc27_error_receipt(name, source)

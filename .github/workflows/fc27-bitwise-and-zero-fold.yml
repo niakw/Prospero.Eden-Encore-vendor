@@ -1,4 +1,4 @@
-name: Maxwell 32-bit bitwise identity folds source-extracted host contract
+name: Maxwell 32-bit identity folds source-extracted host contract
 on:
   push:
     branches: [main]
@@ -6,6 +6,7 @@ on:
       - "encore-active/eden/src/shader_recompiler/ir_opt/constant_propagation_pass.cpp"
       - "tests/fc27_bitwise_and_zero_fold_host.py"
       - "tests/fc27_bitwise_or_xor_fold_host.py"
+      - "tests/fc27_self_subtraction_host.py"
       - "tests/native_msaa_handle_receipt.py"
       - ".github/workflows/fc27-bitwise-and-zero-fold.yml"
   workflow_dispatch:
@@ -24,6 +25,8 @@ jobs:
         run: python3 -B tests/fc27_bitwise_and_zero_fold_host.py
       - name: Compile selected OR32 and XOR32 folds (Clang/GCC UBSan)
         run: python3 -B tests/fc27_bitwise_or_xor_fold_host.py
+      - name: Prove source-extracted Maxwell self-subtraction, flags and negatives
+        run: python3 -B tests/fc27_self_subtraction_host.py
       - name: Requalify maintained XMAD and FC27 texture pathways
         run: |
           python3 -B tests/fc27_xmad_pointer_fold_host.py

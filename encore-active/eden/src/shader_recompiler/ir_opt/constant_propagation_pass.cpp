@@ -493,6 +493,14 @@ void FoldISub32(IR::Inst& inst) {
     if (FoldWhenAllImmediates(inst, [](u32 a, u32 b) { return a - b; })) {
         return;
     }
+    // x - x is exactly zero for any 32-bit SSA value, including changing CBUF
+    // sources and loop-carried values. Never fold through a carry/overflow
+    // pseudo-operation that still depends on this instruction.
+    if (inst.HasAssociatedPseudoOperation()) return;
+    if (inst.Arg(0).Resolve() == inst.Arg(1).Resolve()) {
+        inst.ReplaceUsesWith(IR::Value{u32{0}});
+        return;
+    }
     if (inst.Arg(0).IsImmediate() || inst.Arg(1).IsImmediate()) {
         return;
     }
