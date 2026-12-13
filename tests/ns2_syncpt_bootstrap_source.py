@@ -758,11 +758,21 @@ for marker in (
     "system.GPU().HasCpuBlockedNativeChannels()",
     "Kernel::KSynchronizationObject::Wait(",
     "WaitForPresentFence(\n                                            fence, p[24], true)",
-    "m_previous_present_fence_id",
-    "m_previous_present_fence_value",
-    "WaitForPresentFence(\n                                                m_previous_present_fence_id,",
+    "c->previous_present_fence_id",
+    "c->previous_present_fence_value",
+    "WaitForPresentFence(\n                                                c->previous_present_fence_id,",
 ):
     assert marker in _vi2, marker
+# VI2 may register multiple independent clients. A stalled producer must not
+# turn a different client's previous fence into a four-second TIPC wait.
+_client = _vi2.split("struct Client {", 1)[1].split("\n    };", 1)[0]
+assert "u32 previous_present_fence_id{~u32{0}};" in _client
+assert "u32 previous_present_fence_value{};" in _client
+assert "m_previous_present_fence_id" not in _vi2
+assert ("c->previous_present_fence_value,\n"
+        "                                                true));") in _vi2
+assert ("c->previous_present_fence_value,\n"
+        "                                                false));") not in _vi2
 assert ".WaitGuest(" not in _vi2
 assert _vi2.index("WaitForPresentFence(\n                                            fence, p[24], true)") < _vi2.index("if(!c->producer)")
 assert _vi2.index("CancelPresentFenceWait();") < _vi2.index(
