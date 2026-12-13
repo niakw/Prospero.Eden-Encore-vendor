@@ -619,14 +619,36 @@ bool SameHandlePrimarySource(const ConstBufferAddr& a, const ConstBufferAddr& b)
            SameHandleDynamicOffset(a.dynamic_offset, b.dynamic_offset);
 }
 
+// Descriptor handles are modulo-32-bit words. Bits shifted out of that word,
+// or already forced to one by the same literal, cannot distinguish two
+// otherwise identical CBUF expressions. The actual *source bit* must still
+// match: (x & 1) << 1 is NOT equivalent to (x & 2).
+bool SameEffectiveHandleTerm(u32 mask_a, u32 shift_a,
+                             u32 mask_b, u32 shift_b, u32 literal_bits) {
+    const u32 lhs = TransformTextureHandleWord(~0U, mask_a, shift_a) & ~literal_bits;
+    const u32 rhs = TransformTextureHandleWord(~0U, mask_b, shift_b) & ~literal_bits;
+    // Distinct shifts can only be equivalent for every input word when
+    // neither contributes any live bit. Otherwise the source bit differs.
+    return lhs == rhs && (lhs == 0 || shift_a == shift_b);
+}
+
 bool SameHandleExpression(const ConstBufferAddr& a, const ConstBufferAddr& b) {
-    return SameHandlePrimarySource(a, b) && a.count == b.count &&
-           a.primary_mask == b.primary_mask && a.literal_bits == b.literal_bits &&
-           a.has_secondary == b.has_secondary &&
-           (!a.has_secondary ||
-            (a.secondary_index == b.secondary_index && a.secondary_offset == b.secondary_offset &&
-             a.secondary_shift_left == b.secondary_shift_left && a.secondary_mask == b.secondary_mask &&
-             a.secondary_is_dynamic == b.secondary_is_dynamic));
+    // Do not infer identity from a currently cached descriptor value. Both
+    // branches must read the exact same guest words and dynamic array index.
+    if (a.index != b.index || a.offset != b.offset ||
+        !SameHandleDynamicOffset(a.dynamic_offset, b.dynamic_offset) ||
+        a.count != b.count || a.literal_bits != b.literal_bits ||
+        a.has_secondary != b.has_secondary ||
+        !SameEffectiveHandleTerm(a.primary_mask, a.shift_left,
+                                 b.primary_mask, b.shift_left, a.literal_bits)) {
+        return false;
+    }
+    return !a.has_secondary ||
+           (a.secondary_index == b.secondary_index &&
+            a.secondary_offset == b.secondary_offset &&
+            a.secondary_is_dynamic == b.secondary_is_dynamic &&
+            SameEffectiveHandleTerm(a.secondary_mask, a.secondary_shift_left,
+                                    b.secondary_mask, b.secondary_shift_left, a.literal_bits));
 }
 
 // Remove the variable contribution of positions already forced to one.
