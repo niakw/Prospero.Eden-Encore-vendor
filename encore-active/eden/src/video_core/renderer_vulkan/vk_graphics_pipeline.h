@@ -349,6 +349,17 @@ private:
 
     std::function<void()> build_task;
     std::atomic_bool build_claimed{false};
+#ifdef PS5_NATIVE
+    // A FIFO GPU callback can finish the initial build before the queued
+    // shader-worker ticket runs. Keep its cancellation test alive after the
+    // owning pipeline is destroyed; never dereference a stale 'this'.
+    struct BuildQueueLifetime {
+        std::mutex mutex;
+        bool destroyed{};
+    };
+    std::shared_ptr<BuildQueueLifetime> build_queue_lifetime =
+        std::make_shared<BuildQueueLifetime>();
+#endif
     ::Eden::StripedCondition build_condvar;
     ::Eden::StripedMutex build_mutex;
     std::atomic_bool is_built{false};
