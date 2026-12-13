@@ -90,7 +90,7 @@ bool SurfaceFlinger::ComposeDisplay(s32* out_swap_interval, f32* out_compose_spe
                 // acquired slot after the GPU composite retires.
                 const bool still_attached = std::any_of(
                     m_displays.begin(), m_displays.end(),
-                    [display, id](const auto& other) {
+                    [display, id](auto& other) {
                         return &other != display &&
                                other.stack.FindLayer(id) != nullptr;
                     });
@@ -210,7 +210,7 @@ void SurfaceFlinger::RemoveLayerFromDisplayStack(u64 display_id, s32 consumer_bi
     }
     const bool still_attached = std::any_of(
         m_displays.begin(), m_displays.end(),
-        [display, consumer_binder_id](const auto& other) {
+        [display, consumer_binder_id](auto& other) {
             return &other != display &&
                    other.stack.FindLayer(consumer_binder_id) != nullptr;
         });
