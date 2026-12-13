@@ -268,7 +268,9 @@ ComputePipeline::ComputePipeline(const Device& device_, Scheduler& scheduler, vk
 }
 
 ComputePipeline::~ComputePipeline() {
-#ifdef PS5_NATIVE
+    // All backends can have a queued asynchronous Vulkan builder. Join its
+    // publication before destroying shader modules and pipeline layouts.
+    // The native path additionally needs to retire a stale worker ticket.
     // Unlike inline pipelines, the native queued first-use path can still
     // have an unclaimed worker callback when the cache evicts this object.
     // Wait for its actual Vulkan builder, then close the worker lease.
@@ -278,6 +280,7 @@ ComputePipeline::~ComputePipeline() {
             return is_built.load(std::memory_order_acquire);
         });
     }
+#ifdef PS5_NATIVE
     {
         std::scoped_lock lock{build_queue_lifetime->mutex};
         build_queue_lifetime->destroyed = true;
