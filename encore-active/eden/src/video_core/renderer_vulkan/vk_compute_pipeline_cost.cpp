@@ -155,8 +155,16 @@ ComputePipeline::ComputePipeline(const Device& device_, Scheduler& scheduler, vk
         }
     }
 
-    auto func{[this, shader_notify, pipeline_statistics] {
+    auto func{[this, shader_notify, pipeline_statistics,
+               counted_first_use = (thread_worker != nullptr)] {
 #ifdef PS5_NATIVE
+        // The GPU FIFO may claim RunBuild() while the original shader worker
+        // merely observes a claimed task. Keep compute in the priority
+        // backlog until the ACTUAL builder finishes or fails.
+        SCOPE_EXIT {
+            if (counted_first_use)
+                pending_first_use_compute_builds.fetch_sub(1, std::memory_order_release);
+        };
         ::Eden::Performance::ProbeSchedulerOnce("VkPipelineBuilder");
 #endif
         // The Vulkan worker may throw before/after vkCreateComputePipelines;
@@ -233,12 +241,7 @@ ComputePipeline::ComputePipeline(const Device& device_, Scheduler& scheduler, vk
 #ifdef PS5_NATIVE
         pending_first_use_compute_builds.fetch_add(1, std::memory_order_release);
         try {
-            thread_worker->QueueWork([this] {
-                SCOPE_EXIT {
-                    pending_first_use_compute_builds.fetch_sub(1, std::memory_order_release);
-                };
-                RunBuild();
-            });
+            thread_worker->QueueWork([this] { RunBuild(); });
         } catch (...) {
             pending_first_use_compute_builds.fetch_sub(1, std::memory_order_release);
             throw;
