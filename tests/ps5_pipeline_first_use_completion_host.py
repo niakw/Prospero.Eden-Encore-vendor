@@ -215,7 +215,7 @@ def build_source(legacy=False):
         if legacy:
             # Mutant reproduces the old early release when the GPU steals
             # RunBuild(). No RAII on the actual task; only the queued ticket.
-            guard=""
+            guard="            (void)"+flag+";"  # Preserve capture without RAII.
             queued=queued.replace(
                 pointer+"->QueueWork([this] { RunBuild(); });",
                 pointer+"""->QueueWork([this] {
