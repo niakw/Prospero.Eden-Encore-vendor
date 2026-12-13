@@ -43,6 +43,17 @@ assert 'sync.DeregisterGuestAction(action.syncpoint, action.handle);' in native_
 assert 'CancelCompositeGuestActions();' in native_source
 assert native_source.index('gpu_thread.Stop();') < native_source.index('CancelCompositeGuestActions();') < native_source.index('renderer.reset();')
 assert 'PruneCompletedCompositeGuestActions();' in methods[4]
+# The GPU can retire a frame before the Host1x signaling callback has
+# returned. Pruning must not drop its cancellation receipt in that window.
+prune = native_source.split('void PruneCompletedCompositeGuestActions() {', 1)[1].split(
+    'void CancelCompositeGuestActions()', 1)[0]
+assert 'action.completed->load(std::memory_order_acquire)' in prune
+assert 'action.callback_returned->load(std::memory_order_acquire)' in prune
+request = native_source.split('void RequestComposite(', 1)[1].split(
+    'bool TryWaitForComposite()', 1)[0]
+assert request.index('executer();') < request.index(
+    'callback_returned->store(true, std::memory_order_release);')
+assert 'TrackCompositeGuestAction(syncpoint_manager, id, handle, submitted,' in request
 assert 'pending_composite_completion = submitted;' in native_source
 assert native_source.index('pending_composite_completion = submitted;') < (
     native_source.index('gpu_thread.TickGPU(is_async);', native_source.index('pending_composite_completion = submitted;')))
