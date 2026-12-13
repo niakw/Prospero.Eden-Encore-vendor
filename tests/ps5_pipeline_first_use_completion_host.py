@@ -228,6 +228,7 @@ class {class_name} {{
 public:
     std::atomic<bool> build_claimed{{false}};
     std::function<void()> build_task;
+    bool build_handed_off{{}};
     FakeWorker* {pointer}{{}};
     void RunBuild();
     void Install(FakeWorker* worker, Scenario& scene) {{
