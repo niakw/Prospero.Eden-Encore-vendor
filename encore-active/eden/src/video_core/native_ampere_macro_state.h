@@ -140,7 +140,14 @@ public:
         Word macro_method, std::span<const Word> parameters,
         Read read, Allowed allowed, Effect effect, Commit commit, Valid valid,
         Project project) {
-        static constexpr std::size_t MaxPendingMethods = 65536;
+        // The TU104 interpreter permits up to MaxSteps instructions and each
+        // instruction can emit at most two methods. A separate 64K staging cap
+        // rejected otherwise valid long MME loops at PC 0x63 on native PS5.
+        // Match the existing interpreter ceiling: at most 2M (address,value)
+        // pairs, 16 MiB of staged commands, never published before validation.
+        // An endless macro remains bounded by MaxSteps and fails atomically.
+        static constexpr std::size_t MaxPendingMethods =
+            std::size_t{TuringMacroInterpreter::MaxSteps} * 2;
         // Read-only macros should not copy the full 0xc00-word channel RAM.
         // A first DWRITE or DMA RAM mutation snapshots it before any write.
         std::optional<DataRam> old_dram;
