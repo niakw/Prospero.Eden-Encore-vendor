@@ -6415,6 +6415,25 @@ def restore_fc27_error_receipt(name: str, source: str)->str:
     return source
 
 
+def restore_fc27_masked_dead_cbuf_pair(name, source):
+    """Undo only the reviewed partial AND-word canonicalization for old receipts.
+
+    Never skip a source hash: an unreviewed shader edit must remain rejected.
+    """
+    if name.split("/")[-1] != "texture_pass.cpp":
+        return source
+    predecessor = "7458a584cfe6782439fe33aa3b12584d2aedc106"
+    successor = "12cb474450614932b129648e35ce639d4376f0d1"
+    if blob(source.encode()) != successor:
+        return source
+    newer = "        // AND may eliminate exactly one side of a reflected CBUF pair.\n        // Canonicalize it before Phi/Select compares descriptor identities.\n        // An entirely constant/masked pair keeps its original CBUF owner:\n        // reducing that case to an immediate loses TIC reflection provenance.\n        if (lhs->has_secondary && (VariableHandleBits(*lhs) & ~lhs->literal_bits) != 0) {\n            return PruneDeadHandlePair(*lhs);\n        }\n"
+    assert source.count(newer) == 1, ("masked CBUF inverse hunk drift", name)
+    prior = source.replace(newer, "", 1)
+    assert blob(prior.encode()) == predecessor, (
+        "masked CBUF predecessor drift", name, blob(prior.encode()))
+    return prior
+
+
 def restore_fc27_fixed_cbuf_or_canonicalization(name, source):
     """Undo reviewed fixed-CBUF OR total-order repair on a sealed audit copy."""
     if name.split("/")[-1] != "texture_pass.cpp":
@@ -6644,6 +6663,7 @@ def restore_fc27_wide_cbuf_lane(name, source):
 
 
 def restore_packed_r16(name, source):
+    source = restore_fc27_masked_dead_cbuf_pair(name, source)
     source = restore_fc27_fixed_cbuf_or_canonicalization(name, source)
     source = restore_fc27_effective_phi_mask(name, source)
     source = restore_fc27_select_phi_identity(name, source)
