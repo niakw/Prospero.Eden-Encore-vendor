@@ -293,8 +293,16 @@ for evidence in ("recorder = p[5]", "W(p, 6) & 0x1f", "W(p, 8)",
                  "NativeTipcReplyWords(ctx, {0, 0, 1})",
                  "ctx.WriteBufferB(ticks.data(), requested, 0)"):
     assert evidence in history, evidence
-release = vi2.split("void Release(bool nonblocking = false) {",1)[1].split("void Present(HLERequestContext& ctx) {",1)[0]
+release = vi2.split("void Release(bool nonblocking) {",1)[1].split("void Present(HLERequestContext& ctx) {",1)[0]
 assert "DetachNextBuffer(&buffer,&release_fence,nonblocking)" in release
+# Every TIPC caller shares lock_service with the periodic release pump.
+# An allocation-blocked producer must never hold that VI2 service lock.
+assert vi2.count("Release(true);") == 4  # Present, Availability, Unregister, timer
+assert "    void Availability(HLERequestContext& ctx) {\n        Release(true);" in vi2
+assert "                Release(true);\n                result=Kernel::ResultBusy;" in vi2
+assert "        if(p[0]==0xf5&&p[1]==24){\n            Release(true);" in vi2
+assert "if (fence_count > fence.fences.size()) break;" in release
+assert release.index("if (!done) break;") < release.index("IncrementNativeDisplayRelease(")
 present = vi2.split("void Present(HLERequestContext& ctx) {",1)[1]
 assert "m_recorded_ticks[recorder - 1] = system.CoreTiming().GetClockTicks()" in release
 assert "c.recorders[slot] = 0;" in release
