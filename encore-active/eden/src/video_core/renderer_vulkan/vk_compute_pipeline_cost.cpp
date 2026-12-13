@@ -155,8 +155,11 @@ ComputePipeline::ComputePipeline(const Device& device_, Scheduler& scheduler, vk
         }
     }
 
-    auto func{[this, shader_notify, pipeline_statistics,
-               counted_first_use = (thread_worker != nullptr)] {
+    auto func{[this, shader_notify, pipeline_statistics
+#ifdef PS5_NATIVE
+               , counted_first_use = (thread_worker != nullptr)
+#endif
+               ] {
 #ifdef PS5_NATIVE
         // The GPU FIFO may claim RunBuild() while the original shader worker
         // merely observes a claimed task. Keep compute in the priority
