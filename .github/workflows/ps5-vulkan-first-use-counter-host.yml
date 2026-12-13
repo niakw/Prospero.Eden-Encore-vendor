@@ -5,7 +5,11 @@ on:
     paths:
       - 'encore-active/eden/src/video_core/renderer_vulkan/vk_graphics_pipeline_cost.cpp'
       - 'encore-active/eden/src/video_core/renderer_vulkan/vk_compute_pipeline_cost.cpp'
+      - 'encore-active/eden/src/video_core/renderer_vulkan/vk_graphics_pipeline.h'
+      - 'encore-active/eden/src/video_core/renderer_vulkan/vk_compute_pipeline.h'
+      - 'encore-active/eden/src/video_core/renderer_vulkan/vk_compute_pipeline.cpp'
       - 'tests/ps5_pipeline_first_use_completion_host.py'
+      - 'tests/ps5_pipeline_queued_callback_lifetime_host.py'
       - '.github/workflows/ps5-vulkan-first-use-counter-host.yml'
   workflow_dispatch:
 permissions:
@@ -20,3 +24,5 @@ jobs:
           persist-credentials: false
       - name: Run real RunBuild and queued-completion RAII on GCC/Clang, plus legacy mutant
         run: python3 -B tests/ps5_pipeline_first_use_completion_host.py
+      - name: Validate deferred callbacks after pipeline destruction under AddressSanitizer
+        run: python3 -B tests/ps5_pipeline_queued_callback_lifetime_host.py
