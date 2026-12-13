@@ -1358,6 +1358,13 @@ std::optional<ConstBufferAddr> TryGetConstBuffer(const IR::Inst* inst, Environme
                 AppendTextureHandleMask(lhs->secondary_mask, lhs->secondary_shift_left, op2.U32());
             }
         }
+        // AND may eliminate exactly one side of a reflected CBUF pair.
+        // Canonicalize it before Phi/Select compares descriptor identities.
+        // An entirely constant/masked pair keeps its original CBUF owner:
+        // reducing that case to an immediate loses TIC reflection provenance.
+        if (lhs->has_secondary && (VariableHandleBits(*lhs) & ~lhs->literal_bits) != 0) {
+            return PruneDeadHandlePair(*lhs);
+        }
         return lhs;
         break;
     }

@@ -28,6 +28,16 @@ literal_owner = extract(texture, "ConstBufferAddr LiteralHandle(u32 raw) {",
                         "\nstd::optional<ConstBufferAddr> Track(")
 combiner_owner = extract(texture, "ConstBufferAddr PruneDeadHandlePair(",
                          "\nConstBufferAddr MaskExactHandle(")
+variable_owner = extract(texture, "u32 VariableHandleBits(",
+                         "\n// Exact reflected-handle ranges")
+and_start = texture.index("    case IR::Opcode::BitwiseAnd32: {")
+and_end = texture.index("    case IR::Opcode::CompositeExtractU32x2: {", and_start)
+and_case = texture[and_start:and_end]
+mask_finish = """        if (lhs->has_secondary && (VariableHandleBits(*lhs) & ~lhs->literal_bits) != 0) {
+            return PruneDeadHandlePair(*lhs);
+        }
+"""
+assert and_case.count(mask_finish) == 1, "production AND must prune only live CBUF pairs"
 assert "std::tie(lhs->shift_left, lhs->index, lhs->offset, lhs->primary_mask)" in combiner_owner
 assert "bool SameHandleExpression(" in owner
 assert "TransformTextureHandleWord(~0U, mask_a, shift_a)" in owner
@@ -220,14 +230,48 @@ int main() {
     prove_or_commutes(0,0,5,64,7,32); // Bank and offset compare in opposite directions.
     prove_or_commutes(5,1,5,32,7,48); // Different shifts: preserve earlier unshifted-first policy.
 
+    // AND32 can kill one word of a two-word descriptor without killing its
+    // other CBUF read. The live return-path must canonicalize the dead word,
+    // or the other Phi arm's direct read is incorrectly reported distinct.
+    ConstBufferAddr pair{};
+    pair.index=5; pair.offset=32; pair.primary_mask=0x00ffffffU;
+    pair.has_secondary=true; pair.secondary_index=7; pair.secondary_offset=48;
+    pair.secondary_mask=0;
+    ConstBufferAddr direct=pair; direct.has_secondary=false;
+    direct.secondary_index=0; direct.secondary_offset=0;
+    const auto masked_pair=PruneMaskedAndPair(pair);
+    Check(masked_pair && !masked_pair->has_secondary &&
+          SameHandleExpression(*masked_pair,direct) &&
+          CheckAllWords(*masked_pair,direct),
+          "FC27_AND_DEAD_CBUF_PHI_REJECT");
+    Check(!SameHandleExpression(pair,direct),
+          "FC27_AND_EXPECTED_OLD_DISTINCT_PAIR");
+    pair.primary_mask=0; pair.secondary_mask=0;
+    const auto zero_pair=PruneMaskedAndPair(pair);
+    Check(zero_pair && zero_pair->has_secondary &&
+          zero_pair->index==pair.index &&
+          zero_pair->secondary_index==pair.secondary_index,
+          "FC27_AND_ZERO_MASK_LOST_CBUF_PROVENANCE");
+    pair.primary_mask=0x00ffffffU; pair.secondary_mask=0xffU;
+    const auto live_pair=PruneMaskedAndPair(pair);
+    Check(live_pair && live_pair->has_secondary,
+          "FC27_AND_DISCARDED_LIVE_CBUF_TERM");
     std::printf("FC27_PHI_EFFECTIVE_MASK_SELECTED_CPP_PASS accepted=%u\n",accepted);
 }
 '''
-def compile_run(tmp, name, body, compiler, expect_pass, marker=None, mix_override=None):
+def compile_run(tmp, name, body, compiler, expect_pass, marker=None, mix_override=None, mask_override=None):
     source = tmp/(name+".cpp")
     exe = tmp/(name+".exe")
+    mask_body = mask_finish if mask_override is None else mask_override
+    mask_prune = """
+std::optional<ConstBufferAddr> PruneMaskedAndPair(std::optional<ConstBufferAddr> lhs) {
+""" + mask_body + """    return lhs;
+}
+"""
     source.write_text(prefix+"\n"+transform+"\n"+dynamic+"\n"+literal_owner+"\n"+
-                      body+"\n"+(mix_override if mix_override is not None else combiner_owner)+"\n"+tail)
+                      body+"\n"+variable_owner+"\n"+
+                      (mix_override if mix_override is not None else combiner_owner)+"\n"+
+                      mask_prune+"\n"+tail)
     subprocess.run([compiler,"-std=c++20","-O1","-g0","-Wall","-Wextra","-Werror",
                     "-fsanitize=undefined","-fno-sanitize-recover=all",
                     str(source),"-o",str(exe)],check=True,timeout=90)
@@ -274,5 +318,11 @@ with tempfile.TemporaryDirectory(prefix="fc27-phi-effective-") as work:
     old_combiner=combiner_owner.replace(fixed_sort,legacy_sort)
     compile_run(tmp,"negative-legacy-fixed-or",owner,"g++",False,
                 "FC27_OR_NONCOMMUTATIVE_FIXED_HANDLE",old_combiner)
+    old_mask_finish = mask_finish.replace(
+        "return PruneDeadHandlePair(*lhs);", "return lhs;")
+    assert old_mask_finish != mask_finish
+    compile_run(tmp,"negative-dead-and-pair",owner,"g++",False,
+                "FC27_AND_DEAD_CBUF_PHI_REJECT",mask_override=old_mask_finish)
     print("FC27_PHI_EFFECTIVE_MASK_SELECTED_CPP_PASS gcc=1 clang=1 "
-          "strict_mutant=1 unsafe_mutant=1 legacy_fixed_or_mutant=1")
+          "strict_mutant=1 unsafe_mutant=1 legacy_fixed_or_mutant=1 "
+          "dead_pair_mutant=1")
