@@ -6662,6 +6662,59 @@ def restore_fc27_wide_cbuf_lane(name, source):
     return prior
 
 
+def restore_compute_first_use_lifetime_history(name, source):
+    """Reverse four reviewed queued compute builder successors on an audit COPY.
+
+    Live compute/graphics runtime stays unchanged. Protect the exact source
+    chain and all historical CBUF reflection receipts against unreviewed drift.
+    """
+    if name.split("/")[-1] != "vk_compute_pipeline_cost.cpp":
+        return source
+    if blob(source.encode()) != "dd1404315b081979c9051d58163a38acad3cdaed":
+        return source
+    # Exact predecessor 270e459682aa90cc002d48f80d97a79232ec502a; no new revision is auto-accepted.
+    for newer, older in (
+        ("ComputePipeline::~ComputePipeline() {\n    // All backends can have a queued asynchronous Vulkan builder. Join its\n    // publication before destroying shader modules and pipeline layouts.\n    // The native path additionally needs to retire a stale worker ticket.\n    // Unlike inline pipelines, the native queued first-use path can still\n    // have an unclaimed worker callback when the cache evicts this object.\n    // Wait for its actual Vulkan builder, then close the worker lease.\n    if (!is_built.load(std::memory_order_acquire)) {\n        std::unique_lock lock{build_mutex};\n        build_condvar.wait(lock, [this] {\n            return is_built.load(std::memory_order_acquire);\n        });\n    }\n#ifdef PS5_NATIVE\n    {\n        std::scoped_lock lock{build_queue_lifetime->mutex};\n        build_queue_lifetime->destroyed = true;\n    }\n#endif\n}\n",
+         "ComputePipeline::~ComputePipeline() {\n#ifdef PS5_NATIVE\n    // Unlike inline pipelines, the native queued first-use path can still\n    // have an unclaimed worker callback when the cache evicts this object.\n    // Wait for its actual Vulkan builder, then close the worker lease.\n    if (!is_built.load(std::memory_order_acquire)) {\n        std::unique_lock lock{build_mutex};\n        build_condvar.wait(lock, [this] {\n            return is_built.load(std::memory_order_acquire);\n        });\n    }\n    {\n        std::scoped_lock lock{build_queue_lifetime->mutex};\n        build_queue_lifetime->destroyed = true;\n    }\n#endif\n}\n"),
+    ):
+        assert source.count(newer) == 1, ("compute lease inverse drift", name)
+        source = source.replace(newer, older, 1)
+    assert blob(source.encode()) == "270e459682aa90cc002d48f80d97a79232ec502a", (
+        "compute first-use predecessor drift", name, blob(source.encode()))
+    # Exact predecessor 6d4d25412063e34a66c3d32ba0567d57a591a1e2; no new revision is auto-accepted.
+    for newer, older in (
+        ("thread_worker->QueueWork([this, lease = build_queue_lifetime] {\n                std::scoped_lock lock{lease->mutex};\n                // The GPU FIFO may have built the compute pipeline and\n                // freed its owner while this shader-work ticket was queued.\n                if (lease->destroyed) return;\n                RunBuild();\n            });\n",
+         "thread_worker->QueueWork([this] { RunBuild(); });\n"),
+        ("ComputePipeline::~ComputePipeline() {\n#ifdef PS5_NATIVE\n    // Unlike inline pipelines, the native queued first-use path can still\n    // have an unclaimed worker callback when the cache evicts this object.\n    // Wait for its actual Vulkan builder, then close the worker lease.\n    if (!is_built.load(std::memory_order_acquire)) {\n        std::unique_lock lock{build_mutex};\n        build_condvar.wait(lock, [this] {\n            return is_built.load(std::memory_order_acquire);\n        });\n    }\n    {\n        std::scoped_lock lock{build_queue_lifetime->mutex};\n        build_queue_lifetime->destroyed = true;\n    }\n#endif\n}\n\n",
+         ""),
+    ):
+        assert source.count(newer) == 1, ("compute lease inverse drift", name)
+        source = source.replace(newer, older, 1)
+    assert blob(source.encode()) == "6d4d25412063e34a66c3d32ba0567d57a591a1e2", (
+        "compute first-use predecessor drift", name, blob(source.encode()))
+    # Exact predecessor dd6c58838a705fb1bf6b6d0c92f7989287f43186; no new revision is auto-accepted.
+    for newer, older in (
+        ("auto func{[this, shader_notify, pipeline_statistics\n#ifdef PS5_NATIVE\n               , counted_first_use = (thread_worker != nullptr)\n#endif\n               ] {",
+         "auto func{[this, shader_notify, pipeline_statistics,\n               counted_first_use = (thread_worker != nullptr)] {"),
+    ):
+        assert source.count(newer) == 1, ("compute lease inverse drift", name)
+        source = source.replace(newer, older, 1)
+    assert blob(source.encode()) == "dd6c58838a705fb1bf6b6d0c92f7989287f43186", (
+        "compute first-use predecessor drift", name, blob(source.encode()))
+    # Exact predecessor 104e050c9825fa28570fcfd967580ca3820c55f8; no new revision is auto-accepted.
+    for newer, older in (
+        ("auto func{[this, shader_notify, pipeline_statistics,\n               counted_first_use = (thread_worker != nullptr)] {\n#ifdef PS5_NATIVE\n        // The GPU FIFO may claim RunBuild() while the original shader worker\n        // merely observes a claimed task. Keep compute in the priority\n        // backlog until the ACTUAL builder finishes or fails.\n        SCOPE_EXIT {\n            if (counted_first_use)\n                pending_first_use_compute_builds.fetch_sub(1, std::memory_order_release);\n        };",
+         "auto func{[this, shader_notify, pipeline_statistics] {\n#ifdef PS5_NATIVE"),
+        ("#ifdef PS5_NATIVE\n        pending_first_use_compute_builds.fetch_add(1, std::memory_order_release);\n        try {\n            thread_worker->QueueWork([this] { RunBuild(); });\n        } catch (...) {\n            pending_first_use_compute_builds.fetch_sub(1, std::memory_order_release);\n            throw;\n        }\n        build_handed_off = true;\n",
+         "#ifdef PS5_NATIVE\n        pending_first_use_compute_builds.fetch_add(1, std::memory_order_release);\n        try {\n            thread_worker->QueueWork([this] {\n                SCOPE_EXIT {\n                    pending_first_use_compute_builds.fetch_sub(1, std::memory_order_release);\n                };\n                RunBuild();\n            });\n        } catch (...) {\n            pending_first_use_compute_builds.fetch_sub(1, std::memory_order_release);\n            throw;\n        }\n        build_handed_off = true;\n"),
+    ):
+        assert source.count(newer) == 1, ("compute lease inverse drift", name)
+        source = source.replace(newer, older, 1)
+    assert blob(source.encode()) == "104e050c9825fa28570fcfd967580ca3820c55f8", (
+        "compute first-use predecessor drift", name, blob(source.encode()))
+    return source
+
+
 def restore_graphics_first_use_lease_history(name, source):
     """Reverse two exact PS5 Vulkan callback lifetime successors on an audit COPY.
 
@@ -6737,6 +6790,7 @@ def restore_graphics_first_use_lease_history(name, source):
 
 
 def restore_packed_r16(name, source):
+    source = restore_compute_first_use_lifetime_history(name, source)
     source = restore_graphics_first_use_lease_history(name, source)
     source = restore_fc27_masked_dead_cbuf_pair(name, source)
     source = restore_fc27_fixed_cbuf_or_canonicalization(name, source)
