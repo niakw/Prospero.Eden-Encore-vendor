@@ -1280,18 +1280,39 @@ std::optional<ConstBufferAddr> TryGetConstBuffer(const IR::Inst* inst, Environme
             // Prefer a descriptor expression valid for every CBUF value.
             // If that is not representable, retain the established
             // bank-1 specialized mask path and its environment read.
-            const auto lhs = TrackCached(op1, env, host_info, block);
-            const auto rhs = TrackCached(op2, env, host_info, block);
-            if (lhs && rhs) {
-                if (auto exact = IntersectHandleExpressions(*lhs, *rhs)) return exact;
+            std::optional<ConstBufferAddr> lhs;
+            std::optional<ConstBufferAddr> rhs;
+            try {
+                lhs = TrackCached(op1, env, host_info, block);
+                rhs = TrackCached(op2, env, host_info, block);
+            } catch (const NotImplementedException& exception) {
+                // A proven bank-1 zero mask can annihilate a cyclic operand.
+                // Other dynamic masks or other failures remain fail-closed.
+                if (std::string_view{exception.what()} !=
+                    "Cyclic bindless handle expression is not implemented") {
+                    throw;
+                }
+                if (const auto mask = TryGetConstant(op1, env); mask && *mask == 0) {
+                    op1 = op2;
+                    op2 = IR::Value{0U};
+                } else if (const auto mask = TryGetConstant(op2, env); mask && *mask == 0) {
+                    op2 = IR::Value{0U};
+                } else {
+                    throw;
+                }
             }
-            if (const auto mask = TryGetConstant(op1, env)) {
-                op1 = op2;
-                op2 = IR::Value{*mask};
-            } else if (const auto mask = TryGetConstant(op2, env)) {
-                op2 = IR::Value{*mask};
-            } else {
-                throw NotImplementedException("Distinct variable bindless handle AND terms");
+            if (!op2.IsImmediate()) {
+                if (lhs && rhs) {
+                    if (auto exact = IntersectHandleExpressions(*lhs, *rhs)) return exact;
+                }
+                if (const auto mask = TryGetConstant(op1, env)) {
+                    op1 = op2;
+                    op2 = IR::Value{*mask};
+                } else if (const auto mask = TryGetConstant(op2, env)) {
+                    op2 = IR::Value{*mask};
+                } else {
+                    throw NotImplementedException("Distinct variable bindless handle AND terms");
+                }
             }
         }
         // Even a zero-masked handle must retain its CBUF source for

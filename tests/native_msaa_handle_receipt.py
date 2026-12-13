@@ -6505,6 +6505,20 @@ def restore_fc27_neutral_and32(name, source):
     return source
 
 
+def restore_fc27_bank1_zero_cycle(name, source):
+    # Audit-only inverse, gated on the whole current production source blob.
+    if name.split("/")[-1] != "texture_pass.cpp":
+        return source
+    if blob(source.encode()) != "2b7ab81c1b8acfb281b63f376f61230e0f14523c":
+        return source
+    newer = "            std::optional<ConstBufferAddr> lhs;\n            std::optional<ConstBufferAddr> rhs;\n            try {\n                lhs = TrackCached(op1, env, host_info, block);\n                rhs = TrackCached(op2, env, host_info, block);\n            } catch (const NotImplementedException& exception) {\n                // A proven bank-1 zero mask can annihilate a cyclic operand.\n                // Other dynamic masks or other failures remain fail-closed.\n                if (std::string_view{exception.what()} !=\n                    \"Cyclic bindless handle expression is not implemented\") {\n                    throw;\n                }\n                if (const auto mask = TryGetConstant(op1, env); mask && *mask == 0) {\n                    op1 = op2;\n                    op2 = IR::Value{0U};\n                } else if (const auto mask = TryGetConstant(op2, env); mask && *mask == 0) {\n                    op2 = IR::Value{0U};\n                } else {\n                    throw;\n                }\n            }\n            if (!op2.IsImmediate()) {\n                if (lhs && rhs) {\n                    if (auto exact = IntersectHandleExpressions(*lhs, *rhs)) return exact;\n                }\n                if (const auto mask = TryGetConstant(op1, env)) {\n                    op1 = op2;\n                    op2 = IR::Value{*mask};\n                } else if (const auto mask = TryGetConstant(op2, env)) {\n                    op2 = IR::Value{*mask};\n                } else {\n                    throw NotImplementedException(\"Distinct variable bindless handle AND terms\");\n                }\n            }"
+    older = "            const auto lhs = TrackCached(op1, env, host_info, block);\n            const auto rhs = TrackCached(op2, env, host_info, block);\n            if (lhs && rhs) {\n                if (auto exact = IntersectHandleExpressions(*lhs, *rhs)) return exact;\n            }\n            if (const auto mask = TryGetConstant(op1, env)) {\n                op1 = op2;\n                op2 = IR::Value{*mask};\n            } else if (const auto mask = TryGetConstant(op2, env)) {\n                op2 = IR::Value{*mask};\n            } else {\n                throw NotImplementedException(\"Distinct variable bindless handle AND terms\");\n            }"
+    assert source.count(newer) == 1, ("Unreviewed bank-1 zero owner", name)
+    prior = source.replace(newer, older, 1)
+    assert blob(prior.encode()) == "ad32aa5709b5c00a0b5245f9cd0ee7556b544a84", ("Bank-1 zero predecessor drift", name)
+    return prior
+
+
 def restore_fc27_idempotent_masked_phi(name, source):
     # The reviewed compiler successor is reversed ONLY on its whole-file SHA.
     # This preserves historical shader receipts and does not waive new code.
@@ -6563,6 +6577,7 @@ def restore_fc27_wide_cbuf_lane(name, source):
 
 
 def restore_packed_r16(name, source):
+    source = restore_fc27_bank1_zero_cycle(name, source)
     source = restore_fc27_idempotent_masked_phi(name, source)
     source = restore_fc27_track_exception_reason(name, source)
     source = restore_fc27_wide_cbuf_lane(name, source)
