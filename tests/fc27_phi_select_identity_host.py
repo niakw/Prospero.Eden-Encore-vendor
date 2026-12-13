@@ -19,7 +19,12 @@ assert src[at:].count(end) == 1
 real = src[at:src.index(end,at)]
 assert real.count("case IR::Opcode::SelectU32: {") == 1
 assert real.count("if (lhs != rhs) return false;") == 1
-assert real.count("incoming = lhs;") == 1
+assert real.count("        case IR::Opcode::SelectU32: {") == 1
+select_start = real.index("        case IR::Opcode::SelectU32: {")
+select_stop = real.index("        case IR::Opcode::IMul32:",select_start)
+select_case = real[select_start:select_stop]
+assert select_case.count("if (lhs != rhs) return false;") == 1
+assert select_case.count("incoming = lhs;") == 1
 assert real.count("case IR::Opcode::Phi:") == 0
 assert fixture.count("__PRODUCTION_PHI_BACKEDGE__") == 1
 assert "IsIdempotentMaskedPhiBackedge" in real
@@ -50,15 +55,9 @@ for cxx in ("g++","clang++"):
     assert shutil.which(cxx), cxx
     for flags in (("-O0",),("-O2",)):
         run(cxx,list(flags),real,True)
-mutant = real.replace(
-    "        case IR::Opcode::SelectU32: {\n"
-    "            // A select with identical SSA arms is the same value for either\n",
-    "        case IR::Opcode::SelectU32: {\n"
-    "            // A select with identical SSA arms is the same value for either\n",1)
-# Restore the pre-fix rule: the actual Select identity must be absent.
-select_begin = mutant.index("        case IR::Opcode::SelectU32: {")
-select_end = mutant.index("        case IR::Opcode::IMul32:",select_begin)
-mutant = mutant[:select_begin] + mutant[select_end:]
+# Restore the pre-fix rule: the exact Select case is removed, with
+# every other production instruction retained byte-for-byte.
+mutant = real[:select_start] + real[select_stop:]
 assert mutant != real
 run("clang++",["-O2"],mutant,False)
 print("FC27_SELECT_PHI_BACKEDGE_REAL_CPP_PASS clang=2 gcc=2 old_mutant=DETECTED "
