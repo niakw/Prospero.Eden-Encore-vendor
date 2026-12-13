@@ -194,3 +194,156 @@ with tempfile.TemporaryDirectory(prefix="eden-vi2-fence-u32-") as directory:
                   flush=True)
 print("VI2_UNSIGNED_FENCE_COUNT_BOUNDS_PASS actual_header_u32=1 max=4 "
       "invalid_high_rejected=1 skip_unsafe_release=1")
+
+
+# Compile the actual maintained VI2 BufferQueueProducer::AttachBuffer method
+# (not a rewritten model). Exercise allocation and lock contention while
+# preserving the blocking default for independent Android/Binder callers.
+producer_source = (
+    root / "encore-active/eden/src/core/hle/service/nvnflinger/buffer_queue_producer.cpp"
+).read_text()
+producer_header = (
+    root / "encore-active/eden/src/core/hle/service/nvnflinger/buffer_queue_producer.h"
+).read_text()
+assert "bool nonblocking = false" in producer_header
+attach_start = "Status BufferQueueProducer::AttachBuffer("
+attach_end = "Status BufferQueueProducer::QueueBuffer("
+assert producer_source.count(attach_start) == producer_source.count(attach_end) == 1
+attach = attach_start + producer_source.split(attach_start, 1)[1].split(attach_end, 1)[0]
+for contract in (
+    "std::unique_lock lock{core->mutex, std::defer_lock};",
+    "if (nonblocking) {",
+    "if (!lock.try_lock() || core->is_allocating) {",
+    "return Status::WouldBlock;",
+    "lock.lock();",
+    "core->WaitWhileAllocatingLocked();",
+    "slots[*out_slot].buffer_state = BufferState::Dequeued;",
+):
+    assert contract in attach, contract
+assert attach.index("if (!lock.try_lock() || core->is_allocating)") < (
+    attach.index("core->WaitWhileAllocatingLocked();"))
+assert "AttachBuffer(&idx,buffer,true)" in supervisor
+assert "}else if(attached==android::Status::WouldBlock){" in supervisor
+assert "result=Kernel::ResultBusy;" in supervisor
+
+attach_fixture = r"""
+#include <array>
+#include <cassert>
+#include <chrono>
+#include <cstdint>
+#include <future>
+#include <memory>
+#include <mutex>
+#include <thread>
+#include <utility>
+using s32 = std::int32_t;
+#define LOG_ERROR(...) ((void)0)
+#define LOG_DEBUG(...) ((void)0)
+enum class Status {NoError, BadValue, WouldBlock, NoInit};
+enum class BufferState {Free, Dequeued};
+struct GraphicBuffer {s32 id{};};
+struct Fence {
+    static Fence NoFence() {return {};}
+};
+struct BufferSlot {
+    std::shared_ptr<GraphicBuffer> graphic_buffer;
+    BufferState buffer_state{BufferState::Free};
+    bool needs_cleanup_on_release{};
+    bool request_buffer_called{};
+    Fence fence{};
+};
+struct BufferQueueCore {
+    static constexpr s32 INVALID_BUFFER_SLOT = -1;
+    mutable std::mutex mutex;
+    bool is_allocating{}, is_abandoned{};
+    std::array<BufferSlot, 4> slots{};
+    s32 GetMaxBufferCountLocked(bool) const {return 4;}
+    void WaitWhileAllocatingLocked() const {
+        assert(!is_allocating); // blocking default is used only when idle
+    }
+};
+class BufferQueueProducer {
+public:
+    explicit BufferQueueProducer(std::shared_ptr<BufferQueueCore> core_)
+        : core{std::move(core_)}, slots{core->slots} {}
+    Status AttachBuffer(s32*, const std::shared_ptr<GraphicBuffer>&, bool = false);
+    std::shared_ptr<BufferQueueCore> core;
+    std::array<BufferSlot, 4>& slots;
+};
+__ACTUAL_ATTACH__
+
+int main() {
+    auto core = std::make_shared<BufferQueueCore>();
+    BufferQueueProducer producer{core};
+    auto frame = std::make_shared<GraphicBuffer>();
+    frame->id = 77;
+    s32 slot = -17;
+    assert(producer.AttachBuffer(nullptr, frame, true) == Status::BadValue);
+    assert(producer.AttachBuffer(&slot, {}, true) == Status::BadValue);
+    assert(slot == -17);
+
+    core->is_allocating = true;
+    assert(producer.AttachBuffer(&slot, frame, true) == Status::WouldBlock);
+    assert(slot == -17 && !core->slots[0].graphic_buffer);
+    core->is_allocating = false;
+
+    // The guest VI2 request holds its service mutex; the producer lock can
+    // be held on another thread. This call must return without that lock.
+    std::unique_lock held{core->mutex};
+    std::promise<Status> result;
+    auto done = result.get_future();
+    std::thread worker([&] {result.set_value(producer.AttachBuffer(&slot, frame, true));});
+    const auto observed = done.wait_for(std::chrono::milliseconds{400});
+    held.unlock(); // also lets a failing predecessor exit without hanging CI
+    worker.join();
+    assert(observed == std::future_status::ready);
+    assert(done.get() == Status::WouldBlock && slot == -17);
+    assert(!core->slots[0].graphic_buffer);
+
+    // Cleanup-pending producer slots cannot be silently stolen.
+    core->slots[0].needs_cleanup_on_release = true;
+    assert(producer.AttachBuffer(&slot, frame, true) == Status::NoError);
+    assert(slot == 1 && core->slots[1].graphic_buffer == frame);
+    assert(core->slots[1].buffer_state == BufferState::Dequeued);
+    assert(core->slots[1].request_buffer_called);
+    core->slots[1].graphic_buffer.reset();
+    core->slots[1].buffer_state = BufferState::Free;
+
+    core->is_abandoned = true;
+    slot = -29;
+    assert(producer.AttachBuffer(&slot, frame, true) == Status::NoInit);
+    assert(slot == -29);
+    core->is_abandoned = false;
+
+    for (auto& entry : core->slots) {
+        entry.graphic_buffer = frame;
+    }
+    assert(producer.AttachBuffer(&slot, frame, true) == Status::WouldBlock);
+    assert(slot == -29);
+
+    for (auto& entry : core->slots) {
+        entry.graphic_buffer.reset();
+        entry.needs_cleanup_on_release = false;
+    }
+    // A regular Android caller still uses the original blocking default.
+    assert(producer.AttachBuffer(&slot, frame) == Status::NoError);
+    assert(slot == 0 && core->slots[0].graphic_buffer == frame);
+}
+""".replace("__ACTUAL_ATTACH__", attach)
+with tempfile.TemporaryDirectory(prefix="eden-vi2-attach-") as directory:
+    tmp = Path(directory)
+    source_file = tmp / "attach.cpp"
+    source_file.write_text(attach_fixture)
+    for compiler in compilers:
+        for opt in ("-O0", "-O2"):
+            output = tmp / (Path(compiler).name + "-attach-" + opt[2:])
+            subprocess.run(
+                [compiler, "-std=c++20", opt, "-Wall", "-Wextra", "-Werror",
+                 "-pthread", "-fsanitize=undefined", "-fno-sanitize-recover=all",
+                 str(source_file), "-o", str(output)],
+                check=True, timeout=45,
+            )
+            subprocess.run([str(output)], check=True, timeout=10)
+            print("VI2_PRODUCER_NONBLOCKING_ATTACH_PASS", Path(compiler).name,
+                  opt, "allocation_busy=1 contested_mutex=1 preserved_slot=1",
+                  "cleanup=1 abandoned=1 binder_default=1", flush=True)
