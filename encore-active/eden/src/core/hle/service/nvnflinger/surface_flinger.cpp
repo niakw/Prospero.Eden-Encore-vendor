@@ -73,8 +73,15 @@ bool SurfaceFlinger::ComposeDisplay(s32* out_swap_interval, f32* out_compose_spe
     // observes the *real* composite GPU retirement, then return its image
     // to the producer before any new composition can be submitted.
     if (std::any_of(display->stack.layers.begin(), display->stack.layers.end(),
-                    [](const auto& layer) { return layer->pending_removal; }) &&
-        gpu->TryWaitForComposite()) {
+                    [](const auto& layer) { return layer->pending_removal; })) {
+        if (!gpu->TryWaitForComposite()) {
+            // Do not feed another ready layer into the compositor while a
+            // closed one is awaiting retirement: continuous new presents
+            // could otherwise indefinitely postpone the deferred close.
+            *out_swap_interval = 1;
+            *out_compose_speed_scale = 1.0f;
+            return true;
+        }
         auto& layers = display->stack.layers;
         for (auto it = layers.begin(); it != layers.end();) {
             if ((*it)->pending_removal) {
