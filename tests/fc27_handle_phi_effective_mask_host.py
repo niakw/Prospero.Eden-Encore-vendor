@@ -24,6 +24,11 @@ dynamic = extract(texture, "bool SameHandleDynamicOffset(",
                   "\nbool SameHandlePrimarySource(")
 owner = extract(texture, "bool SameEffectiveHandleTerm(",
                 "\n// Remove the variable contribution")
+literal_owner = extract(texture, "ConstBufferAddr LiteralHandle(u32 raw) {",
+                        "\nstd::optional<ConstBufferAddr> Track(")
+combiner_owner = extract(texture, "ConstBufferAddr PruneDeadHandlePair(",
+                         "\nConstBufferAddr MaskExactHandle(")
+assert "std::tie(lhs->shift_left, lhs->index, lhs->offset, lhs->primary_mask)" in combiner_owner
 assert "bool SameHandleExpression(" in owner
 assert "TransformTextureHandleWord(~0U, mask_a, shift_a)" in owner
 assert "lhs == 0 || shift_a == shift_b" in owner
@@ -39,6 +44,10 @@ prefix = r'''
 #include <cstdlib>
 #include <random>
 #include <utility>
+#include <algorithm>
+#include <optional>
+#include <stdexcept>
+#include <tuple>
 using u32=std::uint32_t;
 using u64=std::uint64_t;
 namespace IR {
@@ -55,6 +64,10 @@ struct ConstBufferAddr {
     IR::U32 dynamic_offset{};
     u32 count{1};
     bool has_secondary{},secondary_is_dynamic{};
+};
+constexpr u32 IMMEDIATE_HANDLE_CBUF_INDEX=~u32{0};
+struct NotImplementedException : std::runtime_error {
+    using std::runtime_error::runtime_error;
 };
 // The equal-SSA case is exercised here. The selected engine already has a
 // separate proof for equivalent scaled SSA indices; this test deliberately
@@ -159,13 +172,61 @@ int main() {
             Check(CheckAllWords(a,b), "FC27_PHI_DIFFERENTIAL_FALSE_MERGE");
         }
     }
+    // Production CombineHandleOr previously used three unrelated '>' checks
+    // (including unconditional swap for any shifted lhs). For fixed CBUF
+    // words this could give opposite descriptors for A|B and B|A, making
+    // equivalent Phi arms fail. Verify both source order AND guest bits.
+    const auto prove_or_commutes = [&](u32 shift_a, u32 shift_b,
+                                       u32 bank_a, u32 offset_a,
+                                       u32 bank_b, u32 offset_b) {
+        ConstBufferAddr ca{},cb{};
+        ca.index=bank_a;ca.offset=offset_a;ca.shift_left=shift_a;
+        ca.primary_mask=0x00ff00ffU;
+        cb.index=bank_b;cb.offset=offset_b;cb.shift_left=shift_b;
+        cb.primary_mask=0xff00ff00U;
+        const auto forward=CombineHandleOr(ca,cb);
+        const auto reverse=CombineHandleOr(cb,ca);
+        Check(forward && reverse && forward->has_secondary && reverse->has_secondary,
+              "FC27_OR_MISSING_TWO_WORD_DESCRIPTOR");
+        Check(SameHandleExpression(*forward,*reverse),
+              "FC27_OR_NONCOMMUTATIVE_FIXED_HANDLE");
+        const auto evaluate = [&](const ConstBufferAddr& expr, u32 wa, u32 wb) {
+            const auto select = [&](u32 bank,u32 offset) {
+                if (bank==ca.index && offset==ca.offset) return wa;
+                if (bank==cb.index && offset==cb.offset) return wb;
+                Fail("FC27_OR_WRONG_CBUF_SOURCE");
+            };
+            return TransformTextureHandleWord(select(expr.index,expr.offset),
+                                               expr.primary_mask,expr.shift_left) |
+                   TransformTextureHandleWord(select(expr.secondary_index,expr.secondary_offset),
+                                               expr.secondary_mask,expr.secondary_shift_left) |
+                   expr.literal_bits;
+        };
+        for(u32 i=0;i<32;++i) {
+            const u32 wa=u32{1}<<i, wb=u32{1}<<((i+11U)%32U);
+            const u32 expected=TransformTextureHandleWord(wa,ca.primary_mask,ca.shift_left) |
+                               TransformTextureHandleWord(wb,cb.primary_mask,cb.shift_left);
+            Check(evaluate(*forward,wa,wb)==expected &&
+                  evaluate(*reverse,wa,wb)==expected,
+                  "FC27_OR_GUEST_BITS_CHANGED");
+        }
+        auto different=*reverse;
+        different.secondary_index=9;
+        Check(!SameHandleExpression(*forward,different),
+              "FC27_OR_FALSE_CBUF_ALIAS");
+    };
+    prove_or_commutes(1,1,5,32,7,48); // Both terms shifted: old comparator swaps twice.
+    prove_or_commutes(0,0,5,64,7,32); // Bank and offset compare in opposite directions.
+    prove_or_commutes(5,1,5,32,7,48); // Different shifts: preserve earlier unshifted-first policy.
+
     std::printf("FC27_PHI_EFFECTIVE_MASK_SELECTED_CPP_PASS accepted=%u\n",accepted);
 }
 '''
-def compile_run(tmp, name, body, compiler, expect_pass, marker=None):
+def compile_run(tmp, name, body, compiler, expect_pass, marker=None, mix_override=None):
     source = tmp/(name+".cpp")
     exe = tmp/(name+".exe")
-    source.write_text(prefix+"\n"+transform+"\n"+dynamic+"\n"+body+"\n"+tail)
+    source.write_text(prefix+"\n"+transform+"\n"+dynamic+"\n"+literal_owner+"\n"+
+                      body+"\n"+(mix_override if mix_override is not None else combiner_owner)+"\n"+tail)
     subprocess.run([compiler,"-std=c++20","-O1","-g0","-Wall","-Wextra","-Werror",
                     "-fsanitize=undefined","-fno-sanitize-recover=all",
                     str(source),"-o",str(exe)],check=True,timeout=90)
@@ -199,5 +260,18 @@ with tempfile.TemporaryDirectory(prefix="fc27-phi-effective-") as work:
     assert bad != owner
     compile_run(tmp,"negative-ignore-source-shift",bad,"g++",False,
                 "FC27_PHI_SOURCE_BIT_MISMATCH")
+    legacy_sort = """        (!both_dynamic && !lhs_dynamic && !rhs_dynamic &&
+         (lhs->shift_left > 0 || lhs->index > rhs->index || lhs->offset > rhs->offset))"""
+    fixed_sort = """        // Fixed CBUF words must also have a *total* order. The old
+        // (lhs shift != 0 || lhs bank > rhs bank || lhs offset > rhs offset)
+        // rule could swap BOTH A|B and B|A, leaving opposite Phi arms
+        // with different descriptor identities despite identical guest bits.
+        (!lhs_dynamic && !rhs_dynamic &&
+         std::tie(lhs->shift_left, lhs->index, lhs->offset, lhs->primary_mask) >
+         std::tie(rhs->shift_left, rhs->index, rhs->offset, rhs->primary_mask))"""
+    assert combiner_owner.count(fixed_sort)==1
+    old_combiner=combiner_owner.replace(fixed_sort,legacy_sort)
+    compile_run(tmp,"negative-legacy-fixed-or",owner,"g++",False,
+                "FC27_OR_NONCOMMUTATIVE_FIXED_HANDLE",old_combiner)
     print("FC27_PHI_EFFECTIVE_MASK_SELECTED_CPP_PASS gcc=1 clang=1 "
-          "strict_mutant=1 unsafe_mutant=1")
+          "strict_mutant=1 unsafe_mutant=1 legacy_fixed_or_mutant=1")

@@ -786,8 +786,13 @@ std::optional<ConstBufferAddr> CombineHandleOr(std::optional<ConstBufferAddr> lh
     if ((!lhs_dynamic && rhs_dynamic) ||
         (both_dynamic && std::tie(lhs->index, lhs->offset, lhs->shift_left, lhs->primary_mask) >
                              std::tie(rhs->index, rhs->offset, rhs->shift_left, rhs->primary_mask)) ||
-        (!both_dynamic && !lhs_dynamic && !rhs_dynamic &&
-         (lhs->shift_left > 0 || lhs->index > rhs->index || lhs->offset > rhs->offset))) {
+        // Fixed CBUF words must also have a *total* order. The old
+        // (lhs shift != 0 || lhs bank > rhs bank || lhs offset > rhs offset)
+        // rule could swap BOTH A|B and B|A, leaving opposite Phi arms
+        // with different descriptor identities despite identical guest bits.
+        (!lhs_dynamic && !rhs_dynamic &&
+         std::tie(lhs->shift_left, lhs->index, lhs->offset, lhs->primary_mask) >
+         std::tie(rhs->shift_left, rhs->index, rhs->offset, rhs->primary_mask))) {
         std::swap(lhs, rhs);
     }
     return ConstBufferAddr{
