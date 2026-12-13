@@ -915,6 +915,17 @@ bool IsUnchangedPhiBackedge(IR::Value incoming, const IR::Inst* phi) {
         case IR::Opcode::BitwiseAnd32:
             if (!follow_neutral_binary(~u32{0})) return false;
             break;
+        case IR::Opcode::SelectU32: {
+            // A select with identical SSA arms is the same value for either
+            // condition, even when the condition is dynamic. In particular,
+            // Select(cond, Phi, Phi) is a neutral loop backedge, not a
+            // cyclic texture descriptor requiring a second handle source.
+            const IR::Value lhs = source->Arg(1).Resolve();
+            const IR::Value rhs = source->Arg(2).Resolve();
+            if (lhs != rhs) return false;
+            incoming = lhs;
+            break;
+        }
         case IR::Opcode::IMul32:
             if (!follow_neutral_binary(1)) return false;
             break;

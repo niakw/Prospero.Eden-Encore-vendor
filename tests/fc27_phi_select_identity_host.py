@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+"""Compile the selected FC27 Phi tracker, proving a branch-identical Select
+is a neutral loop backedge. Negative mutants and changing-arm controls forbid
+unsound first-CBUF fallback. Host/IR contract ONLY; no FC27 PS5 image proof.
+"""
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+src = (ROOT / "encore-active/eden/src/shader_recompiler/ir_opt/texture_pass.cpp").read_text()
+fixture = (ROOT / "tests/fixtures/fc27_phi_backedge_owner.cpp").read_text()
+begin = "bool IsUnchangedPhiBackedge(IR::Value incoming, const IR::Inst* phi) {"
+end = "\nstd::optional<ConstBufferAddr> TryGetConstBuffer("
+assert src.count(begin) == 1
+at = src.index(begin)
+assert src[at:].count(end) == 1
+real = src[at:src.index(end,at)]
+assert real.count("case IR::Opcode::SelectU32: {") == 1
+assert real.count("if (lhs != rhs) return false;") == 1
+assert real.count("incoming = lhs;") == 1
+assert real.count("case IR::Opcode::Phi:") == 0
+assert fixture.count("__PRODUCTION_PHI_BACKEDGE__") == 1
+assert "IsIdempotentMaskedPhiBackedge" in real
+assert "SelectU32" in fixture
+assert "Value::From(changing)" in fixture
+
+def run(cxx, flags, source, success):
+    with tempfile.TemporaryDirectory(prefix="fc27-select-phi-") as root:
+        path = Path(root)
+        file = path / "test.cpp"
+        exe = path / "run"
+        file.write_text(fixture.replace("__PRODUCTION_PHI_BACKEDGE__", source))
+        compile = subprocess.run(
+            [cxx,"-std=c++20",*flags,"-UNDEBUG","-fsanitize=undefined",
+             "-fno-sanitize-recover=all",str(file),"-o",str(exe)],
+            capture_output=True,text=True,timeout=90)
+        assert compile.returncode == 0, (cxx,flags,compile.stderr[-2500:])
+        executed = subprocess.run([str(exe)],capture_output=True,text=True,timeout=20)
+        if success:
+            assert executed.returncode == 0 and "FC27_PHI_INVARIANT_REAL_CPP_PASS" in executed.stdout, (
+                cxx,flags,executed.returncode,executed.stderr[-1000:])
+        else:
+            assert executed.returncode == 17 and "P0_FC27_PHI_INVARIANT_REGRESSION" in executed.stderr, (
+                "Legacy Select-cycle regression was NOT detected",cxx,executed.returncode,
+                executed.stderr[-1000:])
+
+for cxx in ("g++","clang++"):
+    assert shutil.which(cxx), cxx
+    for flags in (("-O0",),("-O2",)):
+        run(cxx,list(flags),real,True)
+mutant = real.replace(
+    "        case IR::Opcode::SelectU32: {\n"
+    "            // A select with identical SSA arms is the same value for either\n",
+    "        case IR::Opcode::SelectU32: {\n"
+    "            // A select with identical SSA arms is the same value for either\n",1)
+# Restore the pre-fix rule: the actual Select identity must be absent.
+select_begin = mutant.index("        case IR::Opcode::SelectU32: {")
+select_end = mutant.index("        case IR::Opcode::IMul32:",select_begin)
+mutant = mutant[:select_begin] + mutant[select_end:]
+assert mutant != real
+run("clang++",["-O2"],mutant,False)
+print("FC27_SELECT_PHI_BACKEDGE_REAL_CPP_PASS clang=2 gcc=2 old_mutant=DETECTED "
+      "changing_select=REJECTED PS5_GAMEPLAY=NOT_TESTED")

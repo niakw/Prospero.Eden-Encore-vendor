@@ -1,0 +1,23 @@
+name: FC27 SelectU32 Phi identity (selected host C++)
+on:
+  push:
+    branches: [main]
+    paths:
+      - "encore-active/eden/src/shader_recompiler/ir_opt/texture_pass.cpp"
+      - "tests/fc27_phi_select_identity_host.py"
+      - "tests/fixtures/fc27_phi_backedge_owner.cpp"
+      - ".github/workflows/fc27-phi-select-identity-host.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  source-extracted:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout selected vendor source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Compile real Phi resolver and reject unsafe Select mutants
+        run: python3 -B tests/fc27_phi_select_identity_host.py
