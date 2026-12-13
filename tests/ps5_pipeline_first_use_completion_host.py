@@ -274,4 +274,53 @@ with tempfile.TemporaryDirectory(prefix="vulkan-build-owner-") as work:
                                    f"rc={result.returncode} {result.stderr[-3000:]}")
             else:
                 print(cc,"LEGACY_QUEUE_TICKET_EARLY_RELEASE_DETECTED")
-print("VULKAN_FIRST_USE_SELECTED_OWNERS_PASS gcc=1 clang=1 legacy_mutant=2")
+# Compile the EXACT selected ComputePipeline closure capture in BOTH the
+# native and desktop preprocessor modes. A native-only count flag must never
+# produce -Wunused-lambda-capture (or alter the desktop closure).
+compute_source=(src/"vk_compute_pipeline_cost.cpp").read_text()
+capture_start="    auto func{[this, shader_notify, pipeline_statistics"
+assert compute_source.count(capture_start)==1
+cap_start=compute_source.index(capture_start)
+cap_end=compute_source.index("               ] {",cap_start)+len("               ] {")
+capture=compute_source[cap_start:cap_end]
+assert "#ifdef PS5_NATIVE\n               , counted_first_use = (thread_worker != nullptr)\n#endif" in capture
+desktop_probe=r"""
+class ComputeCaptureProbe {
+public:
+    void* thread_worker{};
+    void Execute() {
+        auto* shader_notify=this;
+        auto* pipeline_statistics=this;
+"""+capture+r"""
+            (void)this;
+            (void)shader_notify;
+            (void)pipeline_statistics;
+#ifdef PS5_NATIVE
+            (void)counted_first_use;
+#endif
+        }};
+        func();
+    }
+};
+int main() {
+    ComputeCaptureProbe probe;
+    probe.Execute();
+}
+"""
+with tempfile.TemporaryDirectory(prefix="compute-capture-parity-") as work:
+    tmp=Path(work)
+    for cc in ("g++","clang++"):
+        for native in (False,True):
+            source=tmp/(cc.replace("+","p")+("-native" if native else "-desktop")+".cpp")
+            binary=source.with_suffix(".bin")
+            source.write_text(desktop_probe)
+            args=[cc,"-std=c++20","-O1","-g0","-Wall","-Wextra","-Werror"]
+            if cc=="clang++":
+                args+=["-Wunused-lambda-capture"]
+            if native:
+                args+=["-DPS5_NATIVE"]
+            subprocess.run([*args,str(source),"-o",str(binary)],check=True,timeout=60)
+            subprocess.run([str(binary)],check=True,timeout=10)
+            print(cc,"NATIVE_CAPTURE_PASS" if native else "DESKTOP_CAPTURE_PASS")
+
+print("VULKAN_FIRST_USE_SELECTED_OWNERS_PASS gcc=1 clang=1 legacy_mutant=2 desktop_capture=2 native_capture=2")
