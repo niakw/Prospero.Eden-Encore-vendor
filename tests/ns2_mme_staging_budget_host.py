@@ -57,7 +57,7 @@ static std::unique_ptr<State> Init(bool invalid_after_loop) {
     const std::array<Instruction,4> program{
         Encode(false,23,28,2,0), // LOOP(LOAD0, 2): loop_end = 1
         Encode(false,0,24,0x123,0x251,true),
-        Encode(invalid_after_loop,0,24,0x789,
+        Encode(true,0,24,0x789,
                invalid_after_loop ? 0xe00:0x251, invalid_after_loop),
         Encode(false,0,24,0,0)
     };
@@ -117,4 +117,23 @@ with tempfile.TemporaryDirectory(prefix="ns2-mme-budget-") as tmp:
         if "NS2_STAGED_LONG_MACRO_PASS" not in result.stdout:
             raise RuntimeError(f"{cc}: positive witness missing")
         print(cc,result.stdout.strip())
-print("NS2_MME_BUDGET_SELECTED_CPP_PASS gcc=1 clang=1 abort_late=1")
+    # Exact negative mutant: the legacy 64K limit must reject the same
+    # guest instruction stream before publishing any method. This confirms
+    # the long-stream positive is testing the selected production budget.
+    legacy="std::size_t{TuringMacroInterpreter::MaxSteps} * 2;"
+    assert state.count(legacy)==1
+    mutant=root/"encore-active/eden/src/video_core/native_ampere_macro_state.h"
+    legacy_dir=Path(tmp)/"legacy/video_core"
+    legacy_dir.mkdir(parents=True)
+    (legacy_dir/"native_ampere_macro_state.h").write_text(
+        state.replace(legacy,"65536;"))
+    # The included macro_turing.h is still the exact current production file.
+    old_binary=Path(tmp)/"legacy-host"
+    subprocess.run(["g++","-std=c++20","-O1","-g0","-pthread",
+                    "-I",str(Path(tmp)/"legacy"),"-I",str(src),
+                    str(source),"-o",str(old_binary)],check=True,timeout=90)
+    old_run=subprocess.run([str(old_binary)],capture_output=True,text=True,timeout=60)
+    if old_run.returncode==0 or "ok.success" not in old_run.stderr:
+        raise RuntimeError("legacy 64K method-limit negative mutant not detected")
+    print("NS2_MME_LEGACY_64K_MUTANT_DETECTED")
+print("NS2_MME_BUDGET_SELECTED_CPP_PASS gcc=1 clang=1 abort_late=1 mutant=1")
