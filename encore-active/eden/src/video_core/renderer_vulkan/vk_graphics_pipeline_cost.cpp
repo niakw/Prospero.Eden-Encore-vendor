@@ -453,6 +453,15 @@ GraphicsPipeline::GraphicsPipeline(
 
     auto func{[this, shader_notify, &render_pass_cache, pipeline_statistics, fast_first_runtime = (worker_thread != nullptr)] {
 #ifdef PS5_NATIVE
+        // A FIFO GPU callback can claim RunBuild() before the queued shader
+        // worker reaches it. Count the REAL builder until its callback ends,
+        // not an unclaimed queue ticket that may return without building.
+        // This scope guard only captures an immutable flag and a process-wide
+        // counter: is_built publication can let the owner destroy this object.
+        SCOPE_EXIT {
+            if (fast_first_runtime)
+                pending_first_use_graphics_builds.fetch_sub(1, std::memory_order_release);
+        };
         ::Eden::Performance::ProbeSchedulerOnce("VkPipelineBuilder");
 #endif
         // Always release waiters, even when render-pass acquisition, shader
@@ -510,12 +519,7 @@ GraphicsPipeline::GraphicsPipeline(
         // optimization path when the fast-first comparison setting is off.
         pending_first_use_graphics_builds.fetch_add(1, std::memory_order_release);
         try {
-            worker_thread->QueueWork([this] {
-                SCOPE_EXIT {
-                    pending_first_use_graphics_builds.fetch_sub(1, std::memory_order_release);
-                };
-                RunBuild();
-            });
+            worker_thread->QueueWork([this] { RunBuild(); });
         } catch (...) {
             pending_first_use_graphics_builds.fetch_sub(1, std::memory_order_release);
             throw;
