@@ -678,6 +678,10 @@ class IVi2Session final : public ServiceFramework<IVi2Session> {
         std::array<std::shared_ptr<android::GraphicBuffer>,15> retained{};
         std::array<std::optional<android::Fence>,15> release_fences{};
         std::shared_ptr<android::BufferQueueProducer> producer;
+        // Presentation dependencies belong to this client, not the VI2 session:
+        // separate producer channels must never wait for each other's fences.
+        u32 previous_present_fence_id{~u32{0}};
+        u32 previous_present_fence_value{};
     };
 public:
     IVi2Session(Core::System& sys, std::shared_ptr<IGraphicsSupervisor> owner, u64 aruid)
@@ -1598,16 +1602,20 @@ private:
                                         WaitForPresentFence(
                                             fence, p[24], true);
                                     if (!current_ready &&
-                                        m_previous_present_fence_id !=
+                                        c->previous_present_fence_id !=
                                             ~u32{0}) {
                                         static_cast<void>(
                                             WaitForPresentFence(
-                                                m_previous_present_fence_id,
-                                                m_previous_present_fence_value,
-                                                false));
+                                                c->previous_present_fence_id,
+                                                c->previous_present_fence_value,
+                                                true));
                                     }
-                                    m_previous_present_fence_id = fence;
-                                    m_previous_present_fence_value = p[24];
+                                    // The previous fence may also depend on a
+                                    // CPU release after this TIPC reply. The
+                                    // guest-owned images remain pinned by VI2
+                                    // until actual producer and GPU retirement.
+                                    c->previous_present_fence_id = fence;
+                                    c->previous_present_fence_value = p[24];
                                 }
                                 if(!c->producer){
                                     // A stored producer means the complete VI2 setup succeeded.
@@ -1791,8 +1799,6 @@ private:
     Kernel::KEvent* m_present_wait_event{};
     Tegra::Host1x::SyncpointManager::ActionHandle m_present_wait_handle{};
     u32 m_present_wait_syncpoint{Tegra::Host1x::SyncpointManager::NUM_MAX_SYNCPOINTS};
-    u32 m_previous_present_fence_id{~u32{0}};
-    u32 m_previous_present_fence_value{};
     struct VsyncState {
         std::mutex mutex;
         std::vector<Kernel::KEvent*> events;
