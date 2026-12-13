@@ -1755,7 +1755,16 @@ private:
 #if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
                                             std::fputs("EDEN_HOST_FRAME stage=vi2_queue_rejected\n", stderr);
 #endif
-                                            c->producer->CancelBuffer(idx,input.fence);
+                                            // AttachBuffer already transferred a DEQUEUED slot.
+                                            // QueueBuffer failed before handing it to the consumer:
+                                            // CancelBuffer would leave its GraphicBuffer in a Free
+                                            // slot and repeated failures exhaust all 16 VI2 slots.
+                                            // Detach the exact slot while still DEQUEUED; never
+                                            // detach an arbitrary released frame from the producer.
+                                            if (c->producer->DetachBuffer(idx) !=
+                                                android::Status::NoError) {
+                                                c->producer->CancelBuffer(idx,input.fence);
+                                            }
                                             result=Kernel::ResultInvalidState;
                                         }
                                     }else if(attached==android::Status::WouldBlock){

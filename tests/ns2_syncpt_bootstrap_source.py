@@ -783,6 +783,24 @@ assert (_present.index("if(c->producer->QueueBuffer(idx,input,&output)==") <
         _present.index("c->producer->CancelBuffer(idx,input.fence);"))
 assert "fence == ~u32{0} ? 0 : p[24];" in _present
 assert "AttachBuffer(&idx,buffer,true)" in _present
+# QueueBuffer rejects before its Free -> Queued transition on the producer:
+# the external buffer is still DEQUEUED, so the exact-slot DetachBuffer
+# must retire it instead of CancelBuffer stranding it in a Free slot.
+_producer = (R / "encore-active/eden/src/core/hle/service/nvnflinger/"
+             "buffer_queue_producer.cpp").read_text()
+_queue = _producer.split("Status BufferQueueProducer::QueueBuffer(", 1)[1].split(
+    "void BufferQueueProducer::CancelBuffer(", 1)[0]
+assert _queue.count("return Status::NoError;") == 1
+assert _queue.split("slots[slot].buffer_state = BufferState::Queued;", 1)[1].count(
+    "return Status::") == 1
+_detach = _producer.split("Status BufferQueueProducer::DetachBuffer(", 1)[1].split(
+    "Status BufferQueueProducer::DetachNextBuffer(", 1)[0]
+assert "slots[slot].buffer_state != BufferState::Dequeued" in _detach
+assert "core->FreeBufferLocked(slot);" in _detach
+assert _present.index("if(c->producer->QueueBuffer(idx,input,&output)==") < (
+    _present.index("c->producer->DetachBuffer(idx)") <
+    _present.index("c->producer->CancelBuffer(idx,input.fence);"))
+assert _present.count("c->producer->DetachBuffer(idx)") == 1
 assert "}else if(attached==android::Status::WouldBlock){" in _present
 assert "result=Kernel::ResultBusy;" in _present
 assert ".WaitGuest(" not in _vi2
