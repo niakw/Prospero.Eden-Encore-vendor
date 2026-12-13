@@ -244,7 +244,13 @@ ComputePipeline::ComputePipeline(const Device& device_, Scheduler& scheduler, vk
 #ifdef PS5_NATIVE
         pending_first_use_compute_builds.fetch_add(1, std::memory_order_release);
         try {
-            thread_worker->QueueWork([this] { RunBuild(); });
+            thread_worker->QueueWork([this, lease = build_queue_lifetime] {
+                std::scoped_lock lock{lease->mutex};
+                // The GPU FIFO may have built the compute pipeline and
+                // freed its owner while this shader-work ticket was queued.
+                if (lease->destroyed) return;
+                RunBuild();
+            });
         } catch (...) {
             pending_first_use_compute_builds.fetch_sub(1, std::memory_order_release);
             throw;
@@ -259,6 +265,24 @@ ComputePipeline::ComputePipeline(const Device& device_, Scheduler& scheduler, vk
 #endif
         RunBuild();
     }
+}
+
+ComputePipeline::~ComputePipeline() {
+#ifdef PS5_NATIVE
+    // Unlike inline pipelines, the native queued first-use path can still
+    // have an unclaimed worker callback when the cache evicts this object.
+    // Wait for its actual Vulkan builder, then close the worker lease.
+    if (!is_built.load(std::memory_order_acquire)) {
+        std::unique_lock lock{build_mutex};
+        build_condvar.wait(lock, [this] {
+            return is_built.load(std::memory_order_acquire);
+        });
+    }
+    {
+        std::scoped_lock lock{build_queue_lifetime->mutex};
+        build_queue_lifetime->destroyed = true;
+    }
+#endif
 }
 
 void ComputePipeline::RunBuild() {
