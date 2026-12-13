@@ -1705,7 +1705,7 @@ private:
                                     auto& graphic=storage->emplace(nv.GetNvMapFile(),native);
                                     std::shared_ptr<android::GraphicBuffer> buffer(std::move(storage), &graphic);
                                     s32 idx{};result=Kernel::ResultOutOfResource;
-                                    const auto attached=c->producer->AttachBuffer(&idx,buffer);
+                                    const auto attached=c->producer->AttachBuffer(&idx,buffer,true);
                                     // AttachBuffer returns ReleaseAllBuffers as a success flag
                                     // after transferring the slot to the producer (Dequeued).
                                     // Treating it as failure strands that slot indefinitely.
@@ -1758,6 +1758,12 @@ private:
                                             c->producer->CancelBuffer(idx,input.fence);
                                             result=Kernel::ResultInvalidState;
                                         }
+                                    }else if(attached==android::Status::WouldBlock){
+                                        // A busy native producer is transient, not a
+                                        // failed NVMap allocation. No slot was attached.
+                                        result=Kernel::ResultBusy;
+                                    }else{
+                                        result=Kernel::ResultInvalidState;
                                     }
                                 }
                             }

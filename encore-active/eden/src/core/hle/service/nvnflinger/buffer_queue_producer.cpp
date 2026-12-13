@@ -509,7 +509,8 @@ Status BufferQueueProducer::DetachNextBuffer(std::shared_ptr<GraphicBuffer>* out
 }
 
 Status BufferQueueProducer::AttachBuffer(s32* out_slot,
-                                         const std::shared_ptr<GraphicBuffer>& buffer) {
+                                         const std::shared_ptr<GraphicBuffer>& buffer,
+                                         bool nonblocking) {
     if (out_slot == nullptr) {
         LOG_ERROR(Service_Nvnflinger, "out_slot must not be nullptr");
         return Status::BadValue;
@@ -518,8 +519,18 @@ Status BufferQueueProducer::AttachBuffer(s32* out_slot,
         return Status::BadValue;
     }
 
-    std::unique_lock lock{core->mutex};
-    core->WaitWhileAllocatingLocked();
+    std::unique_lock lock{core->mutex, std::defer_lock};
+    if (nonblocking) {
+        // Present holds the VI2 service lock: waiting for allocator progress
+        // here could starve the release poll that wakes the guest. The caller
+        // retries without publishing a slot or an incorrect release fence.
+        if (!lock.try_lock() || core->is_allocating) {
+            return Status::WouldBlock;
+        }
+    } else {
+        lock.lock();
+        core->WaitWhileAllocatingLocked();
+    }
 
     if (core->is_abandoned) {
         return Status::NoInit;
