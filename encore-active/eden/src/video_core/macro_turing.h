@@ -21,6 +21,10 @@ namespace Tegra {
 class TuringMacroInterpreter {
 public:
     using Word = std::uint32_t;
+    // Strict per-invocation interpreter ceiling. A TU104 instruction has at
+    // most two method outputs; staging uses this same bound, not a smaller
+    // unrelated cap that can abort an otherwise valid guest MME program.
+    static constexpr Word MaxSteps = 1000000;
     struct Result {
         bool success;
         Word pc;
@@ -97,7 +101,7 @@ public:
         reread_data_ram = false;
         data_ram_reads.clear();
         data_ram_writes.clear();
-        for (Word steps = 0; steps < 1000000; ++steps) {
+        for (Word steps = 0; steps < MaxSteps; ++steps) {
             if (static_cast<std::size_t>(pc) * 3 + 2 >= code.size()) {
                 fail("instruction outside uploaded RAM");
                 break;
