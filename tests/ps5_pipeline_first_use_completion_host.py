@@ -55,6 +55,10 @@ struct ExitFactory {
 #define JOIN(a,b) JOIN2(a,b)
 #define SCOPE_EXIT auto JOIN(scope_exit_,__LINE__) = ExitFactory{} + [&]()
 
+struct BuildQueueLifetime {
+    std::mutex mutex;
+    bool destroyed{};
+};
 struct FakeWorker {
     std::function<void()> pending;
     bool reject{};
@@ -193,7 +197,8 @@ def source_parts(owner,class_name,pointer,counter,flag):
         counter+".fetch_add(1, std::memory_order_release);",
         "\n#else")
     assert queued.count(counter+".fetch_sub(1, std::memory_order_release);")==1
-    assert queued.count(pointer+"->QueueWork([this] { RunBuild(); });")==1
+    assert queued.count(pointer+"->QueueWork([this, lease = build_queue_lifetime] {")==1
+    assert "if (lease->destroyed) return;" in queued
     # Bind the actual RAII from the REAL lambda, not a test-model replacement.
     func=exact_region(source,"    auto func{[this,","\n    build_task = std::move(func);")
     first=func.index("        SCOPE_EXIT {")
@@ -216,12 +221,14 @@ def build_source(legacy=False):
             # Mutant reproduces the old early release when the GPU steals
             # RunBuild(). No RAII on the actual task; only the queued ticket.
             guard="            (void)"+flag+";"  # Preserve capture without RAII.
+            # Keep the new lifetime lease but move the old counter decrement
+            # back onto the queued ticket: this must expose the same race.
+            assert queued.count("                RunBuild();")==1
             queued=queued.replace(
-                pointer+"->QueueWork([this] { RunBuild(); });",
-                pointer+"""->QueueWork([this] {
-                SCOPE_EXIT { """+counter+""".fetch_sub(1, std::memory_order_release); };
-                RunBuild();
-            });""")
+                "                RunBuild();",
+                "                SCOPE_EXIT { "+counter+
+                ".fetch_sub(1, std::memory_order_release); };\n"+
+                "                RunBuild();")
             # Catch refund remains unchanged.
         sections.append(f"""
 class {class_name} {{
@@ -229,6 +236,8 @@ public:
     std::atomic<bool> build_claimed{{false}};
     std::function<void()> build_task;
     bool build_handed_off{{}};
+    std::shared_ptr<BuildQueueLifetime> build_queue_lifetime =
+        std::make_shared<BuildQueueLifetime>();
     FakeWorker* {pointer}{{}};
     void RunBuild();
     void Install(FakeWorker* worker, Scenario& scene) {{
