@@ -1610,12 +1610,6 @@ private:
                                                 c->previous_present_fence_value,
                                                 true));
                                     }
-                                    // The previous fence may also depend on a
-                                    // CPU release after this TIPC reply. The
-                                    // guest-owned images remain pinned by VI2
-                                    // until actual producer and GPU retirement.
-                                    c->previous_present_fence_id = fence;
-                                    c->previous_present_fence_value = p[24];
                                 }
                                 if(!c->producer){
                                     // A stored producer means the complete VI2 setup succeeded.
@@ -1750,6 +1744,13 @@ private:
                                                         static_cast<u32>(threshold),
                                                         static_cast<u32>(threshold >> 32)};
                                             c->available&=~(u64{1}<<slot);result=ResultSuccess;
+                                            // A failed AttachBuffer/QueueBuffer must not
+                                            // become a predecessor dependency: no guest
+                                            // frame was published. A successful fence-less
+                                            // present also clears an older predecessor.
+                                            c->previous_present_fence_id = fence;
+                                            c->previous_present_fence_value =
+                                                fence == ~u32{0} ? 0 : p[24];
                                         }else{
 #if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
                                             std::fputs("EDEN_HOST_FRAME stage=vi2_queue_rejected\n", stderr);
