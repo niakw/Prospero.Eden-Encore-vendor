@@ -6415,6 +6415,38 @@ def restore_fc27_error_receipt(name: str, source: str)->str:
     return source
 
 
+def restore_fc27_fixed_cbuf_or_canonicalization(name, source):
+    """Undo reviewed fixed-CBUF OR total-order repair on a sealed audit copy."""
+    if name.split("/")[-1] != "texture_pass.cpp":
+        return source
+    predecessor = "7a84ffdeb3e04818e0b0067d862f8c2104055d15"
+    successor = "7458a584cfe6782439fe33aa3b12584d2aedc106"
+    if blob(source.encode()) != successor:
+        return source
+    newer = "        // Fixed CBUF words must also have a *total* order. The old\n        // (lhs shift != 0 || lhs bank > rhs bank || lhs offset > rhs offset)\n        // rule could swap BOTH A|B and B|A, leaving opposite Phi arms\n        // with different descriptor identities despite identical guest bits.\n        (!lhs_dynamic && !rhs_dynamic &&\n         std::tie(lhs->shift_left, lhs->index, lhs->offset, lhs->primary_mask) >\n         std::tie(rhs->shift_left, rhs->index, rhs->offset, rhs->primary_mask))"
+    older = "        (!both_dynamic && !lhs_dynamic && !rhs_dynamic &&\n         (lhs->shift_left > 0 || lhs->index > rhs->index || lhs->offset > rhs->offset))"
+    assert source.count(newer) == 1, ("fixed OR order inverse hunk drift", name)
+    prior = source.replace(newer, older, 1)
+    assert blob(prior.encode()) == predecessor, ("fixed OR order predecessor drift", name, blob(prior.encode()))
+    return prior
+
+
+def restore_fc27_effective_phi_mask(name, source):
+    """Reverse only the exact newer Phi mask-equivalence source successor."""
+    if name.split("/")[-1] != "texture_pass.cpp":
+        return source
+    predecessor = "10f45639ee86d61f84ac2d3f75ea0df5d78b0a96"
+    successor = "7a84ffdeb3e04818e0b0067d862f8c2104055d15"
+    if blob(source.encode()) != successor:
+        return source
+    newer = "// Descriptor handles are modulo-32-bit words. Bits shifted out of that word,\n// or already forced to one by the same literal, cannot distinguish two\n// otherwise identical CBUF expressions. The actual *source bit* must still\n// match: (x & 1) << 1 is NOT equivalent to (x & 2).\nbool SameEffectiveHandleTerm(u32 mask_a, u32 shift_a,\n                             u32 mask_b, u32 shift_b, u32 literal_bits) {\n    const u32 lhs = TransformTextureHandleWord(~0U, mask_a, shift_a) & ~literal_bits;\n    const u32 rhs = TransformTextureHandleWord(~0U, mask_b, shift_b) & ~literal_bits;\n    // Distinct shifts can only be equivalent for every input word when\n    // neither contributes any live bit. Otherwise the source bit differs.\n    return lhs == rhs && (lhs == 0 || shift_a == shift_b);\n}\n\nbool SameHandleExpression(const ConstBufferAddr& a, const ConstBufferAddr& b) {\n    // Do not infer identity from a currently cached descriptor value. Both\n    // branches must read the exact same guest words and dynamic array index.\n    if (a.index != b.index || a.offset != b.offset ||\n        !SameHandleDynamicOffset(a.dynamic_offset, b.dynamic_offset) ||\n        a.count != b.count || a.literal_bits != b.literal_bits ||\n        a.has_secondary != b.has_secondary ||\n        !SameEffectiveHandleTerm(a.primary_mask, a.shift_left,\n                                 b.primary_mask, b.shift_left, a.literal_bits)) {\n        return false;\n    }\n    return !a.has_secondary ||\n           (a.secondary_index == b.secondary_index &&\n            a.secondary_offset == b.secondary_offset &&\n            a.secondary_is_dynamic == b.secondary_is_dynamic &&\n            SameEffectiveHandleTerm(a.secondary_mask, a.secondary_shift_left,\n                                    b.secondary_mask, b.secondary_shift_left, a.literal_bits));\n}\n\n"
+    older = "bool SameHandleExpression(const ConstBufferAddr& a, const ConstBufferAddr& b) {\n    return SameHandlePrimarySource(a, b) && a.count == b.count &&\n           a.primary_mask == b.primary_mask && a.literal_bits == b.literal_bits &&\n           a.has_secondary == b.has_secondary &&\n           (!a.has_secondary ||\n            (a.secondary_index == b.secondary_index && a.secondary_offset == b.secondary_offset &&\n             a.secondary_shift_left == b.secondary_shift_left && a.secondary_mask == b.secondary_mask &&\n             a.secondary_is_dynamic == b.secondary_is_dynamic));\n}\n\n"
+    assert source.count(newer) == 1, ("mask Phi inverse hunk drift", name)
+    prior = source.replace(newer, older, 1)
+    assert blob(prior.encode()) == predecessor, ("mask Phi predecessor drift", name, blob(prior.encode()))
+    return prior
+
+
 def restore_fc27_select_phi_identity(name, source):
     """Undo only the reviewed pure identical-arm SelectU32 backedge before
     every earlier whole-file SHA-gated FC27 shader predecessor is replayed.
@@ -6612,6 +6644,8 @@ def restore_fc27_wide_cbuf_lane(name, source):
 
 
 def restore_packed_r16(name, source):
+    source = restore_fc27_fixed_cbuf_or_canonicalization(name, source)
+    source = restore_fc27_effective_phi_mask(name, source)
     source = restore_fc27_select_phi_identity(name, source)
     source = restore_fc27_idempotent_masked_phi(name, source)
     source = restore_fc27_track_exception_reason(name, source)

@@ -59,11 +59,12 @@ struct U32 {
 };
 }
 struct ConstBufferAddr {
-    u32 index{},offset{},shift_left{},primary_mask{~0U},literal_bits{};
-    u32 secondary_index{},secondary_offset{},secondary_shift_left{},secondary_mask{~0U};
+    u32 index{},offset{},shift_left{};
+    u32 secondary_index{},secondary_offset{},secondary_shift_left{};
     IR::U32 dynamic_offset{};
     u32 count{1};
     bool has_secondary{},secondary_is_dynamic{};
+    u32 primary_mask{~0U},secondary_mask{~0U},literal_bits{};
 };
 constexpr u32 IMMEDIATE_HANDLE_CBUF_INDEX=~u32{0};
 struct NotImplementedException : std::runtime_error {
