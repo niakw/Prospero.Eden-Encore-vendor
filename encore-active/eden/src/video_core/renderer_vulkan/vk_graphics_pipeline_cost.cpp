@@ -519,7 +519,14 @@ GraphicsPipeline::GraphicsPipeline(
         // optimization path when the fast-first comparison setting is off.
         pending_first_use_graphics_builds.fetch_add(1, std::memory_order_release);
         try {
-            worker_thread->QueueWork([this] { RunBuild(); });
+            worker_thread->QueueWork([this, lease = build_queue_lifetime] {
+                // Check the shared lease BEFORE any access to this pipeline:
+                // the GPU command worker may have completed this build and
+                // the cache may have destroyed its owner while we were queued.
+                std::scoped_lock lock{lease->mutex};
+                if (lease->destroyed) return;
+                RunBuild();
+            });
         } catch (...) {
             pending_first_use_graphics_builds.fetch_sub(1, std::memory_order_release);
             throw;
@@ -1358,6 +1365,15 @@ GraphicsPipeline::~GraphicsPipeline() {
             return is_built.load(std::memory_order_acquire);
         });
     }
+#ifdef PS5_NATIVE
+    // A queued shader worker may still wake after is_built publication.
+    // Wait for a callback that started before teardown, then invalidate
+    // pending callbacks without dereferencing their captured stale 'this'.
+    {
+        std::scoped_lock lock{build_queue_lifetime->mutex};
+        build_queue_lifetime->destroyed = true;
+    }
+#endif
     const auto state = optimize_state;
     if (!state) return;
     std::unique_lock lock{state->mutex};
