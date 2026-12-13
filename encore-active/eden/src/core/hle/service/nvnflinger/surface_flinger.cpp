@@ -52,9 +52,22 @@ void SurfaceFlinger::RemoveDisplay(u64 display_id) {
         if (!display.stack.layers.empty()) {
             nvdrv->GetDevice<Nvidia::Devices::nvdisp_disp0>(disp_fd)->WaitForComposite();
             for (const auto& layer : display.stack.layers) {
-                m_composer.RemoveLayerLocked(display, layer->consumer_id);
+                const s32 id = layer->consumer_id;
+                // Layers and their acquired GPU buffer are shared between
+                // display stacks. Destroying one display must not revoke a
+                // surviving display's ownership of that same buffer.
+                const bool still_attached = std::any_of(
+                    m_displays.begin(), m_displays.end(),
+                    [&display, id](auto& other) {
+                        return &other != &display &&
+                               other.stack.FindLayer(id) != nullptr;
+                    });
+                if (!still_attached) {
+                    m_composer.RemoveLayerLocked(display, id);
+                }
             }
             display.stack.layers.clear();
+            display.pending_removals.clear();
         }
         break;
     }
