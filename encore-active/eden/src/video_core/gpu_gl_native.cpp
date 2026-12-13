@@ -408,6 +408,10 @@ struct GPU::Impl {
         u32 syncpoint{};
         Host1x::SyncpointManager::ActionHandle handle{};
         std::shared_ptr<std::atomic_bool> completed;
+        // The GPU owner's completion can precede the Host1x signaling
+        // thread returning from its callback. Keep cancellation ownership
+        // until that thread no longer touches this Impl.
+        std::shared_ptr<std::atomic_bool> callback_returned;
     };
 
     // Do not retain completed registrations or their captured framebuffer
@@ -415,7 +419,8 @@ struct GPU::Impl {
     void PruneCompletedCompositeGuestActions() {
         std::scoped_lock lk{composite_action_mutex};
         std::erase_if(composite_actions, [](const GuestCompositeAction& action) {
-            return action.completed->load(std::memory_order_acquire);
+            return action.completed->load(std::memory_order_acquire) &&
+                   action.callback_returned->load(std::memory_order_acquire);
         });
     }
 
@@ -435,11 +440,12 @@ struct GPU::Impl {
 
     void TrackCompositeGuestAction(Host1x::SyncpointManager& sync,
                                    u32 syncpoint, u64 handle,
-                                   const std::shared_ptr<std::atomic_bool>& submitted) {
+                                   const std::shared_ptr<std::atomic_bool>& submitted,
+                                   const std::shared_ptr<std::atomic_bool>& callback_returned) {
         if (handle == 0) return; // action ran inline and has no outstanding owner
         try {
             std::scoped_lock lk{composite_action_mutex};
-            composite_actions.push_back({syncpoint, handle, submitted});
+            composite_actions.push_back({syncpoint, handle, submitted, callback_returned});
         } catch (...) {
             // Registration succeeded, but tracking could not allocate:
             // cancel before propagating OOM or the callback would keep
@@ -484,9 +490,16 @@ struct GPU::Impl {
                 };
                 for (size_t i = 0; i < num_fences; i++) {
                     const auto id = composite_fences[i].id;
+                    const auto callback_returned = std::make_shared<std::atomic_bool>(false);
                     const auto handle = syncpoint_manager.RegisterGuestAction(
-                        id, composite_fences[i].value, executer);
-                    TrackCompositeGuestAction(syncpoint_manager, id, handle, submitted);
+                        id, composite_fences[i].value, [executer, callback_returned] {
+                            executer();
+                            // The final operation on the signaling thread:
+                            // only now may a nonblocking VSync drop the handle.
+                            callback_returned->store(true, std::memory_order_release);
+                        });
+                    TrackCompositeGuestAction(syncpoint_manager, id, handle, submitted,
+                                              callback_returned);
                 }
             });
         pending_composite_completion = submitted;
