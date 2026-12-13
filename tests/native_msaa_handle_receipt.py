@@ -6662,7 +6662,82 @@ def restore_fc27_wide_cbuf_lane(name, source):
     return prior
 
 
+def restore_graphics_first_use_lease_history(name, source):
+    """Reverse two exact PS5 Vulkan callback lifetime successors on an audit COPY.
+
+    Keep both fixes in the active runtime. Historic descriptor/CBUF receipts
+    must compare the original renderer source, not a recently changed owner.
+    An unreviewed graphics source is not accepted by either reversal.
+    """
+    if name.split("/")[-1] != "vk_graphics_pipeline_cost.cpp":
+        return source
+    current = "be15200eb91579024db34727653df383e0a42232"
+    post_first_use = "92c22c742f5eace3ddfe95ffdab19b93089b7ae6"
+    old_owner = "cb794656d0874c18320fcafa8542233edb0a6faf"
+    if blob(source.encode()) != current:
+        return source
+    newer_worker = (
+        "            worker_thread->QueueWork([this, lease = build_queue_lifetime] {\n"
+        "                // Check the shared lease BEFORE any access to this pipeline:\n"
+        "                // the GPU command worker may have completed this build and\n"
+        "                // the cache may have destroyed its owner while we were queued.\n"
+        "                std::scoped_lock lock{lease->mutex};\n"
+        "                if (lease->destroyed) return;\n"
+        "                RunBuild();\n"
+        "            });"
+    )
+    simpler_worker = "            worker_thread->QueueWork([this] { RunBuild(); });"
+    newer_destructor = (
+        "#ifdef PS5_NATIVE\n"
+        "    // A queued shader worker may still wake after is_built publication.\n"
+        "    // Wait for a callback that started before teardown, then invalidate\n"
+        "    // pending callbacks without dereferencing their captured stale 'this'.\n"
+        "    {\n"
+        "        std::scoped_lock lock{build_queue_lifetime->mutex};\n"
+        "        build_queue_lifetime->destroyed = true;\n"
+        "    }\n"
+        "#endif\n"
+    )
+    assert source.count(newer_worker) == 1, ("lease callback inverse drift", name)
+    assert source.count(newer_destructor) == 1, ("lease destructor inverse drift", name)
+    source = source.replace(newer_worker, simpler_worker, 1)
+    source = source.replace(newer_destructor, "", 1)
+    assert blob(source.encode()) == post_first_use, (
+        "lease callback source predecessor drift", name, blob(source.encode()))
+    newer_builder_guard = (
+        "        // A FIFO GPU callback can claim RunBuild() before the queued shader\n"
+        "        // worker reaches it. Count the REAL builder until its callback ends,\n"
+        "        // not an unclaimed queue ticket that may return without building.\n"
+        "        // This scope guard only captures an immutable flag and a process-wide\n"
+        "        // counter: is_built publication can let the owner destroy this object.\n"
+        "        SCOPE_EXIT {\n"
+        "            if (fast_first_runtime)\n"
+        "                pending_first_use_graphics_builds.fetch_sub(1, std::memory_order_release);\n"
+        "        };\n"
+    )
+    older_worker = (
+        "            worker_thread->QueueWork([this] {\n"
+        "                SCOPE_EXIT {\n"
+        "                    pending_first_use_graphics_builds.fetch_sub(1, std::memory_order_release);\n"
+        "                };\n"
+        "                RunBuild();\n"
+        "            });"
+    )
+    # Two identical one-line callbacks exist (native and desktop). Restore
+    # only the native one, preserving the existing desktop implementation.
+    native_worker = "        try {\n" + simpler_worker + "\n        } catch (...) {"
+    assert source.count(newer_builder_guard) == 1
+    assert source.count(native_worker) == 1
+    source = source.replace(newer_builder_guard, "", 1)
+    source = source.replace(native_worker,
+                            "        try {\n" + older_worker + "\n        } catch (...) {", 1)
+    assert blob(source.encode()) == old_owner, (
+        "first-use counter source predecessor drift", name, blob(source.encode()))
+    return source
+
+
 def restore_packed_r16(name, source):
+    source = restore_graphics_first_use_lease_history(name, source)
     source = restore_fc27_masked_dead_cbuf_pair(name, source)
     source = restore_fc27_fixed_cbuf_or_canonicalization(name, source)
     source = restore_fc27_effective_phi_mask(name, source)
