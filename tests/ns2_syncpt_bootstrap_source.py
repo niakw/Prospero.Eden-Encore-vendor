@@ -773,6 +773,15 @@ assert ("c->previous_present_fence_value,\n"
         "                                                true));") in _vi2
 assert ("c->previous_present_fence_value,\n"
         "                                                false));") not in _vi2
+# A rejected allocation/attach/queue cannot become a predecessor fence.
+_present = _vi2.split("    void Present(HLERequestContext& ctx) {", 1)[1].split(
+    "    void Cancel(HLERequestContext& ctx) {", 1)[0]
+assert _present.count("c->previous_present_fence_id = fence;") == 1
+assert (_present.index("if(c->producer->QueueBuffer(idx,input,&output)==") <
+        _present.index("c->available&=~(u64{1}<<slot);result=ResultSuccess;") <
+        _present.index("c->previous_present_fence_id = fence;") <
+        _present.index("c->producer->CancelBuffer(idx,input.fence);"))
+assert "fence == ~u32{0} ? 0 : p[24];" in _present
 assert ".WaitGuest(" not in _vi2
 assert _vi2.index("WaitForPresentFence(\n                                            fence, p[24], true)") < _vi2.index("if(!c->producer)")
 assert _vi2.index("CancelPresentFenceWait();") < _vi2.index(
