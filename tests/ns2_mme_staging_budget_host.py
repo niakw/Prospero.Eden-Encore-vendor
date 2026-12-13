@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+"""Exercise the selected TU104 staging owner beyond the legacy 65,536-method ceiling.
+
+Uses real native_ampere_macro_state.h and real TU104 decoding. This is a
+synthetic instruction stream, NOT a replay of DKB/Pokopia's proprietary MME.
+"""
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+root=Path(__file__).resolve().parents[1]
+src=root/"encore-active/eden/src"
+state=(src/"video_core/native_ampere_macro_state.h").read_text()
+interpreter=(src/"video_core/macro_turing.h").read_text()
+assert "ExecuteStagedWithEffects" in state
+assert "MaxPendingMethods" in state
+assert "TuringMacroInterpreter::MaxSteps" in state
+assert "for (Word steps = 0; steps < MaxSteps; ++steps)" in interpreter
+
+cpp=r"""
+#include <array>
+#include <cassert>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <memory>
+#include <span>
+#include <vector>
+#include "video_core/native_ampere_macro_state.h"
+
+using Word=std::uint32_t;
+using State=Tegra::NativeAmpereMacroState;
+using Instruction=std::array<Word,3>;
+
+static Instruction Encode(bool end, Word op, Word a, Word imm0, Word imm1,
+                          bool emit=false) {
+    std::array<Word,3> bits{};
+    auto field=[&](unsigned start,unsigned width,Word value) {
+        for(unsigned n=0;n<width;++n)
+            if ((value>>n)&1u)
+                bits[(start+n)/32] |= Word{1}<<((start+n)%32);
+    };
+    field(0,1,end ? 1:0);
+    field(10,5,op); field(15,5,24);
+    field(20,5,a); field(25,5,24); field(30,16,imm0);
+    field(46,5,0); field(51,5,24);
+    field(56,5,24); field(61,5,24); field(66,16,imm1);
+    if(emit) { field(82,3,6); field(85,4,5); }
+    return {bits[2],bits[1],bits[0]};
+}
+static std::unique_ptr<State> Init(bool invalid_after_loop) {
+    auto state=std::make_unique<State>();
+    assert(state->SetCodePointer(0));
+    // PC0 sets a valid native LOOP over PC1. LOAD0 is a real guest argument.
+    // The loop executes PC1 N times; PC2 is reached only after it terminates.
+    const std::array<Instruction,4> program{
+        Encode(false,23,28,2,0), // LOOP(LOAD0, 2): loop_end = 1
+        Encode(false,0,24,0x123,0x251,true),
+        Encode(invalid_after_loop,0,24,0x789,
+               invalid_after_loop ? 0xe00:0x251, invalid_after_loop),
+        Encode(false,0,24,0,0)
+    };
+    for(const auto& instruction:program)
+        for(const auto word:instruction)
+            assert(state->PushCode(word));
+    assert(state->SetPositionPointer(12)); // invoked 0xe18
+    assert(state->BindPosition(0));
+    return state;
+}
+int main() {
+    // The valid stream exceeds the old staging ceiling but remains well
+    // below the interpreter's existing one-million-step loop limit.
+    constexpr Word iterations=65540;
+    const std::array<Word,1> args{iterations};
+    const auto read=[](Word) { return Word{0}; };
+    const auto allowed=[](Word address,Word) { return address < 0xe00; };
+    const auto valid=[] { return true; };
+    std::size_t commits=0;
+    auto state=Init(false);
+    const auto ok=state->ExecuteStaged(
+        0xe18,std::span<const Word>{args},read,allowed,
+        [&](Word method,Word value) {
+            assert(method==0x251 && value==0x123);
+            ++commits;
+        },valid);
+    assert(ok.success && ok.consumed==1 && commits==iterations);
+    assert(state->UploadedWords()==12);
+
+    // Rejection AFTER 65,540 earlier valid writes must still publish ZERO.
+    commits=0;
+    auto invalid=Init(true);
+    const auto rejected=invalid->ExecuteStaged(
+        0xe18,std::span<const Word>{args},read,allowed,
+        [&](Word,Word) { ++commits; },valid);
+    assert(!rejected.success && rejected.error=="unsupported emitted method");
+    assert(rejected.consumed==1 && commits==0);
+    // A real DMA/DRAM rollback test remains in the selected P0 graphics test;
+    // this specific witness covers the atomic method publication frontier.
+    std::puts("NS2_STAGED_LONG_MACRO_PASS emitted=65541 atomic_reject=1");
+}
+"""
+with tempfile.TemporaryDirectory(prefix="ns2-mme-budget-") as tmp:
+    source=Path(tmp)/"host.cpp"
+    source.write_text(cpp)
+    for cc in ("g++","clang++"):
+        if not shutil.which(cc):
+            raise RuntimeError(f"required compiler unavailable: {cc}")
+        binary=Path(tmp)/(cc+"-host")
+        command=[cc,"-std=c++20","-O1","-g0","-pthread",
+                 "-fsanitize=undefined","-fno-sanitize-recover=all",
+                 "-I",str(src),str(source),"-o",str(binary)]
+        subprocess.run(command,check=True,timeout=90)
+        result=subprocess.run([str(binary)],capture_output=True,text=True,timeout=60)
+        if result.returncode:
+            raise RuntimeError(f"{cc} failed ({result.returncode}):\n{result.stderr[-3000:]}")
+        if "NS2_STAGED_LONG_MACRO_PASS" not in result.stdout:
+            raise RuntimeError(f"{cc}: positive witness missing")
+        print(cc,result.stdout.strip())
+print("NS2_MME_BUDGET_SELECTED_CPP_PASS gcc=1 clang=1 abort_late=1")
