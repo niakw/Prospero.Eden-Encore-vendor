@@ -10,7 +10,8 @@ s=p.read_text()
 raw=p.read_bytes()
 sha=hashlib.sha1(b"blob "+str(len(raw)).encode()+bytes([0])+raw).hexdigest()
 assert sha=="644a7cc5665e201f8cfe64508fda404a44bf7b94",sha
-assert "std::none_of(display.stack.layers.begin(), display.stack.layers.end()" in s
+assert "const bool no_visible_layers = std::none_of(" in s
+assert "display.stack.layers.begin(), display.stack.layers.end()," in s
 assert "if (!layer->visible) {\n            continue;\n        }" in s
 assert s.index("if (!nvdisp.TryWaitForComposite()) {") < s.index("this->ReleaseFramebuffersLocked(display);")
 assert (s.index("if (!nvdisp.TryWaitForComposite()) {") <
