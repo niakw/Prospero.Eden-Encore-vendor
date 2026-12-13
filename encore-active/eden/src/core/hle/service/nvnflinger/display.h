@@ -25,6 +25,10 @@ struct Layer {
     s32 consumer_id;
     LayerBlending blending;
     bool visible;
+    // A close must make the layer logically invisible immediately, while
+    // retaining its consumer until the previous GPU composite is retired.
+    bool pending_removal{};
+    bool visible_before_pending{true};
     s32 z_index;
     bool is_overlay;
     u32 layer_stack_mask;
