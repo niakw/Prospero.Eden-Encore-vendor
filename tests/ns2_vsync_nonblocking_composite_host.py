@@ -31,7 +31,18 @@ for index in (1, 4):
         methods[index].index('renderer->IsCompositeGpuComplete()')) < (
         methods[index].rindex('pending_composite_fence = 0;'))
 native_source = (root / owners[4]).read_text()
-assert native_source.count('submitted->store(true, std::memory_order_release);') == 2
+# The Host1x signaling thread must only hand off. Completion is
+# published exactly once after the selected GPU owner composites.
+assert native_source.count('submitted->store(true, std::memory_order_release);') == 1
+assert 'due_composites.Reached(' in native_source
+assert 'VideoCommon::GPUThread::IsWorkerThread()' in native_source
+assert 'gpu_thread.TickGPU(true);' in native_source
+assert 'renderer->Composite(composite_layers);' not in native_source
+assert 'CompositeOnOwner(composite_layers, submitted);' in native_source
+assert 'sync.DeregisterGuestAction(action.syncpoint, action.handle);' in native_source
+assert 'CancelCompositeGuestActions();' in native_source
+assert native_source.index('gpu_thread.Stop();') < native_source.index('CancelCompositeGuestActions();') < native_source.index('renderer.reset();')
+assert 'PruneCompletedCompositeGuestActions();' in methods[4]
 assert 'pending_composite_completion = submitted;' in native_source
 assert native_source.index('pending_composite_completion = submitted;') < (
     native_source.index('gpu_thread.TickGPU(is_async);', native_source.index('pending_composite_completion = submitted;')))
@@ -70,6 +81,7 @@ code = r'''
 #include <cassert>
 #include <cstdint>
 #include <memory>
+#include <type_traits>
 using u64=std::uint64_t;
 struct Renderer {
     std::atomic_bool retired{};
@@ -81,6 +93,8 @@ struct Fixture {
     std::atomic_bool shutting_down{};
     std::atomic<u64> completed{};
     unsigned waited{};
+    unsigned pruned{};
+    void PruneCompletedCompositeGuestActions() { ++pruned; }
     Renderer actual_renderer{};
     Renderer* renderer = &actual_renderer;
     u64 CurrentSyncRequestFence() const { return completed.load(std::memory_order_acquire); }
@@ -117,6 +131,7 @@ void check_contract() {
     owner.actual_renderer.retired.store(true,std::memory_order_release);
     assert(owner.TryWaitForComposite());
     assert(owner.pending_composite_fence == 0 && !owner.pending_composite_completion);
+    assert(owner.pruned == (std::is_same_v<Owner, NativeGPUOwner> ? 1U : 0U));
     assert(owner.waited == 3);
     assert(owner.TryWaitForComposite() && owner.waited == 3);
     owner.pending_composite_fence=20;
