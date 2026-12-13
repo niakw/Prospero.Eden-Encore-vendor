@@ -1,0 +1,22 @@
+name: PS5 Vulkan first-use builder lifetime (source-extracted host)
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'encore-active/eden/src/video_core/renderer_vulkan/vk_graphics_pipeline_cost.cpp'
+      - 'encore-active/eden/src/video_core/renderer_vulkan/vk_compute_pipeline_cost.cpp'
+      - 'tests/ps5_pipeline_first_use_completion_host.py'
+      - '.github/workflows/ps5-vulkan-first-use-counter-host.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  graphics-compute-build-steal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Run real RunBuild and queued-completion RAII on GCC/Clang, plus legacy mutant
+        run: python3 -B tests/ps5_pipeline_first_use_completion_host.py
