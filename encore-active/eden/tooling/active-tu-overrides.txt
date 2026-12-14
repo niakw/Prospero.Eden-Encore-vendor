@@ -155,6 +155,7 @@ core/hle/service/nvnflinger/buffer_queue_core.cpp
 core/hle/service/nvnflinger/buffer_queue_producer.cpp
 core/hle/service/nvnflinger/hardware_composer.cpp
 core/hle/service/nvnflinger/surface_flinger.cpp
+core/hle/service/nvnflinger/ui/graphic_buffer.cpp
 core/hle/service/olsc/transfer_task_list_controller.cpp
 core/hle/service/os/process.cpp
 core/hle/service/pctl/parental_control_service.cpp
