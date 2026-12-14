@@ -258,6 +258,17 @@ assert "offset > orig_size || length > orig_size - offset" in snapshot
 assert "NativeRangeSnapshot{session_id, orig_size, kind, size}" in snapshot
 assert worker.count("SnapshotNativeRange(") == 2
 assert native_as.count("SnapshotNativeRange(") >= 5
+present_owner = (R/"encore-active/eden/src/core/hle/service/am/service/graphics_supervisor.cpp").read_text()
+present = present_owner.split("IGraphicsSupervisor::GetPresentImage(u32 id) {",1)[1].split(
+    "void IGraphicsSupervisor::InitializeDisplayContext(",1)[0]
+for owner in ("handle", "parent", "backing_handle"):
+    assert f"std::scoped_lock {owner if owner != 'handle' else 'handle'}_lock{{{owner}->mutex}}" in present
+assert present.index("handle_lock{handle->mutex}") < present.index("image->offset > handle->orig_size")
+assert present.index("parent_lock{parent->mutex}") < present.index("child_address-parent_address")
+assert present.index("backing_lock{backing_handle->mutex}") < present.index("backing_handle->Duplicate(true)")
+assert present.count("native_retired") == 3
+assert "parent_session->process != m_process" in present
+assert present.index("backing_session->process != m_process") < present.index("backing_handle->Duplicate(true)")
 worker_map=worker.split("void IGpuWorker::NormalMapGpuMemory4K(",1)[1].split("void IGpuWorker::NormalModifyGpuMemory4K",1)[0]
 assert "backing->allocated" not in worker_map
 assert "backing->orig_size" not in worker_map

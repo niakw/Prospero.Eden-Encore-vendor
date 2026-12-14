@@ -2395,26 +2395,55 @@ IGraphicsSupervisor::GetPresentImage(u32 id) {
     if(!image||!image->window_pool||!m_native_module)return {};
     auto& container=m_native_module->GetContainer();
     const auto handle=container.GetNvMapFile().GetHandle(image->backing);
-    if(!handle||!handle->allocated)return {};
-    const auto* session=container.GetSession(handle->session_id);
+    if (!handle) return {};
+    // FreeHandle/Alloc mutate allocation, retirement, address and session
+    // under this exact handle mutex. Snapshot them before resolving an image
+    // through its parent; no nested NVMap handle locks are held.
+    NvCore::SessionId session_id{};
+    VAddr child_address{};
+    {
+        const std::scoped_lock handle_lock{handle->mutex};
+        if (!handle->allocated || handle->native_retired) return {};
+        if (image->offset > handle->orig_size ||
+            image->size > handle->orig_size - image->offset ||
+            image->offset > std::numeric_limits<u32>::max()) return {};
+        session_id = handle->session_id;
+        child_address = handle->address;
+    }
+    const auto* session=container.GetSession(session_id);
     if(!session||session->process!=m_process)return {};
-    if (image->offset > handle->orig_size ||
-        image->size > handle->orig_size - image->offset ||
-        image->offset > std::numeric_limits<u32>::max()) return {};
     u32 backing=image->backing,offset=static_cast<u32>(image->offset);
     if(const auto it=m_native_parents.find(backing);it!=m_native_parents.end()){
         const auto parent=container.GetNvMapFile().GetHandle(it->second);
-        if(!parent||!parent->allocated||handle->address<parent->address||
-            handle->address-parent->address>std::numeric_limits<u32>::max()-offset)return {};
-        offset+=static_cast<u32>(handle->address-parent->address);
+        if (!parent) return {};
+        VAddr parent_address{};
+        NvCore::SessionId parent_session_id{};
+        {
+            const std::scoped_lock parent_lock{parent->mutex};
+            if (!parent->allocated || parent->native_retired) return {};
+            parent_address = parent->address;
+            parent_session_id = parent->session_id;
+        }
+        const auto* parent_session=container.GetSession(parent_session_id);
+        if (!parent_session || parent_session->process != m_process ||
+            child_address < parent_address ||
+            child_address - parent_address > std::numeric_limits<u32>::max()-offset)
+            return {};
+        offset+=static_cast<u32>(child_address-parent_address);
         backing=it->second;
     }
     const auto backing_handle=container.GetNvMapFile().GetHandle(backing);
-    if(!backing_handle||!backing_handle->allocated ||
-        offset>backing_handle->orig_size ||
-        image->size>backing_handle->orig_size-offset)
-        return {};
-    const auto* backing_session=container.GetSession(backing_handle->session_id);
+    if (!backing_handle) return {};
+    NvCore::SessionId backing_session_id{};
+    {
+        const std::scoped_lock backing_lock{backing_handle->mutex};
+        if (!backing_handle->allocated || backing_handle->native_retired ||
+            offset > backing_handle->orig_size ||
+            image->size > backing_handle->orig_size - offset)
+            return {};
+        backing_session_id = backing_handle->session_id;
+    }
+    const auto* backing_session=container.GetSession(backing_session_id);
     if (!backing_session || backing_session->process != m_process)
         return {};
     // Allocate the handle token BEFORE acquiring a new NVMap duplicate.
