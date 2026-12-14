@@ -2399,7 +2399,7 @@ IGraphicsSupervisor::GetPresentImage(u32 id) {
     // FreeHandle/Alloc mutate allocation, retirement, address and session
     // under this exact handle mutex. Snapshot them before resolving an image
     // through its parent; no nested NVMap handle locks are held.
-    NvCore::SessionId session_id{};
+    Nvidia::NvCore::SessionId session_id{};
     VAddr child_address{};
     {
         const std::scoped_lock handle_lock{handle->mutex};
@@ -2417,7 +2417,7 @@ IGraphicsSupervisor::GetPresentImage(u32 id) {
         const auto parent=container.GetNvMapFile().GetHandle(it->second);
         if (!parent) return {};
         VAddr parent_address{};
-        NvCore::SessionId parent_session_id{};
+        Nvidia::NvCore::SessionId parent_session_id{};
         {
             const std::scoped_lock parent_lock{parent->mutex};
             if (!parent->allocated || parent->native_retired) return {};
@@ -2434,7 +2434,7 @@ IGraphicsSupervisor::GetPresentImage(u32 id) {
     }
     const auto backing_handle=container.GetNvMapFile().GetHandle(backing);
     if (!backing_handle) return {};
-    NvCore::SessionId backing_session_id{};
+    Nvidia::NvCore::SessionId backing_session_id{};
     {
         const std::scoped_lock backing_lock{backing_handle->mutex};
         if (!backing_handle->allocated || backing_handle->native_retired ||
