@@ -87,6 +87,18 @@ assert composite.index("if (output_layers.empty())") < composite.index(
     "system.GPU().RequestComposite(")
 assert composite.index("if (invalid_fence)") < composite.index(
     "if (output_layers.empty())")
+# A valid fence does not authorize an unallocated or unmapped framebuffer.
+# Prevent zero-address scanout and remove any staged fence from that layer.
+assert "const auto handle = nvmap.GetHandle(layer.buffer_handle);" in composite
+assert "std::scoped_lock lock{handle->mutex};" in composite
+assert "handle->allocated && !handle->native_retired" in composite
+assert composite.index("if (!buffer_address)") < composite.index(
+    "output_layers.emplace_back(")
+assert composite.index("if (!buffer_address)") < composite.index(
+    "if (output_layers.empty())")
+assert "output_fences.resize(first_fence);" in composite
+assert ".address = buffer_address," in composite
+assert "nvmap.GetHandleAddress(layer.buffer_handle)" not in composite
 for method, zero in (("GetProgressiveOffsets", "return {0, 0};"),
                      ("GetInterlacedOffsets", "return {0, 0, 0, 0};")):
     body = h264.split(f"H264::{method}", 1)[1].split("\n}", 1)[0]

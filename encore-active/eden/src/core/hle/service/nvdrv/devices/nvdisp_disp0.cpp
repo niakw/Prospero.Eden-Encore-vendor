@@ -107,19 +107,38 @@ void nvdisp_disp0::Composite(std::span<const Nvnflinger::HwcLayer> sorted_layers
             continue;
         }
 
-        // Native VI2 ultimately reaches this common compositor through
-        // BufferQueue. Recover the exact NvMap session owner here rather than
-        // extending the guest-visible NvGraphicBuffer wire structure.
-        bool native_tiling = false;
-        if (const auto handle = nvmap.GetHandle(layer.buffer_handle)) {
-            if (const auto* session = container.GetSession(handle->session_id);
-                session && session->process) {
-                native_tiling =
-                    NativeGpuProcessRegistry::Instance().Contains(session->process);
+        // A missing/unpinned/retired NvMap handle has no valid SMMU
+        // framebuffer. GetHandleAddress() silently maps that failure to
+        // address zero, which would otherwise reach R08 as a black guest
+        // frame. Inspect the handle under its own allocation/unmap mutex:
+        // the handles-map lock alone does not protect d_address.
+        const auto handle = nvmap.GetHandle(layer.buffer_handle);
+        DAddr buffer_address{};
+        NvCore::SessionId session_id{};
+        if (handle) {
+            std::scoped_lock lock{handle->mutex};
+            if (handle->allocated && !handle->native_retired) {
+                buffer_address = handle->d_address;
+                session_id = handle->session_id;
             }
         }
+        if (!buffer_address) {
+            // Reject the whole frame layer, including the fences already
+            // staged for it; other valid layers retain their dependencies.
+            output_fences.resize(first_fence);
+            continue;
+        }
+
+        // Native VI2 reaches this common compositor through BufferQueue.
+        // Recover the NvMap session owner without changing graphic-buffer ABI.
+        bool native_tiling = false;
+        if (const auto* session = container.GetSession(session_id);
+            session && session->process) {
+            native_tiling =
+                NativeGpuProcessRegistry::Instance().Contains(session->process);
+        }
         output_layers.emplace_back(Tegra::FramebufferConfig{
-            .address = nvmap.GetHandleAddress(layer.buffer_handle),
+            .address = buffer_address,
             .offset = layer.offset,
             .width = layer.width,
             .height = layer.height,
