@@ -305,7 +305,7 @@ void NvMap::ReleaseHandleSession(std::size_t session_id) {
 void NvMap::UnlockHandleMemory(std::size_t session_id, const FreeInfo& info) {
     // The corresponding GraphicBuffer still holds its internal NVDRV
     // session lease, so its KProcess and page table cannot disappear here.
-    if (!info.can_unlock || !info.address) return;
+    if (!info.can_unlock || !info.was_device_locked || !info.address) return;
     auto* const session = core.GetSession(NvCore::SessionId{session_id});
     if (!session || !session->process) {
         LOG_ERROR(Service_NVDRV, "Retained GraphicBuffer session missing at final unlock");
@@ -424,6 +424,7 @@ std::optional<NvMap::FreeInfo> NvMap::FreeHandleImpl(Handle::Id handle, bool int
             .address = handle_description->address,
             .size = handle_description->size,
             .was_uncached = handle_description->flags.map_uncached.Value() != 0,
+            .was_device_locked = handle_description->device_locked,
             .can_unlock = true,
         };
     } else {

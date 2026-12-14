@@ -168,8 +168,13 @@ NvResult nvmap::IocAlloc(IocAllocParams& params, DeviceFD fd) {
             std::scoped_lock lock(handle_description->mutex);
             handle_description->allocated = false;
             handle_description->address = 0;
+            handle_description->device_locked = false;
         }
         return NvResult::BadValue;
+    }
+    {
+        const std::scoped_lock lock(handle_description->mutex);
+        handle_description->device_locked = true;
     }
     return result;
 }
@@ -285,7 +290,8 @@ NvResult nvmap::IocFree(IocFreeParams& params, DeviceFD fd) {
     if (auto freeInfo{file.FreeHandle(params.handle, false)}) {
         auto* const process = session->process;
         // Unallocated or rolled-back handles never acquired a device lock.
-        if (freeInfo->can_unlock && freeInfo->address != 0) {
+        if (freeInfo->can_unlock && freeInfo->was_device_locked &&
+            freeInfo->address != 0) {
             ASSERT(process->GetPageTable()
                        .UnlockForDeviceAddressSpace(freeInfo->address, freeInfo->size)
                        .IsSuccess());

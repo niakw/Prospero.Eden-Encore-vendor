@@ -12,6 +12,12 @@ producer = (root / "encore-active/eden/src/core/hle/service/nvnflinger/buffer_qu
 nvmap = (root / "encore-active/eden/src/core/hle/service/nvdrv/core/nvmap.cpp").read_text()
 
 assert "[[nodiscard]] bool HasValidNvMapBacking() const noexcept" in hdr
+device = (root / "encore-active/eden/src/core/hle/service/nvdrv/devices/nvmap.cpp").read_text()
+assert "bool device_locked{};" in (root / "encore-active/eden/src/core/hle/service/nvdrv/core/nvmap.h").read_text()
+assert "bool was_device_locked;" in (root / "encore-active/eden/src/core/hle/service/nvdrv/core/nvmap.h").read_text()
+assert "handle_description->device_locked = true;" in device
+assert "freeInfo->was_device_locked" in device
+assert "info.was_device_locked" in nvmap
 assert "bool m_has_nvmap_pin{};" in hdr
 assert "bool m_has_session_lease{};" in hdr
 assert "std::size_t m_session_id{};" in hdr
@@ -394,7 +400,7 @@ struct NvMap {
         u32 id{};
         std::mutex mutex;
         int dupes{1}, internal_dupes{}, pins{};
-        bool native_retired{};
+        bool native_retired{}, device_locked{};
         u64 address{0x2000}, size{0x1000}, d_address{0x1000};
         struct Flags {
             struct Uncached { int Value() const { return 0; } } map_uncached;
@@ -402,7 +408,7 @@ struct NvMap {
     };
     struct FreeInfo {
         u64 address, size;
-        bool was_uncached, can_unlock;
+        bool was_uncached, was_device_locked, can_unlock;
     };
     std::map<u32, std::shared_ptr<Handle>> handles;
     std::mutex unmap_queue_lock;
@@ -433,15 +439,16 @@ int main() {
     h->dupes=1;
     h->internal_dupes=1;
     h->pins=1;
+    h->device_locked=true;
     nv.handles[h->id]=h;
     const auto guest = nv.FreeHandleImpl(4, false, false);
-    assert(guest && !guest->can_unlock);
+    assert(guest && !guest->can_unlock && guest->was_device_locked);
     assert(h->dupes==0 && h->internal_dupes==1);
     assert(h->pins==1 && h->d_address==0x1000 && nv.unmapped==0);
     // The real GraphicBuffer destructor Unpins, then drops its duplicate.
     h->pins=0;
     const auto internal = nv.FreeHandleImpl(4, true, false);
-    assert(internal);
+    assert(internal && internal->was_device_locked);
     assert(h->dupes==0 && h->internal_dupes==0 && h->d_address==0);
     assert(nv.unmapped==1 && nv.handles.count(4)==0);
 
@@ -451,7 +458,7 @@ int main() {
     other->pins=1;
     other->internal_dupes=1;
     nv.handles[8]=other;
-    assert(nv.FreeHandleImpl(8, true, false));
+    assert(!nv.FreeHandleImpl(8, true, false)->was_device_locked);
     assert(other->dupes==1 && other->pins==1);
     assert(other->d_address==0x1000 && nv.unmapped==1);
     assert(nv.FreeHandleImpl(8, false, false));

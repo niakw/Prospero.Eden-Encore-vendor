@@ -59,6 +59,9 @@ public:
         // Set only by exclusive NS2 worker retirement under mutex. A stale
         // shared_ptr must never re-pin or duplicate an already retired handle.
         bool native_retired{};
+        // Only nvmap::IocAlloc locks guest pages for device access;
+        // native GPU-only worker aliases use MapPageGroup instead.
+        bool device_locked{};
         u32 pin_virt_address{};
         std::optional<typename std::list<std::shared_ptr<Handle>>::iterator> unmap_queue_entry{};
 
@@ -119,6 +122,7 @@ public:
         u64 address;       //!< Address the handle referred to before deletion
         u64 size;          //!< Page-aligned handle size
         bool was_uncached; //!< If the handle was allocated as uncached
+        bool was_device_locked; //!< Whether a guest page-table device lock was acquired
         bool can_unlock;   //!< If the address region is ready to be unlocked
     };
 
