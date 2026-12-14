@@ -13,6 +13,25 @@ nvmap = (root / "encore-active/eden/src/core/hle/service/nvdrv/core/nvmap.cpp").
 
 assert "[[nodiscard]] bool HasValidNvMapBacking() const noexcept" in hdr
 assert "bool m_has_nvmap_pin{};" in hdr
+assert "bool m_has_session_lease{};" in hdr
+assert "std::size_t m_session_id{};" in hdr
+assert "const auto session = m_nvmap->RetainHandleSession(this->BufferId());" in src
+assert "if (!session) return;" in src
+assert "m_nvmap->ReleaseHandleSession(m_session_id);" in src
+assert "m_nvmap->UnlockHandleMemory(m_session_id, *freed);" in src
+assert src.index("RetainHandleSession(this->BufferId())") < src.index(
+    "handle->Duplicate(true)") < src.index("PinHandle(this->BufferId(), false)")
+assert src.index("m_nvmap->UnpinHandle(this->BufferId())") < src.rindex(
+    "m_nvmap->FreeHandle(this->BufferId(), true)") < src.index(
+    "m_nvmap->ReleaseHandleSession(m_session_id);")
+container = (root / "encore-active/eden/src/core/hle/service/nvdrv/core/container.cpp").read_text()
+lease_method = container.split("std::optional<SessionId> Container::RetainSessionForHandle(", 1)[1].split(
+    "void Container::CloseSession(", 1)[0]
+assert lease_method.index("impl->session_guard") < lease_method.index(
+    "impl->file.GetHandle(handle_id)") < lease_method.index("handle->mutex")
+assert "handle->native_retired" in lease_method
+assert "handle->session_id.id >= impl->sessions.size()" in lease_method
+assert "++session.ref_count;" in lease_method
 assert "duplicated = handle->Duplicate(true) == Nvidia::NvResult::Success;" in src
 assert "if (!m_nvmap->PinHandle(this->BufferId(), false))" in src
 assert "m_has_nvmap_pin = true;" in src
@@ -72,7 +91,20 @@ struct NvMap {
     std::map<u32, std::shared_ptr<Handle>> handles;
     bool fail_pin{};
     int pin_attempts{}, unpin_count{}, free_count{};
-    std::shared_ptr<Handle> GetHandle(u32 id) {
+    int session_ref_count{1}, session_retain_count{}, session_release_count{}, unlock_count{};
+    std::optional<std::size_t> RetainHandleSession(u32 id) {
+        const auto h = GetHandle(id);
+        if (!h || h->retired || session_ref_count <= 0) return {};
+        ++session_ref_count;
+        ++session_retain_count;
+        return std::size_t{7};
+    }
+    void ReleaseHandleSession(std::size_t id) {
+        assert(id == 7 && session_ref_count > 1);
+        --session_ref_count;
+        ++session_release_count;
+    }
+     std::shared_ptr<Handle> GetHandle(u32 id) {
         const auto it = handles.find(id);
         return it == handles.end() ? nullptr : it->second;
     }
@@ -89,12 +121,17 @@ struct NvMap {
         --h->pins;
         ++unpin_count;
     }
-    std::optional<int> FreeHandle(u32 id, bool internal) {
+    struct FreeInfo { bool can_unlock{}; std::uint64_t address{}; };
+    void UnlockHandleMemory(std::size_t id, const FreeInfo& info) {
+        assert(id == 7 && info.can_unlock && info.address);
+        ++unlock_count;
+    }
+    std::optional<FreeInfo> FreeHandle(u32 id, bool internal) {
         auto h = GetHandle(id);
         assert(internal && h && h->internal_dupes > 0);
         --h->internal_dupes;
         ++free_count;
-        return 1;
+        return FreeInfo{};
     }
 };
 }
@@ -118,6 +155,8 @@ public:
 private:
     Nvidia::NvCore::NvMap* m_nvmap{};
     bool m_has_nvmap_pin{};
+    std::size_t m_session_id{};
+    bool m_has_session_lease{};
 };
 }
 __OWNER_METHODS__
@@ -134,6 +173,8 @@ int main() {
         assert(nvmap.handles[4]->internal_dupes == 1 && nvmap.handles[4]->pins == 1);
     }
     assert(nvmap.unpin_count == 1 && nvmap.free_count == 1);
+    assert(nvmap.session_retain_count == 1 && nvmap.session_release_count == 1);
+    assert(nvmap.session_ref_count == 1);
     assert(nvmap.handles[4]->internal_dupes == 0 && nvmap.handles[4]->pins == 0);
 
     // Rejected duplicate must not also pin or release another owner's ref.
@@ -143,6 +184,7 @@ int main() {
         assert(!missing.HasValidNvMapBacking());
     }
     assert(nvmap.pin_attempts == 1 && nvmap.unpin_count == 1 && nvmap.free_count == 1);
+    assert(nvmap.session_retain_count == 1 && nvmap.session_release_count == 1);
     nvmap.handles[4]->retired = false;
 
     // Partial acquisition rolls the successfully acquired duplicate back
@@ -156,6 +198,7 @@ int main() {
         assert(nvmap.handles[4]->pins == 1);
     }
     assert(nvmap.unpin_count == 1 && nvmap.free_count == 2);
+    assert(nvmap.session_retain_count == 2 && nvmap.session_release_count == 2);
     nvmap.fail_pin = false;
 
     // Missing handle and empty NvGraphicBuffer are different wire cases.
@@ -165,12 +208,15 @@ int main() {
         assert(!missing.HasValidNvMapBacking());
     }
     assert(nvmap.unpin_count == 1 && nvmap.free_count == 2);
+    assert(nvmap.session_retain_count == 2 && nvmap.session_release_count == 2);
     buffer->buffer_id = 0;
     {
         GraphicBuffer empty{nvmap, buffer};
         assert(empty.HasValidNvMapBacking());
     }
     assert(nvmap.unpin_count == 1 && nvmap.free_count == 2);
+    assert(nvmap.session_ref_count == 1);
+    assert(nvmap.session_retain_count == nvmap.session_release_count);
 }
 """.replace("__OWNER_METHODS__", owner_methods)
 with tempfile.TemporaryDirectory(prefix="encore-graphic-nvmap-") as tmp:

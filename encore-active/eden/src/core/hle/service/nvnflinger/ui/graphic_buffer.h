@@ -118,6 +118,10 @@ public:
 private:
     Service::Nvidia::NvCore::NvMap* m_nvmap{};
     bool m_has_nvmap_pin{};
+    // Each pinned VI/VI2 image retains the exact originating NVDRV session
+    // until its final release, even if the guest closes its original FD.
+    std::size_t m_session_id{};
+    bool m_has_session_lease{};
 };
 
 } // namespace Service::android

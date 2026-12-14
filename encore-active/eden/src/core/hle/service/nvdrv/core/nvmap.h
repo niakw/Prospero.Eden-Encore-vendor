@@ -8,6 +8,7 @@
 #pragma once
 
 #include <atomic>
+#include <cstddef>
 #include <list>
 #include <memory>
 #include <mutex>
@@ -139,6 +140,12 @@ public:
      * @return The SMMU virtual address that the handle has been mapped to
      */
     DAddr PinHandle(Handle::Id handle, bool low_area_pin);
+
+    // Keep the original application ASID and locked pages alive across VI/VI2
+    // presentation, including after the last guest NVDRV FD is closed.
+    [[nodiscard]] std::optional<std::size_t> RetainHandleSession(Handle::Id handle);
+    void ReleaseHandleSession(std::size_t session_id);
+    void UnlockHandleMemory(std::size_t session_id, const FreeInfo& info);
 
     /**
      * @brief When this has been called an equal number of times to `PinHandle` for the supplied

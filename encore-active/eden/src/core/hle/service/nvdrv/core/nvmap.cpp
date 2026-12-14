@@ -13,6 +13,7 @@
 #include "common/logging.h"
 #include "core/hle/service/nvdrv/core/container.h"
 #include "core/hle/service/nvdrv/core/heap_mapper.h"
+#include "core/hle/kernel/k_process.h"
 #include "core/hle/service/nvdrv/core/nvmap.h"
 #include "core/memory.h"
 #include "video_core/host1x/host1x.h"
@@ -289,6 +290,33 @@ DAddr NvMap::PinHandle(NvMap::Handle::Id handle, bool low_area_pin) {
     handle_description->pins++;
     return low_area_pin ? static_cast<DAddr>(handle_description->pin_virt_address)
                         : handle_description->d_address;
+}
+
+std::optional<std::size_t> NvMap::RetainHandleSession(Handle::Id handle) {
+    const auto session = core.RetainSessionForHandle(handle);
+    if (!session) return std::nullopt;
+    return session->id;
+}
+
+void NvMap::ReleaseHandleSession(std::size_t session_id) {
+    core.CloseSession(NvCore::SessionId{session_id});
+}
+
+void NvMap::UnlockHandleMemory(std::size_t session_id, const FreeInfo& info) {
+    // The corresponding GraphicBuffer still holds its internal NVDRV
+    // session lease, so its KProcess and page table cannot disappear here.
+    if (!info.can_unlock || !info.address) return;
+    auto* const session = core.GetSession(NvCore::SessionId{session_id});
+    if (!session || !session->process) {
+        LOG_ERROR(Service_NVDRV, "Retained GraphicBuffer session missing at final unlock");
+        return;
+    }
+    const auto result = session->process->GetPageTable().UnlockForDeviceAddressSpace(
+        info.address, info.size);
+    if (result.IsError()) {
+        LOG_ERROR(Service_NVDRV, "GraphicBuffer final device-memory unlock failed: {:#x}",
+                  result.raw);
+    }
 }
 
 void NvMap::UnpinHandle(Handle::Id handle) {

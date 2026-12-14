@@ -9,6 +9,7 @@
 
 #include <deque>
 #include <memory>
+#include <optional>
 #include "common/container/unordered_map.h"
 
 #include "core/device_memory_manager.h"
@@ -62,6 +63,10 @@ public:
     // its bound channel and queued GPU commands release their GMMU.
     // Reject stale/recycled session IDs, foreign processes and overflow.
     [[nodiscard]] bool RetainSession(SessionId id, const Kernel::KProcess* process);
+    // Graphics buffers must retain their exact NVDRV ASID and guest page
+    // table while the compositor still owns a pinned NvMap handle. This
+    // admission is serialized against final CloseSession/UnmapAllHandles.
+    [[nodiscard]] std::optional<SessionId> RetainSessionForHandle(u32 handle_id);
     void CloseSession(SessionId id);
 
     Session* GetSession(SessionId id);
