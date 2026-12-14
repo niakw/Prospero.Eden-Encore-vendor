@@ -78,17 +78,28 @@ int main() {
  int controls=0,failures=0;
  std::map<s32,bool> channels{{8,false},{9,false},{10,false}};
  bool refuse_next=false;
+ std::map<s32,NvCore::SessionId> owners{};
  auto verify=[&](NvCore::SessionId owner,DeviceFD fd){
-     return owner==42 && channels.contains(fd);
+     return (owner==42 || owner==43) && channels.contains(fd) &&
+            (!owners.contains(fd) || owners.at(fd)==owner);
+ };
+ auto claim=[&](NvCore::SessionId owner,DeviceFD fd){
+     if(!verify(owner,fd)) return false;
+     owners.insert_or_assign(fd,owner);
+     return true;
+ };
+ auto release=[&](NvCore::SessionId owner,DeviceFD fd){
+     if(owners.contains(fd) && owners.at(fd)==owner) owners.erase(fd);
  };
  auto control=[&](NvCore::SessionId owner,DeviceFD fd,bool enabled){
-     assert(owner==42 && channels.contains(fd));
+     assert((owner==42 || owner==43) && channels.contains(fd) &&
+            owners.contains(fd) && owners.at(fd)==owner);
      ++controls;
      if(refuse_next){refuse_next=false;++failures;return NvResult::InvalidState;}
      channels[fd]=enabled;
      return NvResult::Success;
  };
- nx2_stub_device tsg(system,"/dev/nvhost-tsg-gpu",verify,control);
+ nx2_stub_device tsg(system,"/dev/nvhost-tsg-gpu",verify,control,claim,release);
  tsg.OnOpen(42,2);
  auto bind=[&](nx2_stub_device& owner,s32 fd) {
      std::array<u8,4> req{},out{};
@@ -114,10 +125,13 @@ int main() {
  assert(bind(tsg,9)==NvResult::Success&&controls==3);
 
  // Disabled/default TSG retains existing behavior until explicit ENABLE.
- nx2_stub_device dormant(system,"/dev/nvhost-tsg-gpu",verify,control);
- dormant.OnOpen(42,2);
+ nx2_stub_device dormant(system,"/dev/nvhost-tsg-gpu",verify,control,claim,release);
+ dormant.OnOpen(43,3);
+ // Cross-TSG bind of a live channel must fail before any callback.
+ assert(bind(dormant,8)==NvResult::InvalidState && controls==3);
+ assert(owners.at(8)==42);
  assert(bind(dormant,10)==NvResult::Success);
- assert(!channels.at(10)&&controls==3);
+ assert(owners.at(10)==43 && !channels.at(10) && controls==3);
  assert(dormant.Ioctl1(2,Ioctl{0x00005403U},{},{})==NvResult::Success);
  assert(channels.at(10)&&controls==4);
 
@@ -126,6 +140,26 @@ int main() {
  // The already tested group-wide disable still applies to all members.
  assert(tsg.Ioctl1(2,Ioctl{0x00005404U},{},{})==NvResult::Success);
  assert(!channels.at(8)&&!channels.at(9)&&controls==6);
+
+ // Closing the old TSG releases its real per-channel claim. A new TSG
+ // can then own that GPU FD, without carrying forward a stale owner.
+ tsg.OnClose(2);
+ assert(!owners.contains(8) && !owners.contains(9));
+ assert(bind(dormant,8)==NvResult::Success && owners.at(8)==43);
+ assert(channels.at(8));
+
+ // A failed active unbind must not unclaim/publish a false detach.
+ std::array<u8,4> req{},out{};
+ s32 unbound_fd=8;
+ std::memcpy(req.data(),&unbound_fd,sizeof(unbound_fd));
+ refuse_next=true;
+ assert(dormant.Ioctl1(2,Ioctl{0xC0045402U},req,out)==NvResult::InvalidState);
+ assert(owners.at(8)==43 && channels.at(8));
+ assert(dormant.Ioctl1(2,Ioctl{0xC0045402U},req,out)==NvResult::Success);
+ assert(!owners.contains(8) && !channels.at(8));
+ assert(bind(dormant,8)==NvResult::Success && owners.at(8)==43);
+ dormant.OnClose(3);
+ assert(owners.empty());
 }
 """
 compilers=list(dict.fromkeys(x for x in

@@ -20,12 +20,18 @@ public:
     using TsgChannelVerifier = std::function<bool(NvCore::SessionId, DeviceFD)>;
     using TsgChannelController =
         std::function<NvResult(NvCore::SessionId, DeviceFD, bool)>;
+    using TsgChannelClaimer = std::function<bool(NvCore::SessionId, DeviceFD)>;
+    using TsgChannelReleaser = std::function<void(NvCore::SessionId, DeviceFD)>;
     explicit nx2_stub_device(Core::System& system_, std::string name_,
                              TsgChannelVerifier verify_channel_ = {},
-                             TsgChannelController control_channel_ = {})
+                             TsgChannelController control_channel_ = {},
+                             TsgChannelClaimer claim_channel_ = {},
+                             TsgChannelReleaser release_channel_ = {})
         : nvdevice{system_}, name{std::move(name_)},
           verify_channel{std::move(verify_channel_)},
-          control_channel{std::move(control_channel_)} {}
+          control_channel{std::move(control_channel_)},
+          claim_channel{std::move(claim_channel_)},
+          release_channel{std::move(release_channel_)} {}
     NvResult Ioctl1(DeviceFD fd, Ioctl command, std::span<const u8> input,
                     std::span<u8> output) override {
         return Stub(fd, command, input, output, {});
@@ -46,6 +52,11 @@ public:
     void OnClose(DeviceFD) override {
         (void)SetTsgEnabled(false);
         const std::scoped_lock lock{tsg_mutex};
+        if (tsg_owner && release_channel) {
+            for (const auto& member : tsg_bindings)
+                if (member)
+                    release_channel(*tsg_owner, member->channel_fd);
+        }
         tsg_bindings.fill(std::nullopt);
         tsg_enabled = false;
         tsg_interleave_level = 0;
@@ -77,18 +88,25 @@ private:
         }
         for (auto& current : tsg_bindings) {
             if (!current) {
+                // Same-process validation does not prevent two TSG sessions
+                // from claiming the SAME GPU FD. Reserve that FD atomically
+                // with its real nvhost_gpu owner before publishing a binding.
+                if (!claim_channel || !release_channel ||
+                    !claim_channel(*tsg_owner, request->channel_fd))
+                    return NvResult::InvalidState;
                 // A TSG can be enabled before its first channel is bound.
-                // Apply the already-committed group state to the new GPU
-                // owner *before* publishing its binding. Otherwise a channel
-                // disabled independently remains unable to submit even
-                // though its active TSG accepted the association.
+                // Apply its committed state before publishing the association.
                 if (tsg_enabled) {
-                    if (!control_channel)
+                    if (!control_channel) {
+                        release_channel(*tsg_owner, request->channel_fd);
                         return NvResult::InvalidState;
+                    }
                     const auto status =
                         control_channel(*tsg_owner, request->channel_fd, true);
-                    if (status != NvResult::Success)
+                    if (status != NvResult::Success) {
+                        release_channel(*tsg_owner, request->channel_fd);
                         return status; // Never publish an unenabled member.
+                    }
                 }
                 current = *request;
                 std::copy(input.begin(), input.end(), output.begin());
@@ -225,6 +243,18 @@ private:
             const std::scoped_lock lock{tsg_mutex};
             for (auto& current : tsg_bindings) {
                 if (current && current->channel_fd == request->channel_fd) {
+                    if (!tsg_owner || !release_channel || !control_channel)
+                        return NvResult::InvalidState;
+                    // Detaching an active group member must revoke its
+                    // submission right before freeing exclusive ownership.
+                    // Failed revocation leaves the binding intact for retry.
+                    if (tsg_enabled) {
+                        const auto status =
+                            control_channel(*tsg_owner, request->channel_fd, false);
+                        if (status != NvResult::Success)
+                            return status;
+                    }
+                    release_channel(*tsg_owner, request->channel_fd);
                     current.reset();
                     std::copy(input.begin(), input.end(), output.begin());
                     return NvResult::Success;
@@ -255,6 +285,8 @@ private:
     std::string name;
     TsgChannelVerifier verify_channel;
     TsgChannelController control_channel;
+    TsgChannelClaimer claim_channel;
+    TsgChannelReleaser release_channel;
     std::mutex tsg_mutex;
     std::optional<NvCore::SessionId> tsg_owner;
     std::array<std::optional<NativeTsgBinding>, NativeGpuSubcontextCount>

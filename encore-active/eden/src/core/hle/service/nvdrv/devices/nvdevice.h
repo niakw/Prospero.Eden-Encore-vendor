@@ -79,6 +79,10 @@ public:
     // A Switch 2 TSG may only bind an existing native GPU channel opened
     // by the SAME KProcess. Non-channel NVDRV devices must reject this check.
     virtual bool CanBindNativeTsgChannel(DeviceFD, NvCore::SessionId) { return false; }
+    // A check alone cannot reserve a channel across independent TSG FDs.
+    // The device owner arbitrates one live (FD, TSG session) membership.
+    virtual bool TryClaimNativeTsgChannel(DeviceFD, NvCore::SessionId) { return false; }
+    virtual void ReleaseNativeTsgChannel(DeviceFD, NvCore::SessionId) {}
 
     // TSG enable/disable converges on the same per-channel state as H:0x0E/0x0F.
     // Non-GPU devices fail closed.
