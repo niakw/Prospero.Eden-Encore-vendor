@@ -1108,18 +1108,27 @@ void IGpuWorker::DestroySparseRegion(HLERequestContext& ctx) {
                     // those physical pages. Drain in-flight GPU work first
                     // for BOTH modes; only a previously completed dense
                     // release may skip the second drain on retry.
-                    if (!physical || !dense->second.gmmu_released)
-                        {
-                            BlockingBoundaryTrace trace{"215_wait_idle", request->address_space,
-                                                        request->address, request->size};
-                            system.GPU().WaitForIdle();
-                        }
+                    bool native_retired = true;
+                    if (!physical || !dense->second.gmmu_released) {
+                        BlockingBoundaryTrace trace{"215_wait_idle", request->address_space,
+                                                    request->address, request->size};
+#ifdef PS5_NATIVE
+                        // A CPU queue tick is not proof that the Vulkan backend
+                        // finished reading old PTEs or their NVMap backing.
+                        native_retired = system.GPU().TryRetireNativeMappings();
+#else
+                        system.GPU().WaitForIdle();
+#endif
+                    }
                     // The native GMMU release is destructive. If NVMap or
                     // CPU-alias retirement fails, retry only the latter.
                     // Native sparse release stages the retained pin table before
                     // unmapping GMMU. Its allocation can fail without changing
                     // ownership; expose a retryable resource error, not an
                     // invalid guest GPU state.
+                    if (!native_retired) {
+                        result = Kernel::ResultBusy;
+                    } else {
                     const auto release_result =
                         (physical && dense->second.gmmu_released)
                             ? Nvidia::NvResult::Success
@@ -1136,6 +1145,7 @@ void IGpuWorker::DestroySparseRegion(HLERequestContext& ctx) {
                             result = ResultSuccess;
                             m_shared->events[request->notification]->Signal(kernel);
                         }
+                    }
                     }
                 }
             }
@@ -1269,15 +1279,25 @@ void IGpuWorker::ExecuteSparseMapRequests(HLERequestContext& ctx) {
                         // Only a fully admitted batch reaches this point;
                         // complete all GPU reads/writes of its old PTEs
                         // before replacing those physical addresses.
+                        bool native_retired = true;
                         if (as) {
                             BlockingBoundaryTrace trace{"216_wait_idle", request->address_space,
                                                         0, *count};
+#ifdef PS5_NATIVE
+                            // 216 may drop the last pin on the PREVIOUS sparse
+                            // backing. Require a native FIFO/backend retirement
+                            // receipt, not just a completed CPU sync marker.
+                            native_retired = system.GPU().TryRetireNativeMappings();
+#else
                             system.GPU().WaitForIdle();
+#endif
                         }
-                        const auto remapped = as
+                        const auto remapped = as && native_retired
                             ? as->RemapNativeSparse(staged)
                             : Nvidia::NvResult::InvalidState;
-                        if (remapped == Nvidia::NvResult::InsufficientMemory)
+                        if (as && !native_retired)
+                            result = Kernel::ResultBusy;
+                        else if (remapped == Nvidia::NvResult::InsufficientMemory)
                             result = Kernel::ResultOutOfResource;
                         if (remapped == Nvidia::NvResult::Success) {
                             processed = *count;
