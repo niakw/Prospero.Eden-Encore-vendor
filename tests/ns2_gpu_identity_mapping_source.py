@@ -2179,6 +2179,28 @@ assert "count, backing, live->size," in video_pool
 assert video_pool.index("SnapshotNativeRange(0, 0)") < video_pool.index(
     "handle->Duplicate(true)") < video_pool.index("nvmap.PinHandle(backing, false)")
 assert "handle->allocated" not in video_pool and "handle->size" not in video_pool
+# The real video decoder's lookup/write side must consume the same pinned
+# backing that 911/1211 published, under NvMap's handle mutex rather than
+# racing FreeHandle/UnpinHandle during a guest write or GPU invalidation.
+for name, end in (("LookupVideoSurface", "WriteVideoSurface"),
+                  ("WriteVideoSurface", "// 901 is")):
+    segment = gsv_source.split(f"IGraphicsSupervisor::{name}(",1)[1].split(end,1)[0]
+    assert "const std::scoped_lock lock{m_native_memory_mutex};" in segment
+    assert "const std::scoped_lock handle_lock{handle->mutex};" in segment
+    assert "handle->internal_dupes <= 0 || handle->pins <= 0" in segment
+    assert "handle->native_retired" in segment
+    assert "handle->size < record->size" in segment
+    assert "session_id = handle->session_id;" in segment
+    assert segment.index("handle_lock{handle->mutex}") < segment.index(
+        "session_id = handle->session_id;") < segment.index(
+        "container.GetSession(session_id)")
+write_surface = gsv_source.split("IGraphicsSupervisor::WriteVideoSurface(",1)[1].split(
+    "// 901 is",1)[0]
+assert "device_address = handle->d_address;" in write_surface
+assert "InvalidateRegion(device_address + view->offset, pixels.size())" in write_surface
+assert write_surface.index("GetMemory().WriteBlock(") < write_surface.index(
+    "InvalidateRegion(device_address + view->offset, pixels.size())")
+assert "InvalidateRegion(handle->d_address" not in write_surface
 assert "if (result.IsError())" in gsv_source
 import shutil
 import subprocess

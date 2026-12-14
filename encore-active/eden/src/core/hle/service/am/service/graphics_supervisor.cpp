@@ -3477,9 +3477,22 @@ IGraphicsSupervisor::LookupVideoSurface(u32 image_id) {
         return {};
     auto& container = m_native_module->GetContainer();
     const auto handle = container.GetNvMapFile().GetHandle(view->backing);
-    if (!handle || !handle->allocated || handle->size < record->size ||
-        handle->address != record->guest_address) return {};
-    const auto* session = container.GetSession(handle->session_id);
+    if (!handle) return {};
+    Nvidia::NvCore::SessionId session_id{};
+    {
+        // A pool keeps one internal NVMap duplicate and one physical pin
+        // until its final 912/1212 teardown, serialized by this supervisor
+        // mutex. FreeHandle and UnpinHandle use the handle's own mutex:
+        // take a coherent owner/address snapshot before exposing the image.
+        const std::scoped_lock handle_lock{handle->mutex};
+        if (!handle->allocated || handle->native_retired ||
+            handle->internal_dupes <= 0 || handle->pins <= 0 ||
+            !handle->d_address || handle->size < record->size ||
+            handle->address != record->guest_address)
+            return {};
+        session_id = handle->session_id;
+    }
+    const auto* session = container.GetSession(session_id);
     if (!session || session->process != m_process) return {};
     const u64 address = record->guest_address + view->offset;
     if (!m_process->GetMemory().IsValidVirtualAddressRange(
@@ -3527,16 +3540,30 @@ bool IGraphicsSupervisor::WriteVideoSurface(
         return false;
     auto& container = m_native_module->GetContainer();
     const auto handle = container.GetNvMapFile().GetHandle(view->backing);
-    if (!handle || !handle->allocated || handle->address != record->guest_address ||
-        !handle->d_address || view->offset > std::numeric_limits<u64>::max() - handle->d_address)
-        return false;
-    const auto* session = container.GetSession(handle->session_id);
+    if (!handle) return false;
+    Nvidia::NvCore::SessionId session_id{};
+    DAddr device_address{};
+    {
+        // The pool owns the pin throughout this m_native_memory_mutex
+        // lease. Capture the SMMU address under NvMap's unmap mutex; never
+        // read it again after another thread may retire that handle.
+        const std::scoped_lock handle_lock{handle->mutex};
+        if (!handle->allocated || handle->native_retired ||
+            handle->internal_dupes <= 0 || handle->pins <= 0 ||
+            handle->size < record->size ||
+            handle->address != record->guest_address || !handle->d_address ||
+            view->offset > std::numeric_limits<u64>::max() - handle->d_address)
+            return false;
+        session_id = handle->session_id;
+        device_address = handle->d_address;
+    }
+    const auto* session = container.GetSession(session_id);
     if (!session || session->process != m_process ||
         !m_process->GetMemory().IsValidVirtualAddressRange(
             Common::ProcessAddress{expected.address}, pixels.size())) return false;
     if (!m_process->GetMemory().WriteBlock(
             Common::ProcessAddress{expected.address}, pixels.data(), pixels.size())) return false;
-    system.GPU().InvalidateRegion(handle->d_address + view->offset, pixels.size());
+    system.GPU().InvalidateRegion(device_address + view->offset, pixels.size());
     return true;
 }
 
