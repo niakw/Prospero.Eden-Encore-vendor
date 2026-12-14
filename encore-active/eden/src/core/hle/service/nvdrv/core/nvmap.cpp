@@ -137,7 +137,8 @@ void NvMap::UnmapHandle(Handle& handle_description) {
 
 bool NvMap::TryRemoveHandle(const Handle& handle_description) {
     // No dupes left, we can remove from handle map
-    if (handle_description.dupes == 0 && handle_description.internal_dupes == 0) {
+    if (handle_description.dupes == 0 && handle_description.internal_dupes == 0 &&
+        handle_description.pins == 0 && handle_description.d_address == 0) {
         std::scoped_lock lock(handles_lock);
 
         auto it{handles.find(handle_description.id)};
@@ -329,11 +330,25 @@ void NvMap::UnpinHandle(Handle::Id handle) {
     }
     --handle_description->pins;
     if (!handle_description->pins) {
-        std::scoped_lock queueLock(unmap_queue_lock);
-        if (!handle_description->unmap_queue_entry) {
-            unmap_queue.push_back(handle_description);
-            handle_description->unmap_queue_entry = std::prev(unmap_queue.end());
+        {
+            std::scoped_lock queueLock(unmap_queue_lock);
+            if (handle_description->dupes == 0 &&
+                handle_description->internal_dupes == 0) {
+                // A native AS-GPU/decoder mapping may own only a pin.
+                // Its guest FD can vanish before the GMMU unmaps it.
+                // Release the SMMU mapping only NOW, after the last unpin.
+                if (handle_description->d_address)
+                    UnmapHandle(*handle_description);
+            } else if (!handle_description->unmap_queue_entry) {
+                unmap_queue.push_back(handle_description);
+                handle_description->unmap_queue_entry = std::prev(unmap_queue.end());
+            }
         }
+        // Keep a failed/unavailable SMMU unmap accessible rather than
+        // dropping the last owner of a still-mapped guest GPU range.
+        if (handle_description->dupes == 0 &&
+            handle_description->internal_dupes == 0)
+            (void)TryRemoveHandle(*handle_description);
     }
 }
 
@@ -399,7 +414,8 @@ std::optional<NvMap::FreeInfo> NvMap::FreeHandleImpl(Handle::Id handle, bool int
         // Final retirement can also arrive from the internal owner, after
         // the guest dropped all external refs. Handle both orders here.
         if (handle_description->dupes == 0 &&
-            handle_description->internal_dupes == 0) {
+            handle_description->internal_dupes == 0 &&
+            handle_description->pins == 0) {
             if (handle_description->d_address) {
                 std::scoped_lock queueLock(unmap_queue_lock);
                 UnmapHandle(*handle_description);

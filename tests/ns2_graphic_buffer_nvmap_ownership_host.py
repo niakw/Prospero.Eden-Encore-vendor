@@ -524,12 +524,23 @@ retirement = ("namespace Service::Nvidia::NvCore {\n"
                   "void NvMap::UnmapAllHandles(", 1)[0] + "\n}")
 assert "handle_description->dupes == 0 &&" in retirement
 assert "handle_description->internal_dupes == 0" in retirement
+assert "handle_description->pins == 0)" in retirement
+assert "handle_description.pins == 0 && handle_description.d_address == 0" in nvmap
+# The last native pin must finalize orphaned guest handles, not allow the
+# guest's last ioctl to destroy a still-mapped GMMU resource.
+unpin_method = "void NvMap::UnpinHandle(" + nvmap.split(
+    "void NvMap::UnpinHandle(", 1)[1].split(
+    "void NvMap::DuplicateHandle(", 1)[0]
+assert "handle_description->dupes == 0 &&" in unpin_method
+assert "UnmapHandle(*handle_description)" in unpin_method
+assert "TryRemoveHandle(*handle_description)" in unpin_method
 retire_harness = r"""
 #include <cassert>
 #include <cstdint>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <list>
 #include <optional>
 using u32 = std::uint32_t;
 using u64 = std::uint64_t;
@@ -543,6 +554,7 @@ struct NvMap {
         std::mutex mutex;
         int dupes{1}, internal_dupes{}, pins{};
         bool native_retired{}, device_locked{};
+        std::optional<std::list<std::shared_ptr<Handle>>::iterator> unmap_queue_entry{};
         u64 address{0x2000}, size{0x1000}, d_address{0x1000};
         struct Flags {
             struct Uncached { int Value() const { return 0; } } map_uncached;
@@ -553,6 +565,7 @@ struct NvMap {
         bool was_uncached, was_device_locked, can_unlock;
     };
     std::map<u32, std::shared_ptr<Handle>> handles;
+    std::list<std::shared_ptr<Handle>> unmap_queue;
     std::mutex unmap_queue_lock;
     int unmapped{};
     std::shared_ptr<Handle> GetHandle(u32 id) {
@@ -561,18 +574,24 @@ struct NvMap {
     }
     void UnmapHandle(Handle& h) {
         assert(h.d_address && "double unmap");
+        if (h.unmap_queue_entry) {
+            unmap_queue.erase(*h.unmap_queue_entry);
+            h.unmap_queue_entry.reset();
+        }
         ++unmapped;
         h.d_address = 0;
     }
     bool TryRemoveHandle(const Handle& h) {
-        if (h.dupes || h.internal_dupes) return false;
+        if (h.dupes || h.internal_dupes || h.pins || h.d_address) return false;
         handles.erase(h.id);
         return true;
     }
     std::optional<FreeInfo> FreeHandleImpl(Handle::Id, bool, bool);
+    void UnpinHandle(Handle::Id);
 };
 } // namespace Service::Nvidia::NvCore
 __RETIRE_OWNER__
+__UNPIN_OWNER__
 int main() {
     using Service::Nvidia::NvCore::NvMap;
     NvMap nv;
@@ -619,8 +638,38 @@ int main() {
     assert(native->native_retired && native->dupes==0);
     assert(native->d_address==0 && nv.unmapped==3);
     assert(!nv.FreeHandleImpl(12, false, false));
+
+    // Native AS-GPU can pin without any internal NVMap duplicate.
+    // The guest frees its last handle while the GMMU mapping is live.
+    auto native_pin = std::make_shared<NvMap::Handle>();
+    native_pin->id=16;
+    native_pin->pins=1;
+    nv.handles[16]=native_pin;
+    assert(nv.FreeHandleImpl(16, false, false));
+    assert(native_pin->dupes==0 && native_pin->pins==1);
+    assert(native_pin->d_address==0x1000 && nv.unmapped==3);
+    assert(nv.GetHandle(16));
+    nv.UnpinHandle(16);
+    assert(native_pin->pins==0 && native_pin->d_address==0);
+    assert(nv.unmapped==4 && !nv.GetHandle(16));
+
+    // For ordinary VI2, unpinning before the last internal release does
+    // not unmap; the producer's internal duplicate remains the owner.
+    auto vi2 = std::make_shared<NvMap::Handle>();
+    vi2->id=20;
+    vi2->dupes=1;
+    vi2->internal_dupes=1;
+    vi2->pins=1;
+    nv.handles[20]=vi2;
+    assert(nv.FreeHandleImpl(20, false, false));
+    nv.UnpinHandle(20);
+    assert(vi2->d_address==0x1000 && nv.unmapped==4);
+    assert(nv.FreeHandleImpl(20, true, false));
+    assert(vi2->d_address==0 && nv.unmapped==5);
+    assert(!nv.GetHandle(20));
 }
-""".replace("__RETIRE_OWNER__", retirement)
+""".replace("__RETIRE_OWNER__", retirement).replace(
+    "__UNPIN_OWNER__", unpin_method)
 with tempfile.TemporaryDirectory(prefix="encore-nvmap-retained-pin-") as tmp:
     source = Path(tmp) / "retire.cpp"
     binary = Path(tmp) / "retire"
@@ -630,4 +679,4 @@ with tempfile.TemporaryDirectory(prefix="encore-nvmap-retained-pin-") as tmp:
                     "-fsanitize=address,undefined", str(source), "-o", str(binary)],
                    check=True, timeout=60)
     subprocess.run([str(binary)], check=True, timeout=20)
-print("NS2_NVMAP_RETAINED_PIN_HOST_PASS guest_last=1 internal_last=1 reverse=1 exclusive=1")
+print("NS2_NVMAP_RETAINED_PIN_HOST_PASS guest_last=1 internal_last=1 reverse=1 exclusive=1 native_pin_after_guest_free=1 vi2_last_owner=1")
