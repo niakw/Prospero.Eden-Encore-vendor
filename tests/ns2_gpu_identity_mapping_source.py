@@ -1225,8 +1225,9 @@ unmap=as_cpp.split("NvResult nvhost_as_gpu::UnmapBuffer(IoctlUnmapBuffer& params
     "\n}",1)[0]
 for needle in (
     "NativeGpuProcessRegistry::Instance().Contains(m_native_process)",
-    "container.GetSession(handle->session_id)",
-    "!handle->allocated || !owner || owner->process != m_native_process",
+    "native_view = handle->SnapshotNativeRange(0, 0);",
+    "container.GetSession(native_view->session_id)",
+    "!native_view || !owner || owner->process != m_native_process",
     "mapping_map.lower_bound(address)",
     "std::prev(next)->second.size > address - std::prev(next)->first",
 ):
