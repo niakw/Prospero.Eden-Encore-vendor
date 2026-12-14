@@ -2330,6 +2330,9 @@ nvmap_cleanup = "void NvMap::UnmapAllHandles(" + nvmap_owner.split(
     "\n\n} // namespace Service::Nvidia::NvCore", 1)[0]
 assert "guest_references = handle->dupes;" in nvmap_cleanup
 assert "if (!FreeHandle(id, false))" in nvmap_cleanup
+assert "handle->internal_dupes == 0" in nvmap_cleanup
+assert "handle->pins == 0 && handle->device_locked" in nvmap_cleanup
+assert "UnlockHandleMemory(session_id.id, last_lock)" in nvmap_cleanup
 close_harness = r"""
 #include <cassert>
 #include <cstddef>
@@ -2339,6 +2342,7 @@ close_harness = r"""
 #include <mutex>
 #include <optional>
 using s32 = std::int32_t;
+using u64 = std::uint64_t;
 namespace Service::Nvidia::NvCore {
 struct SessionId { std::size_t id; };
 struct NvMap {
@@ -2347,11 +2351,22 @@ struct NvMap {
         SessionId session_id{};
         s32 dupes{};
         s32 internal_dupes{};
-        bool native_retired{};
+        s32 pins{};
+        bool native_retired{}, device_locked{};
+        u64 address{0x2000}, size{0x1000};
+    };
+    struct FreeInfo {
+        u64 address{}, size{};
+        bool was_uncached{}, was_device_locked{}, can_unlock{};
     };
     std::map<int, std::shared_ptr<Handle>> handles;
     std::mutex handles_lock;
     std::map<int, int> releases;
+    std::map<std::size_t, int> unlocks;
+    void UnlockHandleMemory(std::size_t sid, const FreeInfo& info) {
+        assert(info.was_device_locked && info.can_unlock && info.address);
+        ++unlocks[sid];
+    }
     std::optional<int> FreeHandle(int id, bool internal) {
         std::shared_ptr<Handle> handle;
         {
@@ -2378,19 +2393,22 @@ int main() {
     using namespace Service::Nvidia::NvCore;
     NvMap nvmap;
     const auto add = [&](int id, int session, s32 dupes,
-                         s32 internal = 0, bool retired = false) {
+                         s32 internal = 0, bool retired = false,
+                         bool locked = false) {
         auto handle = std::make_shared<NvMap::Handle>();
         handle->session_id = {static_cast<std::size_t>(session)};
         handle->dupes = dupes;
         handle->internal_dupes = internal;
         handle->native_retired = retired;
+        handle->device_locked = locked;
         nvmap.handles.emplace(id, std::move(handle));
     };
-    add(4, 1, 1);
-    add(8, 1, 3);  // FromId twice
-    add(12, 2, 2); // unrelated session must remain mapped
-    add(16, 1, 4, 1); // guest retires, internal owner stays
+    add(4, 1, 1, 0, false, true);
+    add(8, 1, 3, 0, false, true);  // FromId twice, still ONE lock
+    add(12, 2, 2, 0, false, true); // unrelated session must remain locked
+    add(16, 1, 4, 1, false, true); // compositor duplicate retains lock
     add(20, 1, 1, 0, true); // native-retired handle is not released again
+    add(24, 1, 1); // native GPU-only alias was NEVER device-locked
     nvmap.UnmapAllHandles({1});
     assert(!nvmap.handles.contains(4) && !nvmap.handles.contains(8));
     assert(nvmap.handles.contains(12));
@@ -2399,9 +2417,13 @@ int main() {
     assert(nvmap.handles.at(16)->internal_dupes == 1);
     assert(nvmap.handles.contains(20));
     assert(nvmap.releases[8] == 3 && nvmap.releases[16] == 4);
+    assert(nvmap.unlocks[1] == 2);
+    assert(nvmap.handles.at(16)->device_locked);
+    assert(!nvmap.handles.contains(24) && nvmap.unlocks[2] == 0);
     nvmap.UnmapAllHandles({2});
     assert(!nvmap.handles.contains(12));
     assert(nvmap.releases[12] == 2);
+    assert(nvmap.unlocks[2] == 1 && nvmap.unlocks[1] == 2);
 }
 """.replace("/* SELECTED_NVMAP_CLEANUP */", nvmap_cleanup)
 with tempfile.TemporaryDirectory(prefix="encore-nvmap-session-") as tmp:
@@ -2414,4 +2436,4 @@ with tempfile.TemporaryDirectory(prefix="encore-nvmap-session-") as tmp:
                     "-fsanitize=address,undefined", source, "-o", binary],
                    check=True, timeout=60)
     subprocess.run([binary], check=True, timeout=20)
-print("NS2_NVMAP_SESSION_CLOSE_DUPLICATES_HOST_PASS guest_refs=all foreign=preserved internal=preserved")
+print("NS2_NVMAP_SESSION_CLOSE_DUPLICATES_HOST_PASS guest_refs=all foreign=preserved internal=preserved ioctl_lock=once gpu_alias=no_unlock")

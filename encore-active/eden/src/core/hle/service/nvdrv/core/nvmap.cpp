@@ -465,6 +465,28 @@ void NvMap::UnmapAllHandles(NvCore::SessionId session_id) {
                 break;
             }
         }
+        // The snapshot above itself retains a shared_ptr to every handle.
+        // Thus the final guest FreeHandle can report can_unlock=false even
+        // after removing that handle from the global map. Final CloseSession
+        // owns session_guard and must release its device page lock BEFORE
+        // unregistering the SMMU ASID and closing the KProcess.
+        // An internal compositor duplicate or pin still owns the backing:
+        // never unlock it in that case, nor unlock worker MapPageGroup aliases.
+        FreeInfo last_lock{};
+        {
+            const std::scoped_lock lock{handle->mutex};
+            if (handle->session_id.id == session_id.id &&
+                handle->dupes == 0 && handle->internal_dupes == 0 &&
+                handle->pins == 0 && handle->device_locked) {
+                last_lock.address = handle->address;
+                last_lock.size = handle->size;
+                last_lock.was_device_locked = true;
+                last_lock.can_unlock = true;
+                handle->device_locked = false;
+            }
+        }
+        if (last_lock.was_device_locked)
+            UnlockHandleMemory(session_id.id, last_lock);
     }
 }
 
