@@ -1971,11 +1971,12 @@ IGraphicsSupervisor::IGraphicsSupervisor(Core::System& system_, Kernel::KProcess
         {1401, &IGraphicsSupervisor::OpenNvsrvSession, "OpenNvsrvSessionWithTransferMemory"},
         {1402, &IGraphicsSupervisor::OpenNvsrvSession, "OpenNvsrvSession"},
         {1411, &IGraphicsSupervisor::QueryNvDrvTransferMemoryUsage, "GetNvDrv2UserTransferMemoryUsage"},
-        // SDK boot: 4 -> 11 -> 101 -> 1501 -> 1502. The two context
-        // operations have no image handles; retain their real session state.
-        // Actual image operations still require validated native backing.
-        {1501, &IGraphicsSupervisor::InitializeInterModuleImageContext, "CreateInterModuleImageContext"},
-        {1502, &IGraphicsSupervisor::InitializeInterModuleImageContext, "InitializeInterModuleImageContext"},
+        // GSV boot 1501/1502, plus optional 1503, are permission probes
+        // (Lichii nx2 and EglantinePS5), NOT stateful image allocations.
+        // Admit only an authenticated ready root; image ownership remains
+        // enforced by the real downstream GPU/VI2 handlers.
+        {1501, &IGraphicsSupervisor::CheckInterModuleImagePermission, "CreateInterModuleImageContext"},
+        {1502, &IGraphicsSupervisor::CheckInterModuleImagePermission, "InitializeInterModuleImageContext"},
         {301, &IGraphicsSupervisor::InitializeDisplayContext, "InitializeDisplayContext"},
         {303, &IGraphicsSupervisor::FinalizeDisplayContext, "FinalizeDisplayContext"},
         {305, &IGraphicsSupervisor::OpenDisplaySession, "OpenDisplaySession"},
@@ -2131,7 +2132,7 @@ IGraphicsSupervisor::IGraphicsSupervisor(Core::System& system_, Kernel::KProcess
         {891, &IGraphicsSupervisor::CalculateFeatureImagePoolRequirements, "CalculateFeatureImagePoolSize891"},
         {1091, &IGraphicsSupervisor::UnavailableDocumentedFeature, "Unknown1091"},
         {1121, &IGraphicsSupervisor::OpenGpuTimeSession, "OpenGpuTimeSession"},
-        {1503, &IGraphicsSupervisor::UnavailableDocumentedFeature, "CheckPermission1503"},
+        {1503, &IGraphicsSupervisor::CheckInterModuleImagePermission, "CheckPermission1503"},
         {1601, &IGraphicsSupervisor::UnavailableDocumentedFeature, "CheckPermission1601"},
         {1602, &IGraphicsSupervisor::UnavailableDocumentedFeature, "Unknown1602"},
         {1603, &IGraphicsSupervisor::UnavailableDocumentedFeature, "Unknown1603"},
@@ -2304,10 +2305,10 @@ void IGraphicsSupervisor::QuerySessionMode(HLERequestContext& ctx) {
     }
 }
 
-void IGraphicsSupervisor::InitializeInterModuleImageContext(HLERequestContext& ctx) {
+void IGraphicsSupervisor::CheckInterModuleImagePermission(HLERequestContext& ctx) {
     const std::span<const u32> packet{ctx.CommandBuffer(), IPC::COMMAND_BUFFER_LENGTH};
     const Result result = TranslateBootstrap(
-        m_bootstrap.InitializeInterModuleImageContext(packet, ctx.GetCommand()));
+        m_bootstrap.CheckInterModuleImagePermission(packet, ctx.GetCommand()));
     IPC::ResponseBuilder rb{ctx, 2};
     rb.Push(result.raw);
 }

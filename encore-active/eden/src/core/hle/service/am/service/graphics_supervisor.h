@@ -60,7 +60,7 @@ private:
     void CompleteBootstrap(HLERequestContext& ctx);
     void QuerySessionMode(HLERequestContext& ctx);
     void InitializeGpuContext(HLERequestContext& ctx);
-    void InitializeInterModuleImageContext(HLERequestContext& ctx);
+    void CheckInterModuleImagePermission(HLERequestContext& ctx);
     void DestroyGpuContext(HLERequestContext& ctx);
     void CreateSyncptContext(HLERequestContext& ctx);
     void OpenSyncptSession(HLERequestContext& ctx);

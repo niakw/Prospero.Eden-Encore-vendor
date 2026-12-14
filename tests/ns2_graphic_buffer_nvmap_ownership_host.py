@@ -625,6 +625,9 @@ int main() {
     assert(other->dupes==1 && other->pins==1);
     assert(other->d_address==0x1000 && nv.unmapped==1);
     assert(nv.FreeHandleImpl(8, false, false));
+    // Guest-last does not revoke a native GPU pin: the final unpin owns it.
+    assert(other->d_address==0x1000 && other->pins==1 && nv.unmapped==1);
+    nv.UnpinHandle(8);
     assert(other->d_address==0 && other->pins==0 && nv.unmapped==2);
 
     // Native exclusive finalization still rejects a displayed/pinned image

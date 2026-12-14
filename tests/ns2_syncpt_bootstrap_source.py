@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
 from pathlib import Path
+import os
+import shutil
+import subprocess
+import tempfile
 R=Path(__file__).resolve().parents[1]
 cpp=(R/"encore-active/eden/src/core/hle/service/am/service/graphics_supervisor.cpp").read_text()
 hdr=(R/"encore-active/eden/src/core/hle/service/am/service/graphics_supervisor.h").read_text()
@@ -497,17 +501,78 @@ assert "void OpenGpuTimeSession(HLERequestContext& ctx);" in hdr
 
 print("NS2_SYNCPT_BOOTSTRAP_SOURCE_PASS graphics_frame=1101,1102,1111,1112,1113 native_memory=113-transfer-owner donated_usage=498 supervisor=202,204 syncpt=0,1,22,103,201,202 vi2_handshake=1 vi2_capacity=31,1,7 vi2_event_copy_move=1 session_rollback=1 mirror=1 direct_host1x=1")
 
-# NS2 PS5 ee5d6d57: SDK aborts with 0x4201 immediately after 1501.
-# SwitchBrew identifies context create/init; Lichii 05412e6 routes both to
-# permission checks. Encore tracks the authenticated context lifecycle.
-for cmd, name in ((1501,"CreateInterModuleImageContext"),(1502,"InitializeInterModuleImageContext")):
-    assert f'{{{cmd}, &IGraphicsSupervisor::InitializeInterModuleImageContext, "{name}"}}' in cpp
+# EglantinePS5 + Lichii nx2 dispatch 1501..1503 as permission probes,
+# not as stateful image creation. libounce calls 1501/1502 with no payload.
+# Preserve a ready authenticated GSV and the TIPC packet contract.
+for cmd, name in ((1501,"CreateInterModuleImageContext"),
+                  (1502,"InitializeInterModuleImageContext"),
+                  (1503,"CheckPermission1503")):
+    assert f'{{{cmd}, &IGraphicsSupervisor::CheckInterModuleImagePermission, "{name}"}}' in cpp
     assert f'{{{cmd}, &IGraphicsSupervisor::UnavailableDocumentedFeature' not in cpp
-inter=cpp.split("void IGraphicsSupervisor::InitializeInterModuleImageContext(HLERequestContext& ctx) {",1)[1].split("\n}",1)[0]
-assert "m_bootstrap.InitializeInterModuleImageContext(packet, ctx.GetCommand())" in inter
+inter=cpp.split("void IGraphicsSupervisor::CheckInterModuleImagePermission(HLERequestContext& ctx) {",1)[1].split("\n}",1)[0]
+assert "m_bootstrap.CheckInterModuleImagePermission(packet, ctx.GetCommand())" in inter
 assert "TranslateBootstrap(" in inter and "rb.Push(result.raw);" in inter
-assert "void InitializeInterModuleImageContext(HLERequestContext& ctx);" in hdr
-print("NS2_GSV_INTER_MODULE_IMAGE_BOOTSTRAP_SOURCE_PASS")
+assert "void CheckInterModuleImagePermission(HLERequestContext& ctx);" in hdr
+boot = (R / "encore-active/eden/src/core/hle/service/am/service/graphics_supervisor_bootstrap.h").read_text()
+assert "Status CheckInterModuleImagePermission(" in boot
+assert "command != 1501 && command != 1502 && command != 1503" in boot
+assert "phase == Phase::Ready ? Status::Success : Status::InvalidState" in boot
+assert "inter_module_image_created" not in boot
+assert "inter_module_image_ready" not in boot
+print("NS2_GSV_PERMISSION_UPSTREAM_PARITY_SOURCE_PASS 1501=1 1502=1 1503=1 ready=1 idempotent=1")
+
+# Compile the complete selected production bootstrap header (not a copied
+# state-machine model) under UBSan. Validate empty TIPC permission probes,
+# arbitrary order, repeated calls, malformed headers, and no pre-root grant.
+gsv_fixture = r"""
+#include <array>
+#include <cassert>
+#include <cstdint>
+#include "core/hle/service/am/service/graphics_supervisor_bootstrap.h"
+int main() {
+    using namespace Service::AM::GraphicsSupervisorBootstrap;
+    State root(0x1234);
+    const std::array<U32, 2> cmd1501{16+1501, 0};
+    const std::array<U32, 2> cmd1502{16+1502, 0};
+    const std::array<U32, 2> cmd1503{16+1503, 0};
+    assert(root.CheckInterModuleImagePermission(cmd1501, 1501) == Status::InvalidState);
+    std::array<U32,16> init{};
+    init[0]=0x14; init[1]=0x8000000c; init[2]=2;
+    init[3]=1; init[4]=0x1234; init[6]=7; init[7]=0x80000000;
+    assert(root.Initialize(init, true) == Status::Success);
+    assert(root.CheckInterModuleImagePermission(cmd1501, 1501) == Status::InvalidState);
+    const std::array<U32, 2> complete{0x75,0};
+    assert(root.Complete(complete) == Status::Success);
+    // Opposite order must NOT be treated as missing a resource.
+    for (auto _ : {0, 1, 2}) {
+        (void)_;
+        assert(root.CheckInterModuleImagePermission(cmd1502,1502) == Status::Success);
+        assert(root.CheckInterModuleImagePermission(cmd1503,1503) == Status::Success);
+        assert(root.CheckInterModuleImagePermission(cmd1501,1501) == Status::Success);
+    }
+    const std::array<U32, 2> wrong_header{16+1502,0};
+    const std::array<U32, 2> malformed_count{16+1501,1};
+    const std::array<U32, 1> truncated{16+1501};
+    assert(root.CheckInterModuleImagePermission(wrong_header,1501) == Status::InvalidPacket);
+    assert(root.CheckInterModuleImagePermission(malformed_count,1501) == Status::InvalidPacket);
+    assert(root.CheckInterModuleImagePermission(truncated,1501) == Status::InvalidPacket);
+    assert(root.CheckInterModuleImagePermission(cmd1501,1504) == Status::InvalidPacket);
+}
+"""
+compilers=list(dict.fromkeys(filter(None,(shutil.which("clang++"),shutil.which("g++")))))
+assert compilers, "missing C++ compiler for selected GSV bootstrap witness"
+with tempfile.TemporaryDirectory(prefix="encore-ns2-gsv-permission-") as tmp:
+    source=Path(tmp)/"gsv_permission.cpp"
+    source.write_text(gsv_fixture)
+    for compiler in compilers:
+        exe=Path(tmp)/(Path(compiler).name+"-gsv")
+        subprocess.run([compiler,"-std=c++20","-Wall","-Wextra","-Werror","-O1",
+                        "-fsanitize=undefined","-fno-sanitize-recover=all",
+                        "-I",str(R/"encore-active/eden/src"),str(source),"-o",str(exe)],
+                       check=True,timeout=60)
+        subprocess.run([str(exe)],check=True,timeout=20)
+print("NS2_GSV_PERMISSION_REAL_BOOTSTRAP_HOST_PASS 1501=3 1502=3 1503=3 wrong_order=accepted pre_boot=refused malformed=refused")
+
 
 # libounce 32e7ac41 _gsvBootstrapRoot requires 126 between 101 and
 # 1501/1502; mode 0 skips 120. Both compared emulator upstreams return 0.
