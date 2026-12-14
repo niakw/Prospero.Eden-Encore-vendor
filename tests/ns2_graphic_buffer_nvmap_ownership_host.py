@@ -175,8 +175,7 @@ print("NS2_GRAPHIC_NVMAP_OWNERSHIP_HOST_PASS valid=1 retired=1 rollback=1 missin
 # Compile the production SetPreallocatedBuffer method itself. Refuse an
 # outstanding producer/compositor owner and leave its image, fence and
 # notification state intact. A genuinely free slot may still be replaced.
-prealloc_method = "Status BufferQueueProducer::SetPreallocatedBuffer(" + prealloc.split(
-    "Status BufferQueueProducer::SetPreallocatedBuffer(", 1)[1]
+prealloc_method = "Status BufferQueueProducer::SetPreallocatedBuffer(" + prealloc
 prealloc_harness = r"""
 #include <algorithm>
 #include <array>
