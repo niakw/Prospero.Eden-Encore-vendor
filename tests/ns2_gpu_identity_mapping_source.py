@@ -261,8 +261,10 @@ assert native_as.count("SnapshotNativeRange(") >= 5
 present_owner = (R/"encore-active/eden/src/core/hle/service/am/service/graphics_supervisor.cpp").read_text()
 present = present_owner.split("IGraphicsSupervisor::GetPresentImage(u32 id) {",1)[1].split(
     "void IGraphicsSupervisor::InitializeDisplayContext(",1)[0]
-for owner in ("handle", "parent", "backing_handle"):
-    assert f"std::scoped_lock {owner if owner != 'handle' else 'handle'}_lock{{{owner}->mutex}}" in present
+for owner, lock_name in (("handle", "handle_lock"),
+                         ("parent", "parent_lock"),
+                         ("backing_handle", "backing_lock")):
+    assert f"std::scoped_lock {lock_name}{{{owner}->mutex}}" in present
 assert present.index("handle_lock{handle->mutex}") < present.index("image->offset > handle->orig_size")
 assert present.index("parent_lock{parent->mutex}") < present.index("child_address-parent_address")
 assert present.index("backing_lock{backing_handle->mutex}") < present.index("backing_handle->Duplicate(true)")
