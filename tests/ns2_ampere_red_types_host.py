@@ -65,10 +65,15 @@ static void Check(unsigned type, unsigned op, unsigned data, unsigned addr = 12,
     assert(((word >> 8) & 255U) == addr);
 }
 static void Reject(unsigned type, unsigned op, unsigned data, unsigned addr = 12,
-                   unsigned offset = 0) {
+                   unsigned offset = 0,
+                   const char* expected = "native global reduction mode") {
     const auto result = LowerToMaxwell(std::array{Red(type,op,data,addr,offset),Exit()});
     assert(!result);
-    assert(result.error == "native global reduction mode");
+    if (result.error != expected)
+        std::cerr << "Unexpected rejection for RED type=" << type
+                  << " op=" << op << " data=" << data
+                  << ": " << result.error << '\\n';
+    assert(result.error == expected);
 }
 int main() {
     Check(0,0,12); // U32 ADD
@@ -82,8 +87,8 @@ int main() {
     Check(2,0,12,12,0xfffffc); // signed 20-bit negative four
     Reject(2,0,13); // odd base cannot form a U64 pair
     Reject(2,0,255); // RZ cannot form a U64 pair
-    Reject(5,0,250); // reserved data scratch
-    Reject(0,0,250); // scalar scratch
+    Reject(5,0,250,12,0,"native program uses lowering scratch registers"); // reserved data scratch
+    Reject(0,0,250,12,0,"native program uses lowering scratch registers"); // scalar scratch
     Reject(4,0,12); // unsupported type
     Reject(6,0,12); // unsupported type
     Reject(3,1,12); // F32 only allows ADD
