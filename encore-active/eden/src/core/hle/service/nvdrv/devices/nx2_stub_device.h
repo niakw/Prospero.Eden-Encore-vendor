@@ -77,6 +77,19 @@ private:
         }
         for (auto& current : tsg_bindings) {
             if (!current) {
+                // A TSG can be enabled before its first channel is bound.
+                // Apply the already-committed group state to the new GPU
+                // owner *before* publishing its binding. Otherwise a channel
+                // disabled independently remains unable to submit even
+                // though its active TSG accepted the association.
+                if (tsg_enabled) {
+                    if (!control_channel)
+                        return NvResult::InvalidState;
+                    const auto status =
+                        control_channel(*tsg_owner, request->channel_fd, true);
+                    if (status != NvResult::Success)
+                        return status; // Never publish an unenabled member.
+                }
                 current = *request;
                 std::copy(input.begin(), input.end(), output.begin());
                 return NvResult::Success;
