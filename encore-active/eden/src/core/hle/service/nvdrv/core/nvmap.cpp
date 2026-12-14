@@ -365,15 +365,21 @@ std::optional<NvMap::FreeInfo> NvMap::FreeHandleImpl(Handle::Id handle, bool int
                 LOG_WARNING(Service_NVDRV, "User duplicate count imbalance detected!");
                 return std::nullopt;
             }
-            if (--handle_description->dupes == 0) {
-                // Force unmap the handle
-                if (handle_description->d_address) {
-                    std::scoped_lock queueLock(unmap_queue_lock);
-                    UnmapHandle(*handle_description);
-                }
+            --handle_description->dupes;
+        }
 
-                handle_description->pins = 0;
+        // A GraphicBuffer retains a real internal duplicate AND a pin
+        // until the compositor retires it. Releasing the last guest ref
+        // must not unmap its SMMU address or erase that still-live pin.
+        // Final retirement can also arrive from the internal owner, after
+        // the guest dropped all external refs. Handle both orders here.
+        if (handle_description->dupes == 0 &&
+            handle_description->internal_dupes == 0) {
+            if (handle_description->d_address) {
+                std::scoped_lock queueLock(unmap_queue_lock);
+                UnmapHandle(*handle_description);
             }
+            handle_description->pins = 0;
         }
 
         // Try to remove the shared ptr to the handle from the map, if nothing else is using the
