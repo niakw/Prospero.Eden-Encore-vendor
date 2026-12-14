@@ -22,7 +22,9 @@ for marker in (
 assert "NativeSyncptState" in hdr
 # The standard nn::gs boot checks graphics-frame permissions before the GPU
 # worker boot. As in Lichii/EglantinePS5, 1101/1102 are idempotent permission
-# probes; only 1102 admits the later bounded 1111-1113 policy values.
+# probes; only 1102 admits later 1111-1113 policy records.
+# 1111 accepts target-rate modes 0..3 (nxnative SDK contract) as well as
+# the existing 286/316/376 profile values, without touching VI2 pacing.
 for marker in (
     '{1101, &IGraphicsSupervisor::ConfigureGraphicsFrameContext, "CreateGraphicsFrameContext"}',
     '{1102, &IGraphicsSupervisor::ConfigureGraphicsFrameContext, "InitializeGraphicsFrameContext"}',
@@ -54,7 +56,7 @@ assert "m_graphics_frame_initialized = true;" in frame_context
 assert "m_bootstrap.CurrentPhase() == GB::Phase::Ready" in frame_context
 for needle in (
     "command == 1101 || command == 1102",
-    "value != 0 && value != 286 && value != 316 && value != 376",
+    "value > 3 && value != 286 && value != 316 && value != 376",
     "command == 1112 && value >= 3",
     "command == 1113 && value >= 2",
 ):
@@ -972,6 +974,21 @@ int main() {
     ctx.reply=99;
     gsv.ConfigureGraphicsFrameContext(ctx);
     assert(ctx.reply==1 && gsv.m_graphics_frame_initialized);
+    // Execute the selected production GSV envelope decoder: SDK target
+    // frame-rate modes must not fail the 1111 policy admission path.
+    for (u32 mode : std::array<u32,7>{0,1,2,3,286,316,376}) {
+        std::array<u32,3> pkt{16+1111,1,mode};
+        auto setting=GraphicsSupervisorProtocol::DecodeGraphicsFrameSetting(pkt,1111);
+        assert(setting && setting->command==1111 && setting->value==mode);
+    }
+    for (u32 invalid : std::array<u32,2>{4,0xffffffffu}) {
+        std::array<u32,3> pkt{16+1111,1,invalid};
+        assert(!GraphicsSupervisorProtocol::DecodeGraphicsFrameSetting(pkt,1111));
+    }
+    std::array<u32,3> malformed{16+1111,2,1};
+    assert(!GraphicsSupervisorProtocol::DecodeGraphicsFrameSetting(malformed,1111));
+    malformed={16+1111,1,1};
+    assert(!GraphicsSupervisorProtocol::DecodeGraphicsFrameSetting(malformed,1112));
 }
 """.replace("__REAL_FRAME_HANDLER__",frame_owner)
 compilers=list(dict.fromkeys(filter(None,(shutil.which("clang++"),shutil.which("g++")))))
@@ -986,4 +1003,4 @@ with tempfile.TemporaryDirectory(prefix="encore-ns2-gsv-frame-") as tmp:
                         "-I",str(R/"encore-active/eden/src"),str(source),"-o",str(binary)],
                        check=True,timeout=60)
         subprocess.run([str(binary)],check=True,timeout=20)
-print("NS2_GSV_FRAME_PERMISSION_REAL_CPP_PASS 1101=repeat 1102=unordered preboot=denied bad_ipc=denied 1111_gate=preserved")
+print("NS2_GSV_FRAME_PERMISSION_REAL_CPP_PASS 1101=repeat 1102=unordered preboot=denied bad_ipc=denied 1111_modes=0..3+profiles invalid=rejected 1111_gate=preserved")

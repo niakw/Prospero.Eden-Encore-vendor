@@ -507,8 +507,11 @@ DecodeGraphicsFrameSetting(std::span<const u32> packet, u32 command) {
         packet.size() != 3 || packet[0] != 16 + command || packet[1] != 1)
         return {};
     const u32 value = packet[2];
+    // nxnative's SDK SetGraphicsTargetFrameRate maps auto/30/60/120 fps
+    // to 0/1/2/3. Keep the previously accepted SDK profile values too:
+    // this command only records policy; VI2 owns actual presentation cadence.
     if (command == 1111 &&
-        value != 0 && value != 286 && value != 316 && value != 376)
+        value > 3 && value != 286 && value != 316 && value != 376)
         return {};
     if (command == 1112 && value >= 3) return {};
     if (command == 1113 && value >= 2) return {};
