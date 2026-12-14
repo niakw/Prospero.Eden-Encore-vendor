@@ -3732,10 +3732,17 @@ void IGraphicsSupervisor::CreateVideoImagePool(HLERequestContext& ctx) {
                 if (owned && owned->bound && m_native_module) {
                     auto& nvmap = m_native_module->GetContainer().GetNvMapFile();
                     const auto handle = nvmap.GetHandle(backing);
+                    // The decoded video pool and guest NVMap handle can
+                    // retire on independent service paths. Keep allocation,
+                    // source extent and owner in one short handle snapshot;
+                    // Duplicate(true) independently checks retirement before
+                    // the pool retains its backing and physical GPU pin.
+                    const auto live = handle
+                        ? handle->SnapshotNativeRange(0, 0) : std::nullopt;
                     result = Kernel::ResultInvalidSize;
-                    if (handle && handle->allocated && handle->size >= layout->total_bytes) {
+                    if (live && live->size >= layout->total_bytes) {
                         const auto* session =
-                            m_native_module->GetContainer().GetSession(handle->session_id);
+                            m_native_module->GetContainer().GetSession(live->session_id);
                         result = Kernel::ResultInvalidHandle;
                         if (session && session->process == m_process) {
                             result = Kernel::ResultOutOfResource;
@@ -3748,7 +3755,7 @@ void IGraphicsSupervisor::CreateVideoImagePool(HLERequestContext& ctx) {
                                 const DAddr pinned = nvmap.PinHandle(backing, false);
                                 if (pinned) {
                                     if (m_video_pools.Add(static_cast<u32>(m_next_image_id),
-                                                          count, backing, handle->size,
+                                                          count, backing, live->size,
                                                           preference[2], *layout)) {
                                         first = static_cast<u32>(m_next_image_id);
                                         m_next_image_id += count;

@@ -2167,6 +2167,18 @@ create_image = gsv_source.split("void IGraphicsSupervisor::CreateNativeImage(",1
 assert create_image.index("SnapshotNativeRange(0, 0)") < create_image.index(
     "handle->Duplicate(true)") < create_image.index("m_native_images.Create(")
 assert "handle->allocated" not in create_image and "handle->size" not in create_image
+# The same backing contract applies to the actual NS2 codec/chat video
+# image-pool producer. No unlocked handle extent/session reads are allowed
+# between layout validation and the retained duplicate/pin.
+video_pool = gsv_source.split("void IGraphicsSupervisor::CreateVideoImagePool(",1)[1].split(
+    "void IGraphicsSupervisor::DestroyVideoImagePool(",1)[0]
+assert "handle->SnapshotNativeRange(0, 0)" in video_pool
+assert "live->size >= layout->total_bytes" in video_pool
+assert "GetSession(live->session_id)" in video_pool
+assert "count, backing, live->size," in video_pool
+assert video_pool.index("SnapshotNativeRange(0, 0)") < video_pool.index(
+    "handle->Duplicate(true)") < video_pool.index("nvmap.PinHandle(backing, false)")
+assert "handle->allocated" not in video_pool and "handle->size" not in video_pool
 assert "if (result.IsError())" in gsv_source
 import shutil
 import subprocess
