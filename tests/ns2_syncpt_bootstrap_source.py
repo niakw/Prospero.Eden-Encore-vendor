@@ -981,6 +981,10 @@ int main() {
         0x14,0x8000000c,2,1,0xabc,0,7,0x80000000,0,0,0,0,0,0,0,0
     };
     assert(gsv.m_bootstrap.Initialize(bootstrap,true)==GB::Status::Success);
+    // Restore the 1102 request after testing 494; this assertion checks
+    // pre-Complete authorization, not a deliberately wrong command ID.
+    ctx.command=1102;
+    ctx.request={16+1102,0};
     ctx.reply=99;
     gsv.ConfigureGraphicsFrameContext(ctx);
     assert(ctx.reply==2 && !gsv.m_graphics_frame_initialized);
