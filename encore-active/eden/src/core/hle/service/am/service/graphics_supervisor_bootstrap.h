@@ -127,6 +127,13 @@ public:
             return Status::InvalidPacket;
         return phase == Phase::Ready ? Status::Success : Status::InvalidState;
     }
+    // Lichii and EglantinePS5 dispatch 494 as a resource-free GPU permission
+    // query. This grants no device, worker, address space or GPU submission.
+    [[nodiscard]] Status CheckGpuPermission494(std::span<const U32> packet) const {
+        if (packet.size() < 2 || packet[0] != 16 + 494 || packet[1] != 0)
+            return Status::InvalidPacket;
+        return phase == Phase::Ready ? Status::Success : Status::InvalidState;
+    }
     Status CanOpenGpuSession(std::span<const U32> packet, bool module_available) const {
         // Remote-memory 497 is the native SDK20+ form. The firmware-19
         // 496 carries a COPY TransferMemory handle and an additional size.

@@ -61,6 +61,7 @@ private:
     void QuerySessionMode(HLERequestContext& ctx);
     void InitializeGpuContext(HLERequestContext& ctx);
     void CheckInterModuleImagePermission(HLERequestContext& ctx);
+    void CheckGpuPermission494(HLERequestContext& ctx);
     void DestroyGpuContext(HLERequestContext& ctx);
     void CreateSyncptContext(HLERequestContext& ctx);
     void OpenSyncptSession(HLERequestContext& ctx);

@@ -2120,7 +2120,9 @@ IGraphicsSupervisor::IGraphicsSupervisor(Core::System& system_, Kernel::KProcess
         {466, &IGraphicsSupervisor::UnavailableDocumentedFeature, "Unknown466"},
         {467, &IGraphicsSupervisor::UnavailableDocumentedFeature, "Unknown467"},
         {468, &IGraphicsSupervisor::UnavailableDocumentedFeature, "Unknown468"},
-        {494, &IGraphicsSupervisor::UnavailableDocumentedFeature, "CheckPermission494"},
+        // Validated upstream GPU-group permission probe; real resources
+        // still pass 401/402/497 and NVDRV admission independently.
+        {494, &IGraphicsSupervisor::CheckGpuPermission494, "CheckPermission494"},
         {801, &IGraphicsSupervisor::UnavailableDocumentedFeature, "CheckPermission801"},
         {802, &IGraphicsSupervisor::UnavailableDocumentedFeature, "Unknown802"},
         {803, &IGraphicsSupervisor::UnavailableDocumentedFeature, "Unknown803"},
@@ -2309,6 +2311,12 @@ void IGraphicsSupervisor::CheckInterModuleImagePermission(HLERequestContext& ctx
     const std::span<const u32> packet{ctx.CommandBuffer(), IPC::COMMAND_BUFFER_LENGTH};
     const Result result = TranslateBootstrap(
         m_bootstrap.CheckInterModuleImagePermission(packet, ctx.GetCommand()));
+    IPC::ResponseBuilder rb{ctx, 2};
+    rb.Push(result.raw);
+}
+void IGraphicsSupervisor::CheckGpuPermission494(HLERequestContext& ctx) {
+    const std::span<const u32> packet{ctx.CommandBuffer(), IPC::COMMAND_BUFFER_LENGTH};
+    const Result result = TranslateBootstrap(m_bootstrap.CheckGpuPermission494(packet));
     IPC::ResponseBuilder rb{ctx, 2};
     rb.Push(result.raw);
 }

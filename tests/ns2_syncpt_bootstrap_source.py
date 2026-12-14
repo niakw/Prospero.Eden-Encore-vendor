@@ -479,6 +479,7 @@ for cmd in known_lichii_gsv_ids:
     owner = ("CalculateFeatureImagePoolRequirements" if cmd == 891
              else "OpenGpuTimeSession" if cmd == 1121
              else "CheckInterModuleImagePermission" if cmd == 1503
+             else "CheckGpuPermission494" if cmd == 494
              else "UnavailableDocumentedFeature")
     assert f"{{{cmd}, &IGraphicsSupervisor::{owner}," in gsv_ctor, cmd
 gsv_rejection = cpp.split(
@@ -525,6 +526,17 @@ assert "m_bootstrap.CheckInterModuleImagePermission(packet, ctx.GetCommand())" i
 assert "TranslateBootstrap(" in inter and "rb.Push(result.raw);" in inter
 assert "void CheckInterModuleImagePermission(HLERequestContext& ctx);" in hdr
 boot = (R / "encore-active/eden/src/core/hle/service/am/service/graphics_supervisor_bootstrap.h").read_text()
+# 494 is GPU-only and empty; unknown camera/video permission 801/1601
+# must continue failing closed until their real capabilities exist.
+assert '{494, &IGraphicsSupervisor::CheckGpuPermission494, "CheckPermission494"}' in cpp
+assert '{801, &IGraphicsSupervisor::UnavailableDocumentedFeature, "CheckPermission801"}' in cpp
+assert '{1601, &IGraphicsSupervisor::UnavailableDocumentedFeature, "CheckPermission1601"}' in cpp
+assert 'void CheckGpuPermission494(HLERequestContext& ctx);' in hdr
+assert 'Status CheckGpuPermission494(std::span<const U32> packet) const' in boot
+permission494 = cpp.split("void IGraphicsSupervisor::CheckGpuPermission494(HLERequestContext& ctx) {", 1)[1].split("\n}", 1)[0]
+assert "m_bootstrap.CheckGpuPermission494(packet)" in permission494
+assert "TranslateBootstrap(" in permission494 and "rb.Push(result.raw);" in permission494
+assert "ctx.AddMoveObject" not in permission494
 assert "Status CheckInterModuleImagePermission(" in boot
 assert "command != 1501 && command != 1502 && command != 1503" in boot
 assert "phase == Phase::Ready ? Status::Success : Status::InvalidState" in boot
@@ -546,6 +558,8 @@ int main() {
     const std::array<U32, 2> cmd1501{16+1501, 0};
     const std::array<U32, 2> cmd1502{16+1502, 0};
     const std::array<U32, 2> cmd1503{16+1503, 0};
+    const std::array<U32, 2> cmd494{16+494, 0};
+    assert(root.CheckGpuPermission494(cmd494) == Status::InvalidState);
     assert(root.CheckInterModuleImagePermission(cmd1501, 1501) == Status::InvalidState);
     std::array<U32,16> init{};
     init[0]=0x14; init[1]=0x8000000c; init[2]=2;
@@ -554,6 +568,11 @@ int main() {
     assert(root.CheckInterModuleImagePermission(cmd1501, 1501) == Status::InvalidState);
     const std::array<U32, 2> complete{0x75,0};
     assert(root.Complete(complete) == Status::Success);
+    for (int i=0; i<3; ++i)
+        assert(root.CheckGpuPermission494(cmd494) == Status::Success);
+    assert(root.CheckGpuPermission494(std::array<U32,2>{16+494,1}) == Status::InvalidPacket);
+    assert(root.CheckGpuPermission494(std::array<U32,2>{16+801,0}) == Status::InvalidPacket);
+    assert(root.CheckGpuPermission494(std::array<U32,1>{16+494}) == Status::InvalidPacket);
     // Opposite order must NOT be treated as missing a resource.
     for (auto _ : {0, 1, 2}) {
         (void)_;
@@ -582,7 +601,7 @@ with tempfile.TemporaryDirectory(prefix="encore-ns2-gsv-permission-") as tmp:
                         "-I",str(R/"encore-active/eden/src"),str(source),"-o",str(exe)],
                        check=True,timeout=60)
         subprocess.run([str(exe)],check=True,timeout=20)
-print("NS2_GSV_PERMISSION_REAL_BOOTSTRAP_HOST_PASS 1501=3 1502=3 1503=3 wrong_order=accepted pre_boot=refused malformed=refused")
+print("NS2_GSV_PERMISSION_REAL_BOOTSTRAP_HOST_PASS 494=repeat+preboot+malformed 1501=3 1502=3 1503=3 wrong_order=accepted pre_boot=refused malformed=refused")
 
 
 # libounce 32e7ac41 _gsvBootstrapRoot requires 126 between 101 and
@@ -892,6 +911,9 @@ print("NS2_VI2_FIXED_RATE_CAPABILITY_HOST_PASS commands=107,301,354 supported=60
 # Compile and execute the real selected 1101/1102 dispatcher with the actual
 # production bootstrap and envelope decoder. The old one-shot/order-dependent
 # handler must fail this test; malformed and pre-bootstrap packets still fail.
+permission494_owner = "void IGraphicsSupervisor::CheckGpuPermission494(" + cpp.split(
+    "void IGraphicsSupervisor::CheckGpuPermission494(", 1
+)[1].split("\n}", 1)[0] + "\n}"
 frame_owner = "void IGraphicsSupervisor::ConfigureGraphicsFrameContext(" + cpp.split(
     "void IGraphicsSupervisor::ConfigureGraphicsFrameContext(", 1)[1].split(
     "\n}\n\nvoid IGraphicsSupervisor::SetGraphicsFrameMode(", 1)[0] + "\n}"
@@ -924,9 +946,11 @@ struct IGraphicsSupervisor {
     std::mutex m_graphics_frame_mutex;
     bool m_graphics_frame_initialized{};
     void ConfigureGraphicsFrameContext(HLERequestContext& ctx);
+    void CheckGpuPermission494(HLERequestContext& ctx);
 };
 }
 namespace IPC {
+inline constexpr std::size_t COMMAND_BUFFER_LENGTH=2;
 struct ResponseBuilder {
     Service::AM::HLERequestContext& ctx;
     ResponseBuilder(Service::AM::HLERequestContext& c, u32) : ctx(c) {}
@@ -934,7 +958,13 @@ struct ResponseBuilder {
 };
 }
 namespace Service::AM {
+static Result TranslateBootstrap(GB::Status status) {
+    return status == GB::Status::Success ? ResultSuccess :
+        status == GB::Status::InvalidPacket ? Kernel::ResultInvalidCombination :
+        Kernel::ResultInvalidState;
+}
 __REAL_FRAME_HANDLER__
+__REAL_PERMISSION494_HANDLER__
 }
 int main() {
     using namespace Service::AM;
@@ -942,6 +972,11 @@ int main() {
     HLERequestContext ctx{{16+1102,0},1102};
     gsv.ConfigureGraphicsFrameContext(ctx);
     assert(ctx.reply==2 && !gsv.m_graphics_frame_initialized);
+    ctx.command=494;
+    ctx.request={16+494,0};
+    ctx.reply=99;
+    gsv.CheckGpuPermission494(ctx);
+    assert(ctx.reply==2);
     const std::array<u32,16> bootstrap={
         0x14,0x8000000c,2,1,0xabc,0,7,0x80000000,0,0,0,0,0,0,0,0
     };
@@ -951,6 +986,22 @@ int main() {
     assert(ctx.reply==2 && !gsv.m_graphics_frame_initialized);
     const std::array<u32,2> complete{0x75,0};
     assert(gsv.m_bootstrap.Complete(complete)==GB::Status::Success);
+    for (int i=0; i<3; ++i) {
+        ctx.command=494;
+        ctx.request={16+494,0};
+        ctx.reply=99;
+        gsv.CheckGpuPermission494(ctx);
+        assert(ctx.reply==0);
+    }
+    ctx.request={16+494,1};
+    ctx.reply=99;
+    gsv.CheckGpuPermission494(ctx);
+    assert(ctx.reply==1);
+    ctx.command=801;
+    ctx.request={16+801,0};
+    ctx.reply=99;
+    gsv.CheckGpuPermission494(ctx);
+    assert(ctx.reply==1);
     // Opposite order, repeat and standard order all succeed.
     for (u32 cmd : {1102u,1102u,1101u,1101u,1102u}) {
         ctx.command=cmd;
@@ -990,7 +1041,7 @@ int main() {
     malformed={16+1111,1,1};
     assert(!GraphicsSupervisorProtocol::DecodeGraphicsFrameSetting(malformed,1112));
 }
-""".replace("__REAL_FRAME_HANDLER__",frame_owner)
+""".replace("__REAL_FRAME_HANDLER__",frame_owner).replace("__REAL_PERMISSION494_HANDLER__",permission494_owner)
 compilers=list(dict.fromkeys(filter(None,(shutil.which("clang++"),shutil.which("g++")))))
 assert compilers, "missing C++ compiler for real GraphicsFrame permission owner"
 with tempfile.TemporaryDirectory(prefix="encore-ns2-gsv-frame-") as tmp:
@@ -1003,4 +1054,4 @@ with tempfile.TemporaryDirectory(prefix="encore-ns2-gsv-frame-") as tmp:
                         "-I",str(R/"encore-active/eden/src"),str(source),"-o",str(binary)],
                        check=True,timeout=60)
         subprocess.run([str(binary)],check=True,timeout=20)
-print("NS2_GSV_FRAME_PERMISSION_REAL_CPP_PASS 1101=repeat 1102=unordered preboot=denied bad_ipc=denied 1111_modes=0..3+profiles invalid=rejected 1111_gate=preserved")
+print("NS2_GSV_FRAME_PERMISSION_REAL_CPP_PASS 494=repeat+preboot+malformed 1101=repeat 1102=unordered preboot=denied bad_ipc=denied 1111_modes=0..3+profiles invalid=rejected 1111_gate=preserved")
