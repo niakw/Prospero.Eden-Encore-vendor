@@ -113,7 +113,7 @@ void nvdisp_disp0::Composite(std::span<const Nvnflinger::HwcLayer> sorted_layers
         // frame. Inspect the handle under its own allocation/unmap mutex:
         // the handles-map lock alone does not protect d_address.
         const auto handle = nvmap.GetHandle(layer.buffer_handle);
-        DAddr buffer_address{};
+        u64 buffer_address{};
         NvCore::SessionId session_id{};
         if (handle) {
             std::scoped_lock lock{handle->mutex};
