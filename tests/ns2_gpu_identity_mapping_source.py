@@ -258,6 +258,36 @@ assert "offset > orig_size || length > orig_size - offset" in snapshot
 assert "NativeRangeSnapshot{session_id, orig_size, kind, size}" in snapshot
 assert worker.count("SnapshotNativeRange(") == 2
 assert native_as.count("SnapshotNativeRange(") >= 5
+# NS2 GSV 423 references an NVMap parent which can be freed concurrently by
+# the guest. The address, native generation and original allocation extent
+# must be sampled under the same mutex used by NvMap Free/Alloc.
+gsv_parent = (R/"encore-active/eden/src/core/hle/service/am/service/graphics_supervisor.cpp").read_text().split(
+    "void IGraphicsSupervisor::BindNativeGpuMemory(HLERequestContext& ctx) {", 1)[1].split(
+    "std::shared_ptr<Nvidia::Devices::nvhost_as_gpu>", 1)[0]
+for token in (
+    "const std::scoped_lock parent_lock{parent->mutex};",
+    "!parent->native_retired",
+    "parent->dupes > 0 || parent->internal_dupes > 0",
+    "offset <= parent->orig_size",
+    "request->size <= parent->orig_size - offset",
+    "parent_session_id = parent->session_id",
+):
+    assert token in gsv_parent, token
+assert (gsv_parent.index("const std::scoped_lock parent_lock{parent->mutex};") <
+        gsv_parent.index("parent->allocated") <
+        gsv_parent.index("parent_session_id = parent->session_id") <
+        gsv_parent.index("container.GetSession(parent_session_id)") <
+        gsv_parent.index("m_native_parents.try_emplace(") <
+        gsv_parent.index("parent->Duplicate(true)") <
+        gsv_parent.index("nvmap.PinHandle(request->parent, false)"))
+assert "parent->size" not in gsv_parent
+nvmap_owner = (R/"encore-active/eden/src/core/hle/service/nvdrv/core/nvmap.cpp").read_text()
+duplicate = nvmap_owner.split("NvResult NvMap::Handle::Duplicate(bool internal_session) {", 1)[1].split(
+    "\nNvMap::NvMap(", 1)[0]
+assert duplicate.index("std::scoped_lock lock(mutex);") < duplicate.index(
+    "(dupes <= 0 && internal_dupes <= 0 && pins <= 0)") < duplicate.index(
+    "internal_dupes++")
+
 present_owner = (R/"encore-active/eden/src/core/hle/service/am/service/graphics_supervisor.cpp").read_text()
 present = present_owner.split("IGraphicsSupervisor::GetPresentImage(u32 id) {",1)[1].split(
     "void IGraphicsSupervisor::InitializeDisplayContext(",1)[0]

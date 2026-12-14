@@ -3403,13 +3403,30 @@ void IGraphicsSupervisor::BindNativeGpuMemory(HLERequestContext& ctx) {
             auto& container = m_native_module->GetContainer();
             auto& nvmap = container.GetNvMapFile();
             const auto parent = nvmap.GetHandle(request->parent);
-            if (parent && parent->allocated) {
-                const auto* session = container.GetSession(parent->session_id);
-                const u64 offset = request->parent_offset;
-                if (session && session->process == m_process &&
-                    offset <= parent->size && request->size <= parent->size - offset &&
-                    offset <= std::numeric_limits<u64>::max() - parent->address &&
-                    parent->address + offset == request->address) {
+            if (parent) {
+                // A last guest NVMap free can retire the allocation while
+                // this GSV service owns only a shared_ptr. Read its generation,
+                // real guest extent and address under the SAME mutex as Free.
+                // Do not retain the handle lock across Duplicate/Pin/AS maps.
+                Nvidia::NvCore::SessionId parent_session_id{};
+                bool parent_range_valid{};
+                {
+                    const std::scoped_lock parent_lock{parent->mutex};
+                    const u64 offset = request->parent_offset;
+                    parent_range_valid =
+                        parent->allocated && !parent->native_retired &&
+                        (parent->dupes > 0 || parent->internal_dupes > 0 ||
+                         parent->pins > 0) &&
+                        offset <= parent->orig_size &&
+                        request->size <= parent->orig_size - offset &&
+                        offset <= std::numeric_limits<u64>::max() - parent->address &&
+                        parent->address + offset == request->address;
+                    if (parent_range_valid)
+                        parent_session_id = parent->session_id;
+                }
+                const auto* session = parent_range_valid
+                    ? container.GetSession(parent_session_id) : nullptr;
+                if (session && session->process == m_process) {
                     result = Kernel::ResultOutOfResource;
                     // Reserve the parent/child ledger node BEFORE Duplicate,
                     // PinHandle, guest page-lock and child NVMap Alloc. A

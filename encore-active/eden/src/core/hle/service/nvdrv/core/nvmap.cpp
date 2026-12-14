@@ -75,7 +75,11 @@ NvResult NvMap::Handle::Duplicate(bool internal_session) {
     // Unallocated handles cannot be duplicated as duplication requires memory accounting (in HOS).
     // A thread which retained a stale shared_ptr before exclusive retirement
     // cannot resurrect the native handle after waiting for this mutex.
-    if (!allocated || native_retired) [[unlikely]] {
+    // The final FreeHandle may already have erased this object from the
+    // global handle table while another owner retained a stale shared_ptr.
+    // Never resurrect an allocation with no live guest, internal or pin owner.
+    if (!allocated || native_retired ||
+        (dupes <= 0 && internal_dupes <= 0 && pins <= 0)) [[unlikely]] {
         return NvResult::BadValue;
     }
 
