@@ -26,6 +26,11 @@ assert prealloc.index("auto graphic_buffer = std::make_shared<GraphicBuffer>(nvm
     "if (!graphic_buffer->HasValidNvMapBacking()) {") < prealloc.index("slots[slot] = {};")
 assert "return Status::BadValue;" in prealloc
 assert "if (buffer) {" in prealloc  # zero-ID/empty guest buffers remain accepted
+assert "slots[slot].buffer_state != BufferState::Free" in prealloc
+assert "slots[slot].needs_cleanup_on_release" in prealloc
+assert "core->is_abandoned" in prealloc and "core->is_allocating" in prealloc
+assert prealloc.index("slots[slot].buffer_state != BufferState::Free") < prealloc.index(
+    "auto graphic_buffer = std::make_shared<GraphicBuffer>(nvmap, buffer);")
 
 # Compile the actual selected constructor/destructor methods, not a copied
 # reproduction. Stub only the kernel/NvMap dependencies and inspect ownership.
@@ -165,3 +170,140 @@ with tempfile.TemporaryDirectory(prefix="encore-graphic-nvmap-") as tmp:
                    check=True, timeout=60)
     subprocess.run([str(binary)], check=True, timeout=20)
 print("NS2_GRAPHIC_NVMAP_OWNERSHIP_HOST_PASS valid=1 retired=1 rollback=1 missing=1 zero_id=1")
+
+
+# Compile the production SetPreallocatedBuffer method itself. Refuse an
+# outstanding producer/compositor owner and leave its image, fence and
+# notification state intact. A genuinely free slot may still be replaced.
+prealloc_method = "Status BufferQueueProducer::SetPreallocatedBuffer(" + prealloc.split(
+    "Status BufferQueueProducer::SetPreallocatedBuffer(", 1)[1]
+prealloc_harness = r"""
+#include <algorithm>
+#include <array>
+#include <cassert>
+#include <cstdint>
+#include <memory>
+#include <mutex>
+using s32 = std::int32_t;
+using u32 = std::uint32_t;
+#define LOG_DEBUG(...) ((void)0)
+namespace Service::Nvidia::NvCore { struct NvMap {}; }
+namespace Service::android {
+enum class Status : s32 { NoError=0, WouldBlock=-11, NoInit=-19, BadValue=-22 };
+enum class BufferState : u32 { Free, Dequeued, Queued, Acquired };
+enum class PixelFormat : u32 { Rgba, Bgra };
+struct NvGraphicBuffer {
+    u32 id{1}, width{128}, height{64};
+    PixelFormat format{PixelFormat::Rgba};
+    u32 Width() const { return width; }
+    u32 Height() const { return height; }
+    PixelFormat Format() const { return format; }
+};
+struct GraphicBuffer {
+    u32 id{};
+    bool good{};
+    GraphicBuffer(Nvidia::NvCore::NvMap&, std::shared_ptr<NvGraphicBuffer> b)
+        : id(b ? b->id : 0), good(!b || b->id != 99) {}
+    bool HasValidNvMapBacking() const noexcept { return good; }
+};
+struct Fence {
+    u32 value{};
+    static Fence NoFence() { return {}; }
+};
+struct BufferSlot {
+    std::shared_ptr<GraphicBuffer> graphic_buffer{};
+    BufferState buffer_state{BufferState::Free};
+    bool needs_cleanup_on_release{}, is_preallocated{};
+    Fence fence{};
+    std::uint64_t frame_number{};
+};
+struct BufferQueueDefs { static constexpr s32 NUM_BUFFER_SLOTS=4; };
+struct BufferQueueCore {
+    std::mutex mutex;
+    std::array<BufferSlot, 4> slots{};
+    bool is_abandoned{}, is_allocating{};
+    s32 override_max_buffer_count{};
+    u32 default_width{}, default_height{};
+    PixelFormat default_buffer_format{PixelFormat::Rgba};
+    int wakeups{};
+    s32 GetPreallocatedBufferCountLocked() const {
+        return static_cast<s32>(std::count_if(slots.begin(),slots.end(),
+                   [](const auto& s) { return s.is_preallocated; }));
+    }
+    void SignalDequeueCondition() { ++wakeups; }
+};
+struct Event { int signals{}; void Signal(int) { ++signals; } };
+struct Context { int kernel{}; };
+class BufferQueueProducer {
+public:
+    BufferQueueProducer(std::shared_ptr<BufferQueueCore> c, Nvidia::NvCore::NvMap& n, Context& s, Event& e)
+        : core(std::move(c)), slots(core->slots), nvmap(n), service_context(s), buffer_wait_event(&e) {}
+    Status SetPreallocatedBuffer(s32 slot, const std::shared_ptr<NvGraphicBuffer>& buffer);
+private:
+    std::shared_ptr<BufferQueueCore> core;
+    std::array<BufferSlot, 4>& slots;
+    Nvidia::NvCore::NvMap& nvmap;
+    Context& service_context;
+    Event* buffer_wait_event;
+};
+__PREALLOC_METHOD__
+} // namespace Service::android
+int main() {
+    using namespace Service::android;
+    Service::Nvidia::NvCore::NvMap map;
+    Context ctx;
+    Event evt;
+    auto core = std::make_shared<BufferQueueCore>();
+    BufferQueueProducer producer(core,map,ctx,evt);
+    auto a = std::make_shared<NvGraphicBuffer>();
+    auto b = std::make_shared<NvGraphicBuffer>();
+    b->id = 2;
+    assert(producer.SetPreallocatedBuffer(1,a) == Status::NoError);
+    auto old = core->slots[1].graphic_buffer;
+    const int wakeups = core->wakeups;
+    const int signals = evt.signals;
+    // A replacement may not steal a queued, dequeued or acquired frame.
+    for (auto state: {BufferState::Dequeued,BufferState::Queued,BufferState::Acquired}) {
+        core->slots[1].buffer_state=state;
+        core->slots[1].fence.value=17;
+        assert(producer.SetPreallocatedBuffer(1,b) == Status::WouldBlock);
+        assert(core->slots[1].graphic_buffer == old);
+        assert(core->slots[1].fence.value == 17);
+        assert(core->wakeups == wakeups && evt.signals == signals);
+    }
+    core->slots[1].buffer_state=BufferState::Free;
+    core->slots[1].needs_cleanup_on_release=true;
+    assert(producer.SetPreallocatedBuffer(1,b) == Status::WouldBlock);
+    assert(core->slots[1].graphic_buffer == old);
+    core->slots[1].needs_cleanup_on_release=false;
+    core->is_allocating=true;
+    assert(producer.SetPreallocatedBuffer(1,b) == Status::WouldBlock);
+    core->is_allocating=false;
+    core->is_abandoned=true;
+    assert(producer.SetPreallocatedBuffer(1,b) == Status::NoInit);
+    core->is_abandoned=false;
+    // A failed NVMap pin must not touch the previous free slot.
+    auto invalid=std::make_shared<NvGraphicBuffer>();
+    invalid->id=99;
+    assert(producer.SetPreallocatedBuffer(1,invalid) == Status::BadValue);
+    assert(core->slots[1].graphic_buffer == old);
+    // A valid free-slot replacement, and the historical empty-buffer
+    // sentinel, must still be admitted without resource leaks.
+    assert(producer.SetPreallocatedBuffer(1,b) == Status::NoError);
+    assert(core->slots[1].graphic_buffer != old);
+    assert(core->slots[1].graphic_buffer->id == 2);
+    assert(producer.SetPreallocatedBuffer(2,{}) == Status::NoError);
+    assert(core->slots[2].graphic_buffer->id == 0);
+    assert(producer.SetPreallocatedBuffer(-1,b) == Status::BadValue);
+}
+""".replace("__PREALLOC_METHOD__", prealloc_method)
+with tempfile.TemporaryDirectory(prefix="encore-nvnflinger-slot-") as tmp:
+    source = Path(tmp) / "prealloc.cpp"
+    binary = Path(tmp) / "prealloc"
+    source.write_text(prealloc_harness)
+    subprocess.run([os.environ.get("CXX", "clang++"), "-std=c++20", "-Wall",
+                    "-Wextra", "-Werror", "-O1", "-g",
+                    "-fsanitize=address,undefined", str(source), "-o", str(binary)],
+                   check=True, timeout=60)
+    subprocess.run([str(binary)], check=True, timeout=20)
+print("NS2_PREALLOC_ACTIVE_SLOT_HOST_PASS queued=1 dequeued=1 acquired=1 cleanup=1 rollback=1 free=1")

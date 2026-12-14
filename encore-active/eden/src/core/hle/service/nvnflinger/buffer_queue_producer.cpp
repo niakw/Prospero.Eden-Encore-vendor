@@ -907,6 +907,19 @@ Status BufferQueueProducer::SetPreallocatedBuffer(s32 slot,
 
     std::unique_lock lock{core->mutex};
 
+    // The guest may reconfigure a free preallocated slot, but never revoke
+    // a slot that is queued, dequeued or still acquired by the composer.
+    // FreeBufferLocked can mark a previously acquired slot Free while its
+    // release is outstanding: needs_cleanup_on_release retains that owner.
+    // Reject before duplicating/pinning the replacement NVMap handle.
+    if (core->is_abandoned) {
+        return Status::NoInit;
+    }
+    if (core->is_allocating || slots[slot].buffer_state != BufferState::Free ||
+        slots[slot].needs_cleanup_on_release) {
+        return Status::WouldBlock;
+    }
+
     // Keep an existing producer slot intact if an external buffer cannot
     // acquire its NvMap duplicate + SMMU pin. Publishing an unowned image
     // turns a normal transient pin failure into a blank VI/VI2 frame.
