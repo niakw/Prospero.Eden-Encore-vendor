@@ -71,11 +71,11 @@ inline std::optional<NativeImageRequirements> CalculateNativeImageSizingRequirem
 
     // 429's page-aligned backing admission is not the 1510 allocation
     // alignment contract. Match the upstream exception only for the
-    // observed single-image kind-2 RGBA8 layouts. All other validated
+    // observed single-image kind-2 RGBA8/RGB10A2 layouts. All other validated
     // layouts retain their block-row alignment, even when 429 accepts them.
     if (auto strict = CalculateNativeImageRequirements(preference, requested_count)) {
         const bool page_aligned = requested_count == 1 && preference[1] == 2 &&
-                                  preference[6] == 1;
+                                  (preference[6] == 1 || preference[6] == 4);
         if (!page_aligned)
             strict->alignment = std::max<u64>(4096, u64{64} << preference[4]);
         return strict;
