@@ -1796,7 +1796,12 @@ _nvmap_native = (R/"encore-active/eden/src/core/hle/service/nvdrv/core/nvmap.cpp
 _free_impl = _nvmap_native.split("NvMap::FreeHandleImpl(",1)[1].split("void NvMap::UnmapAllHandles",1)[0]
 assert _free_impl.index("std::scoped_lock lock(handle_description->mutex);") < _free_impl.index("handle_description->pins != 0") < _free_impl.index("handle_description->native_retired = true;") < _free_impl.index("--handle_description->dupes")
 assert "if (handle_description->native_retired) return 0;" in _nvmap_native
-assert "if (!allocated || native_retired)" in _nvmap_native
+_dupe_owner = _nvmap_native.split("NvResult NvMap::Handle::Duplicate(bool internal_session) {",1)[1].split(
+    "\nNvMap::NvMap(",1)[0]
+assert _dupe_owner.index("std::scoped_lock lock(mutex);") < _dupe_owner.index(
+    "if (!allocated || native_retired ||") < _dupe_owner.index(
+    "(dupes <= 0 && internal_dupes <= 0 && pins <= 0)") < _dupe_owner.index(
+    "internal_dupes++")
 assert "return FreeHandleImpl(handle, internal_session, false);" in _nvmap_native
 assert "nvmap.FreeHandleIfUnpinned(id)" in teardown
 assert "nvmap.FreeHandleIfUnpinned(region.nvmap_handle)" in worker
