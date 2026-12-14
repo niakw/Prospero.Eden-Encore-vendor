@@ -13,6 +13,12 @@ module=(src/"core/hle/service/nvdrv/nvdrv.cpp").read_text()
 assert gpu.count("native_tsg_binding->tsg_fd == tsg_fd") >= 2
 assert gpu.count("native_tsg_binding->tsg_fd != tsg_fd") >= 2
 assert module.count("[this, tsg_fd = fd]") >= 4
+# A native NvCore::SessionId is an aggregate {size_t id}, not a comparable
+# integer. The engine's real owner-TU compile verifies this in source preflight.
+assert gpu.count("native_tsg_binding->session.id == owner.id") == 2
+assert gpu.count("native_tsg_binding->session.id != owner.id") == 2
+release = gpu.split("void nvhost_gpu::ReleaseNativeTsgChannel(",1)[1].split("\n}",1)[0]
+assert release.index("native_channel_enabled = false;") < release.index("native_tsg_binding.reset();")
 assert owner.count("control_channel(*tsg_owner, request->channel_fd, true)") == 1
 assert owner.index("control_channel(*tsg_owner, request->channel_fd, true)") < owner.index("current = *request;")
 
@@ -102,8 +108,11 @@ int main() {
  };
  auto make_release=[&](DeviceFD tsg_fd){
      return [&,tsg_fd](NvCore::SessionId owner,DeviceFD fd){
-         if(owners.contains(fd) && owners.at(fd)==Owner{owner,tsg_fd})
+         if(owners.contains(fd) && owners.at(fd)==Owner{owner,tsg_fd}) {
+             // Model nvhost_gpu's atomic revoke when TSG disable fails.
+             channels[fd]=false;
              owners.erase(fd);
+         }
      };
  };
  auto make_control=[&](DeviceFD tsg_fd){
@@ -146,6 +155,10 @@ int main() {
  nx2_stub_device dormant(system,"/dev/nvhost-tsg-gpu",
                          make_verify(3),make_control(3),make_claim(3),make_release(3));
  dormant.OnOpen(42,3);
+ // A different TSG FD in the SAME session must never release the
+ // first TSG's claim or its still-runnable GPU channel.
+ make_release(3)(42,8);
+ assert((owners.at(8)==Owner{42,2}) && channels.at(8));
  // Cross-TSG bind of a live channel must fail before any callback.
  assert(bind(dormant,3,8)==NvResult::InvalidState && controls==3);
  assert((owners.at(8)==Owner{42,2}));
@@ -177,8 +190,12 @@ int main() {
  assert(dormant.Ioctl1(3,Ioctl{0xC0045402U},req,out)==NvResult::Success);
  assert(!owners.contains(8) && !channels.at(8));
  assert(bind(dormant,3,8)==NvResult::Success && (owners.at(8)==Owner{42,3}));
+ // Even if group disable fails, OnClose must revoke every channel
+ // while freeing the TSG claims. A fresh TSG cannot inherit enabled state.
+ refuse_next=true;
  dormant.OnClose(3);
- assert(owners.empty());
+ assert(owners.empty() && !channels.at(8) && !channels.at(10));
+ assert(!refuse_next && failures==3);
 }
 """
 compilers=list(dict.fromkeys(x for x in

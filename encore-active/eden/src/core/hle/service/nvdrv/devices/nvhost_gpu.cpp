@@ -441,7 +441,7 @@ bool nvhost_gpu::CanBindNativeTsgChannel(DeviceFD fd, NvCore::SessionId owner, D
            UsesNativeAbi(fd) && NativeEpochCurrent(fd) &&
            (!native_tsg_binding ||
             (native_tsg_binding->channel_fd == fd &&
-             native_tsg_binding->session == owner &&
+             native_tsg_binding->session.id == owner.id &&
              native_tsg_binding->tsg_fd == tsg_fd));
 }
 
@@ -457,7 +457,7 @@ bool nvhost_gpu::TryClaimNativeTsgChannel(DeviceFD fd, NvCore::SessionId owner, 
         !UsesNativeAbi(fd) || !NativeEpochCurrent(fd) ||
         (native_tsg_binding &&
          (native_tsg_binding->channel_fd != fd ||
-          native_tsg_binding->session != owner ||
+          native_tsg_binding->session.id != owner.id ||
           native_tsg_binding->tsg_fd != tsg_fd)))
         return false;
     native_tsg_binding = NativeTsgClaim{fd, owner, tsg_fd};
@@ -467,9 +467,14 @@ bool nvhost_gpu::TryClaimNativeTsgChannel(DeviceFD fd, NvCore::SessionId owner, 
 void nvhost_gpu::ReleaseNativeTsgChannel(DeviceFD fd, NvCore::SessionId owner, DeviceFD tsg_fd) {
     const std::scoped_lock lock{channel_mutex};
     if (native_tsg_binding && native_tsg_binding->channel_fd == fd &&
-        native_tsg_binding->session == owner &&
-        native_tsg_binding->tsg_fd == tsg_fd)
+        native_tsg_binding->session.id == owner.id &&
+        native_tsg_binding->tsg_fd == tsg_fd) {
+        // OnClose must revoke submission even if group DISABLE failed because
+        // its TSG session or channel epoch has already been torn down.
+        // Match the exact TSG claim before touching shared GPU channel state.
+        native_channel_enabled = false;
         native_tsg_binding.reset();
+    }
 }
 
 NvResult nvhost_gpu::SetNativeTsgChannelEnabled(DeviceFD fd, NvCore::SessionId owner,
@@ -484,7 +489,7 @@ NvResult nvhost_gpu::SetNativeTsgChannelEnabled(DeviceFD fd, NvCore::SessionId o
         !UsesNativeAbi(fd) || !NativeEpochCurrent(fd) ||
         !channel_state || !native_tsg_binding ||
         native_tsg_binding->channel_fd != fd ||
-        native_tsg_binding->session != owner ||
+        native_tsg_binding->session.id != owner.id ||
         native_tsg_binding->tsg_fd != tsg_fd)
         return NvResult::InvalidState;
     // If this FD was configured before GSV publication, preserve that real
