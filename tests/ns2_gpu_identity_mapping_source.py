@@ -288,6 +288,33 @@ assert duplicate.index("std::scoped_lock lock(mutex);") < duplicate.index(
     "(dupes <= 0 && internal_dupes <= 0 && pins <= 0)") < duplicate.index(
     "internal_dupes++")
 
+# GSV 428 must describe real 429 native-window image IDs as well as
+# decoder/chat image pools; Lichii and Eglantine both expose this metadata.
+# A query is not a GPU map, so no synthetic mapping, pin or frame may appear.
+native_layout=(R/"encore-active/eden/src/core/hle/service/am/service/native_image_layout.h").read_text()
+query_helper=native_layout.split("DescribeNativeImageForQuery(",1)[1].split(
+    "class NativeImageLedger",1)[0]
+for token in (
+    "CalculateNativeImageRequirements(image.preference, 1)",
+    "image.size > std::numeric_limits<u32>::max()",
+    "reply.backing_offset = image.offset;",
+    "reply.fields[0] = 1ULL | (u64{image.preference[1]} << 32);",
+    "reply.fields[2] = u64{image.preference[4]} |",
+    "reply.fields[5] = image.size << 32;",
+):
+    assert token in query_helper,token
+native_428=(R/"encore-active/eden/src/core/hle/service/am/service/graphics_supervisor.cpp").read_text().split(
+    "void IGraphicsSupervisor::QueryVideoGpuImage(HLERequestContext& ctx) {",1)[1].split(
+    "void IGraphicsSupervisor::MapVideoGpuImage(HLERequestContext& ctx) {",1)[0]
+assert native_428.index("m_video_pools.Lookup(packet[2])") < native_428.index(
+    "m_native_images.Get(packet[2])")
+assert native_428.index("DescribeNativeImageForQuery(*image)") < native_428.index(
+    "handle->SnapshotNativeRange(image->offset, image->size)") < native_428.index(
+    "session->process == m_process") < native_428.index(
+    "descriptor = native->fields;")
+assert "MapNativeImage(" not in native_428
+assert "ResultSuccess;" in native_428
+
 present_owner = (R/"encore-active/eden/src/core/hle/service/am/service/graphics_supervisor.cpp").read_text()
 present = present_owner.split("IGraphicsSupervisor::GetPresentImage(u32 id) {",1)[1].split(
     "void IGraphicsSupervisor::InitializeDisplayContext(",1)[0]

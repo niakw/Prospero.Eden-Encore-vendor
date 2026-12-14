@@ -3911,6 +3911,30 @@ void IGraphicsSupervisor::QueryVideoGpuImage(HLERequestContext& ctx) {
                 image_offset = image->offset;
             }
             result = ResultSuccess;
+        } else if (const auto image = m_native_images.Get(packet[2])) {
+            // 429/315 native window images share the 428 query protocol
+            // with decoder/chat pools. Query only the still-owned NVMap
+            // extent; do not allocate a VA or claim a completed GPU draw.
+            const auto native = DescribeNativeImageForQuery(*image);
+            const auto owned = m_native_memory.Get(image->backing);
+            if (native && owned && owned->bound && owned->guest_address &&
+                image->offset <= owned->size &&
+                image->size <= owned->size - image->offset &&
+                m_native_module) {
+                auto& container = m_native_module->GetContainer();
+                const auto handle = container.GetNvMapFile().GetHandle(image->backing);
+                const auto live = handle
+                    ? handle->SnapshotNativeRange(image->offset, image->size)
+                    : std::nullopt;
+                if (live && live->size >= owned->size) {
+                    const auto* session = container.GetSession(live->session_id);
+                    if (session && session->process == m_process) {
+                        descriptor = native->fields;
+                        image_offset = native->backing_offset;
+                        result = ResultSuccess;
+                    }
+                }
+            }
         }
     }
     IPC::ResponseBuilder rb{ctx, 39};
