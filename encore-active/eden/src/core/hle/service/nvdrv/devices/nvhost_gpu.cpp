@@ -401,7 +401,7 @@ void nvhost_gpu::OnClose(DeviceFD fd) {
         sessions.erase(fd);
     }
     pre_native_gpfifo_entries.erase(fd);
-    if (native_tsg_binding && native_tsg_binding->first == fd)
+    if (native_tsg_binding && native_tsg_binding->channel_fd == fd)
         native_tsg_binding.reset();
     // One shared ChannelState backs every live /dev/nvhost-gpu descriptor.
     // Closing a 3D or copy FD must not disable the surviving channel. Reset
@@ -430,7 +430,7 @@ void nvhost_gpu::OnClose(DeviceFD fd) {
     }
 }
 
-bool nvhost_gpu::CanBindNativeTsgChannel(DeviceFD fd, NvCore::SessionId owner) {
+bool nvhost_gpu::CanBindNativeTsgChannel(DeviceFD fd, NvCore::SessionId owner, DeviceFD tsg_fd) {
     const std::scoped_lock lk{channel_mutex};
     const auto it = sessions.find(fd);
     if (it == sessions.end()) return false;
@@ -440,11 +440,12 @@ bool nvhost_gpu::CanBindNativeTsgChannel(DeviceFD fd, NvCore::SessionId owner) {
            channel->process == tsg->process &&
            UsesNativeAbi(fd) && NativeEpochCurrent(fd) &&
            (!native_tsg_binding ||
-            (native_tsg_binding->first == fd &&
-             native_tsg_binding->second == owner));
+            (native_tsg_binding->channel_fd == fd &&
+             native_tsg_binding->session == owner &&
+             native_tsg_binding->tsg_fd == tsg_fd));
 }
 
-bool nvhost_gpu::TryClaimNativeTsgChannel(DeviceFD fd, NvCore::SessionId owner) {
+bool nvhost_gpu::TryClaimNativeTsgChannel(DeviceFD fd, NvCore::SessionId owner, DeviceFD tsg_fd) {
     const std::scoped_lock lock{channel_mutex};
     const auto it = sessions.find(fd);
     if (it == sessions.end() || !channel_state)
@@ -455,22 +456,24 @@ bool nvhost_gpu::TryClaimNativeTsgChannel(DeviceFD fd, NvCore::SessionId owner) 
         channel->process != tsg->process ||
         !UsesNativeAbi(fd) || !NativeEpochCurrent(fd) ||
         (native_tsg_binding &&
-         (native_tsg_binding->first != fd ||
-          native_tsg_binding->second != owner)))
+         (native_tsg_binding->channel_fd != fd ||
+          native_tsg_binding->session != owner ||
+          native_tsg_binding->tsg_fd != tsg_fd)))
         return false;
-    native_tsg_binding = std::pair{fd, owner};
+    native_tsg_binding = NativeTsgClaim{fd, owner, tsg_fd};
     return true;
 }
 
-void nvhost_gpu::ReleaseNativeTsgChannel(DeviceFD fd, NvCore::SessionId owner) {
+void nvhost_gpu::ReleaseNativeTsgChannel(DeviceFD fd, NvCore::SessionId owner, DeviceFD tsg_fd) {
     const std::scoped_lock lock{channel_mutex};
-    if (native_tsg_binding && native_tsg_binding->first == fd &&
-        native_tsg_binding->second == owner)
+    if (native_tsg_binding && native_tsg_binding->channel_fd == fd &&
+        native_tsg_binding->session == owner &&
+        native_tsg_binding->tsg_fd == tsg_fd)
         native_tsg_binding.reset();
 }
 
 NvResult nvhost_gpu::SetNativeTsgChannelEnabled(DeviceFD fd, NvCore::SessionId owner,
-                                                bool enabled) {
+                                                DeviceFD tsg_fd, bool enabled) {
     const std::scoped_lock lock{channel_mutex};
     const auto it = sessions.find(fd);
     if (it == sessions.end()) return NvResult::InvalidState;
@@ -480,8 +483,9 @@ NvResult nvhost_gpu::SetNativeTsgChannelEnabled(DeviceFD fd, NvCore::SessionId o
         channel->process != tsg->process ||
         !UsesNativeAbi(fd) || !NativeEpochCurrent(fd) ||
         !channel_state || !native_tsg_binding ||
-        native_tsg_binding->first != fd ||
-        native_tsg_binding->second != owner)
+        native_tsg_binding->channel_fd != fd ||
+        native_tsg_binding->session != owner ||
+        native_tsg_binding->tsg_fd != tsg_fd)
         return NvResult::InvalidState;
     // If this FD was configured before GSV publication, preserve that real
     // allocation while honoring this explicit enable/disable request.

@@ -57,11 +57,11 @@ public:
 
     void OnOpen(NvCore::SessionId session_id, DeviceFD fd) override;
     void OnClose(DeviceFD fd) override;
-    bool CanBindNativeTsgChannel(DeviceFD fd, NvCore::SessionId session) override;
-    bool TryClaimNativeTsgChannel(DeviceFD fd, NvCore::SessionId session) override;
-    void ReleaseNativeTsgChannel(DeviceFD fd, NvCore::SessionId session) override;
+    bool CanBindNativeTsgChannel(DeviceFD fd, NvCore::SessionId session, DeviceFD tsg_fd) override;
+    bool TryClaimNativeTsgChannel(DeviceFD fd, NvCore::SessionId session, DeviceFD tsg_fd) override;
+    void ReleaseNativeTsgChannel(DeviceFD fd, NvCore::SessionId session, DeviceFD tsg_fd) override;
     NvResult SetNativeTsgChannelEnabled(DeviceFD fd, NvCore::SessionId session,
-                                        bool enabled) override;
+                                        DeviceFD tsg_fd, bool enabled) override;
     bool IsGpuChannelDevice() const override { return true; }
 
     Kernel::KEvent* QueryEvent(u32 event_id) override;
@@ -326,7 +326,12 @@ private:
     std::optional<s32> native_runlist_id{};
     // Protected by channel_mutex. A GPU channel belongs to at most one
     // live native TSG, even when two same-process TSG FDs race to bind it.
-    std::optional<std::pair<DeviceFD, NvCore::SessionId>> native_tsg_binding{};
+    struct NativeTsgClaim {
+        DeviceFD channel_fd;
+        NvCore::SessionId session;
+        DeviceFD tsg_fd;
+    };
+    std::optional<NativeTsgClaim> native_tsg_binding{};
     std::mutex channel_mutex;
     // Serializes error-event enable/clear with asynchronous GPU-worker signal.
     std::mutex native_error_event_mutex;

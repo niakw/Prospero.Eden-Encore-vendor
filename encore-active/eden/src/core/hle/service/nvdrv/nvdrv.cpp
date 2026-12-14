@@ -133,26 +133,26 @@ Module::Module(Core::System& system)
     nx2_stub_builder = [this, &system](DeviceFD fd, const std::string& name) {
         auto device = std::make_shared<Devices::nx2_stub_device>(
             system, name,
-            [this](NvCore::SessionId owner, DeviceFD channel_fd) {
+            [this, tsg_fd = fd](NvCore::SessionId owner, DeviceFD channel_fd) {
                 const auto it = open_files.find(channel_fd);
                 return it != open_files.end() &&
-                       it->second->CanBindNativeTsgChannel(channel_fd, owner);
+                       it->second->CanBindNativeTsgChannel(channel_fd, owner, tsg_fd);
             },
-            [this](NvCore::SessionId owner, DeviceFD channel_fd, bool enabled) {
+            [this, tsg_fd = fd](NvCore::SessionId owner, DeviceFD channel_fd, bool enabled) {
                 const auto it = open_files.find(channel_fd);
                 if (it == open_files.end()) return NvResult::InvalidState;
                 return it->second->SetNativeTsgChannelEnabled(
-                    channel_fd, owner, enabled);
+                    channel_fd, owner, tsg_fd, enabled);
             },
-            [this](NvCore::SessionId owner, DeviceFD channel_fd) {
+            [this, tsg_fd = fd](NvCore::SessionId owner, DeviceFD channel_fd) {
                 const auto it = open_files.find(channel_fd);
                 return it != open_files.end() &&
-                       it->second->TryClaimNativeTsgChannel(channel_fd, owner);
+                       it->second->TryClaimNativeTsgChannel(channel_fd, owner, tsg_fd);
             },
-            [this](NvCore::SessionId owner, DeviceFD channel_fd) {
+            [this, tsg_fd = fd](NvCore::SessionId owner, DeviceFD channel_fd) {
                 const auto it = open_files.find(channel_fd);
                 if (it != open_files.end())
-                    it->second->ReleaseNativeTsgChannel(channel_fd, owner);
+                    it->second->ReleaseNativeTsgChannel(channel_fd, owner, tsg_fd);
             });
         open_files.emplace(fd, device);
         return std::static_pointer_cast<Devices::nvdevice>(device);
