@@ -562,10 +562,9 @@ NvResult nvhost_as_gpu::MapNative4K(u32 handle_id, u64 address, u64 source, u64 
         source > std::numeric_limits<u64>::max() - size)
         return NvResult::BadParameter;
     const auto handle = nvmap.GetHandle(handle_id);
-    if (!handle || !handle->allocated || source > handle->orig_size ||
-        size > handle->orig_size - source)
-        return NvResult::BadParameter;
-    const auto* session = container.GetSession(handle->session_id);
+    const auto live = handle ? handle->SnapshotNativeRange(source, size) : std::nullopt;
+    if (!live) return NvResult::BadParameter;
+    const auto* session = container.GetSession(live->session_id);
     if (!session || session->process != m_native_process)
         return NvResult::BadParameter;
 
@@ -738,10 +737,9 @@ NvResult nvhost_as_gpu::MapNativeImage(u32 handle_id, u64 source, u64 size, u64&
         source > std::numeric_limits<u64>::max() - size)
         return NvResult::BadParameter;
     const auto handle = nvmap.GetHandle(handle_id);
-    if (!handle || !handle->allocated || source > handle->orig_size ||
-        size > handle->orig_size - source)
-        return NvResult::BadParameter;
-    const auto* session = container.GetSession(handle->session_id);
+    const auto live = handle ? handle->SnapshotNativeRange(source, size) : std::nullopt;
+    if (!live) return NvResult::BadParameter;
+    const auto* session = container.GetSession(live->session_id);
     if (!session || session->process != m_native_process)
         return NvResult::BadParameter;
 
@@ -992,11 +990,11 @@ NvResult nvhost_as_gpu::RemapNativeSparse(std::span<const NativeSparseRemapEntry
             NativeMemoryKind kind{};
             if (range->handle) {
                 const auto handle = nvmap.GetHandle(range->handle);
-                const auto* session = handle ? container.GetSession(handle->session_id) : nullptr;
-                if (!handle || !handle->allocated || !session ||
-                    session->process != m_native_process ||
-                    range->source_offset > handle->orig_size ||
-                    range->size > handle->orig_size - range->source_offset)
+                const auto live = handle
+                    ? handle->SnapshotNativeRange(range->source_offset, range->size)
+                    : std::nullopt;
+                const auto* session = live ? container.GetSession(live->session_id) : nullptr;
+                if (!live || !session || session->process != m_native_process)
                     return NvResult::BadParameter;
                 if (u16{entry.kind} > 255 || u16{entry.fallback_kind} > 255)
                     return NvResult::NotSupported;
@@ -2078,19 +2076,18 @@ NvResult nvhost_as_gpu::MapBufferEx(IoctlMapBufferEx& params) {
                 if ((gpu_address | buffer_offset | params.mapping_size) & (page - 1))
                     return NvResult::BadValue;
                 const auto backing = nvmap.GetHandle(mapping.handle);
-                const auto* session = backing
-                    ? container.GetSession(backing->session_id) : nullptr;
-                if (!backing || !backing->allocated || !session ||
-                    session->process != m_native_process)
+                const auto live = backing ? backing->SnapshotNativeRange(0, 0) : std::nullopt;
+                const auto* session = live ? container.GetSession(live->session_id) : nullptr;
+                if (!live || !session || session->process != m_native_process)
                     return NvResult::BadValue;
                 const u32 requested = params.kind == std::numeric_limits<u32>::max()
-                                          ? u32{backing->kind} : u32{params.kind};
+                                          ? u32{live->kind} : u32{params.kind};
                 if (requested > std::numeric_limits<u8>::max())
                     return NvResult::NotSupported;
                 const u8 candidate = static_cast<u8>(requested);
                 auto native_kind = SelectNativeMemoryKind(candidate, candidate);
-                if (!native_kind && candidate != backing->kind)
-                    native_kind = SelectNativeMemoryKind(candidate, backing->kind);
+                if (!native_kind && candidate != live->kind)
+                    native_kind = SelectNativeMemoryKind(candidate, live->kind);
                 if (!native_kind &&
                     candidate == static_cast<u8>(Tegra::PTEKind::GENERIC_16BX2))
                     native_kind = NativeMemoryKind{
@@ -2128,9 +2125,11 @@ NvResult nvhost_as_gpu::MapBufferEx(IoctlMapBufferEx& params) {
     const bool native =
         m_native_process && NativeGpuProcessRegistry::Instance().Contains(m_native_process);
     std::optional<NativeMemoryKind> native_kind;
+    std::optional<NvCore::NvMap::Handle::NativeRangeSnapshot> native_view;
     if (native) {
-        const auto* owner = container.GetSession(handle->session_id);
-        if (!handle->allocated || !owner || owner->process != m_native_process)
+        native_view = handle->SnapshotNativeRange(0, 0);
+        const auto* owner = native_view ? container.GetSession(native_view->session_id) : nullptr;
+        if (!native_view || !owner || owner->process != m_native_process)
             return NvResult::BadValue;
 
         // In the native ioctl the kind is a GA10F MMU kind, not an Eden
@@ -2139,13 +2138,13 @@ NvResult nvhost_as_gpu::MapBufferEx(IoctlMapBufferEx& params) {
         // governs GSV GPU 210/216 sparse mappings. -1 selects the
         // allocated NvMap handle's kind, as specified by NVGPU_AS ioctl.
         const u32 requested = params.kind == std::numeric_limits<u32>::max()
-                                  ? u32{handle->kind} : u32{params.kind};
+                                  ? u32{native_view->kind} : u32{params.kind};
         if (requested > std::numeric_limits<u8>::max())
             return NvResult::NotSupported;
         const u8 candidate = static_cast<u8>(requested);
         native_kind = SelectNativeMemoryKind(candidate, candidate);
-        if (!native_kind && candidate != handle->kind)
-            native_kind = SelectNativeMemoryKind(candidate, handle->kind);
+        if (!native_kind && candidate != native_view->kind)
+            native_kind = SelectNativeMemoryKind(candidate, native_view->kind);
         // The legacy generic backend kind is still used by imported
         // NvMap allocations, and has an exact 1:1 backend representation.
         if (!native_kind && candidate == static_cast<u8>(Tegra::PTEKind::GENERIC_16BX2))
@@ -2154,7 +2153,8 @@ NvResult nvhost_as_gpu::MapBufferEx(IoctlMapBufferEx& params) {
         if (!native_kind) return NvResult::NotSupported;
     }
 
-    const u64 size{params.mapping_size ? params.mapping_size : handle->orig_size};
+    const u64 original_size = native_view ? native_view->orig_size : handle->orig_size;
+    const u64 size{params.mapping_size ? params.mapping_size : original_size};
     // Legacy NVMap reserves a privately-owned SMMU VA span at aligned_size
     // when the CPU-backed size is smaller. Older homebrew maps a whole GPU
     // page (e.g. 64 KiB) from a 4 KiB handle aligned to 128 KiB. Only that
@@ -2165,7 +2165,7 @@ NvResult nvhost_as_gpu::MapBufferEx(IoctlMapBufferEx& params) {
     const bool legacy_private_padding =
         !native && handle->allocated && handle->aligned_size > handle->size;
     const u64 allowed_size =
-        legacy_private_padding ? handle->aligned_size : handle->orig_size;
+        legacy_private_padding ? handle->aligned_size : original_size;
     if (params.buffer_offset < 0 ||
         !NativeGpuAllocation::ContainsSubrange(
             allowed_size, static_cast<u64>(params.buffer_offset), size)) {
@@ -2173,14 +2173,14 @@ NvResult nvhost_as_gpu::MapBufferEx(IoctlMapBufferEx& params) {
                     "MapBufferEx rejected: subrange outside NvMap allocation, "
                     "flags={:#x}, original_size={}, aligned_size={}, buffer_offset={}, "
                     "requested_size={}",
-                    static_cast<u32>(params.flags), handle->orig_size, handle->aligned_size,
+                    static_cast<u32>(params.flags), original_size, handle->aligned_size,
                     params.buffer_offset, params.mapping_size);
         return NvResult::BadValue;
     }
     const bool maps_private_padding =
         legacy_private_padding &&
         !NativeGpuAllocation::ContainsSubrange(
-            handle->orig_size, static_cast<u64>(params.buffer_offset), size);
+            original_size, static_cast<u64>(params.buffer_offset), size);
     // Validate the fixed GPU allocation BEFORE pinning NvMap. Refusing
     // an invalid ioctl after PinHandle leaked its underlying GPU pin.
     auto fixed_alloc = allocation_map.end();

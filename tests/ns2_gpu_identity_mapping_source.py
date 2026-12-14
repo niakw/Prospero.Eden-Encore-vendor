@@ -247,6 +247,24 @@ assert "impl->scheduler.HasCpuBlockedNativeChannels()" in gpu_vulkan
 shared=(R/"encore-active/eden/src/core/hle/service/am/service/gpu_worker_shared.h").read_text()
 worker=(R/"encore-active/eden/src/core/hle/service/am/service/gpu_worker.cpp").read_text()
 worker_hdr=(R/"encore-active/eden/src/core/hle/service/am/service/gpu_worker.h").read_text()
+# Source owner: 211/216 and native NVDRV maps must take a coherent
+# allocated/retired/range snapshot under the NvMap handle mutex. Any later
+# pin revalidates it, and the GMMU/AS owner never holds that handle mutex.
+native_handle=(R/"encore-active/eden/src/core/hle/service/nvdrv/core/nvmap.h").read_text()
+native_as=(R/"encore-active/eden/src/core/hle/service/nvdrv/devices/nvhost_as_gpu.cpp").read_text()
+snapshot=native_handle.split("SnapshotNativeRange(",1)[1].split("\n        }",1)[0]
+assert snapshot.index("std::scoped_lock lock{mutex}") < snapshot.index("!allocated") < snapshot.index("native_retired")
+assert "offset > orig_size || length > orig_size - offset" in snapshot
+assert "NativeRangeSnapshot{session_id, orig_size, kind}" in snapshot
+assert worker.count("SnapshotNativeRange(") == 2
+assert native_as.count("SnapshotNativeRange(") >= 5
+worker_map=worker.split("void IGpuWorker::NormalMapGpuMemory4K(",1)[1].split("void IGpuWorker::NormalModifyGpuMemory4K",1)[0]
+assert "backing->allocated" not in worker_map
+assert "backing->orig_size" not in worker_map
+native_map=native_as.split("NvResult nvhost_as_gpu::MapNative4K(",1)[1].split("NvResult nvhost_as_gpu::MapNativeImage(",1)[0]
+assert "handle->allocated" not in native_map and "handle->orig_size" not in native_map
+assert native_map.index("SnapshotNativeRange(") < native_map.index("const std::scoped_lock lock{mutex}")
+
 registration=(R/"encore-active/eden/src/core/hle/service/am/service/gpu_memory_registration.h").read_text()
 # libounce gsvGpuMap reads the selected kind after worker 211 succeeds.
 # Both 211 and 212 signal completion on the actual slot and return the

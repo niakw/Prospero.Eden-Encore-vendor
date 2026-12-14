@@ -672,9 +672,11 @@ void IGpuWorker::NormalMapGpuMemory4K(HLERequestContext& ctx) {
             std::find(m_memory.begin(), m_memory.end(), request->memory) != m_memory.end()) {
             auto& nvmap = m_module->GetContainer().GetNvMapFile();
             const auto backing = nvmap.GetHandle(request->memory);
+            const auto live = backing
+                ? backing->SnapshotNativeRange(request->memory_offset, request->size)
+                : std::nullopt;
             result = Kernel::ResultInvalidCombination;
-            if (backing && backing->allocated && request->memory_offset <= backing->orig_size &&
-                request->size <= backing->orig_size - request->memory_offset) {
+            if (live) {
                 // OunceVK maps registered backing into an already reserved VA
                 // lease. A contained 214 reservation is therefore not an
                 // overlap error: its 211 physical views live in a distinct
@@ -1278,9 +1280,8 @@ void IGpuWorker::ExecuteSparseMapRequests(HLERequestContext& ctx) {
                             }
                             auto& nvmap = m_module->GetContainer().GetNvMapFile();
                             const auto handle = nvmap.GetHandle(range->handle);
-                            if (!handle || !handle->allocated ||
-                                range->source_offset > handle->orig_size ||
-                                range->size > handle->orig_size - range->source_offset) {
+                            if (!handle ||
+                                !handle->SnapshotNativeRange(range->source_offset, range->size)) {
                                 result = Kernel::ResultInvalidCurrentMemory;
                                 break;
                             }

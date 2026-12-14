@@ -108,6 +108,25 @@ public:
          */
         [[nodiscard]] NvResult Duplicate(bool internal_session);
 
+        // GSV worker 211/216 and NVDRV mapping readers must observe the
+        // allocated/retired generation and the declared extent atomically
+        // with FreeHandle/Alloc/Duplicate. Do not retain this mutex while
+        // acquiring AS/GMMU locks or pinning: PinHandle revalidates liveness.
+        struct NativeRangeSnapshot {
+            NvCore::SessionId session_id{};
+            u64 orig_size{};
+            u8 kind{};
+        };
+        [[nodiscard]] std::optional<NativeRangeSnapshot> SnapshotNativeRange(
+            u64 offset, u64 length) {
+            const std::scoped_lock lock{mutex};
+            if (!allocated || native_retired ||
+                (dupes <= 0 && internal_dupes <= 0 && pins <= 0) ||
+                offset > orig_size || length > orig_size - offset)
+                return std::nullopt;
+            return NativeRangeSnapshot{session_id, orig_size, kind};
+        }
+
         /**
          * @brief Obtains a pointer to the handle's memory and marks the handle it as having been
          * mapped
