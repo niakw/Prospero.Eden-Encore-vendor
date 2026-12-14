@@ -46,7 +46,7 @@ inline constexpr u32 NativeGpuSubcontextCount=64;
 namespace Core {struct System{};}
 namespace Service::Nvidia {
 using DeviceFD=s32;
-struct Ioctl {u32 raw;};
+struct Ioctl {u32 raw;u32 group{};u32 cmd{};};
 enum class NvResult {Success,InvalidSize,InvalidState,AlreadyAllocated,
                      InsufficientMemory,BadParameter,NotImplemented};
 namespace NvCore {using SessionId=u64;}
