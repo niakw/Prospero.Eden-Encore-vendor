@@ -1149,17 +1149,23 @@ void IGpuWorker::ExecuteSparseMapRequests(HLERequestContext& ctx) {
     std::copy_n(ctx.CommandBuffer(), command.size(), command.begin());
     u64 processed{};
     u64 physical_entries{};
+    u64 submitted_count{};
     Result result = Kernel::ResultInvalidCombination;
     const auto request = GW::DecodeSparseBatch(command);
     if (request) {
         result = Kernel::ResultInvalidSize;
-        const std::size_t bytes =
-            static_cast<std::size_t>(request->count) * sizeof(GpuSparseMapRequest);
-        // Bounds must be checked before reading untrusted guest memory.
-        if (ctx.GetReadBufferSize() == bytes &&
-            ctx.GetWriteBufferSize() >= request->count) {
-            const auto input = ctx.ReadBuffer();
+        const bool has_a = !ctx.BufferDescriptorA().empty();
+        const bool has_b = !ctx.BufferDescriptorB().empty();
+        // Lichii and EglantinePS5 derive count from A, not TIPC words 8-9;
+        // B is optional and X/C buffers must not impersonate this ABI.
+        const auto count = GW::DecodeSparseBufferCount(
+            *request, has_a, has_a ? ctx.BufferDescriptorA()[0].Size() : 0,
+            has_b, has_b ? ctx.BufferDescriptorB()[0].Size() : 0);
+        if (count) {
+            const std::size_t bytes = *count * sizeof(GpuSparseMapRequest);
+            const auto input = ctx.ReadBufferA(0);
             if (input.size() == bytes) {
+                submitted_count = *count;
                 const std::scoped_lock lock{m_mutex, m_shared->mutex};
                 result = Kernel::ResultNotFound;
                 if (m_shared->address_spaces.Owns(request->address_space) &&
@@ -1172,9 +1178,9 @@ void IGpuWorker::ExecuteSparseMapRequests(HLERequestContext& ctx) {
                     // An untrusted batch must not unwind through the TIPC
                     // dispatcher if vector growth runs out of memory.
                     try {
-                    staged.reserve(request->count);
-                    selected.reserve(request->count);
-                    for (std::size_t i = 0; i < request->count; ++i) {
+                    staged.reserve(*count);
+                    selected.reserve(*count);
+                    for (std::size_t i = 0; i < *count; ++i) {
                         GpuSparseMapRequest element{};
                         std::memcpy(&element, input.data() + i * sizeof(element),
                                     sizeof(element));
@@ -1262,7 +1268,7 @@ void IGpuWorker::ExecuteSparseMapRequests(HLERequestContext& ctx) {
                         // before replacing those physical addresses.
                         if (as) {
                             BlockingBoundaryTrace trace{"216_wait_idle", request->address_space,
-                                                        0, request->count};
+                                                        0, *count};
                             system.GPU().WaitForIdle();
                         }
                         const auto remapped = as
@@ -1271,10 +1277,11 @@ void IGpuWorker::ExecuteSparseMapRequests(HLERequestContext& ctx) {
                         if (remapped == Nvidia::NvResult::InsufficientMemory)
                             result = Kernel::ResultOutOfResource;
                         if (remapped == Nvidia::NvResult::Success) {
-                            processed = request->count;
+                            processed = *count;
                             physical_entries = std::count_if(staged.begin(), staged.end(),
                                 [](const auto& entry) { return entry.handle != 0; });
-                            ctx.WriteBuffer(selected);
+                            if (has_b)
+                                (void)ctx.WriteBufferB(selected.data(), selected.size(), 0);
                             result = ResultSuccess;
                             m_shared->events[request->notification]->Signal(kernel);
                         }
@@ -1283,7 +1290,7 @@ void IGpuWorker::ExecuteSparseMapRequests(HLERequestContext& ctx) {
             }
         }
     }
-    TraceNs2GpuSparse216(request ? request->count : 0, processed, physical_entries, result.raw);
+    TraceNs2GpuSparse216(submitted_count, processed, physical_entries, result.raw);
     TraceNs2WorkerResult(static_cast<unsigned>(ctx.GetCommand()), result.raw);
     IPC::ResponseBuilder rb{ctx, 4};
     rb.Push(result.raw);
