@@ -591,7 +591,9 @@ struct NvMap {
 };
 } // namespace Service::Nvidia::NvCore
 __RETIRE_OWNER__
+namespace Service::Nvidia::NvCore {
 __UNPIN_OWNER__
+}
 int main() {
     using Service::Nvidia::NvCore::NvMap;
     NvMap nv;
