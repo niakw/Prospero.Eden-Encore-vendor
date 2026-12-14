@@ -116,6 +116,7 @@ public:
             NvCore::SessionId session_id{};
             u64 orig_size{};
             u8 kind{};
+            u64 size{};
         };
         [[nodiscard]] std::optional<NativeRangeSnapshot> SnapshotNativeRange(
             u64 offset, u64 length) {
@@ -124,7 +125,7 @@ public:
                 (dupes <= 0 && internal_dupes <= 0 && pins <= 0) ||
                 offset > orig_size || length > orig_size - offset)
                 return std::nullopt;
-            return NativeRangeSnapshot{session_id, orig_size, kind};
+            return NativeRangeSnapshot{session_id, orig_size, kind, size};
         }
 
         /**

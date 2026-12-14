@@ -255,7 +255,7 @@ native_as=(R/"encore-active/eden/src/core/hle/service/nvdrv/devices/nvhost_as_gp
 snapshot=native_handle.split("SnapshotNativeRange(",1)[1].split("\n        }",1)[0]
 assert snapshot.index("std::scoped_lock lock{mutex}") < snapshot.index("!allocated") < snapshot.index("native_retired")
 assert "offset > orig_size || length > orig_size - offset" in snapshot
-assert "NativeRangeSnapshot{session_id, orig_size, kind}" in snapshot
+assert "NativeRangeSnapshot{session_id, orig_size, kind, size}" in snapshot
 assert worker.count("SnapshotNativeRange(") == 2
 assert native_as.count("SnapshotNativeRange(") >= 5
 worker_map=worker.split("void IGpuWorker::NormalMapGpuMemory4K(",1)[1].split("void IGpuWorker::NormalModifyGpuMemory4K",1)[0]
@@ -2147,7 +2147,13 @@ strict_create = gsv_source.split("void IGraphicsSupervisor::CreateNativeImage(",
 assert "CalculateNativeImageRequirements(preferences, count)" in strict_create
 assert "CalculateNativeImageSizingRequirements" not in strict_create
 assert "const u32 count = std::max<u32>(packet[18], 1);" in gsv_source
-assert "if (handle && handle->allocated && handle->size >= requirements->size)" in gsv_source
+assert "if (live && live->size >= requirements->size)" in gsv_source
+assert "handle->SnapshotNativeRange(0, 0)" in gsv_source
+create_image = gsv_source.split("void IGraphicsSupervisor::CreateNativeImage(",1)[1].split(
+    "void IGraphicsSupervisor::ConfigureNativeWindowImagePool(",1)[0]
+assert create_image.index("SnapshotNativeRange(0, 0)") < create_image.index(
+    "handle->Duplicate(true)") < create_image.index("m_native_images.Create(")
+assert "handle->allocated" not in create_image and "handle->size" not in create_image
 assert "if (result.IsError())" in gsv_source
 import shutil
 import subprocess

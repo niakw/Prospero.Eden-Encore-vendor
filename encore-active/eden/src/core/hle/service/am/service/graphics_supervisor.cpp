@@ -4010,8 +4010,14 @@ void IGraphicsSupervisor::CreateNativeImage(HLERequestContext& ctx) {
                 if (owned && owned->bound && m_native_module) {
                     auto& nvmap = m_native_module->GetContainer().GetNvMapFile();
                     const auto handle = nvmap.GetHandle(backing);
+                    // The GSV image ledger and NvMap each have their own
+                    // lock. Snapshot the page extent and retirement state
+                    // atomically; Duplicate(true) independently revalidates
+                    // liveness before any image ID is published.
+                    const auto live = handle
+                        ? handle->SnapshotNativeRange(0, 0) : std::nullopt;
                     result = Kernel::ResultInvalidSize;
-                    if (handle && handle->allocated && handle->size >= requirements->size) {
+                    if (live && live->size >= requirements->size) {
                         result = Kernel::ResultOutOfResource;
                         if (count && count <= NativeImageLedger::MaxEntries - m_native_images.Count() &&
                             m_next_image_id && m_next_image_id + count - 1 <= std::numeric_limits<u32>::max()) {
@@ -4024,7 +4030,7 @@ void IGraphicsSupervisor::CreateNativeImage(HLERequestContext& ctx) {
                             if (duplicated == count) {
                                 try {
                                     if (const auto created = m_native_images.Create(
-                                            backing, handle->size, *requirements, preferences,
+                                            backing, live->size, *requirements, preferences,
                                             static_cast<u32>(m_next_image_id), count)) {
                                         id = *created;
                                         m_next_image_id += count;
