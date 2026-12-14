@@ -950,8 +950,9 @@ void IGpuWorker::CreateSparseRegion(HLERequestContext& ctx) {
             request->allocation_mode <= 1 && request->sync <= 1 &&
             request->notification < GW::MaxNotifications) {
             const std::scoped_lock lock{m_mutex, m_shared->mutex};
-            result = Kernel::ResultNotFound;
-            if (m_shared->events[request->notification] &&
+            result = m_quarantined_nv_session
+                    ? Kernel::ResultInvalidState : Kernel::ResultNotFound;
+            if (!m_quarantined_nv_session && m_shared->events[request->notification] &&
                 m_shared->address_spaces.Owns(request->address_space) &&
                 m_shared->devices.Get(request->device).has_value()) {
                 const u64 size = request->end - request->begin + 1;
@@ -1086,8 +1087,9 @@ void IGpuWorker::DestroySparseRegion(HLERequestContext& ctx) {
     Result result = Kernel::ResultInvalidCombination;
     if (const auto request = GW::DecodeReleaseSparse(command)) {
         const std::scoped_lock lock{m_mutex, m_shared->mutex};
-        result = Kernel::ResultNotFound;
-        if (m_shared->events[request->notification] &&
+        result = m_quarantined_nv_session
+                    ? Kernel::ResultInvalidState : Kernel::ResultNotFound;
+        if (!m_quarantined_nv_session && m_shared->events[request->notification] &&
             m_shared->address_spaces.Owns(request->address_space)) {
             const auto preflight = m_mappings.CanReleaseSparse(
                 request->address_space, request->address, request->size);
@@ -1167,8 +1169,9 @@ void IGpuWorker::ExecuteSparseMapRequests(HLERequestContext& ctx) {
             if (input.size() == bytes) {
                 submitted_count = *count;
                 const std::scoped_lock lock{m_mutex, m_shared->mutex};
-                result = Kernel::ResultNotFound;
-                if (m_shared->address_spaces.Owns(request->address_space) &&
+                result = m_quarantined_nv_session
+                    ? Kernel::ResultInvalidState : Kernel::ResultNotFound;
+                if (!m_quarantined_nv_session && m_shared->address_spaces.Owns(request->address_space) &&
                     m_shared->events[request->notification]) {
                     std::vector<Nvidia::Devices::NativeSparseRemapEntry> staged;
                     std::vector<u8> selected;
