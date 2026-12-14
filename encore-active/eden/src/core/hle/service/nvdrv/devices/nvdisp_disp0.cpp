@@ -22,6 +22,7 @@
 #include "core/hle/service/nvdrv/devices/native_gpu_process_registry.h"
 #include "core/perf_stats.h"
 #include "video_core/gpu.h"
+#include "video_core/host1x/syncpoint_manager.h"
 
 namespace Service::Nvidia::Devices {
 
@@ -73,6 +74,39 @@ void nvdisp_disp0::Composite(std::span<const Nvnflinger::HwcLayer> sorted_layers
     output_fences.reserve(sorted_layers.size());
 
     for (auto& layer : sorted_layers) {
+        // A guest fence can have a nonnegative ID outside Host1x's legacy
+        // 0..191 allocation pool. RegisterGuestAction silently returns zero
+        // for it WITHOUT running its callback: the composite never completes
+        // and VI2 permanently retains the acquired GraphicBuffers.
+        //
+        // Reject the whole layer on malformed fence metadata, not just its
+        // fence: ignoring an unsignaled fence would permit an early GPU read.
+        const auto& acquire = layer.acquire_fence;
+        const size_t num_fences = static_cast<size_t>(acquire.num_fences);
+        if (num_fences > acquire.fences.size()) {
+            continue;
+        }
+        const size_t first_fence = output_fences.size();
+        bool invalid_fence = false;
+        for (size_t i = 0; i < num_fences; ++i) {
+            const auto& fence = acquire.fences[i];
+            if (fence.id < 0) {
+                continue; // Standard NoFence sentinel.
+            }
+            if (static_cast<u32>(fence.id) >=
+                Tegra::Host1x::SyncpointManager::NUM_MAX_SYNCPOINTS) {
+                invalid_fence = true;
+                break;
+            }
+            output_fences.push_back(fence);
+        }
+        if (invalid_fence) {
+            // Other layers' fences remain intact; no partial registration
+            // from this layer can block or prematurely unlock a composite.
+            output_fences.resize(first_fence);
+            continue;
+        }
+
         // Native VI2 ultimately reaches this common compositor through
         // BufferQueue. Recover the exact NvMap session owner here rather than
         // extending the guest-visible NvGraphicBuffer wire structure.
@@ -98,14 +132,6 @@ void nvdisp_disp0::Composite(std::span<const Nvnflinger::HwcLayer> sorted_layers
             .layer_stack_mask = layer.layer_stack_mask,
         });
 
-        // num_fences is guest-controlled; never index beyond the fixed fence array.
-        const size_t num_fences =
-            (std::min)(size_t{layer.acquire_fence.num_fences}, layer.acquire_fence.fences.size());
-        for (size_t i = 0; i < num_fences; ++i) {
-            if (layer.acquire_fence.fences[i].id >= 0) {
-                output_fences.push_back(layer.acquire_fence.fences[i]);
-            }
-        }
     }
 
 #if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
