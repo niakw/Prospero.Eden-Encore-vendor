@@ -314,6 +314,33 @@ assert native_428.index("DescribeNativeImageForQuery(*image)") < native_428.inde
     "descriptor = native->fields;")
 assert "MapNativeImage(" not in native_428
 assert "ResultSuccess;" in native_428
+# Upstream MKW 1.8.0 boot row 126: NVN needs BOTH 428 metadata and
+# 426's real GMMU mapping. A valid 429 image must not be a video-pool miss.
+native_426=(R/"encore-active/eden/src/core/hle/service/am/service/graphics_supervisor.cpp").read_text().split(
+    "void IGraphicsSupervisor::MapVideoGpuImage(HLERequestContext& ctx) {",1)[1].split(
+    "void IGraphicsSupervisor::UnmapVideoGpuImage(HLERequestContext& ctx) {",1)[0]
+assert native_426.index("m_video_pools.Lookup(packet[2])") < native_426.index(
+    "m_native_images.Get(packet[2])")
+native_426_path=native_426.split("m_native_images.Get(packet[2])",1)[1]
+for token in (
+    "DescribeNativeImageForQuery(*native_image)",
+    "m_native_memory.Get(native_image->backing)",
+    "handle->SnapshotNativeRange(native_image->offset,",
+    "session->process == m_process",
+    "m_video_mappings.try_emplace(",
+    "as->MapNativeImage(",
+    "m_video_mappings.erase(staged)",
+    "second_reply = native->backing_offset;",
+):
+    assert token in native_426_path,token
+assert native_426_path.index("m_video_mappings.try_emplace(") < native_426_path.index(
+    "as->MapNativeImage(")
+native_430=(R/"encore-active/eden/src/core/hle/service/am/service/graphics_supervisor.cpp").read_text().split(
+    "void IGraphicsSupervisor::DestroyNativeImage(HLERequestContext& ctx) {",1)[1].split(
+    "void IGraphicsSupervisor::CalculateFeatureImagePoolRequirements(",1)[0]
+assert native_430.index("m_video_mappings.begin()") < native_430.index(
+    "result = mapped ? Kernel::ResultBusy") < native_430.index(
+    "FreeHandle(") < native_430.index("m_native_images.Destroy(packet[2])")
 
 present_owner = (R/"encore-active/eden/src/core/hle/service/am/service/graphics_supervisor.cpp").read_text()
 present = present_owner.split("IGraphicsSupervisor::GetPresentImage(u32 id) {",1)[1].split(

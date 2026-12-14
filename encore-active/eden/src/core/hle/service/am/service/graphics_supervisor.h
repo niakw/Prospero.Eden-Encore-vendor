@@ -170,7 +170,8 @@ private:
         u64 size{};
         u32 references{};
     };
-    // Key: (registered address-space FD, video image ID).
+    // Key: (registered address-space FD, video/429 native image ID).
+    // Both families use the same real MapNativeImage/UnmapNative4K ledger.
     std::map<std::pair<u32, u32>, VideoImageMapping> m_video_mappings;
     // child NVMap handle -> pinned, internally duplicated parent NVMap handle
     std::map<u32, u32> m_native_parents;

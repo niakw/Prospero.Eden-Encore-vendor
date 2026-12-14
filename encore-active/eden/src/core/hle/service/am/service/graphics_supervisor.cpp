@@ -4018,6 +4018,73 @@ void IGraphicsSupervisor::MapVideoGpuImage(HLERequestContext& ctx) {
                         second_reply = address + size - 1;
                     }
                 }
+            } else if (const auto native_image = m_native_images.Get(packet[2])) {
+                // A 429 image is not a decoder pool, but the SDK uses the
+                // same 426 command to map it in an authenticated GPU AS.
+                // Never fabricate a GPU VA from its CPU/transfer address.
+                const auto native = DescribeNativeImageForQuery(*native_image);
+                const auto owned = m_native_memory.Get(native_image->backing);
+                if (native && owned && owned->bound && owned->guest_address &&
+                    native_image->offset <= owned->size &&
+                    native_image->size <= owned->size - native_image->offset &&
+                    m_native_module) {
+                    auto& container = m_native_module->GetContainer();
+                    const auto handle = container.GetNvMapFile().GetHandle(native_image->backing);
+                    const auto live = handle
+                        ? handle->SnapshotNativeRange(native_image->offset,
+                                                      native_image->size)
+                        : std::nullopt;
+                    if (live && live->size >= owned->size) {
+                        const auto* session = container.GetSession(live->session_id);
+                        if (session && session->process == m_process) {
+                            descriptor = native->fields;
+                            size = native_image->size;
+                            const auto key = std::make_pair(packet[4], packet[2]);
+                            if (auto it = m_video_mappings.find(key);
+                                it != m_video_mappings.end()) {
+                                // A recycled FD must not alias an unrelated
+                                // native GMMU or overrun its refcounter.
+                                result = Kernel::ResultInvalidState;
+                                if (it->second.address_space == as &&
+                                    it->second.size == size &&
+                                    it->second.references != std::numeric_limits<u32>::max()) {
+                                    ++it->second.references;
+                                    address = it->second.address;
+                                    result = ResultSuccess;
+                                }
+                            } else {
+                                // Publish the ownership node BEFORE mapping:
+                                // MapNativeImage pins physical pages and
+                                // installs real GMMU PTEs on success.
+                                result = Kernel::ResultOutOfResource;
+                                auto staged = m_video_mappings.end();
+                                try {
+                                    const auto [it, inserted] =
+                                        m_video_mappings.try_emplace(
+                                            key, VideoImageMapping{as, 0, size, 1});
+                                    if (inserted) staged = it;
+                                } catch (const std::bad_alloc&) {
+                                    // No VA allocation or NvMap pin yet.
+                                }
+                                if (staged != m_video_mappings.end()) {
+                                    const auto mapped = as->MapNativeImage(
+                                        native_image->backing, native_image->offset,
+                                        size, address);
+                                    if (mapped == Nvidia::NvResult::Success) {
+                                        staged->second.address = address;
+                                        result = ResultSuccess;
+                                    } else {
+                                        // The AS owns its rollback/quarantine.
+                                        m_video_mappings.erase(staged);
+                                        address = 0;
+                                    }
+                                }
+                            }
+                            if (result.IsSuccess())
+                                second_reply = native->backing_offset;
+                        }
+                    }
+                }
             }
         }
     }
@@ -4188,11 +4255,20 @@ void IGraphicsSupervisor::DestroyNativeImage(HLERequestContext& ctx) {
         result = Kernel::ResultNotFound;
         const auto image = m_native_images.Get(packet[2]);
         if (image && m_native_module && !image->window_pool) {
-            const auto freed = m_native_module->GetContainer().GetNvMapFile().FreeHandle(
-                image->backing, true);
-            result = Kernel::ResultInvalidState;
-            if (freed && m_native_images.Destroy(packet[2]))
-                result = ResultSuccess;
+            // The final 430 cannot retire backing while 426 still owns a
+            // real GMMU map and physical pin. Require the exact 427 release.
+            const bool mapped = std::any_of(
+                m_video_mappings.begin(), m_video_mappings.end(),
+                [id = packet[2]](const auto& entry) {
+                    return entry.first.second == id;
+                });
+            result = mapped ? Kernel::ResultBusy : Kernel::ResultInvalidState;
+            if (!mapped) {
+                const auto freed = m_native_module->GetContainer().GetNvMapFile().FreeHandle(
+                    image->backing, true);
+                if (freed && m_native_images.Destroy(packet[2]))
+                    result = ResultSuccess;
+            }
         }
     }
     IPC::ResponseBuilder rb{ctx, 2};
