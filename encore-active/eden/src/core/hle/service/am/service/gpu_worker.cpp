@@ -793,7 +793,8 @@ void IGpuWorker::NormalModifyGpuMemory4K(HLERequestContext& ctx) {
     u32 selected{};
     if (const auto request = GW::DecodeModify(command)) {
         const std::scoped_lock lock{m_mutex, m_shared->mutex};
-        result = Kernel::ResultNotFound;
+        result = m_quarantined_nv_session
+                     ? Kernel::ResultInvalidState : Kernel::ResultNotFound;
         if (!m_quarantined_nv_session &&
             m_shared->address_spaces.Owns(request->address_space) &&
             m_shared->events[request->notification]) {
@@ -816,16 +817,25 @@ void IGpuWorker::NormalModifyGpuMemory4K(HLERequestContext& ctx) {
                 if (identity != m_shared->identity_gpu_mappings.end()) {
                     const auto as = m_shared->FindOwnedAddressSpace(request->address_space);
                     bool modified = false;
+                    bool native_retired = true;
                     if (as && identity->HasSpace(request->address_space)) {
                         BlockingBoundaryTrace trace{"212_identity_wait_idle", request->address_space,
                                                     request->address, request->size};
+#ifdef PS5_NATIVE
+                        native_retired = system.GPU().TryRetireNativeMappings();
+#else
                         system.GPU().WaitForIdle();
-                        modified = as->ModifyNativeKind(request->address, request->size,
-                                                       request->backend_kind) ==
-                                   Nvidia::NvResult::Success;
+#endif
+                        if (native_retired) {
+                            modified = as->ModifyNativeKind(request->address, request->size,
+                                                           request->backend_kind) ==
+                                       Nvidia::NvResult::Success;
+                        }
                     } else if (!as) {
                         modified = m_shared->ModifyIdentityBeforeImport(*identity, *request);
                     }
+                    if (!native_retired)
+                        result = Kernel::ResultBusy;
                     if (modified) {
                         selected = request->selected_kind;
                         result = ResultSuccess;
@@ -836,14 +846,22 @@ void IGpuWorker::NormalModifyGpuMemory4K(HLERequestContext& ctx) {
                 result = Kernel::ResultInvalidState;
                 const auto as = m_shared->FindOwnedAddressSpace(
                     static_cast<Nvidia::DeviceFD>(request->address_space));
+                bool native_retired = true;
                 if (as) {
                     BlockingBoundaryTrace trace{"212_wait_idle", request->address_space,
                                                 request->address, request->size};
+#ifdef PS5_NATIVE
+                    native_retired = system.GPU().TryRetireNativeMappings();
+#else
                     system.GPU().WaitForIdle();
+#endif
                 }
-                if (as ? as->ModifyNativeKind(request->address, request->size,
-                                               request->backend_kind) == Nvidia::NvResult::Success
-                       : m_shared->ModifyBeforeImport(*request)) {
+                if (!native_retired) {
+                    result = Kernel::ResultBusy;
+                } else if (as ? as->ModifyNativeKind(request->address, request->size,
+                                                      request->backend_kind) ==
+                                          Nvidia::NvResult::Success
+                              : m_shared->ModifyBeforeImport(*request)) {
                     selected = request->selected_kind;
                     result = ResultSuccess;
                     m_shared->events[request->notification]->Signal(kernel);
