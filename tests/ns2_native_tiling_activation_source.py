@@ -198,11 +198,24 @@ assert framebuffer_active == framebuffer_pinned.replace(fb_old, fb_new, 1)
 for marker in (
     '#include "core/hle/service/nvdrv/devices/native_gpu_process_registry.h"',
     "nvmap.GetHandle(layer.buffer_handle)",
-    "container.GetSession(handle->session_id)",
+    "container.GetSession(session_id)",
+    "std::scoped_lock lock{handle->mutex};",
+    "handle->allocated && !handle->native_retired",
+    "session_id = handle->session_id;",
+    "if (!buffer_address)",
+    ".address = buffer_address,",
     "NativeGpuProcessRegistry::Instance().Contains(session->process)",
     ".native_tiling = native_tiling",
 ):
     assert marker in nvdisp, marker
+# The session identity must come from the same locked, live NvMap handle as
+# the presented SMMU address. No NS1 fallback or zero-address admission.
+assert nvdisp.index("std::scoped_lock lock{handle->mutex};") < nvdisp.index(
+    "session_id = handle->session_id;") < nvdisp.index(
+    "container.GetSession(session_id)") < nvdisp.index(
+    ".native_tiling = native_tiling")
+assert nvdisp.index("if (!buffer_address)") < nvdisp.index(
+    "container.GetSession(session_id)")
 assert "framebuffer.native_tiling" in present
 raw_upload = present.split("void Layer::UpdateRawImage(", 1)[1]
 assert raw_upload.index("framebuffer.native_tiling") > raw_upload.index("Tegra::Texture::UnswizzleTexture(")
