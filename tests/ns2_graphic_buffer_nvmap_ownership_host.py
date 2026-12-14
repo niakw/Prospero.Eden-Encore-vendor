@@ -324,9 +324,10 @@ print("NS2_PREALLOC_ACTIVE_SLOT_HOST_PASS queued=1 dequeued=1 acquired=1 cleanup
 # Compile the actual selected NvMap final-reference retirement body, not
 # a parallel model. A guest free must preserve the compositor's internal
 # duplicate, pin, and live SMMU address. Last internal free must retire it.
-retirement = "std::optional<NvMap::FreeInfo> NvMap::FreeHandleImpl(" + nvmap.split(
-    "std::optional<NvMap::FreeInfo> NvMap::FreeHandleImpl(", 1)[1].split(
-    "void NvMap::UnmapAllHandles(", 1)[0]
+retirement = ("namespace Service::Nvidia::NvCore {\n"
+              "std::optional<NvMap::FreeInfo> NvMap::FreeHandleImpl(" + nvmap.split(
+                  "std::optional<NvMap::FreeInfo> NvMap::FreeHandleImpl(", 1)[1].split(
+                  "void NvMap::UnmapAllHandles(", 1)[0] + "\n}")
 assert "handle_description->dupes == 0 &&" in retirement
 assert "handle_description->internal_dupes == 0" in retirement
 retire_harness = r"""
