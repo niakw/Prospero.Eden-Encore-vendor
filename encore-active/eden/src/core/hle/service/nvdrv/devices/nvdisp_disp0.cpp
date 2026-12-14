@@ -134,6 +134,14 @@ void nvdisp_disp0::Composite(std::span<const Nvnflinger::HwcLayer> sorted_layers
 
     }
 
+    // All submitted layers may have been rejected because their acquire
+    // fences were malformed. Never turn that empty, unowned set into a
+    // renderer composite: the native R08 draws a blank swapchain frame for
+    // an empty layer stack, and a rejected guest frame is not a present.
+    if (output_layers.empty()) {
+        return;
+    }
+
 #if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
     std::fputs("EDEN_HOST_FRAME stage=nvdisp_request_enter\n", stderr);
 #endif

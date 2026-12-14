@@ -81,6 +81,12 @@ assert "if (fence.id < 0)" in composite  # NoFence still accepted
 assert composite.index("if (invalid_fence)") < composite.index(
     "output_layers.emplace_back(")
 assert "output_fences.resize(first_fence);" in composite
+# No valid image -> no empty renderer submission (which otherwise scans out
+# black), and no false frame metrics for a rejected guest present.
+assert composite.index("if (output_layers.empty())") < composite.index(
+    "system.GPU().RequestComposite(")
+assert composite.index("if (invalid_fence)") < composite.index(
+    "if (output_layers.empty())")
 for method, zero in (("GetProgressiveOffsets", "return {0, 0};"),
                      ("GetInterlacedOffsets", "return {0, 0, 0, 0};")):
     body = h264.split(f"H264::{method}", 1)[1].split("\n}", 1)[0]
