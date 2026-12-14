@@ -26,6 +26,19 @@ assert prealloc.index("auto graphic_buffer = std::make_shared<GraphicBuffer>(nvm
     "if (!graphic_buffer->HasValidNvMapBacking()) {") < prealloc.index("slots[slot] = {};")
 assert "return Status::BadValue;" in prealloc
 assert "if (buffer) {" in prealloc  # zero-ID/empty guest buffers remain accepted
+# Native VI2 bypasses SetPreallocatedBuffer and must also reject the
+# same missing/retired/unpinned NVMap backing before publishing a slot.
+gsv = (root / "encore-active/eden/src/core/hle/service/am/service/graphics_supervisor.cpp").read_text()
+vi2 = gsv.split("void Present(HLERequestContext& ctx) {", 1)[1].split(
+    "void Cancel(HLERequestContext& ctx) {", 1)[0]
+assert "auto& graphic=storage->emplace(nv.GetNvMapFile(),native);" in vi2
+assert "if (!graphic.HasValidNvMapBacking()) {" in vi2
+assert "result=Kernel::ResultInvalidState;" in vi2.split(
+    "if (!graphic.HasValidNvMapBacking()) {", 1)[1].split("}", 1)[0]
+assert vi2.index("if (!graphic.HasValidNvMapBacking()) {") < vi2.index(
+    "c->producer->AttachBuffer(&idx,buffer,true);")
+assert vi2.index("if (!graphic.HasValidNvMapBacking()) {") < vi2.index(
+    "c->queued[slot]=idx;")
 assert "slots[slot].buffer_state != BufferState::Free" in prealloc
 assert "slots[slot].needs_cleanup_on_release" in prealloc
 assert "core->is_abandoned" in prealloc and "core->is_allocating" in prealloc

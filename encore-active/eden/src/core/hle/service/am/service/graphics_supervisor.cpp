@@ -1703,6 +1703,13 @@ private:
                                     native->external_format=native->format;
                                     native->buffer_id=img->buffer_id;native->offset=img->offset;
                                     auto& graphic=storage->emplace(nv.GetNvMapFile(),native);
+                                    // GSV constructs its external GraphicBuffer directly,
+                                    // bypassing SetPreallocatedBuffer. Reject a failed NVMap
+                                    // duplicate/pin BEFORE AttachBuffer can publish an
+                                    // unbacked guest image to the compositor.
+                                    if (!graphic.HasValidNvMapBacking()) {
+                                        result=Kernel::ResultInvalidState;
+                                    } else {
                                     std::shared_ptr<android::GraphicBuffer> buffer(std::move(storage), &graphic);
                                     s32 idx{};result=Kernel::ResultOutOfResource;
                                     const auto attached=c->producer->AttachBuffer(&idx,buffer,true);
@@ -1773,6 +1780,7 @@ private:
                                         result=Kernel::ResultBusy;
                                     }else{
                                         result=Kernel::ResultInvalidState;
+                                    }
                                     }
                                 }
                             }
