@@ -117,7 +117,6 @@ private:
     // the SDK's explicit GSV 603 logical finalization.
     u32 m_camera_contexts{};
     std::mutex m_graphics_frame_mutex;
-    bool m_graphics_frame_created{};
     bool m_graphics_frame_initialized{};
     u32 m_graphics_frame_length{};
     u32 m_graphics_frame_restart_mode{};

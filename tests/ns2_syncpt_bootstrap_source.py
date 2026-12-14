@@ -20,9 +20,9 @@ for marker in (
 ):
     assert marker in cpp, marker
 assert "NativeSyncptState" in hdr
-# The standard nn::gs boot runs graphics-frame management before the
-# GPU worker boot. Commands 1101/1102 are an ordered context state, while
-# 1111-1113 admit only SDK-defined policy values after initialization.
+# The standard nn::gs boot checks graphics-frame permissions before the GPU
+# worker boot. As in Lichii/EglantinePS5, 1101/1102 are idempotent permission
+# probes; only 1102 admits the later bounded 1111-1113 policy values.
 for marker in (
     '{1101, &IGraphicsSupervisor::ConfigureGraphicsFrameContext, "CreateGraphicsFrameContext"}',
     '{1102, &IGraphicsSupervisor::ConfigureGraphicsFrameContext, "InitializeGraphicsFrameContext"}',
@@ -34,9 +34,9 @@ for marker in (
 for needle in (
     "IsGraphicsFrameContextCommand(command, command_id)",
     "m_bootstrap.CurrentPhase() == GB::Phase::Ready",
-    "command_id == 1101 && !m_graphics_frame_created",
-    "command_id == 1102 && m_graphics_frame_created",
-    "!m_graphics_frame_initialized",
+    "if (command_id == 1102)",
+    "m_graphics_frame_initialized = true;",
+    "result = ResultSuccess;",
     "DecodeGraphicsFrameSetting(command, command_id)",
     "if (m_graphics_frame_initialized)",
     "m_graphics_frame_length = setting->value",
@@ -44,6 +44,14 @@ for needle in (
     "m_graphics_frame_timeslice_mode = setting->value",
 ):
     assert needle in cpp, needle
+assert "m_graphics_frame_created" not in cpp
+assert "m_graphics_frame_created" not in hdr
+frame_context = cpp.split(
+    "void IGraphicsSupervisor::ConfigureGraphicsFrameContext(HLERequestContext& ctx) {", 1
+)[1].split("\n}\n\nvoid IGraphicsSupervisor::SetGraphicsFrameMode(", 1)[0]
+assert frame_context.index("if (command_id == 1102)") < frame_context.index("result = ResultSuccess;")
+assert "m_graphics_frame_initialized = true;" in frame_context
+assert "m_bootstrap.CurrentPhase() == GB::Phase::Ready" in frame_context
 for needle in (
     "command == 1101 || command == 1102",
     "value != 0 && value != 286 && value != 316 && value != 376",
@@ -877,3 +885,105 @@ print("NS2_GENERIC_PRESENT_FENCE_SOURCE_PASS policy=gpu_producer_or_previous no_
 
 print("NS2_GPU_TIME_TIPC11_HOST_PASS scheduled_interval=saturated reverse=zero malformed=rejected")
 print("NS2_VI2_FIXED_RATE_CAPABILITY_HOST_PASS commands=107,301,354 supported=60Hz_SDR")
+
+
+# Compile and execute the real selected 1101/1102 dispatcher with the actual
+# production bootstrap and envelope decoder. The old one-shot/order-dependent
+# handler must fail this test; malformed and pre-bootstrap packets still fail.
+frame_owner = "void IGraphicsSupervisor::ConfigureGraphicsFrameContext(" + cpp.split(
+    "void IGraphicsSupervisor::ConfigureGraphicsFrameContext(", 1)[1].split(
+    "\n}\n\nvoid IGraphicsSupervisor::SetGraphicsFrameMode(", 1)[0] + "\n}"
+frame_harness = r"""
+#include <array>
+#include <cassert>
+#include <cstdint>
+#include <mutex>
+#include "core/hle/service/am/service/graphics_supervisor_bootstrap.h"
+using u32=std::uint32_t;
+struct Result {
+    u32 raw{};
+    bool IsSuccess() const { return raw==0; }
+};
+constexpr Result ResultSuccess{0};
+namespace Kernel {
+constexpr Result ResultInvalidCombination{1};
+constexpr Result ResultInvalidState{2};
+}
+namespace Service::AM {
+namespace GB=GraphicsSupervisorBootstrap;
+struct HLERequestContext {
+    std::array<u32,2> request{};
+    u32 command{}, reply{0xffffffffu};
+    u32 GetCommand() const { return command; }
+    u32* CommandBuffer() { return request.data(); }
+};
+struct IGraphicsSupervisor {
+    GB::State m_bootstrap{0xabc};
+    std::mutex m_graphics_frame_mutex;
+    bool m_graphics_frame_initialized{};
+    void ConfigureGraphicsFrameContext(HLERequestContext& ctx);
+};
+}
+namespace IPC {
+struct ResponseBuilder {
+    Service::AM::HLERequestContext& ctx;
+    ResponseBuilder(Service::AM::HLERequestContext& c, u32) : ctx(c) {}
+    void Push(u32 raw) { ctx.reply=raw; }
+};
+}
+namespace Service::AM {
+__REAL_FRAME_HANDLER__
+}
+int main() {
+    using namespace Service::AM;
+    IGraphicsSupervisor gsv;
+    HLERequestContext ctx{{16+1102,0},1102};
+    gsv.ConfigureGraphicsFrameContext(ctx);
+    assert(ctx.reply==2 && !gsv.m_graphics_frame_initialized);
+    const std::array<u32,16> bootstrap={
+        0x14,0x8000000c,2,1,0xabc,0,7,0x80000000,0,0,0,0,0,0,0,0
+    };
+    assert(gsv.m_bootstrap.Initialize(bootstrap,true)==GB::Status::Success);
+    ctx.reply=99;
+    gsv.ConfigureGraphicsFrameContext(ctx);
+    assert(ctx.reply==2 && !gsv.m_graphics_frame_initialized);
+    const std::array<u32,2> complete{0x75,0};
+    assert(gsv.m_bootstrap.Complete(complete)==GB::Status::Success);
+    // Opposite order, repeat and standard order all succeed.
+    for (u32 cmd : {1102u,1102u,1101u,1101u,1102u}) {
+        ctx.command=cmd;
+        ctx.request={16+cmd,0};
+        ctx.reply=99;
+        gsv.ConfigureGraphicsFrameContext(ctx);
+        assert(ctx.reply==0 && gsv.m_graphics_frame_initialized);
+    }
+    ctx.command=1101;
+    ctx.request={16+1101,1};
+    ctx.reply=99;
+    gsv.ConfigureGraphicsFrameContext(ctx);
+    assert(ctx.reply==1 && gsv.m_graphics_frame_initialized);
+    ctx.command=1102;
+    ctx.request={16+1101,0};
+    ctx.reply=99;
+    gsv.ConfigureGraphicsFrameContext(ctx);
+    assert(ctx.reply==1 && gsv.m_graphics_frame_initialized);
+    ctx.command=1103;
+    ctx.request={16+1103,0};
+    ctx.reply=99;
+    gsv.ConfigureGraphicsFrameContext(ctx);
+    assert(ctx.reply==1 && gsv.m_graphics_frame_initialized);
+}
+""".replace("__REAL_FRAME_HANDLER__",frame_owner)
+compilers=list(dict.fromkeys(filter(None,(shutil.which("clang++"),shutil.which("g++")))))
+assert compilers, "missing C++ compiler for real GraphicsFrame permission owner"
+with tempfile.TemporaryDirectory(prefix="encore-ns2-gsv-frame-") as tmp:
+    source=Path(tmp)/"graphics_frame.cpp"
+    source.write_text(frame_harness)
+    for compiler in compilers:
+        binary=Path(tmp)/(Path(compiler).name+"-graphics-frame")
+        subprocess.run([compiler,"-std=c++20","-Wall","-Wextra","-Werror",
+                        "-O1","-fsanitize=undefined","-fno-sanitize-recover=all",
+                        "-I",str(R/"encore-active/eden/src"),str(source),"-o",str(binary)],
+                       check=True,timeout=60)
+        subprocess.run([str(binary)],check=True,timeout=20)
+print("NS2_GSV_FRAME_PERMISSION_REAL_CPP_PASS 1101=repeat 1102=unordered preboot=denied bad_ipc=denied 1111_gate=preserved")

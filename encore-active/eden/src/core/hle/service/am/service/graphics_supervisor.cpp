@@ -2980,14 +2980,14 @@ void IGraphicsSupervisor::ConfigureGraphicsFrameContext(HLERequestContext& ctx) 
         const std::scoped_lock lock{m_graphics_frame_mutex};
         result = Kernel::ResultInvalidState;
         if (m_bootstrap.CurrentPhase() == GB::Phase::Ready) {
-            if (command_id == 1101 && !m_graphics_frame_created) {
-                m_graphics_frame_created = true;
-                result = ResultSuccess;
-            } else if (command_id == 1102 && m_graphics_frame_created &&
-                       !m_graphics_frame_initialized) {
+            // EglantinePS5 and Lichii handle 1101/1102 as independent
+            // permission checks. Neither command creates a host object,
+            // so ordering/repetition must not reject an authenticated SDK
+            // client. 1102 additionally admits later bounded 1111-1113
+            // scheduling-policy requests, without changing GPU/VI2 lifetime.
+            if (command_id == 1102)
                 m_graphics_frame_initialized = true;
-                result = ResultSuccess;
-            }
+            result = ResultSuccess;
         }
     }
     IPC::ResponseBuilder rb{ctx, 2};
