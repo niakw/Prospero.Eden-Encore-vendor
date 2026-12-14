@@ -30,6 +30,13 @@ public:
         Word pc;
         std::size_t consumed;
         std::string_view error;
+        // Only populated when the 1M-instruction safety ceiling is reached.
+        // No per-step tracing, guest code dump, or change to accepted macros.
+        Word loop_remaining{};
+        Word loop_first{};
+        Word loop_last{};
+        std::array<Word, 2> pc_ops{};
+        std::array<Word, 2> pc_immediates{};
     };
 
     // One instruction's fields, decoded once and reused while its words stay the same (macro
@@ -261,7 +268,23 @@ public:
             if (loop_count && pc == loop_end) { --loop_count; next_pc = loop_start + 1; }
             pc = next_pc;
         }
-        if (error.empty()) error = "instruction limit exceeded";
+        if (error.empty()) {
+            // The console's identical 0xe18/PC 0x64 failures cannot tell a
+            // legitimate oversized native LOOP from a self-branch or wrong
+            // uploaded code. Preserve just the terminal control-flow state:
+            // a single fatal receipt, with no guest instruction words.
+            Result rejected{false, pc, consumed, "instruction limit exceeded"};
+            rejected.loop_remaining = loop_count;
+            rejected.loop_first = loop_start;
+            rejected.loop_last = loop_end;
+            if (static_cast<std::size_t>(pc) * 3 + 2 < code.size()) {
+                const Decoded next = Decode(
+                    {code[pc * 3 + 2], code[pc * 3 + 1], code[pc * 3]});
+                rejected.pc_ops = next.op;
+                rejected.pc_immediates = next.imm;
+            }
+            return rejected;
+        }
         return {false, pc, consumed, error};
     }
 

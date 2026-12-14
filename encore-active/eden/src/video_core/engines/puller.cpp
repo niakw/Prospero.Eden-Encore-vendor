@@ -1286,6 +1286,18 @@ void Puller::CallNative3D(DmaPusher& pusher, u32 method,
                 static_cast<int>((std::min)(cause.size(), std::size_t{96})),
                 cause.data(), native_macro_method, outcome.pc,
                 outcome.consumed, native_parameters.size());
+            // One fatal-only discriminator for a native SDK macro which
+            // consumed all arguments but kept running at the instruction
+            // ceiling. No proprietary code or guest-memory words are logged.
+            if (cause == "instruction limit exceeded" && written >= 0 &&
+                static_cast<std::size_t>(written) < detail.size()) {
+                std::snprintf(detail.data() + written, detail.size() - written,
+                              " loop_rem=%u loop=%x-%x pc_op=%u,%u pc_imm=%x,%x",
+                              outcome.loop_remaining, outcome.loop_first,
+                              outcome.loop_last, outcome.pc_ops[0],
+                              outcome.pc_ops[1], outcome.pc_immediates[0],
+                              outcome.pc_immediates[1]);
+            }
             // Only on a rejected GPU-method output: report its register
             // index once in the existing fatal message. The invoked macro
             // number (e.g. 0xe18) is NOT necessarily the emitted method.

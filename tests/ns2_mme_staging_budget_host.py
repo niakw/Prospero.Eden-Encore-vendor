@@ -68,7 +68,42 @@ static std::unique_ptr<State> Init(bool invalid_after_loop) {
     assert(state->BindPosition(0));
     return state;
 }
+static void VerifyInstructionBudget() {
+    // The production TU104 interpreter must distinguish a huge finite LOOP
+    // from a branch that never advances. Both fail safely at the same cap.
+    const std::array<Instruction, 3> program{
+        Encode(false, 23, 28, 2, 0),  // LOOP(LOAD0, two-instruction body)
+        Encode(false, 0, 24, 0, 0),   // No methods emitted
+        Encode(true, 0, 24, 0, 0)
+    };
+    std::array<Word, 9> code{};
+    for (std::size_t i = 0; i < program.size(); ++i)
+        for (std::size_t w = 0; w < 3; ++w)
+            code[i * 3 + w] = program[i][w];
+    const auto read = [](Word) { return Word{0}; };
+    const auto emit = [](Word, Word) { return true; };
+    Tegra::TuringMacroInterpreter interpreter;
+    std::vector<Word> huge{Word{2'000'000}};
+    const auto exceeded = interpreter.Execute(
+        std::span<const Word>{code}, 0, huge, read, emit);
+    assert(!exceeded.success && exceeded.error == "instruction limit exceeded");
+    assert(exceeded.pc == 1 && exceeded.consumed == 1);
+    assert(exceeded.loop_remaining == 1'000'000);
+    assert(exceeded.loop_first == 0 && exceeded.loop_last == 1);
+    assert(exceeded.pc_ops[0] == 0 && exceeded.pc_immediates[0] == 0);
+
+    const Instruction self_branch = Encode(false, 24, 24, 0, 0);
+    std::vector<Word> empty;
+    const auto stalled = interpreter.Execute(
+        std::span<const Word>{self_branch}, 0, empty, read, emit);
+    assert(!stalled.success && stalled.error == "instruction limit exceeded");
+    assert(stalled.pc == 0 && stalled.consumed == 0);
+    assert(stalled.loop_remaining == 0 && stalled.pc_ops[0] == 24);
+    assert(stalled.pc_immediates[0] == 0);
+    std::puts("NS2_MME_LIMIT_FRONTIER_PASS finite_oversize=1 branch_loop=1");
+}
 int main() {
+    VerifyInstructionBudget();
     // The valid stream exceeds the old staging ceiling but remains well
     // below the interpreter's existing one-million-step loop limit.
     constexpr Word iterations=65540;
