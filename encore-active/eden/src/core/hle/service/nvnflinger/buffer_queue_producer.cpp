@@ -907,9 +907,17 @@ Status BufferQueueProducer::SetPreallocatedBuffer(s32 slot,
 
     std::unique_lock lock{core->mutex};
 
+    // Keep an existing producer slot intact if an external buffer cannot
+    // acquire its NvMap duplicate + SMMU pin. Publishing an unowned image
+    // turns a normal transient pin failure into a blank VI/VI2 frame.
+    auto graphic_buffer = std::make_shared<GraphicBuffer>(nvmap, buffer);
+    if (!graphic_buffer->HasValidNvMapBacking()) {
+        return Status::BadValue;
+    }
+
     slots[slot] = {};
     slots[slot].fence = Fence::NoFence();
-    slots[slot].graphic_buffer = std::make_shared<GraphicBuffer>(nvmap, buffer);
+    slots[slot].graphic_buffer = std::move(graphic_buffer);
     slots[slot].frame_number = 0;
 
     // Most games preallocate a buffer and pass a valid buffer here. However, it is possible for

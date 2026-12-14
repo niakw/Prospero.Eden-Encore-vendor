@@ -122,6 +122,7 @@ jobs:
           python3 -B tests/ns2_recent_svc_fault_trace_host.py
           python3 -B tests/ns2_ipc_started_thread_handoff_source.py
           python3 -B tests/ns2_gpu_identity_mapping_source.py
+          python3 -B tests/ns2_graphic_buffer_nvmap_ownership_host.py
           python3 -B tests/ns2_nvhost_unknown_node_fallback_source.py
           python3 -B tests/ns2_getinfo_page_size_source.py
           python3 -B tests/ns2_getinfo_vamm_region_source.py

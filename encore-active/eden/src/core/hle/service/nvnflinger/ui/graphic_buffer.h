@@ -108,8 +108,16 @@ public:
                            std::shared_ptr<NvGraphicBuffer> buffer);
     ~GraphicBuffer();
 
+    // A guest-provided buffer is usable only if the matching NvMap duplicate
+    // and SMMU pin were both acquired. Empty/locally allocated buffers retain
+    // their historic semantics (including the HOS zero-ID sentinel).
+    [[nodiscard]] bool HasValidNvMapBacking() const noexcept {
+        return !m_nvmap || BufferId() == 0 || m_has_nvmap_pin;
+    }
+
 private:
     Service::Nvidia::NvCore::NvMap* m_nvmap{};
+    bool m_has_nvmap_pin{};
 };
 
 } // namespace Service::android

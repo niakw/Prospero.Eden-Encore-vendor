@@ -21,15 +21,30 @@ GraphicBuffer::GraphicBuffer(Service::Nvidia::NvCore::NvMap& nvmap,
                              std::shared_ptr<NvGraphicBuffer> buffer)
     : NvGraphicBuffer(GetBuffer(buffer)), m_nvmap(std::addressof(nvmap)) {
     if (this->BufferId() > 0) {
-        m_nvmap->DuplicateHandle(this->BufferId(), true);
-        m_nvmap->PinHandle(this->BufferId(), false);
+        // DuplicateHandle's legacy void API conceals a failed duplicate.
+        // Acquire the exact handle under its own mutex before pinning. Never
+        // unpin/free another owner's count if this acquisition fails.
+        bool duplicated = false;
+        if (const auto handle = m_nvmap->GetHandle(this->BufferId())) {
+            duplicated = handle->Duplicate(true) == Nvidia::NvResult::Success;
+        }
+        if (!duplicated) {
+            return;
+        }
+        if (!m_nvmap->PinHandle(this->BufferId(), false)) {
+            // The duplicate succeeded but mapping did not. Roll it back
+            // exactly once; the destructor has no ownership to release.
+            (void)m_nvmap->FreeHandle(this->BufferId(), true);
+            return;
+        }
+        m_has_nvmap_pin = true;
     }
 }
 
 GraphicBuffer::~GraphicBuffer() {
-    if (m_nvmap != nullptr && this->BufferId() > 0) {
+    if (m_has_nvmap_pin) {
         m_nvmap->UnpinHandle(this->BufferId());
-        m_nvmap->FreeHandle(this->BufferId(), true);
+        (void)m_nvmap->FreeHandle(this->BufferId(), true);
     }
 }
 
