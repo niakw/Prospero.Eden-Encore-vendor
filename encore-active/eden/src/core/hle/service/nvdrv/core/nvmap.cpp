@@ -412,13 +412,24 @@ void NvMap::UnmapAllHandles(NvCore::SessionId session_id) {
     }();
 
     for (auto& [id, handle] : handles_copy) {
+        s32 guest_references{};
         {
             std::scoped_lock lk{handle->mutex};
-            if (handle->session_id.id != session_id.id || handle->dupes <= 0) {
+            if (handle->session_id.id != session_id.id || handle->native_retired) {
                 continue;
             }
+            // FromId adds guest references to this same NvMap handle. The
+            // final session close must drain all of them before the SMMU
+            // ASID and heap mapper are destroyed, not just one per handle.
+            guest_references = handle->dupes;
         }
-        FreeHandle(id, false);
+        // Snapshot the count while locked: a corrupt or newly retired handle
+        // must never turn session teardown into an unbounded retry loop.
+        for (s32 ref = 0; ref < guest_references; ++ref) {
+            if (!FreeHandle(id, false)) {
+                break;
+            }
+        }
     }
 }
 

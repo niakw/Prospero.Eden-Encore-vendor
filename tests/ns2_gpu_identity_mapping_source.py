@@ -2313,3 +2313,105 @@ with tempfile.TemporaryDirectory(prefix="encore-ns2-sem-page-owner-") as tmp:
         executed=subprocess.run([str(binary)],capture_output=True,text=True,timeout=15)
         assert executed.returncode==0,(opt,executed.stderr[-3500:])
 print("NS2_GPU_SEMAPHORE_PRODUCER_ALIAS_HOST_PASS compiled_owner=1 physical_alias=1 exact_retirement=1 epoch=1 word_isolation=1")
+
+
+# Compile the actual selected NvMap::UnmapAllHandles implementation in a
+# small owner harness. A guest FromId duplication must be fully retired on
+# last-session close; a different session and internal owner must survive.
+# Replacing the method with the old one-FreeHandle-per-ID implementation
+# makes the duplicate-count assertions fail.
+import os
+import subprocess
+import tempfile
+
+nvmap_owner = (R / "encore-active/eden/src/core/hle/service/nvdrv/core/nvmap.cpp").read_text()
+nvmap_cleanup = "void NvMap::UnmapAllHandles(" + nvmap_owner.split(
+    "void NvMap::UnmapAllHandles(", 1)[1].split(
+    "\n\n} // namespace Service::Nvidia::NvCore", 1)[0]
+assert "guest_references = handle->dupes;" in nvmap_cleanup
+assert "if (!FreeHandle(id, false))" in nvmap_cleanup
+close_harness = r"""
+#include <cassert>
+#include <cstddef>
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+using s32 = std::int32_t;
+namespace Service::Nvidia::NvCore {
+struct SessionId { std::size_t id; };
+struct NvMap {
+    struct Handle {
+        std::mutex mutex;
+        SessionId session_id{};
+        s32 dupes{};
+        s32 internal_dupes{};
+        bool native_retired{};
+    };
+    std::map<int, std::shared_ptr<Handle>> handles;
+    std::mutex handles_lock;
+    std::map<int, int> releases;
+    std::optional<int> FreeHandle(int id, bool internal) {
+        std::shared_ptr<Handle> handle;
+        {
+            std::scoped_lock lk{handles_lock};
+            const auto it = handles.find(id);
+            if (it == handles.end()) return {};
+            handle = it->second;
+        }
+        std::scoped_lock lk{handle->mutex};
+        if (internal || handle->native_retired || handle->dupes <= 0) return {};
+        --handle->dupes;
+        ++releases[id];
+        if (handle->dupes == 0 && handle->internal_dupes == 0) {
+            std::scoped_lock map_lock{handles_lock};
+            handles.erase(id);
+        }
+        return 1;
+    }
+    void UnmapAllHandles(SessionId session_id);
+};
+/* SELECTED_NVMAP_CLEANUP */
+} // namespace Service::Nvidia::NvCore
+int main() {
+    using namespace Service::Nvidia::NvCore;
+    NvMap nvmap;
+    const auto add = [&](int id, int session, s32 dupes,
+                         s32 internal = 0, bool retired = false) {
+        auto handle = std::make_shared<NvMap::Handle>();
+        handle->session_id = {static_cast<std::size_t>(session)};
+        handle->dupes = dupes;
+        handle->internal_dupes = internal;
+        handle->native_retired = retired;
+        nvmap.handles.emplace(id, std::move(handle));
+    };
+    add(4, 1, 1);
+    add(8, 1, 3);  // FromId twice
+    add(12, 2, 2); // unrelated session must remain mapped
+    add(16, 1, 4, 1); // guest retires, internal owner stays
+    add(20, 1, 1, 0, true); // native-retired handle is not released again
+    nvmap.UnmapAllHandles({1});
+    assert(!nvmap.handles.contains(4) && !nvmap.handles.contains(8));
+    assert(nvmap.handles.contains(12));
+    assert(nvmap.handles.contains(16));
+    assert(nvmap.handles.at(16)->dupes == 0);
+    assert(nvmap.handles.at(16)->internal_dupes == 1);
+    assert(nvmap.handles.contains(20));
+    assert(nvmap.releases[8] == 3 && nvmap.releases[16] == 4);
+    nvmap.UnmapAllHandles({2});
+    assert(!nvmap.handles.contains(12));
+    assert(nvmap.releases[12] == 2);
+}
+""".replace("/* SELECTED_NVMAP_CLEANUP */", nvmap_cleanup)
+with tempfile.TemporaryDirectory(prefix="encore-nvmap-session-") as tmp:
+    source = os.path.join(tmp, "close.cpp")
+    binary = os.path.join(tmp, "close")
+    with open(source, "w") as file:
+        file.write(close_harness)
+    subprocess.run([os.environ.get("CXX", "clang++"), "-std=c++20",
+                    "-Wall", "-Wextra", "-Werror", "-O1",
+                    "-fsanitize=address,undefined", source, "-o", binary],
+                   check=True, timeout=60)
+    subprocess.run([binary], check=True, timeout=20)
+print("NS2_NVMAP_SESSION_CLOSE_DUPLICATES_HOST_PASS guest_refs=all foreign=preserved internal=preserved")
