@@ -8,6 +8,7 @@
 #include <cstdio>
 #endif
 #include <algorithm>
+#include <limits>
 
 #include <boost/container/small_vector.hpp>
 
@@ -117,7 +118,13 @@ void nvdisp_disp0::Composite(std::span<const Nvnflinger::HwcLayer> sorted_layers
         NvCore::SessionId session_id{};
         if (handle) {
             std::scoped_lock lock{handle->mutex};
-            if (handle->allocated && !handle->native_retired) {
+            // An unpinned NVMap SMMU address can remain nonzero in the
+            // eviction queue, but its mapping is reclaimable by any new
+            // pin. Never submit that stale address to async presentation.
+            // Also reject an out-of-range layer offset before GPU sampling.
+            if (handle->allocated && !handle->native_retired &&
+                handle->pins > 0 && layer.offset < handle->size &&
+                handle->d_address <= std::numeric_limits<u64>::max() - layer.offset) {
                 buffer_address = handle->d_address;
                 session_id = handle->session_id;
             }

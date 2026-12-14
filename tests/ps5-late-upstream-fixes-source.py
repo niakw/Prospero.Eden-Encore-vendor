@@ -92,6 +92,9 @@ assert composite.index("if (invalid_fence)") < composite.index(
 assert "const auto handle = nvmap.GetHandle(layer.buffer_handle);" in composite
 assert "std::scoped_lock lock{handle->mutex};" in composite
 assert "handle->allocated && !handle->native_retired" in composite
+assert "handle->pins > 0" in composite
+assert "layer.offset < handle->size" in composite
+assert "handle->d_address <= std::numeric_limits<u64>::max() - layer.offset" in composite
 assert composite.index("if (!buffer_address)") < composite.index(
     "output_layers.emplace_back(")
 assert composite.index("if (!buffer_address)") < composite.index(
