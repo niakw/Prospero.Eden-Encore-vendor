@@ -2330,9 +2330,10 @@ nvmap_cleanup = "void NvMap::UnmapAllHandles(" + nvmap_owner.split(
     "\n\n} // namespace Service::Nvidia::NvCore", 1)[0]
 assert "guest_references = handle->dupes;" in nvmap_cleanup
 assert "if (!FreeHandle(id, false))" in nvmap_cleanup
-assert "handle->internal_dupes == 0" in nvmap_cleanup
-assert "handle->pins == 0 && handle->device_locked" in nvmap_cleanup
-assert "UnlockHandleMemory(session_id.id, last_lock)" in nvmap_cleanup
+assert "UnlockHandleMemory(" not in nvmap_cleanup
+assert "handle->device_share_owner.SetObject(process);" in (
+    R / "encore-active/eden/src/core/hle/service/nvdrv/devices/nvmap.cpp").read_text()
+assert "NvMap::Handle::~Handle()" in nvmap_owner
 close_harness = r"""
 #include <cassert>
 #include <cstddef>
@@ -2417,13 +2418,12 @@ int main() {
     assert(nvmap.handles.at(16)->internal_dupes == 1);
     assert(nvmap.handles.contains(20));
     assert(nvmap.releases[8] == 3 && nvmap.releases[16] == 4);
-    assert(nvmap.unlocks[1] == 2);
     assert(nvmap.handles.at(16)->device_locked);
-    assert(!nvmap.handles.contains(24) && nvmap.unlocks[2] == 0);
+    assert(!nvmap.handles.contains(24) && nvmap.unlocks[1] == 0);
     nvmap.UnmapAllHandles({2});
     assert(!nvmap.handles.contains(12));
     assert(nvmap.releases[12] == 2);
-    assert(nvmap.unlocks[2] == 1 && nvmap.unlocks[1] == 2);
+    assert(nvmap.unlocks[2] == 0 && nvmap.unlocks[1] == 0);
 }
 """.replace("/* SELECTED_NVMAP_CLEANUP */", nvmap_cleanup)
 with tempfile.TemporaryDirectory(prefix="encore-nvmap-session-") as tmp:
@@ -2436,4 +2436,4 @@ with tempfile.TemporaryDirectory(prefix="encore-nvmap-session-") as tmp:
                     "-fsanitize=address,undefined", source, "-o", binary],
                    check=True, timeout=60)
     subprocess.run([binary], check=True, timeout=20)
-print("NS2_NVMAP_SESSION_CLOSE_DUPLICATES_HOST_PASS guest_refs=all foreign=preserved internal=preserved ioctl_lock=once gpu_alias=no_unlock")
+print("NS2_NVMAP_SESSION_CLOSE_DUPLICATES_HOST_PASS guest_refs=all foreign=preserved internal=preserved no_premature_unlock=1")

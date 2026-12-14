@@ -41,9 +41,7 @@ GraphicBuffer::GraphicBuffer(Service::Nvidia::NvCore::NvMap& nvmap,
         if (!m_nvmap->PinHandle(this->BufferId(), false)) {
             // The duplicate succeeded but mapping did not. Roll it back
             // exactly once; the destructor has no ownership to release.
-            const auto freed = m_nvmap->FreeHandle(this->BufferId(), true);
-            if (freed && freed->can_unlock)
-                m_nvmap->UnlockHandleMemory(m_session_id, *freed);
+            (void)m_nvmap->FreeHandle(this->BufferId(), true);
             return;
         }
         m_has_nvmap_pin = true;
@@ -53,9 +51,7 @@ GraphicBuffer::GraphicBuffer(Service::Nvidia::NvCore::NvMap& nvmap,
 GraphicBuffer::~GraphicBuffer() {
     if (m_has_nvmap_pin) {
         m_nvmap->UnpinHandle(this->BufferId());
-        const auto freed = m_nvmap->FreeHandle(this->BufferId(), true);
-        if (freed && freed->can_unlock)
-            m_nvmap->UnlockHandleMemory(m_session_id, *freed);
+        (void)m_nvmap->FreeHandle(this->BufferId(), true);
     }
     // Always drop the lease, including failed duplicate/pin admission.
     // Final ASID and process teardown must happen after the last unpin,

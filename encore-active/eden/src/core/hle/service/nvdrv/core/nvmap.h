@@ -18,6 +18,7 @@
 
 #include "common/bit_field.h"
 #include "common/common_types.h"
+#include "core/hle/kernel/k_auto_object.h"
 #include "core/hle/service/nvdrv/core/container.h"
 #include "core/hle/service/nvdrv/nvdata.h"
 
@@ -87,7 +88,13 @@ public:
         DAddr d_address{}; //!< The memory location in the device's AS that this handle corresponds
                            //!< to, this can also be in the nvdrv tmem
 
-        Handle(u64 size, Id id);
+        // One successful nvmap::IocAlloc shares the guest pages exactly once.
+        // Unlike the guest FD, an external shared_ptr can outlive the last
+        // duplicate, so the exact owner must release the device share.
+        Kernel::KScopedAutoObject<Kernel::KProcess> device_share_owner;
+
+        Handle(Kernel::KernelCore& kernel, u64 size, Id id);
+        ~Handle();
 
         /**
          * @brief Sets up the handle with the given memory config, can allocate memory from the tmem
@@ -122,7 +129,7 @@ public:
         u64 address;       //!< Address the handle referred to before deletion
         u64 size;          //!< Page-aligned handle size
         bool was_uncached; //!< If the handle was allocated as uncached
-        bool was_device_locked; //!< Whether a guest page-table device lock was acquired
+        bool was_device_locked; //!< Diagnostic: IocAlloc acquired a guest page lock
         bool can_unlock;   //!< If the address region is ready to be unlocked
     };
 
@@ -149,7 +156,6 @@ public:
     // presentation, including after the last guest NVDRV FD is closed.
     [[nodiscard]] std::optional<std::size_t> RetainHandleSession(Handle::Id handle);
     void ReleaseHandleSession(std::size_t session_id);
-    void UnlockHandleMemory(std::size_t session_id, const FreeInfo& info);
 
     /**
      * @brief When this has been called an equal number of times to `PinHandle` for the supplied

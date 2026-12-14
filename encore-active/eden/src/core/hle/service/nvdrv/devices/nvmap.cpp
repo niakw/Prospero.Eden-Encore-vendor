@@ -174,6 +174,9 @@ NvResult nvmap::IocAlloc(IocAllocParams& params, DeviceFD fd) {
     }
     {
         const std::scoped_lock lock(handle_description->mutex);
+        // The allocated handle retains the exact originating KProcess.
+        // This owns ONE page-table share until its final shared_ptr expires.
+        handle_description->device_share_owner.SetObject(process);
         handle_description->device_locked = true;
     }
     return result;
@@ -288,14 +291,9 @@ NvResult nvmap::IocFree(IocFreeParams& params, DeviceFD fd) {
         return NvResult::BadValue;
     }
     if (auto freeInfo{file.FreeHandle(params.handle, false)}) {
-        auto* const process = session->process;
-        // Unallocated or rolled-back handles never acquired a device lock.
-        if (freeInfo->can_unlock && freeInfo->was_device_locked &&
-            freeInfo->address != 0) {
-            ASSERT(process->GetPageTable()
-                       .UnlockForDeviceAddressSpace(freeInfo->address, freeInfo->size)
-                       .IsSuccess());
-        }
+        // A successful IocAlloc owns one device page-table share in its
+        // NvMap::Handle, not in this ioctl or the caller's FD. FreeHandle
+        // may leave other owners alive and must never unlock early.
         params.address = freeInfo->address;
         params.size = static_cast<u32>(freeInfo->size);
         params.flags.raw = 0;

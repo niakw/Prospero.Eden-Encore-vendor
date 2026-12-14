@@ -16,15 +16,25 @@ device = (root / "encore-active/eden/src/core/hle/service/nvdrv/devices/nvmap.cp
 assert "bool device_locked{};" in (root / "encore-active/eden/src/core/hle/service/nvdrv/core/nvmap.h").read_text()
 assert "bool was_device_locked;" in (root / "encore-active/eden/src/core/hle/service/nvdrv/core/nvmap.h").read_text()
 assert "handle_description->device_locked = true;" in device
-assert "freeInfo->was_device_locked" in device
-assert "info.was_device_locked" in nvmap
+assert "handle_description->device_share_owner.SetObject(process);" in device
+# Unlike ioctl-controlled retirement, the true owner is the final Handle
+# shared_ptr, which is allowed to outlive guest free or CloseSession.
+nvmap_header = (root / "encore-active/eden/src/core/hle/service/nvdrv/core/nvmap.h").read_text()
+assert "Kernel::KScopedAutoObject<Kernel::KProcess> device_share_owner;" in nvmap_header
+share_destructor = nvmap.split("NvMap::Handle::~Handle() {", 1)[1].split(
+    "NvResult NvMap::Handle::Alloc(", 1)[0]
+assert "device_share_owner.IsNotNull()" in share_destructor
+assert "UnlockForDeviceAddressSpace(address, size)" in share_destructor
+assert "UnlockForDeviceAddressSpace(" not in device.split("NvResult nvmap::IocFree(", 1)[1]
+assert "UnlockHandleMemory(" not in nvmap
+assert "UnlockHandleMemory(" not in src
 assert "bool m_has_nvmap_pin{};" in hdr
 assert "bool m_has_session_lease{};" in hdr
 assert "std::size_t m_session_id{};" in hdr
 assert "const auto session = m_nvmap->RetainHandleSession(this->BufferId());" in src
 assert "if (!session) return;" in src
 assert "m_nvmap->ReleaseHandleSession(m_session_id);" in src
-assert "m_nvmap->UnlockHandleMemory(m_session_id, *freed);" in src
+assert "m_nvmap->UnlockHandleMemory(" not in src
 assert src.index("RetainHandleSession(this->BufferId())") < src.index(
     "handle->Duplicate(true)") < src.index("PinHandle(this->BufferId(), false)")
 assert src.index("m_nvmap->UnpinHandle(this->BufferId())") < src.rindex(
@@ -42,9 +52,8 @@ assert "duplicated = handle->Duplicate(true) == Nvidia::NvResult::Success;" in s
 assert "if (!m_nvmap->PinHandle(this->BufferId(), false))" in src
 assert "m_has_nvmap_pin = true;" in src
 assert "if (m_has_nvmap_pin) {" in src
-assert src.count("const auto freed = m_nvmap->FreeHandle(this->BufferId(), true);") == 2
-assert src.count("m_nvmap->UnlockHandleMemory(m_session_id, *freed);") == 2
-assert "if (freed && freed->can_unlock)" in src
+assert src.count("(void)m_nvmap->FreeHandle(this->BufferId(), true);") == 2
+assert "if (freed && freed->can_unlock)" not in src
 assert "return NvResult::BadValue;" in nvmap.split("NvResult NvMap::Handle::Duplicate(", 1)[1].split(
     "NvMap::NvMap(", 1)[0]
 prealloc = producer.split("Status BufferQueueProducer::SetPreallocatedBuffer(", 1)[1].split(
@@ -237,6 +246,137 @@ with tempfile.TemporaryDirectory(prefix="encore-graphic-nvmap-") as tmp:
                    check=True, timeout=60)
     subprocess.run([str(binary)], check=True, timeout=20)
 print("NS2_GRAPHIC_NVMAP_OWNERSHIP_HOST_PASS valid=1 retired=1 rollback=1 missing=1 zero_id=1")
+
+# Compile the actual selected NvMap Handle constructor and destructor. These
+# own exactly one device share, independent of FD, GraphicBuffer and retained
+# GetHandle lookups. The test reproduces Lichii #3476's guest-first leak with
+# the Encore production destructor and verifies process lifetime too.
+handle_owner_methods = "NvMap::Handle::Handle(" + nvmap.split(
+    "NvMap::Handle::Handle(", 1)[1].split("NvResult NvMap::Handle::Alloc(", 1)[0]
+device_share_harness = r"""
+#include <cassert>
+#include <cstdint>
+#include <memory>
+using u32 = std::uint32_t;
+using u64 = std::uint64_t;
+#define LOG_ERROR(...) ((void)0)
+namespace Kernel {
+struct KernelCore {};
+struct Result {
+    int raw{};
+    bool IsError() const { return false; }
+};
+struct PageTable {
+    int* shares{};
+    Result UnlockForDeviceAddressSpace(u64 address, u64 size) {
+        assert(address == 0x2000 && size == 0x1000 && *shares > 0);
+        --*shares;
+        return {};
+    }
+};
+struct KProcess {
+    PageTable page_table;
+    int refs{};
+    void Open(KernelCore&) { ++refs; }
+    void Close(KernelCore&) { assert(refs > 0); --refs; }
+    PageTable& GetPageTable() { return page_table; }
+};
+template <typename T>
+struct KScopedAutoObject {
+    KernelCore& kernel;
+    T* pointer{};
+    explicit KScopedAutoObject(KernelCore& k) : kernel(k) {}
+    ~KScopedAutoObject() { if (pointer) pointer->Close(kernel); }
+    bool IsNotNull() const { return pointer != nullptr; }
+    T* operator->() { return pointer; }
+    void SetObject(T* p) {
+        if (pointer) pointer->Close(kernel);
+        pointer = p;
+        if (pointer) pointer->Open(kernel);
+    }
+};
+}
+namespace Service::Nvidia::NvCore {
+struct NvMap {
+    struct Handle {
+        using Id = u32;
+        u64 size{}, aligned_size{}, orig_size{}, address{};
+        Id id{};
+        struct Flags { u32 raw{}; } flags;
+        Kernel::KScopedAutoObject<Kernel::KProcess> device_share_owner;
+        Handle(Kernel::KernelCore&, u64, Id);
+        ~Handle();
+    };
+};
+}
+namespace Service::Nvidia::NvCore {
+__EXACT_HANDLE_METHODS__
+}
+int main() {
+    using Service::Nvidia::NvCore::NvMap;
+    Kernel::KernelCore kernel;
+    int shared{};
+    Kernel::KProcess process{{&shared}};
+    const auto acquire = [&](u32 id) {
+        auto handle = std::make_shared<NvMap::Handle>(kernel, 0x1000, id);
+        handle->address = 0x2000;
+        ++shared;  // Exactly one successful IocAlloc page-table device share.
+        handle->device_share_owner.SetObject(&process);
+        return handle;
+    };
+    {
+        auto guest = acquire(4);
+        auto display = guest;
+        guest.reset();  // Guest last ref goes first.
+        assert(shared == 1 && process.refs == 1);
+        display.reset();
+        assert(shared == 0 && process.refs == 0);
+    }
+    {
+        auto guest = acquire(8);
+        auto display = guest;
+        display.reset();  // Display goes first.
+        assert(shared == 1);
+        guest.reset();
+        assert(shared == 0);
+    }
+    {
+        auto guest = acquire(12);
+        auto display = guest;
+        auto held_lookup = guest; // Temporarily retained GetHandle shared_ptr.
+        guest.reset();
+        display.reset();
+        assert(shared == 1 && process.refs == 1);
+        held_lookup.reset(); // Last owner, not last ioctl, returns the share.
+        assert(shared == 0 && process.refs == 0);
+    }
+    {
+        auto first = acquire(16);
+        auto overlapping = acquire(20); // Two separate real page-table shares.
+        assert(shared == 2 && process.refs == 2);
+        first.reset();
+        assert(shared == 1 && process.refs == 1);
+        overlapping.reset();
+        assert(shared == 0 && process.refs == 0);
+    }
+    {
+        auto unallocated = std::make_shared<NvMap::Handle>(kernel, 0x1000, 24);
+        unallocated->address = 0x2000;
+        // A failed IocAlloc never sets device_share_owner.
+    }
+    assert(shared == 0 && process.refs == 0);
+}
+""".replace("__EXACT_HANDLE_METHODS__", handle_owner_methods)
+with tempfile.TemporaryDirectory(prefix="encore-nvmap-device-share-") as tmp:
+    source = Path(tmp) / "device_share.cpp"
+    binary = Path(tmp) / "device_share"
+    source.write_text(device_share_harness)
+    subprocess.run([os.environ.get("CXX", "clang++"), "-std=c++20", "-Wall",
+                    "-Wextra", "-Werror", "-O1", "-g",
+                    "-fsanitize=address,undefined", str(source), "-o", str(binary)],
+                   check=True, timeout=60)
+    subprocess.run([str(binary)], check=True, timeout=20)
+print("NS2_NVMAP_FINAL_DEVICE_SHARE_OWNER_HOST_PASS guest_first=1 display_first=1 held_lookup=1 overlapping=2 failed_alloc=0 process_ref=0")
 
 
 # Compile the production SetPreallocatedBuffer method itself. Refuse an

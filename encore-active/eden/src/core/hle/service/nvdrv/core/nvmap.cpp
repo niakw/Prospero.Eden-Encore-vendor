@@ -22,9 +22,22 @@ using Core::Memory::YUZU_PAGESIZE;
 constexpr size_t BIG_PAGE_SIZE = YUZU_PAGESIZE * 16;
 
 namespace Service::Nvidia::NvCore {
-NvMap::Handle::Handle(u64 size_, Id id_)
-    : size(size_), aligned_size(size), orig_size(size), id(id_) {
+NvMap::Handle::Handle(Kernel::KernelCore& kernel, u64 size_, Id id_)
+    : size(size_), aligned_size(size), orig_size(size), id(id_), device_share_owner{kernel} {
     flags.raw = 0;
+}
+
+NvMap::Handle::~Handle() {
+    // Unlock the original guest page table only when the very last shared
+    // owner is gone, including transient GetHandle lookups after guest free.
+    // The scoped process reference outlives this call and then closes itself.
+    if (device_share_owner.IsNotNull()) {
+        const auto result =
+            device_share_owner->GetPageTable().UnlockForDeviceAddressSpace(address, size);
+        if (result.IsError()) {
+            LOG_ERROR(Service_NVDRV, "NVMap final device-share unlock failed: {:#x}", result.raw);
+        }
+    }
 }
 
 NvResult NvMap::Handle::Alloc(Flags pFlags, u32 pAlign, u8 pKind, u64 pAddress,
@@ -143,7 +156,7 @@ NvResult NvMap::CreateHandle(u64 size, std::shared_ptr<NvMap::Handle>& result_ou
     }
 
     u32 id{next_handle_id.fetch_add(HandleIdIncrement, std::memory_order_relaxed)};
-    auto handle_description{std::make_shared<Handle>(size, id)};
+    auto handle_description{std::make_shared<Handle>(host1x.System().Kernel(), size, id)};
     AddHandle(handle_description);
 
     result_out = handle_description;
@@ -302,23 +315,6 @@ void NvMap::ReleaseHandleSession(std::size_t session_id) {
     core.CloseSession(NvCore::SessionId{session_id});
 }
 
-void NvMap::UnlockHandleMemory(std::size_t session_id, const FreeInfo& info) {
-    // The corresponding GraphicBuffer still holds its internal NVDRV
-    // session lease, so its KProcess and page table cannot disappear here.
-    if (!info.can_unlock || !info.was_device_locked || !info.address) return;
-    auto* const session = core.GetSession(NvCore::SessionId{session_id});
-    if (!session || !session->process) {
-        LOG_ERROR(Service_NVDRV, "Retained GraphicBuffer session missing at final unlock");
-        return;
-    }
-    const auto result = session->process->GetPageTable().UnlockForDeviceAddressSpace(
-        info.address, info.size);
-    if (result.IsError()) {
-        LOG_ERROR(Service_NVDRV, "GraphicBuffer final device-memory unlock failed: {:#x}",
-                  result.raw);
-    }
-}
-
 void NvMap::UnpinHandle(Handle::Id handle) {
     auto handle_description{GetHandle(handle)};
     if (!handle_description) {
@@ -465,28 +461,9 @@ void NvMap::UnmapAllHandles(NvCore::SessionId session_id) {
                 break;
             }
         }
-        // The snapshot above itself retains a shared_ptr to every handle.
-        // Thus the final guest FreeHandle can report can_unlock=false even
-        // after removing that handle from the global map. Final CloseSession
-        // owns session_guard and must release its device page lock BEFORE
-        // unregistering the SMMU ASID and closing the KProcess.
-        // An internal compositor duplicate or pin still owns the backing:
-        // never unlock it in that case, nor unlock worker MapPageGroup aliases.
-        FreeInfo last_lock{};
-        {
-            const std::scoped_lock lock{handle->mutex};
-            if (handle->session_id.id == session_id.id &&
-                handle->dupes == 0 && handle->internal_dupes == 0 &&
-                handle->pins == 0 && handle->device_locked) {
-                last_lock.address = handle->address;
-                last_lock.size = handle->size;
-                last_lock.was_device_locked = true;
-                last_lock.can_unlock = true;
-                handle->device_locked = false;
-            }
-        }
-        if (last_lock.was_device_locked)
-            UnlockHandleMemory(session_id.id, last_lock);
+        // The snapshot retains shared_ptrs during cleanup. Their destructor
+        // releases any true IocAlloc device share when the LAST owner exits,
+        // never speculatively during session close.
     }
 }
 
