@@ -32,6 +32,7 @@ on:
       - 'tests/ns2_ampere_f2f_high_half_host.py'
       - 'tests/ns2_ampere_frnd_f16_host.py'
       - 'tests/ns2_ampere_ushf_signed_host.py'
+      - 'tests/ns2_tsg_late_binding_host.py'
   pull_request:
     paths:
       - '.github/workflows/**'
@@ -60,6 +61,7 @@ on:
       - 'tests/ns2_ampere_f2f_high_half_host.py'
       - 'tests/ns2_ampere_frnd_f16_host.py'
       - 'tests/ns2_ampere_ushf_signed_host.py'
+      - 'tests/ns2_tsg_late_binding_host.py'
   workflow_dispatch:
   schedule:
     - cron: '21 3 * * 3'
@@ -102,6 +104,7 @@ jobs:
             tests/ns2_ampere_f2f_high_half_host.py
             tests/ns2_ampere_frnd_f16_host.py
             tests/ns2_ampere_ushf_signed_host.py
+            tests/ns2_tsg_late_binding_host.py
       - name: Check user-supplied neural model safety and active owners
         run: python3 -B .github/scripts/check-active-security.py
       - name: Verify strict upstream sources / Encore override boundary
