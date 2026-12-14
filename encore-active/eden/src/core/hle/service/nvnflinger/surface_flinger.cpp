@@ -96,7 +96,7 @@ bool SurfaceFlinger::ComposeDisplay(s32* out_swap_interval, f32* out_compose_spe
         // No VSync path may access the GPU in that interval.
         return false;
     }
-    auto* const gpu = nvdrv->GetDevice<Nvidia::Devices::nvdisp_disp0>(disp_fd);
+    const auto gpu = nvdrv->GetDevice<Nvidia::Devices::nvdisp_disp0>(disp_fd);
     // CloseLayer cannot park the VI service lock behind a guest GPU fence.
     // Keep an invisible consumer in the display stack until the VSync owner
     // observes the *real* composite GPU retirement, then return its image
@@ -235,7 +235,7 @@ void SurfaceFlinger::RemoveLayerFromDisplayStack(u64 display_id, s32 consumer_bi
             display->pending_removals.insert(consumer_binder_id);
             return;
         }
-        auto* const gpu = nvdrv->GetDevice<Nvidia::Devices::nvdisp_disp0>(disp_fd);
+        const auto gpu = nvdrv->GetDevice<Nvidia::Devices::nvdisp_disp0>(disp_fd);
         if (!gpu->TryWaitForComposite()) {
             // This display's compositor excludes the layer until retirement.
             display->pending_removals.insert(consumer_binder_id);
