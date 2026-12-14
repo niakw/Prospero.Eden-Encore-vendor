@@ -42,7 +42,9 @@ assert "duplicated = handle->Duplicate(true) == Nvidia::NvResult::Success;" in s
 assert "if (!m_nvmap->PinHandle(this->BufferId(), false))" in src
 assert "m_has_nvmap_pin = true;" in src
 assert "if (m_has_nvmap_pin) {" in src
-assert "(void)m_nvmap->FreeHandle(this->BufferId(), true);" in src
+assert src.count("const auto freed = m_nvmap->FreeHandle(this->BufferId(), true);") == 2
+assert src.count("m_nvmap->UnlockHandleMemory(m_session_id, *freed);") == 2
+assert "if (freed && freed->can_unlock)" in src
 assert "return NvResult::BadValue;" in nvmap.split("NvResult NvMap::Handle::Duplicate(", 1)[1].split(
     "NvMap::NvMap(", 1)[0]
 prealloc = producer.split("Status BufferQueueProducer::SetPreallocatedBuffer(", 1)[1].split(
