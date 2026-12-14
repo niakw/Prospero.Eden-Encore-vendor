@@ -2331,7 +2331,7 @@ nvmap_cleanup = "void NvMap::UnmapAllHandles(" + nvmap_owner.split(
 assert "guest_references = handle->dupes;" in nvmap_cleanup
 assert "if (!FreeHandle(id, false))" in nvmap_cleanup
 assert "UnlockHandleMemory(" not in nvmap_cleanup
-assert "handle->device_share_owner.SetObject(process);" in (
+assert "handle_description->device_share_owner.SetObject(process);" in (
     R / "encore-active/eden/src/core/hle/service/nvdrv/devices/nvmap.cpp").read_text()
 assert "NvMap::Handle::~Handle()" in nvmap_owner
 close_harness = r"""
