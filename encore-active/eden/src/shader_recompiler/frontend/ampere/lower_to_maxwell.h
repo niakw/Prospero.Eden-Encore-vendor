@@ -1758,12 +1758,17 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
             const u32 variable = 0x03800e00U | (uniform_pointer ? 0x3fU : 0U);
             const u32 mode = uniform_pointer ? 0x0c10e100U : 0x0010e100U;
             const s32 offset = static_cast<s32>(insn.Bits(40, 24) << 8) >> 8;
-            // Source modes are the native 32-bit unsigned/signed reductions;
-            // all other types remain unreviewed. The Maxwell RED byte
-            // displacement is a SIGNED 20-bit value, not a 24-bit native
-            // offset, and the GPR address must contain TWO real registers.
+            // The real Maxwell RED consumer handles U32/S32, U64/S64 and
+            // F32 (ADD only). Width-64 data uses an aligned register pair;
+            // scalar RZ is legal but a pair cannot cross or include RZ.
+            // Types 4, 6, 7 and non-ADD F32 stay rejected. Preserve the
+            // reviewed signed 20-bit Maxwell displacement bound.
+            const bool wide_data = type == 2 || type == 5;
+            const u32 data = insn.Bits(32, 8);
             if ((insn.words[2] & ~variable) != mode ||
-                (type != 0 && type != 1) ||
+                type == 4 || type > 5 || (type == 3 && operation != 0) ||
+                (wide_data ? ((data & 1U) || data >= 250)
+                           : (data != 255 && data >= 250)) ||
                 offset < -0x80000 || offset > 0x7ffff)
                 return fail(index, "native global reduction mode");
             u32 address = insn.Bits(24, 8);
