@@ -1129,22 +1129,22 @@ void IGpuWorker::DestroySparseRegion(HLERequestContext& ctx) {
                     if (!native_retired) {
                         result = Kernel::ResultBusy;
                     } else {
-                    const auto release_result =
-                        (physical && dense->second.gmmu_released)
-                            ? Nvidia::NvResult::Success
-                            : as->ReleaseNativeSparse4K(request->address, request->size);
-                    if (release_result == Nvidia::NvResult::InsufficientMemory)
-                        result = Kernel::ResultOutOfResource;
-                    if (release_result == Nvidia::NvResult::Success) {
-                        if (physical) dense->second.gmmu_released = true;
-                        const bool retired = !physical || RetireGpuOnlyRegion(
-                            request->address_space, request->address);
-                        if (retired) {
-                            m_mappings.RecordReleasedSparse(
-                                request->address_space, request->address, request->size);
-                            result = ResultSuccess;
-                            m_shared->events[request->notification]->Signal(kernel);
-                        }
+                        const auto release_result =
+                            (physical && dense->second.gmmu_released)
+                                ? Nvidia::NvResult::Success
+                                : as->ReleaseNativeSparse4K(request->address, request->size);
+                        if (release_result == Nvidia::NvResult::InsufficientMemory)
+                            result = Kernel::ResultOutOfResource;
+                        if (release_result == Nvidia::NvResult::Success) {
+                            if (physical) dense->second.gmmu_released = true;
+                            const bool retired = !physical || RetireGpuOnlyRegion(
+                                request->address_space, request->address);
+                            if (retired) {
+                                m_mappings.RecordReleasedSparse(
+                                    request->address_space, request->address, request->size);
+                                result = ResultSuccess;
+                                m_shared->events[request->notification]->Signal(kernel);
+                            }
                     }
                     }
                 }
