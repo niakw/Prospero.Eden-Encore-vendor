@@ -12,6 +12,7 @@
 #include "core/hle/service/nvdrv/nvdrv.h"
 #include "core/hle/service/nvdrv/devices/nvhost_as_gpu.h"
 #include "core/hle/service/nvdrv/devices/native_gpu_process_registry.h"
+#include "core/hle/service/nvdrv/devices/native_gpu_channel_registry.h"
 #include "core/hle/service/nvdrv/devices/native_gpu_va_layout.h"
 
 namespace Service::AM {
@@ -277,7 +278,13 @@ GpuWorkerSharedState::~GpuWorkerSharedState() {
             (void)Nvidia::Devices::NativeGpuProcessRegistry::Instance().RemoveVm(
                 native_process, *id, this);
     opened_gpu_as.clear();
-    if (native_registered)
-        Nvidia::Devices::NativeGpuProcessRegistry::Instance().Unregister(native_process);
+    if (native_registered) {
+        auto& processes = Nvidia::Devices::NativeGpuProcessRegistry::Instance();
+        const auto ticket = processes.CaptureTicket(native_process);
+        processes.Unregister(native_process);
+        if (ticket)
+            Nvidia::Devices::NativeGpuChannelRegistry::Instance()
+                .RetireProcessGeneration(ticket->process, ticket->generation);
+    }
 }
 } // namespace Service::AM

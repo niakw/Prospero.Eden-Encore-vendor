@@ -287,6 +287,7 @@ public:
         const std::scoped_lock lock{mutex};
         const auto bound = channels.find(channel);
         const auto process = bound == channels.end() ? nullptr : bound->second.process;
+        const auto generation = bound == channels.end() ? 0 : bound->second.generation;
         if (bound != channels.end()) {
             NativeGpuProcessRegistry::Instance().RemoveSemaphoreWaiter(
                 {bound->second.process, bound->second.generation}, channel,
@@ -309,11 +310,34 @@ public:
                     break;
                 }
             }
-            if (!still_owned) {
-                qmd_sessions.erase(process);
-                macro_banks.erase(process);
+            // Code RAM and QMDs are owned by the process GPU epoch, not
+            // by the last currently attached channel. Rebinding a channel
+            // within the same process must see its previously uploaded MME.
+            if (!still_owned &&
+                !NativeGpuProcessRegistry::Instance().IsCurrent({process, generation})) {
+                if (const auto qmd = qmd_sessions.find(process);
+                    qmd != qmd_sessions.end() && qmd->second.generation == generation)
+                    qmd_sessions.erase(qmd);
+                if (const auto macros = macro_banks.find(process);
+                    macros != macro_banks.end() && macros->second.generation == generation)
+                    macro_banks.erase(macros);
             }
         }
+    }
+    // Called after the GPU session has dropped its process registration.
+    // The generation guard prevents an old destructor from deleting banks
+    // created for a new session at a recycled KProcess address.
+    void RetireProcessGeneration(const Kernel::KProcess* process, std::uint64_t generation) {
+        if (!process || !generation ||
+            NativeGpuProcessRegistry::Instance().IsCurrent({process, generation}))
+            return;
+        const std::scoped_lock lock{mutex};
+        if (const auto qmd = qmd_sessions.find(process);
+            qmd != qmd_sessions.end() && qmd->second.generation == generation)
+            qmd_sessions.erase(qmd);
+        if (const auto macros = macro_banks.find(process);
+            macros != macro_banks.end() && macros->second.generation == generation)
+            macro_banks.erase(macros);
     }
 private:
     mutable std::mutex mutex;

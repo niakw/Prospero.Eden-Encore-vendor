@@ -275,3 +275,100 @@ with tempfile.TemporaryDirectory(prefix="ns2-mme-budget-") as tmp:
         raise RuntimeError("legacy 64K method-limit negative mutant not detected")
     print("NS2_MME_LEGACY_64K_MUTANT_DETECTED")
 print("NS2_MME_BUDGET_SELECTED_CPP_PASS gcc=1 clang=1 abort_late=1 mutant=1")
+
+
+# Regression for real process-scoped TU104 code ownership. The source-extracted
+# AcquireNativeMacroBanks implementation and the actual registry headers must
+# preserve a process's uploaded program across its last channel unbind/rebind.
+# Only the final GPU-session unregister may retire the banks. This does not
+# claim to replay a proprietary DKB/Pokopia macro or validate PS5 gameplay.
+registry_header = (src/"core/hle/service/nvdrv/devices/native_gpu_channel_registry.h").read_text()
+shared_owner = (src/"core/hle/service/am/service/gpu_worker_shared.cpp").read_text()
+puller_owner = (src/"video_core/engines/puller.cpp").read_text()
+assert "void RetireProcessGeneration(" in registry_header
+assert "NativeGpuProcessRegistry::Instance().IsCurrent({process, generation})" in registry_header
+assert "RetireProcessGeneration(ticket->process, ticket->generation)" in shared_owner
+method_start = ("std::shared_ptr<Tegra::NativeAmpereMacroBanks>\n"
+                "NativeGpuChannelRegistry::AcquireNativeMacroBanks(")
+assert puller_owner.count(method_start) == 1
+method_body = method_start + puller_owner.split(method_start, 1)[1].split("\n}\n", 1)[0] + "\n}\n"
+ownership_cpp = r"""
+#include <array>
+#include <cassert>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <cstdio>
+#include "core/hle/service/nvdrv/devices/native_gpu_channel_registry.h"
+#include "video_core/native_ampere_macro_state.h"
+namespace Service::Nvidia::Devices {
+""" + method_body + r"""
+} // namespace Service::Nvidia::Devices
+int main() {
+    alignas(std::max_align_t) std::array<unsigned char,64> process_mem{};
+    alignas(std::max_align_t) std::array<unsigned char,64> channel_mem_a{};
+    alignas(std::max_align_t) std::array<unsigned char,64> channel_mem_b{};
+    auto* process=reinterpret_cast<Kernel::KProcess*>(process_mem.data());
+    auto* a=reinterpret_cast<Tegra::Control::ChannelState*>(channel_mem_a.data());
+    auto* b=reinterpret_cast<Tegra::Control::ChannelState*>(channel_mem_b.data());
+    auto& processes=Service::Nvidia::Devices::NativeGpuProcessRegistry::Instance();
+    auto& channels=Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance();
+    assert(processes.Register(process));
+    assert(processes.Register(process)); // independent live GPU-session ref
+    const auto ticket=processes.CaptureTicket(process);
+    assert(ticket);
+    assert(channels.Bind(a,process));
+    auto first=channels.AcquireNativeMacroBanks(a);
+    assert(first);
+    auto original_bank=first->graphics;
+    Tegra::NativeAmpereMacroState macro{nullptr,original_bank};
+    assert(macro.SetCodePointer(0));
+    assert(macro.PushCode(0x12345678));
+    assert(macro.UploadedWords()==1);
+    std::weak_ptr<Tegra::NativeAmpereMacroBanks> lifetime=first;
+    channels.Unbind(a); // last channel, but process generation is still live
+    assert(channels.Bind(b,process));
+    auto second=channels.AcquireNativeMacroBanks(b);
+    assert(second==first);
+    Tegra::NativeAmpereMacroState rebound{nullptr,second->graphics};
+    assert(rebound.UploadedWords()==1);
+    channels.Unbind(b);
+    first.reset();
+    second.reset();
+    assert(!lifetime.expired()); // registry still owns live process banks
+    processes.Unregister(process); // one of two GPU sessions closes
+    channels.RetireProcessGeneration(ticket->process,ticket->generation);
+    assert(!lifetime.expired()); // remaining GPU session still owns epoch
+    processes.Unregister(process); // last GPU session closes
+    channels.RetireProcessGeneration(ticket->process,ticket->generation);
+    assert(lifetime.expired()); // registry released process-scoped banks
+    // A recycled process address gets a fresh generation, never old MME RAM.
+    assert(processes.Register(process));
+    const auto fresh_ticket=processes.CaptureTicket(process);
+    assert(fresh_ticket && fresh_ticket->generation!=ticket->generation);
+    assert(channels.Bind(a,process));
+    auto fresh=channels.AcquireNativeMacroBanks(a);
+    assert(fresh && fresh->graphics!=original_bank);
+    Tegra::NativeAmpereMacroState new_macro{nullptr,fresh->graphics};
+    assert(new_macro.UploadedWords()==0);
+    channels.Unbind(a);
+    fresh.reset();
+    processes.Unregister(process);
+    channels.RetireProcessGeneration(process,fresh_ticket->generation);
+    std::puts("NS2_MME_PROCESS_EPOCH_LIFETIME_PASS rebind=1 prior_code=1 final_release=1 generation=1");
+}
+"""
+with tempfile.TemporaryDirectory(prefix="ns2-mme-epoch-") as tmp:
+    source=Path(tmp)/"epoch.cpp"
+    source.write_text(ownership_cpp)
+    for cc in ("g++","clang++"):
+        binary=Path(tmp)/(cc+"-epoch")
+        subprocess.run(
+            [cc,"-std=c++20","-O1","-g0","-pthread","-fsanitize=undefined",
+             "-fno-sanitize-recover=all","-I",str(src),str(source),"-o",str(binary)],
+            check=True,timeout=90)
+        result=subprocess.run([str(binary)],capture_output=True,text=True,timeout=60)
+        if result.returncode or "NS2_MME_PROCESS_EPOCH_LIFETIME_PASS" not in result.stdout:
+            raise RuntimeError(f"{cc}: real process epoch lifetime regression failed:"
+                               f"\n{result.stderr[-3000:]}\n{result.stdout[-3000:]}")
+        print(cc,result.stdout.strip())
