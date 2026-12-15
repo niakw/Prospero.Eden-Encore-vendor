@@ -6794,7 +6794,35 @@ def restore_graphics_first_use_lease_history(name, source):
     return source
 
 
+def restore_fc27_proven_literal_phi(name, source):
+    """Audit-only exact inverse of the three reviewed literal-Phi C++ hunks.
+
+    No compiled source is changed; unknown predecessors must still fail
+    the existing immutable shader receipts downstream.
+    """
+    if name != "texture_pass.cpp":
+        return source
+    predecessor = "12cb474450614932b129648e35ce639d4376f0d1"
+    successor = "5dbbffc5e79c1b5c6f3c89dcc902747aa6a8c24d"
+    if blob(source.encode()) == predecessor:
+        return source
+    if blob(source.encode()) != successor:
+        return source
+    for new, old in (
+        ("\nstd::optional<u32> ConstantTextureHandleValue(const ConstBufferAddr& addr) {\n    // When every source bit is masked out (or forced to one), the handle\n    // no longer depends on the originating CBUF, array index, or table\n    // extent. Do not equate any still-live source words from different\n    // banks: that needs Lichii's full draw-time handle program.\n    if (addr.index == IMMEDIATE_HANDLE_CBUF_INDEX)\n        return addr.offset;\n    const u32 primary = TransformTextureHandleWord(~0U, addr.primary_mask,\n                                                   addr.shift_left);\n    const u32 secondary = addr.has_secondary\n        ? TransformTextureHandleWord(~0U, addr.secondary_mask,\n                                     addr.secondary_shift_left)\n        : 0U;\n    if (((primary | secondary) & ~addr.literal_bits) != 0)\n        return std::nullopt;\n    return addr.literal_bits;\n}\n\nbool SameHandleExpression(const ConstBufferAddr& a, const ConstBufferAddr& b) {\n    const auto lhs_constant = ConstantTextureHandleValue(a);\n    const auto rhs_constant = ConstantTextureHandleValue(b);\n    if (lhs_constant || rhs_constant)\n        return lhs_constant && rhs_constant && *lhs_constant == *rhs_constant;\n", "bool SameHandleExpression(const ConstBufferAddr& a, const ConstBufferAddr& b) {\n"),
+        ("        if (!chosen) throw NotImplementedException(\"Undefined bindless handle phi\");\n        // A dead-source CBUF is a literal handle, not a memory dependency.\n        // Lower it as such so Vulkan need not bind/read a discarded bank.\n        if (const auto constant = ConstantTextureHandleValue(*chosen))\n            return LiteralHandle(*constant);\n        return chosen;", "        if (!chosen) throw NotImplementedException(\"Undefined bindless handle phi\");\n        return chosen;"),
+        ("        if (!lhs || !rhs || !SameHandleExpression(*lhs, *rhs))\n            throw NotImplementedException(\"Distinct bindless handle select arms\");\n        if (const auto constant = ConstantTextureHandleValue(*lhs))\n            return LiteralHandle(*constant);\n        return lhs;", "        if (!lhs || !rhs || !SameHandleExpression(*lhs, *rhs))\n            throw NotImplementedException(\"Distinct bindless handle select arms\");\n        return lhs;"),
+    ):
+        assert source.count(new) == 1 and (old not in source or new == old), (
+            "FC27 literal-Phi reviewed hunk drift", name)
+        source = source.replace(new, old, 1)
+    assert blob(source.encode()) == predecessor, (
+        "FC27 literal-Phi predecessor changed unrelated bytes", name)
+    return source
+
+
 def restore_packed_r16(name, source):
+    source = restore_fc27_proven_literal_phi(name, source)
     source = restore_fc27_masked_dead_cbuf_pair(name, source)
     source = restore_fc27_fixed_cbuf_or_canonicalization(name, source)
     source = restore_fc27_effective_phi_mask(name, source)
