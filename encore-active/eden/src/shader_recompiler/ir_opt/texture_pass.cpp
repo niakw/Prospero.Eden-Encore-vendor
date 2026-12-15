@@ -784,8 +784,12 @@ std::optional<ConstBufferAddr> CombineHandleOr(std::optional<ConstBufferAddr> lh
                                                std::optional<ConstBufferAddr> rhs) {
     if (!lhs || !rhs)
         throw NotImplementedException("Unresolved bindless handle binary operand");
-    lhs = PruneDeadHandlePair(*lhs);
-    rhs = PruneDeadHandlePair(*rhs);
+    // Pruning a pair may leave an all-masked single CBUF. Fold that exact
+    // constant BEFORE constructing another pair: otherwise a dead word can
+    // constrain the array count, consume a sampler binding and make an
+    // equivalent Phi arm appear distinct. This never evaluates live CBUF data.
+    lhs = CanonicalizeConstantHandle(PruneDeadHandlePair(*lhs));
+    rhs = CanonicalizeConstantHandle(PruneDeadHandlePair(*rhs));
     // A literal OR is not a second CBUF or a sampler read. Preserve
     // the constant bits even when the other operand is a full pair.
     if (lhs->index == IMMEDIATE_HANDLE_CBUF_INDEX) {
