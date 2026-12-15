@@ -33,7 +33,9 @@ assert "IsSeedPreservingSelectPhiBackedge" in fixture
 assert "seeded_select" in fixture
 assert real.count("const IR::Inst* SkipMaskedPhiIdentityAlias(") == 1
 assert real.count("SkipMaskedPhiIdentityAlias(candidate) == operation") == 1
-assert real.count("SkipMaskedPhiIdentityAlias(seed)") == 1
+# One seed alias in the existing masked-backedge proof and one in the
+# new independent seeded-Select proof. The two owners must both remain live.
+assert real.count("SkipMaskedPhiIdentityAlias(seed)") == 2
 assert "wrapped_fixedpoint" in fixture
 assert "alias_cycle" in fixture
 assert "SelectU32" in fixture
