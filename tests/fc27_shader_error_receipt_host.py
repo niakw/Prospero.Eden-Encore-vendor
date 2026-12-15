@@ -223,7 +223,10 @@ with tempfile.TemporaryDirectory(prefix="fc27-failed-replay-") as directory:
              str(source_path), "-o", str(binary)],
             capture_output=True, text=True, timeout=50)
         assert result.returncode == 0, (cc, result.stderr[-3500:])
-        run = subprocess.run([str(binary), directory], capture_output=True, text=True, timeout=30)
+        replay_dir = path / ("replay-data-" + cc.replace("+", "p"))
+        replay_dir.mkdir()
+        run = subprocess.run([str(binary), str(replay_dir)],
+                             capture_output=True, text=True, timeout=30)
         assert run.returncode == 0, (cc, run.stderr[-2500:])
 print("FC27_FAILED_REPLAY_HOST_PASS source_extracted=1 bounded=16 "
       "missing_source=reject overwrite=reject oversized=reject interruption=cleanup "
