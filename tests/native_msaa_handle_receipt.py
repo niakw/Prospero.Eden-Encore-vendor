@@ -6878,7 +6878,29 @@ def restore_fc27_masked_phi_neutral_alias(name, source):
     return restored
 
 
+def restore_fc27_dead_or_before_pair(name, source):
+    """Review-only inverse: retain exact dead-OR canonicalization in production.
+
+    Never weaken the immutable historical texture receipts; restore only the
+    selected successor to its byte-identical predecessor on this audit copy.
+    """
+    if name.split("/")[-1] != "texture_pass.cpp":
+        return source
+    predecessor = "f80e19d33e620888eebb85a71345afcff7bf8acd"
+    successor = "063f82b6f6f820e1a494defa1dfdfc857dc8e471"
+    if blob(source.encode()) != successor:
+        return source
+    newer = "    // Pruning a pair may leave an all-masked single CBUF. Fold that exact\n    // constant BEFORE constructing another pair: otherwise a dead word can\n    // constrain the array count, consume a sampler binding and make an\n    // equivalent Phi arm appear distinct. This never evaluates live CBUF data.\n    lhs = CanonicalizeConstantHandle(PruneDeadHandlePair(*lhs));\n    rhs = CanonicalizeConstantHandle(PruneDeadHandlePair(*rhs));"
+    older = "    lhs = PruneDeadHandlePair(*lhs);\n    rhs = PruneDeadHandlePair(*rhs);"
+    assert source.count(newer) == 1, ("dead OR canonicalization hunk drift", name)
+    prior = source.replace(newer, older, 1)
+    assert blob(prior.encode()) == predecessor, (
+        "dead OR predecessor drift", name, blob(prior.encode()))
+    return prior
+
+
 def restore_packed_r16(name, source):
+    source = restore_fc27_dead_or_before_pair(name, source)
     source = restore_fc27_masked_phi_neutral_alias(name, source)
     source = restore_fc27_constant_minmax(name, source)
     source = restore_fc27_proven_literal_phi(name, source)
