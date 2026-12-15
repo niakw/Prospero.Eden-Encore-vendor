@@ -24,6 +24,39 @@ public:
     using Result=TuringMacroInterpreter::Result;
     using DataRam=TuringMacroInterpreter::DataRam;
 
+    // Maxwell3D's native method handlers have register side effects BEFORE
+    // the next TU104 MME_READ. The actual calls below are deferred until
+    // validation, so project only their scalar register effects here.
+    // Code RAM, CBUF memory writes and GPU submissions remain uncommitted.
+    struct Native3DReadbackMethods {
+        Word macro_bind{};
+        Word macro_bind_cursor{};
+        Word firmware_call4{};
+        Word firmware_scratch0{};
+        Word cb_data_start{};
+        Word cb_data_offset{};
+    };
+    template<class Read, class StageWrite>
+    static void ProjectNative3DRegisterEffects(
+        const Native3DReadbackMethods& methods, Word emitted_method,
+        const Read& stage_read, const StageWrite& stage_write) {
+        if (emitted_method == methods.macro_bind) {
+            // Maxwell3D::ProcessMacroBind advances the guest-visible
+            // cursor even when the bind index is past the 0x80-entry table.
+            stage_write(methods.macro_bind_cursor,
+                        stage_read(methods.macro_bind_cursor) + Word{1});
+        } else if (emitted_method == methods.firmware_call4) {
+            // Maxwell3D::ProcessFirmwareCall4 updates scratch[0].
+            stage_write(methods.firmware_scratch0, Word{1});
+        } else if (emitted_method >= methods.cb_data_start &&
+                   emitted_method - methods.cb_data_start < 16) {
+            // Every ProcessCBData word advances the CBUF cursor by 4 even
+            // when the bounded destination write clips the guest payload.
+            stage_write(methods.cb_data_offset,
+                        stage_read(methods.cb_data_offset) + Word{4});
+        }
+    }
+
     // TU104 code and position RAM are shared by all authenticated GPU
     // channels in ONE process generation (Lichii NativeMacroContext).
     // Execution registers and DRAM are still owned by each GPU channel.
@@ -176,10 +209,16 @@ public:
                 address, value, std::span<const std::pair<Word, Word>>{pending});
             pending.emplace_back(address, value);
             shadow[address] = applied;
-            // Effects modifying DRAM must call the snapshot hook BEFORE
-            // their first write. FIFO-only DMA need not save DRAM.
+            // The real Maxwell method may also update another readable
+            // register (e.g. macro bind cursor or CBUF offset). Project
+            // only such scalar side effects into the local readback map;
+            // aborts discard it without publishing partial GPU commands.
+            const auto stage_register_side_effect = [&](Word reg, Word result) {
+                shadow[reg] = result;
+            };
+            // Effects modifying DRAM must snapshot BEFORE their first write.
             return effect(address, applied, fifo, *active_dram, stage_read,
-                          before_dram_write);
+                          before_dram_write, stage_register_side_effect);
         };
         Result result{};
         bool validation_ok{};
@@ -230,7 +269,8 @@ public:
         Word macro_method, std::span<const Word> parameters,
         Read read, Allowed allowed, Commit commit, Valid valid) {
         const auto no_effect = [](Word, Word, std::vector<Word>&,
-                                  DataRam&, const auto&, const auto&) { return true; };
+                                  DataRam&, const auto&, const auto&,
+                                  const auto&) { return true; };
         return ExecuteStagedWithEffects(
             macro_method, parameters, read, allowed, no_effect, commit, valid);
     }

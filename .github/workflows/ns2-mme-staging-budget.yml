@@ -4,6 +4,7 @@ on:
     branches: [main]
     paths:
       - 'encore-active/eden/src/video_core/native_ampere_macro_state.h'
+      - 'encore-active/eden/src/video_core/engines/puller.cpp'
       - 'encore-active/eden/src/video_core/macro_turing.h'
       - 'tests/ns2_mme_staging_budget_host.py'
       - '.github/workflows/ns2-mme-staging-budget.yml'

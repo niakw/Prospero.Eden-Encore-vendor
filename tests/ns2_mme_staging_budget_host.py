@@ -34,7 +34,7 @@ using State=Tegra::NativeAmpereMacroState;
 using Instruction=std::array<Word,3>;
 
 static Instruction Encode(bool end, Word op, Word a, Word imm0, Word imm1,
-                          bool emit=false) {
+                          bool emit=false, Word emit_selector=5) {
     std::array<Word,3> bits{};
     auto field=[&](unsigned start,unsigned width,Word value) {
         for(unsigned n=0;n<width;++n)
@@ -46,7 +46,7 @@ static Instruction Encode(bool end, Word op, Word a, Word imm0, Word imm1,
     field(20,5,a); field(25,5,24); field(30,16,imm0);
     field(46,5,0); field(51,5,24);
     field(56,5,24); field(61,5,24); field(66,16,imm1);
-    if(emit) { field(82,3,6); field(85,4,5); }
+    if(emit) { field(82,3,6); field(85,4,emit_selector); }
     return {bits[2],bits[1],bits[0]};
 }
 static std::unique_ptr<State> Init(bool invalid_after_loop) {
@@ -102,8 +102,81 @@ static void VerifyInstructionBudget() {
     assert(stalled.pc_immediates[0] == 0);
     std::puts("NS2_MME_LIMIT_FRONTIER_PASS finite_oversize=1 branch_loop=1");
 }
+
+static void VerifyStagedRegisterEffects() {
+    // All three indirect GPU register mutations are part of the selected
+    // C797 method owner. A macro can read them BEFORE its methods commit.
+    constexpr State::Native3DReadbackMethods methods{
+        0x120, 0x121, 0x122, 0x123, 0x180, 0x175};
+    constexpr Word observed_method = 0x1ff;
+    struct Probe { Word method, register_to_read, prior, expected; };
+    const std::array<Probe, 4> probes{{
+        {methods.macro_bind, methods.macro_bind_cursor, 7, 8},
+        {methods.firmware_call4, methods.firmware_scratch0, 0, 1},
+        {methods.cb_data_start, methods.cb_data_offset, 20, 24},
+        {methods.cb_data_start+15, methods.cb_data_offset, 40, 44},
+    }};
+    for (const auto probe : probes) {
+        auto state=std::make_unique<State>();
+        assert(state->SetCodePointer(0));
+        const std::array<Instruction, 3> program{
+            Encode(false, 0, 24, 0x55, probe.method, true),
+            // MME_READ(probe.register_to_read) -> EMIT result, not an
+            // already committed GPU register or an invented cached value.
+            Encode(true, 22, 25, probe.register_to_read, observed_method, true, 1),
+            Encode(false, 0, 24, 0, 0),
+        };
+        for (const auto& instruction : program)
+            for (const auto word : instruction)
+                assert(state->PushCode(word));
+        assert(state->SetPositionPointer(12));
+        assert(state->BindPosition(0));
+
+        std::array<Word, 0x200> regs{};
+        regs[probe.register_to_read]=probe.prior;
+        const auto read=[&](Word reg) {
+            assert(reg < regs.size());
+            return regs[reg];
+        };
+        const auto effect=[&](Word method, Word, std::vector<Word>&,
+                              State::DataRam&, const auto& staged_read,
+                              const auto&, const auto& stage_write) {
+            State::ProjectNative3DRegisterEffects(
+                methods, method, staged_read, stage_write);
+            return true;
+        };
+        const auto valid=[] { return true; };
+        std::size_t commits{};
+        Word observed{};
+        const auto commit=[&](Word method, Word value) {
+            ++commits;
+            if (method == observed_method) observed=value;
+        };
+        std::vector<Word> no_parameters;
+        const auto allowed=[](Word method, Word) { return method < 0xe00; };
+        const auto outcome=state->ExecuteStagedWithEffects(
+            0xe18, std::span<const Word>{no_parameters},
+            read, allowed, effect, commit, valid);
+        assert(outcome.success && outcome.consumed==0 && commits==2);
+        assert(observed==probe.expected);
+        // Reject after the first staged output: neither the parent method
+        // nor its projected indirect register may become a real commit.
+        commits=0;
+        const auto deny_observed=[&](Word method,Word) {
+            return method != observed_method;
+        };
+        const auto rejected=state->ExecuteStagedWithEffects(
+            0xe18, std::span<const Word>{no_parameters},
+            read, deny_observed, effect, commit, valid);
+        assert(!rejected.success &&
+               rejected.error=="unsupported emitted method");
+        assert(commits==0 && regs[probe.register_to_read]==probe.prior);
+    }
+    std::puts("NS2_STAGED_REGISTER_EFFECTS_PASS cursor=1 firmware=1 cbdata=2 abort=1");
+}
 int main() {
     VerifyInstructionBudget();
+    VerifyStagedRegisterEffects();
     // The valid stream exceeds the old staging ceiling but remains well
     // below the interpreter's existing one-million-step loop limit.
     constexpr Word iterations=65540;
@@ -149,6 +222,8 @@ with tempfile.TemporaryDirectory(prefix="ns2-mme-budget-") as tmp:
         result=subprocess.run([str(binary)],capture_output=True,text=True,timeout=60)
         if result.returncode:
             raise RuntimeError(f"{cc} failed ({result.returncode}):\n{result.stderr[-3000:]}")
+        if "NS2_STAGED_REGISTER_EFFECTS_PASS" not in result.stdout:
+            raise RuntimeError(f"{cc}: real staged side-effects witness missing")
         if "NS2_STAGED_LONG_MACRO_PASS" not in result.stdout:
             raise RuntimeError(f"{cc}: positive witness missing")
         print(cc,result.stdout.strip())

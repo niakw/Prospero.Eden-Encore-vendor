@@ -1137,7 +1137,22 @@ void Puller::CallNative3D(DmaPusher& pusher, u32 method,
         const auto mme_dma_effect =
             [&](u32 address, u32 count, std::vector<u32>& fifo,
                 Tegra::NativeAmpereMacroState::DataRam& dram,
-                const auto& staged_read, const auto& before_dram_write) -> bool {
+                const auto& staged_read, const auto& before_dram_write,
+                const auto& staged_register_write) -> bool {
+                // In Lichii, MME EMIT calls Maxwell3D::CallMethod right
+                // away. Staging must preserve subsequent MME_READ values
+                // for methods which advance a *different* GPU register.
+                using NativeMME = Tegra::NativeAmpereMacroState;
+                static constexpr NativeMME::Native3DReadbackMethods readback{
+                    MAXWELL3D_REG_INDEX(load_mme.start_address),
+                    MAXWELL3D_REG_INDEX(load_mme.start_address_ptr),
+                    MAXWELL3D_REG_INDEX(falcon[4]),
+                    MAXWELL3D_REG_INDEX(shadow_scratch[0]),
+                    MAXWELL3D_REG_INDEX(const_buffer.buffer),
+                    MAXWELL3D_REG_INDEX(const_buffer.offset),
+                };
+                NativeMME::ProjectNative3DRegisterEffects(
+                    readback, address, staged_read, staged_register_write);
                 constexpr u32 MemAddressA = 0x154;
                 constexpr u32 MemAddressB = 0x155;
                 constexpr u32 DataRamAddress = 0x156;
