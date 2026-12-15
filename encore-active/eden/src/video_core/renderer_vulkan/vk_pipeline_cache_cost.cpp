@@ -1968,6 +1968,61 @@ GraphicsPipeline* PipelineCache::BuiltPipeline(GraphicsPipeline* pipeline) const
     return nullptr;
 }
 
+#ifdef PS5_NATIVE
+// This is the existing detailed GPU failure's missing replay artifact, not a
+// new shader fallback. Copy only reads already performed by the translator;
+// never fetch another guest CBUF or publish anything into the normal cache.
+template <typename Environments>
+bool SaveFailedNs1ShaderEnvironmentReplay(const GraphicsPipelineCacheKey& key,
+                                          const Environments& environments,
+                                          const std::filesystem::path& shader_cache_file,
+                                          unsigned rejected_before, unsigned rejected_after,
+                                          u32 cache_version) noexcept {
+    if (shader_cache_file.empty() || rejected_after <= rejected_before ||
+        rejected_after > 16) return false;
+    std::filesystem::path staging;
+    bool saved{};
+    try {
+        boost::container::static_vector<const GenericEnvironment*, Maxwell::MaxShaderProgram>
+            env_ptrs;
+        for (size_t index = 0; index < Maxwell::MaxShaderProgram; ++index) {
+            if (key.unique_hashes[index] != 0)
+                env_ptrs.push_back(&environments.envs[index]);
+        }
+        // No autonomous replay is possible if the shader read code outside
+        // its cached snapshot. Leave the failure unchanged and decline export.
+        if (env_ptrs.empty() ||
+            !std::ranges::all_of(env_ptrs, &GenericEnvironment::CanBeSerialized))
+            return false;
+        const auto output = shader_cache_file.parent_path() /
+            fmt::format("ns1_failed_shader_{:016x}.bin", key.Hash());
+        std::error_code error;
+        if (std::filesystem::exists(output, error) || error)
+            return false;
+        staging = output;
+        staging += ".tmp";
+        std::filesystem::remove(staging, error);
+        if (!error) {
+            // Existing environment cache format; separate file per failed key.
+            SerializePipeline(key, env_ptrs, staging, cache_version);
+            const auto bytes = std::filesystem::file_size(staging, error);
+            constexpr std::uintmax_t MaxReplayBytes = std::uintmax_t{16} << 20;
+            if (!error && bytes > sizeof(key) + 32 && bytes <= MaxReplayBytes) {
+                std::filesystem::rename(staging, output, error);
+                saved = !error;
+            }
+        }
+    } catch (...) {
+        // Diagnostic failures must not replace the original shader failure.
+    }
+    if (!saved && !staging.empty()) {
+        std::error_code cleanup_error;
+        std::filesystem::remove(staging, cleanup_error);
+    }
+    return saved;
+}
+#endif
+
 std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
     ShaderPools& pools, const GraphicsPipelineCacheKey& key,
     std::span<Shader::Environment* const> envs, PipelineStatistics* statistics,
@@ -2761,6 +2816,9 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline() {
             parallel_environments.reset();
         }
     }
+    // Only the detailed NS1 shader exception path increments this receipt.
+    const unsigned shader_rejections_before =
+        shader_error_receipts.load(std::memory_order_relaxed);
     std::unique_ptr<GraphicsPipeline> pipeline;
     if (parallel_environments) {
         try {
@@ -2773,6 +2831,15 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline() {
     if (!parallel_environments) {
         pipeline = CreateGraphicsPipeline(main_pools, graphics_key, environments.Span(),
                                           nullptr, true, false);
+    }
+    if (!pipeline &&
+        ::Eden::Performance::detailed_gpu_profile.load(std::memory_order_relaxed)) {
+        const unsigned shader_rejections_after =
+            shader_error_receipts.load(std::memory_order_relaxed);
+        SaveFailedNs1ShaderEnvironmentReplay(
+            graphics_key, parallel_environments ? *parallel_environments : environments,
+            pipeline_cache_filename, shader_rejections_before,
+            shader_rejections_after, CACHE_VERSION);
     }
     auto& serialized_environments = parallel_environments ? *parallel_environments : environments;
 #else
