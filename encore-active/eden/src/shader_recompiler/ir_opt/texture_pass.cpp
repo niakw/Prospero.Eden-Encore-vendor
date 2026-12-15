@@ -674,6 +674,15 @@ bool SameHandleExpression(const ConstBufferAddr& a, const ConstBufferAddr& b) {
                                     b.secondary_mask, b.secondary_shift_left, a.literal_bits));
 }
 
+// Avoid reflecting a dead CBUF as a live texture source after an exact
+// equality/ordered-choice proof. Preserve all live banks, dynamic indices,
+// source masks and descriptor extents unchanged.
+ConstBufferAddr CanonicalizeConstantHandle(ConstBufferAddr addr) {
+    if (const auto raw = ConstantTextureHandleValue(addr))
+        return LiteralHandle(*raw);
+    return addr;
+}
+
 // Remove the variable contribution of positions already forced to one.
 // XOR can then be reduced exactly when it does not invert a variable bit.
 void RemoveForcedHandleBits(ConstBufferAddr& addr) {
@@ -894,7 +903,7 @@ std::optional<ConstBufferAddr> IntersectHandleExpressions(ConstBufferAddr lhs,
         return MaskExactHandle(rhs, lhs.offset);
     if (rhs.index == IMMEDIATE_HANDLE_CBUF_INDEX)
         return MaskExactHandle(lhs, rhs.offset);
-    if (SameHandleExpression(lhs, rhs)) return lhs;
+    if (SameHandleExpression(lhs, rhs)) return CanonicalizeConstantHandle(lhs);
     RemoveForcedHandleBits(lhs);
     RemoveForcedHandleBits(rhs);
     std::array<ConstBufferAddr, 2> left{SingleHandleTerm(lhs, false), SingleHandleTerm(lhs, true)};
@@ -1169,7 +1178,7 @@ std::optional<ConstBufferAddr> TryGetConstBuffer(const IR::Inst* inst, Environme
         const auto rhs = TrackCached(inst->Arg(1), env, host_info, block);
         if (!lhs || !rhs)
             throw NotImplementedException("Unresolved bindless handle min/max operand");
-        if (SameHandleExpression(*lhs, *rhs)) return lhs;
+        if (SameHandleExpression(*lhs, *rhs)) return CanonicalizeConstantHandle(*lhs);
         const auto parts = [](const ConstBufferAddr& addr) {
             if (addr.index == IMMEDIATE_HANDLE_CBUF_INDEX)
                 return std::pair{addr.offset, 0U};
@@ -1182,7 +1191,7 @@ std::optional<ConstBufferAddr> TryGetConstBuffer(const IR::Inst* inst, Environme
             lhs_fixed, lhs_variable, rhs_fixed, rhs_variable,
             opcode == IR::Opcode::UMin32 || opcode == IR::Opcode::SMin32,
             opcode == IR::Opcode::SMin32 || opcode == IR::Opcode::SMax32);
-        if (choose) return *choose ? lhs : rhs;
+        if (choose) return CanonicalizeConstantHandle(*choose ? *lhs : *rhs);
         // An overlapping range may choose a different operand at draw time.
         // Never let generic provenance search publish just the first word.
         throw NotImplementedException("Bindless handle min/max needs a general program");

@@ -6830,7 +6830,34 @@ def restore_fc27_proven_literal_phi(name, source):
     return source
 
 
+def restore_fc27_constant_minmax(name, source):
+    """Review-only inverse of dead-CBUF literal canonicalization at min/max
+    and exact intersect. The selected C++ code remains unchanged.
+    """
+    if name != "texture_pass.cpp":
+        return source
+    predecessor = "5dbbffc5e79c1b5c6f3c89dcc902747aa6a8c24d"
+    successor = "b18bdc01523091f0730b7ca5c5ff858ce515c390"
+    if blob(source.encode()) == predecessor:
+        return source
+    if blob(source.encode()) != successor:
+        return source
+    for newer, earlier in (
+        ("// Avoid reflecting a dead CBUF as a live texture source after an exact\n// equality/ordered-choice proof. Preserve all live banks, dynamic indices,\n// source masks and descriptor extents unchanged.\nConstBufferAddr CanonicalizeConstantHandle(ConstBufferAddr addr) {\n    if (const auto raw = ConstantTextureHandleValue(addr))\n        return LiteralHandle(*raw);\n    return addr;\n}\n\n// Remove the variable contribution of positions already forced to one.\n", "// Remove the variable contribution of positions already forced to one.\n"),
+        ("    if (SameHandleExpression(lhs, rhs)) return CanonicalizeConstantHandle(lhs);\n", "    if (SameHandleExpression(lhs, rhs)) return lhs;\n"),
+        ("        if (SameHandleExpression(*lhs, *rhs)) return CanonicalizeConstantHandle(*lhs);\n", "        if (SameHandleExpression(*lhs, *rhs)) return lhs;\n"),
+        ("        if (choose) return CanonicalizeConstantHandle(*choose ? *lhs : *rhs);\n", "        if (choose) return *choose ? lhs : rhs;\n"),
+    ):
+        assert source.count(newer) == 1, (
+            "FC27 constant minmax reviewed hunk drift", name)
+        source = source.replace(newer, earlier, 1)
+    assert blob(source.encode()) == predecessor, (
+        "FC27 constant minmax predecessor drift", name)
+    return source
+
+
 def restore_packed_r16(name, source):
+    source = restore_fc27_constant_minmax(name, source)
     source = restore_fc27_proven_literal_phi(name, source)
     source = restore_fc27_masked_dead_cbuf_pair(name, source)
     source = restore_fc27_fixed_cbuf_or_canonicalization(name, source)

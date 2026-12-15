@@ -46,6 +46,9 @@ assert "SameHandleDynamicOffset(a.dynamic_offset, b.dynamic_offset)" in owner
 assert "a.count != b.count" in owner
 assert "a.secondary_is_dynamic == b.secondary_is_dynamic" in owner
 assert "TEXTURE_HANDLE_RIGHT_SHIFT" in transform
+assert "if (SameHandleExpression(lhs, rhs)) return CanonicalizeConstantHandle(lhs);" in texture
+assert "if (SameHandleExpression(*lhs, *rhs)) return CanonicalizeConstantHandle(*lhs);" in texture
+assert "if (choose) return CanonicalizeConstantHandle(*choose ? *lhs : *rhs);" in texture
 
 prefix = r'''
 #include <cassert>
@@ -125,6 +128,11 @@ int main() {
     Check(SameHandleExpression(dead,dead_other), "FC27_PHI_DEAD_CBUF_ARMS");
     Check(CheckAllWords(dead,dead_other), "FC27_PHI_DEAD_CBUF_ORACLE");
     auto dead_literal=LiteralHandle(0x12345678U);
+    const auto canonical=CanonicalizeConstantHandle(dead);
+    Check(canonical.index==IMMEDIATE_HANDLE_CBUF_INDEX &&
+          canonical.offset==0x12345678U &&
+          CheckAllWords(canonical,dead),
+          "FC27_MINMAX_DEAD_CBUF_SOURCE");
     Check(SameHandleExpression(dead,dead_literal), "FC27_PHI_DEAD_TO_LITERAL");
     Check(CheckAllWords(dead,dead_literal), "FC27_PHI_DEAD_TO_LITERAL_ORACLE");
     Check(ConstantTextureHandleValue(dead) == 0x12345678U &&
@@ -140,6 +148,10 @@ int main() {
     dead.primary_mask=1; dead.literal_bits=0x12345678U;
     Check(!SameHandleExpression(dead,dead_literal),
           "FC27_PHI_LIVE_CBUF_MUST_NOT_ALIAS_LITERAL");
+    const auto live_normalized=CanonicalizeConstantHandle(dead);
+    Check(live_normalized.index==dead.index && live_normalized.offset==dead.offset &&
+          CheckAllWords(live_normalized,dead),
+          "FC27_MINMAX_LIVE_CBUF_UNCHANGED");
     Check(!CheckAllWords(dead,dead_literal),
           "FC27_PHI_LIVE_CBUF_ORACLE");
     dead.primary_mask=0; dead.literal_bits=0x12345679U;
@@ -348,6 +360,15 @@ with tempfile.TemporaryDirectory(prefix="fc27-phi-effective-") as work:
     old_source_owner=owner.replace(constant_arm, "")
     compile_run(tmp,"negative-dead-source-phi",old_source_owner,"g++",False,
                 "FC27_PHI_DEAD_CBUF_ARMS")
+    # Reproduce the old min/max canonicalization bug: an equivalent
+    # zero-variable CBUF remained a live descriptor instead of a literal.
+    canonical_body = """    if (const auto raw = ConstantTextureHandleValue(addr))
+        return LiteralHandle(*raw);
+    return addr;"""
+    assert owner.count(canonical_body) == 1
+    old_minmax = owner.replace(canonical_body, "    return addr;")
+    compile_run(tmp,"negative-dead-minmax-cbuf",old_minmax,"g++",False,
+                "FC27_MINMAX_DEAD_CBUF_SOURCE")
     # Removing shift identity silently conflates two DIFFERENT source bits.
     bad = owner.replace("(lhs == 0 || shift_a == shift_b)", "true")
     assert bad != owner
@@ -373,4 +394,4 @@ with tempfile.TemporaryDirectory(prefix="fc27-phi-effective-") as work:
                 "FC27_AND_DEAD_CBUF_PHI_REJECT",mask_override=old_mask_finish)
     print("FC27_PHI_EFFECTIVE_MASK_SELECTED_CPP_PASS gcc=1 clang=1 "
           "strict_mutant=1 unsafe_mutant=1 legacy_fixed_or_mutant=1 "
-          "dead_pair_mutant=1 dead_source_phi_mutant=1")
+          "dead_pair_mutant=1 dead_source_phi_mutant=1 dead_minmax_mutant=1")
