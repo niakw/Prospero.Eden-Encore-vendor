@@ -2528,7 +2528,7 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
         env.Dump(hash, key.unique_hashes[index]);
 #ifdef PS5_NATIVE
         if (capture_failed_ns1_shader) {
-            std::printf("EDEN_VULKAN_FAILED_SHADER_STAGE key=%016llx stage=%zu shader=%016llx\\n",
+            std::printf("EDEN_VULKAN_FAILED_SHADER_STAGE key=%016llx stage=%zu shader=%016llx\n",
                         static_cast<unsigned long long>(hash), index,
                         static_cast<unsigned long long>(key.unique_hashes[index]));
         }
@@ -2947,7 +2947,7 @@ std::unique_ptr<ComputePipeline> PipelineCache::CreateComputePipeline(
             shader_error_receipts.load(std::memory_order_relaxed) <= 16) {
             try {
                 env.Dump(key.Hash(), key.unique_hash);
-                std::printf("EDEN_VULKAN_FAILED_SHADER_STAGE key=%016llx stage=compute shader=%016llx\\n",
+                std::printf("EDEN_VULKAN_FAILED_SHADER_STAGE key=%016llx stage=compute shader=%016llx\n",
                             static_cast<unsigned long long>(key.Hash()),
                             static_cast<unsigned long long>(key.unique_hash));
             } catch (const std::exception& dump_error) {
