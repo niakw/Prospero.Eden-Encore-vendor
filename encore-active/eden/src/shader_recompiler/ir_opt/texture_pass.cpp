@@ -1014,13 +1014,37 @@ bool IsUnchangedPhiBackedge(IR::Value incoming, const IR::Inst* phi) {
     return false;
 }
 
+// Identity and ConditionRef carry exactly the same SSA word. An alias
+// between a masked loop backedge and its Phi must not turn a proved
+// fixed-point into a false cycle. Never cross an arithmetic operation or
+// a cyclic alias graph while finding the original operation.
+const IR::Inst* SkipMaskedPhiIdentityAlias(IR::Value value) {
+    boost::container::small_vector<const IR::Inst*, 16> visited;
+    for (u32 depth = 0; depth < 16; ++depth) {
+        const auto* const source = value.TryInstRecursive();
+        if (!source || std::ranges::find(visited, source) != visited.end())
+            return nullptr;
+        switch (source->GetOpcode()) {
+        case IR::Opcode::Identity:
+        case IR::Opcode::ConditionRef:
+            visited.push_back(source);
+            value = source->Arg(0).Resolve();
+            break;
+        default:
+            return source;
+        }
+    }
+    return nullptr;
+}
+
 // A loop applying an AND/OR mask does not change the descriptor if EVERY
 // initial value already satisfies that mask. This is a fixed-point proof,
 // not a fallback to the first reachable CBUF. Only a two-arm Phi with one
-// direct masked backedge and an explicitly constrained seed is supported.
+// masked backedge (possibly behind neutral SSA aliases) and an explicitly
+// constrained seed is supported.
 bool IsIdempotentMaskedPhiBackedge(IR::Value incoming, const IR::Inst* phi) {
     if (phi->NumArgs() != 2) return false;
-    const auto* operation = incoming.TryInstRecursive();
+    const auto* operation = SkipMaskedPhiIdentityAlias(incoming);
     if (!operation) return false;
     const auto opcode = operation->GetOpcode();
     if (opcode != IR::Opcode::BitwiseAnd32 &&
@@ -1041,7 +1065,7 @@ bool IsIdempotentMaskedPhiBackedge(IR::Value incoming, const IR::Inst* phi) {
                 ? (raw & ~fixed_bits) == 0
                 : (raw & fixed_bits) == fixed_bits;
         }
-        const auto* source = seed.TryInstRecursive();
+        const auto* source = SkipMaskedPhiIdentityAlias(seed);
         if (!source || source->GetOpcode() != opcode) return false;
         const auto a = source->Arg(0).Resolve();
         const auto b = source->Arg(1).Resolve();
@@ -1058,7 +1082,7 @@ bool IsIdempotentMaskedPhiBackedge(IR::Value incoming, const IR::Inst* phi) {
     u32 backedges{};
     for (size_t arg = 0; arg < phi->NumArgs(); ++arg) {
         const auto candidate = phi->Arg(arg).Resolve();
-        if (candidate.TryInstRecursive() == operation) {
+        if (SkipMaskedPhiIdentityAlias(candidate) == operation) {
             ++backedges;
         } else if (!seed_satisfies(candidate)) {
             return false;
