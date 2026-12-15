@@ -97,9 +97,18 @@ native_channel_registry=(R/"encore-active/eden/src/core/hle/service/nvdrv/device
 for token in (
     "AcquireNativeMacroBanks(",
     "std::map<const Kernel::KProcess*, MacroOwner> macro_banks;",
-    "macro_banks.erase(process);",
+    "void RetireProcessGeneration(const Kernel::KProcess* process, std::uint64_t generation)",
+    "NativeGpuProcessRegistry::Instance().IsCurrent({process, generation})",
+    "macro_banks.erase(macros);",
 ):
     assert token in native_channel_registry,token
+# Erasing the process bank simply because the last channel detached loses
+# the TU104 upload across legitimate same-process channel rebinds. Require
+# final-session retirement, not the historical early channel-unbind cleanup.
+assert "macro_banks.erase(process);" not in native_channel_registry
+assert "RetireProcessGeneration(ticket->process, ticket->generation)" in (
+    R/"encore-active/eden/src/core/hle/service/am/service/gpu_worker_shared.cpp"
+).read_text()
 bank_owner=puller.split("NativeGpuChannelRegistry::AcquireNativeMacroBanks(",1)[1].split(
     "} // namespace Service::Nvidia::Devices",1)[0]
 assert "ticket.process, ticket.generation" in bank_owner
