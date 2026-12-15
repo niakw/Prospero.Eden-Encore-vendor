@@ -2598,3 +2598,97 @@ with tempfile.TemporaryDirectory(prefix="encore-nvmap-session-") as tmp:
                    check=True, timeout=60)
     subprocess.run([binary], check=True, timeout=20)
 print("NS2_NVMAP_SESSION_CLOSE_DUPLICATES_HOST_PASS guest_refs=all foreign=preserved internal=preserved no_premature_unlock=1")
+
+
+# Reuse the selected native-AS source itself for GSV-102 raw-alias ownership.
+# The actual GMMU/PTE + NvMap unpin logic remains FreeMappingLocked.
+import shutil as _sh102
+from pathlib import Path as _P102
+_as102=(R/"encore-active/eden/src/core/hle/service/nvdrv/devices/nvhost_as_gpu.cpp").read_text()
+_wr102=(R/"encore-active/eden/src/core/hle/service/am/service/gpu_worker.cpp").read_text()
+_start102="bool nvhost_as_gpu::HasNativeMappingsOfHandle(u32 handle_id) {"
+_end102="NvResult nvhost_as_gpu::UnmapNative4K(u64 address, u64 size) {"
+assert _as102.count(_start102)==1 and _as102.count(_end102)==1
+_owner102=_start102+_as102.split(_start102,1)[1].split(_end102,1)[0]
+_release102=_wr102.split("Result IGpuWorker::ReleaseMemory(",1)[1].split("\nvoid IGpuWorker::CreateGpuAccessibleMemory(",1)[0]
+assert _release102.index("HasNativeMappingsOfHandle(id)") < _release102.index(
+    "TryRetireNativeMappings()") < _release102.index(
+    "RetireNativeHandleMappingsAfterFence(id)") < _release102.index("handle->pins == 0")
+assert "if (!FreeMappingLocked(address)) return NvResult::InvalidState;" in _owner102
+_fixture102=r"""
+#include <algorithm>
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#include <map>
+#include <mutex>
+#include <new>
+#include <ranges>
+#include <vector>
+using u32=std::uint32_t; using u64=std::uint64_t;
+enum class NvResult {Success,BadParameter,InsufficientMemory,InvalidState};
+struct Mapping {u32 handle;u64 size;bool fixed;};
+struct Allocation {std::vector<u64> mappings;u64 size;};
+namespace NativeGpuAllocation {
+template<class T> auto FindContaining(T& values,u64 address,u64 size) {
+ auto it=values.upper_bound(address);
+ if(it==values.begin()) return values.end();
+ --it;
+ return address>=it->first && address-it->first<it->second.size &&
+   size<=it->second.size-(address-it->first) ? it:values.end();
+}}
+struct nvhost_as_gpu {
+ std::mutex mutex; std::map<u64,Mapping> mapping_map;
+ std::map<u64,Allocation> allocation_map; int m_native_process{1};
+ struct {bool initialised{true};} vm;
+ bool native_sparse_poisoned{}; bool epoch{true}; u64 fail_at{~u64{}};
+ std::vector<u64> retired;
+ bool NativeEpochCurrent() const {return epoch;}
+ bool FreeMappingLocked(u64 address) noexcept {
+   if(address==fail_at) return false;
+   retired.push_back(address);
+   return mapping_map.erase(address)==1;
+ }
+ bool HasNativeMappingsOfHandle(u32);
+ NvResult RetireNativeHandleMappingsAfterFence(u32);
+};
+__METHODS__
+int main() {
+ nvhost_as_gpu as;
+ as.mapping_map.emplace(0x1000,Mapping{7,0x1000,true});
+ as.mapping_map.emplace(0x3000,Mapping{7,0x1000,false});
+ as.mapping_map.emplace(0x5000,Mapping{9,0x1000,true});
+ as.allocation_map.emplace(0x1000,Allocation{{0x1000},0x1000});
+ as.allocation_map.emplace(0x5000,Allocation{{0x5000},0x1000});
+ assert(as.HasNativeMappingsOfHandle(7) && !as.HasNativeMappingsOfHandle(8));
+ assert(as.RetireNativeHandleMappingsAfterFence(7)==NvResult::Success);
+ assert(as.retired.size()==2 && as.mapping_map.size()==1);
+ assert(as.mapping_map.contains(0x5000) && as.allocation_map.at(0x1000).mappings.empty());
+ assert(as.allocation_map.at(0x5000).mappings.size()==1);
+ assert(as.RetireNativeHandleMappingsAfterFence(7)==NvResult::Success);
+ assert(as.RetireNativeHandleMappingsAfterFence(0)==NvResult::BadParameter);
+ as.mapping_map.emplace(0x7000,Mapping{7,0x1000,true});
+ as.fail_at=0x7000;
+ assert(as.RetireNativeHandleMappingsAfterFence(7)==NvResult::InvalidState);
+ assert(as.mapping_map.contains(0x7000));
+ as.fail_at=~u64{}; as.epoch=false;
+ assert(as.RetireNativeHandleMappingsAfterFence(7)==NvResult::InvalidState);
+ assert(as.mapping_map.contains(0x7000));
+ std::puts("NS2_GPU102_NATIVE_ALIAS_SELECTED_CPP_PASS");
+}
+""".replace("__METHODS__",_owner102)
+with tempfile.TemporaryDirectory(prefix="encore-102-native-alias-") as directory:
+    src=_P102(directory)/"alias.cpp";src.write_text(_fixture102)
+    n=0
+    for compiler in ("g++","clang++"):
+        if not _sh102.which(compiler):continue
+        output=_P102(directory)/("alias-"+compiler.replace("+","p"))
+        proc=subprocess.run([compiler,"-std=c++20","-O1","-Wall","-Wextra","-Werror",
+                             str(src),"-o",str(output)],capture_output=True,text=True,timeout=60)
+        assert proc.returncode==0,(compiler,proc.stderr[-4000:])
+        executed=subprocess.run([str(output)],capture_output=True,text=True,timeout=15)
+        assert executed.returncode==0,(compiler,executed.stderr[-3000:])
+        assert "NS2_GPU102_NATIVE_ALIAS_SELECTED_CPP_PASS" in executed.stdout
+        n+=1
+    assert n>0
+print("NS2_GPU102_NATIVE_ALIAS_HOST_PASS compilers=",n,"PS5_GAMEPLAY=NOT_TESTED")

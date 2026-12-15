@@ -1192,6 +1192,56 @@ NvResult nvhost_as_gpu::ReleaseNativeSparse4K(u64 address, u64 size) {
     return NvResult::Success;
 }
 
+bool nvhost_as_gpu::HasNativeMappingsOfHandle(u32 handle_id) {
+    const std::scoped_lock lock{mutex};
+    return std::ranges::any_of(mapping_map, [handle_id](const auto& entry) {
+        return entry.second.handle == handle_id;
+    });
+}
+
+NvResult nvhost_as_gpu::RetireNativeHandleMappingsAfterFence(u32 handle_id) {
+    // Caller owns the native GPU/backend retirement receipt. Keep the AS
+    // mutex throughout PTE retirement and physical NvMap unpin.
+    if (!handle_id) return NvResult::BadParameter;
+    const std::scoped_lock lock{mutex};
+    std::vector<u64> offsets;
+    try {
+        offsets.reserve(std::count_if(mapping_map.begin(), mapping_map.end(),
+            [handle_id](const auto& item) { return item.second.handle == handle_id; }));
+        for (const auto& [address, mapping] : mapping_map)
+            if (mapping.handle == handle_id) offsets.push_back(address);
+    } catch (const std::bad_alloc&) {
+        return NvResult::InsufficientMemory;
+    }
+    if (offsets.empty()) return NvResult::Success;
+    if (!m_native_process || !vm.initialised || native_sparse_poisoned ||
+        !NativeEpochCurrent()) return NvResult::InvalidState;
+
+    for (const u64 address : offsets) {
+        const auto mapping = mapping_map.find(address);
+        if (mapping == mapping_map.end() || mapping->second.handle != handle_id)
+            return NvResult::InvalidState;
+        const u64 size = mapping->second.size;
+        const bool fixed = mapping->second.fixed;
+        // The existing selected owner restores sparse PTEs and drops the
+        // physical pin only AFTER the GMMU mapping has been retired. A
+        // partial failure poisons the AS and preserves the remaining pin.
+        if (!FreeMappingLocked(address)) return NvResult::InvalidState;
+        if (fixed) {
+            // Fixed VA is still owned by A:3 / the sparse reservation.
+            // Remove this mapping from the lease; never free its VA twice.
+            const auto owner =
+                NativeGpuAllocation::FindContaining(allocation_map, address, size);
+            if (owner != allocation_map.end()) {
+                auto& members = owner->second.mappings;
+                members.erase(std::remove(members.begin(), members.end(), address),
+                              members.end());
+            }
+        }
+    }
+    return NvResult::Success;
+}
+
 NvResult nvhost_as_gpu::UnmapNative4K(u64 address, u64 size) {
     constexpr u64 page = VM::YUZU_PAGESIZE;
     if (!size || (address | size) & (page - 1) ||

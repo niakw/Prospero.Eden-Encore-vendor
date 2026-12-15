@@ -1676,7 +1676,18 @@ Result IGpuWorker::ReleaseMemory(u32 id, u32 notification) {
     auto identity_it = std::find_if(
         m_shared->identity_gpu_mappings.begin(), m_shared->identity_gpu_mappings.end(),
         [id](const IdentityGpuMapping& mapping) { return mapping.handle == id; });
-    if (!sparse_restore.empty() || !mapped_memory.empty() ||
+    // Direct NVDRV MapBufferEx aliases are not represented in worker 211.
+    // They can keep a pin on a memory handle destroyed by GSV sub-102.
+    bool has_native_aliases{};
+    for (const auto owned : m_shared->address_spaces.OwnedIds()) {
+        if (!owned) continue;
+        const auto as = m_shared->FindOwnedAddressSpace(*owned);
+        if (as && as->HasNativeMappingsOfHandle(id)) {
+            has_native_aliases = true;
+            break;
+        }
+    }
+    if (!sparse_restore.empty() || !mapped_memory.empty() || has_native_aliases ||
         (identity_it != m_shared->identity_gpu_mappings.end() && identity_it->mapped_count)) {
 #ifdef PS5_NATIVE
         // 102 can restore sparse PTEs and drop multiple NVMap pins. A CPU
@@ -1740,6 +1751,22 @@ Result IGpuWorker::ReleaseMemory(u32 id, u32 notification) {
             identity_it->RemoveSpace(as_id);
         }
         m_shared->identity_gpu_mappings.erase(identity_it);
+    }
+
+    // The same retirement fence also protects raw NVDRV mappings. Do not
+    // return Success until their PTEs/pins are gone. Never touch another
+    // process' address space or discard an external unknown owner.
+    for (const auto owned : m_shared->address_spaces.OwnedIds()) {
+        if (!owned) continue;
+        const auto as = m_shared->FindOwnedAddressSpace(*owned);
+        if (!as) continue;
+        const auto status = as->RetireNativeHandleMappingsAfterFence(id);
+        if (status == Nvidia::NvResult::InsufficientMemory)
+            return Kernel::ResultOutOfResource;
+        if (status != Nvidia::NvResult::Success) {
+            m_quarantined_nv_session = true;
+            return Kernel::ResultInvalidState;
+        }
     }
 
     {
