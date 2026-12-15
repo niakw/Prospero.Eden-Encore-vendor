@@ -1150,7 +1150,10 @@ void Puller::CallNative3D(DmaPusher& pusher, u32 method,
                     MAXWELL3D_REG_INDEX(load_mme.instruction),
                     MAXWELL3D_REG_INDEX(load_mme.instruction_ptr),
                     MAXWELL3D_REG_INDEX(falcon[4]),
-                    MAXWELL3D_REG_INDEX(shadow_scratch[0]),
+                    // shadow_scratch is std::array: offsetof on [0] calls overloaded
+                    // operator[] and is invalid in GCC's offsetof builtin.
+                    // Its first word is the member's base offset (0x3400).
+                    MAXWELL3D_REG_INDEX(shadow_scratch),
                     MAXWELL3D_REG_INDEX(const_buffer.buffer),
                     MAXWELL3D_REG_INDEX(const_buffer.offset),
                 };

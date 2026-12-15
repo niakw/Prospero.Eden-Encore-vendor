@@ -20,6 +20,8 @@ puller=(src/"video_core/engines/puller.cpp").read_text()
 assert "native_3d->PushCodeAndAdvanceGuestCursor(" in puller
 assert "MAXWELL3D_REG_INDEX(load_mme.instruction_ptr)]" in puller
 assert "MAXWELL3D_REG_INDEX(load_mme.instruction)" in puller
+assert "MAXWELL3D_REG_INDEX(shadow_scratch)," in puller
+assert "MAXWELL3D_REG_INDEX(shadow_scratch[0])" not in puller
 assert "TuringMacroInterpreter::MaxSteps" in state
 assert "for (Word steps = 0; steps < MaxSteps; ++steps)" in interpreter
 
