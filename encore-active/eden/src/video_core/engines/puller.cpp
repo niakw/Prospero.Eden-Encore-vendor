@@ -1042,12 +1042,13 @@ void Puller::CallNative3D(DmaPusher& pusher, u32 method,
             if (!native_3d->SetCodePointer(value))
                 fail("instruction pointer outside 96-bit code RAM");
         } else if (address == MAXWELL3D_REG_INDEX(load_mme.instruction)) {
-            if (!native_3d->PushCode(value))
+            if (!native_3d->PushCodeAndAdvanceGuestCursor(
+                    value, engine.regs.reg_array[MAXWELL3D_REG_INDEX(load_mme.instruction_ptr)]))
                 fail("native MME upload outside code RAM");
-            // The TU104 uploader advances its private code-word cursor, not
-            // LOAD_MME_INSTRUCTION_PTR. Lichii/Eglantine Maxwell3D::ProcessMethodCall
-            // leaves the register at the last guest-supplied instruction index.
-            // An MME_READ of this register must see that same indexed value.
+            // Match Lichii/Eglantine Maxwell3D::ProcessMacroUpload:
+            // guest-visible instruction_ptr++ is distinct from the process-
+            // shared 96-bit code RAM cursor. This also applies to code words
+            // emitted by a guest MME macro after its transaction validates.
         } else if (address == MAXWELL3D_REG_INDEX(load_mme.start_address_ptr)) {
             if (!native_3d->SetPositionPointer(value))
                 fail("invalid native macro bind pointer");
@@ -1146,6 +1147,8 @@ void Puller::CallNative3D(DmaPusher& pusher, u32 method,
                 static constexpr NativeMME::Native3DReadbackMethods readback{
                     MAXWELL3D_REG_INDEX(load_mme.start_address),
                     MAXWELL3D_REG_INDEX(load_mme.start_address_ptr),
+                    MAXWELL3D_REG_INDEX(load_mme.instruction),
+                    MAXWELL3D_REG_INDEX(load_mme.instruction_ptr),
                     MAXWELL3D_REG_INDEX(falcon[4]),
                     MAXWELL3D_REG_INDEX(shadow_scratch[0]),
                     MAXWELL3D_REG_INDEX(const_buffer.buffer),

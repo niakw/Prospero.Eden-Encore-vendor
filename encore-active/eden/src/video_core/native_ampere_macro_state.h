@@ -31,6 +31,8 @@ public:
     struct Native3DReadbackMethods {
         Word macro_bind{};
         Word macro_bind_cursor{};
+        Word code_upload{};
+        Word code_upload_cursor{};
         Word firmware_call4{};
         Word firmware_scratch0{};
         Word cb_data_start{};
@@ -45,6 +47,12 @@ public:
             // cursor even when the bind index is past the 0x80-entry table.
             stage_write(methods.macro_bind_cursor,
                         stage_read(methods.macro_bind_cursor) + Word{1});
+        } else if (emitted_method == methods.code_upload) {
+            // Maxwell3D::ProcessMacroUpload advances its guest-visible
+            // instruction_ptr after EVERY code word, independently of
+            // the process-owned native code RAM upload cursor.
+            stage_write(methods.code_upload_cursor,
+                        stage_read(methods.code_upload_cursor) + Word{1});
         } else if (emitted_method == methods.firmware_call4) {
             // Maxwell3D::ProcessFirmwareCall4 updates scratch[0].
             stage_write(methods.firmware_scratch0, Word{1});
@@ -119,6 +127,15 @@ public:
                 static_cast<std::uint8_t>(1u << bank->write_offset);
         bank->code[bank->write_offset++]=word;
         bank->uploaded=std::max(bank->uploaded,bank->write_offset);
+        return true;
+    }
+    // Maxwell3D::ProcessMacroUpload increments LOAD_MME_INSTRUCTION_PTR
+    // after each 32-bit upload, even if code RAM is saturated. The
+    // process-shared TU104 word cursor and this per-channel visible register
+    // are distinct; preserve that upstream contract for direct GPFIFO writes.
+    [[nodiscard]] bool PushCodeAndAdvanceGuestCursor(Word word, Word& guest_cursor) {
+        if (!PushCode(word)) return false;
+        ++guest_cursor;
         return true;
     }
     [[nodiscard]] bool SetPositionPointer(Word index) {

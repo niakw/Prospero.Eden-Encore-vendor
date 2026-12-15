@@ -15,6 +15,11 @@ state=(src/"video_core/native_ampere_macro_state.h").read_text()
 interpreter=(src/"video_core/macro_turing.h").read_text()
 assert "ExecuteStagedWithEffects" in state
 assert "MaxPendingMethods" in state
+assert "PushCodeAndAdvanceGuestCursor(" in state
+puller=(src/"video_core/engines/puller.cpp").read_text()
+assert "native_3d->PushCodeAndAdvanceGuestCursor(" in puller
+assert "MAXWELL3D_REG_INDEX(load_mme.instruction_ptr)]" in puller
+assert "MAXWELL3D_REG_INDEX(load_mme.instruction)" in puller
 assert "TuringMacroInterpreter::MaxSteps" in state
 assert "for (Word steps = 0; steps < MaxSteps; ++steps)" in interpreter
 
@@ -107,11 +112,12 @@ static void VerifyStagedRegisterEffects() {
     // All three indirect GPU register mutations are part of the selected
     // C797 method owner. A macro can read them BEFORE its methods commit.
     constexpr State::Native3DReadbackMethods methods{
-        0x120, 0x121, 0x122, 0x123, 0x180, 0x175};
+        0x120, 0x121, 0x118, 0x119, 0x122, 0x123, 0x180, 0x175};
     constexpr Word observed_method = 0x1ff;
     struct Probe { Word method, register_to_read, prior, expected; };
-    const std::array<Probe, 4> probes{{
+    const std::array<Probe, 5> probes{{
         {methods.macro_bind, methods.macro_bind_cursor, 7, 8},
+        {methods.code_upload, methods.code_upload_cursor, 13, 14},
         {methods.firmware_call4, methods.firmware_scratch0, 0, 1},
         {methods.cb_data_start, methods.cb_data_offset, 20, 24},
         {methods.cb_data_start+15, methods.cb_data_offset, 40, 44},
@@ -172,10 +178,28 @@ static void VerifyStagedRegisterEffects() {
                rejected.error=="unsupported emitted method");
         assert(commits==0 && regs[probe.register_to_read]==probe.prior);
     }
-    std::puts("NS2_STAGED_REGISTER_EFFECTS_PASS cursor=1 firmware=1 cbdata=2 abort=1");
+    std::puts("NS2_STAGED_REGISTER_EFFECTS_PASS bind=1 code=1 firmware=1 cbdata=2 abort=1");
 }
+static void VerifyCodeUploadCursor() {
+    State state;
+    Word guest_cursor=2;
+    assert(state.SetCodePointer(guest_cursor));
+    assert(state.PushCodeAndAdvanceGuestCursor(0x123, guest_cursor));
+    assert(guest_cursor==3 && state.UploadedWords()==7);
+    assert(state.PushCodeAndAdvanceGuestCursor(0x234, guest_cursor));
+    assert(guest_cursor==4 && state.UploadedWords()==8);
+    // TU104 ignores a saturated code bank but still increments the
+    // Maxwell visible register, even across the u32 guest wrap.
+    assert(state.SetCodePointer(0xffffffffU));
+    guest_cursor=0xffffffffU;
+    assert(state.PushCodeAndAdvanceGuestCursor(0x345, guest_cursor));
+    assert(guest_cursor==0 && state.UploadedWords()==8);
+    std::puts("NS2_MME_CODE_UPLOAD_CURSOR_PASS live=1 saturated=1 wrap=1");
+}
+
 int main() {
     VerifyInstructionBudget();
+    VerifyCodeUploadCursor();
     VerifyStagedRegisterEffects();
     // The valid stream exceeds the old staging ceiling but remains well
     // below the interpreter's existing one-million-step loop limit.
@@ -222,6 +246,8 @@ with tempfile.TemporaryDirectory(prefix="ns2-mme-budget-") as tmp:
         result=subprocess.run([str(binary)],capture_output=True,text=True,timeout=60)
         if result.returncode:
             raise RuntimeError(f"{cc} failed ({result.returncode}):\n{result.stderr[-3000:]}")
+        if "NS2_MME_CODE_UPLOAD_CURSOR_PASS" not in result.stdout:
+            raise RuntimeError(f"{cc}: real code-upload cursor witness missing")
         if "NS2_STAGED_REGISTER_EFFECTS_PASS" not in result.stdout:
             raise RuntimeError(f"{cc}: real staged side-effects witness missing")
         if "NS2_STAGED_LONG_MACRO_PASS" not in result.stdout:
