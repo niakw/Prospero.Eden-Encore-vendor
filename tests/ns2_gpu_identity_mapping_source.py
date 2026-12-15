@@ -676,11 +676,11 @@ for x in ("NativeGpuProcessRegistry::Instance().RemoveVm(","opened_gpu_as.clear(
     assert x in shared_destroy,x
 for forbidden in ("module->Close(","CloseSession(","nv_session"):
     assert forbidden not in shared_destroy,forbidden
-assert shared_destroy.index("NativeGpuProcessRegistry::Instance().RemoveVm(") < (
-    shared_destroy.index("opened_gpu_as.clear();") <
-    shared_destroy.index("const auto ticket = processes.CaptureTicket(native_process);") <
-    shared_destroy.index("processes.Unregister(native_process);") <
-    shared_destroy.index("RetireProcessGeneration(ticket->process, ticket->generation);"))
+assert (shared_destroy.index("NativeGpuProcessRegistry::Instance().RemoveVm(") <
+        shared_destroy.index("opened_gpu_as.clear();") <
+        shared_destroy.index("const auto ticket = processes.CaptureTicket(native_process);") <
+        shared_destroy.index("processes.Unregister(native_process);") <
+        shared_destroy.index("RetireProcessGeneration(ticket->process, ticket->generation);"))
 
 # Native NVDRV descriptors keep the ABI generation they were opened under.
 # GSV teardown invalidates that generation and retires imported VM ownership;
