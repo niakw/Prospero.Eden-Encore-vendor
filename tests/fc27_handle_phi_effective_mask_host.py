@@ -276,6 +276,43 @@ int main() {
     prove_or_commutes(0,0,5,64,7,32); // Bank and offset compare in opposite directions.
     prove_or_commutes(5,1,5,32,7,48); // Different shifts: preserve earlier unshifted-first policy.
 
+    // A masked-out dynamic CBUF is already a literal, even if the IR still
+    // names its previous bank/array. Keeping that dead source when combining
+    // OR must not shrink a live table or reject two independent indices.
+    ConstBufferAddr dead_source{};
+    dead_source.index=5; dead_source.offset=32;
+    dead_source.primary_mask=0; dead_source.literal_bits=0x40U;
+    dead_source.dynamic_offset={11}; dead_source.count=1;
+    ConstBufferAddr live_source{};
+    live_source.index=7; live_source.offset=48;
+    live_source.primary_mask=0xffU;
+    live_source.dynamic_offset={22}; live_source.count=32;
+    auto exact_live=live_source; exact_live.literal_bits=0x40U;
+    std::optional<ConstBufferAddr> folded;
+    try {
+        folded=CombineHandleOr(dead_source,live_source);
+    } catch (const NotImplementedException&) {
+        Fail("FC27_OR_DEAD_DYNAMIC_SOURCE_MUST_NOT_REJECT");
+    }
+    const auto folded_reverse=CombineHandleOr(live_source,dead_source);
+    Check(folded && folded_reverse &&
+          !folded->has_secondary && folded->index==7 &&
+          folded->dynamic_offset.identity==22 && folded->count==32 &&
+          SameHandleExpression(*folded,exact_live) &&
+          SameHandleExpression(*folded,*folded_reverse) &&
+          CheckAllWords(*folded,exact_live),
+          "FC27_OR_DEAD_DYNAMIC_SOURCE_MUST_NOT_REJECT");
+    // A live independent word is NOT a neutral term. The strict refusal
+    // must survive; otherwise the renderer would silently lose a CBUF.
+    dead_source.primary_mask=1;
+    bool independent_rejected=false;
+    try {
+        (void)CombineHandleOr(dead_source,live_source);
+    } catch (const NotImplementedException&) {
+        independent_rejected=true;
+    }
+    Check(independent_rejected, "FC27_OR_LIVE_INDEPENDENT_WORD_MUST_REJECT");
+
     // AND32 can kill one word of a two-word descriptor without killing its
     // other CBUF read. The live return-path must canonicalize the dead word,
     // or the other Phi arm's direct read is incorrectly reported distinct.
@@ -374,6 +411,17 @@ with tempfile.TemporaryDirectory(prefix="fc27-phi-effective-") as work:
     assert bad != owner
     compile_run(tmp,"negative-ignore-source-shift",bad,"g++",False,
                 "FC27_PHI_SOURCE_BIT_MISMATCH")
+    # The predecessor preserved all-masked single-word CBUFs in OR pairs.
+    # This can reject an otherwise valid live table or inherit the dead
+    # table's narrower dynamic bound. Fail only at the new causal witness.
+    new_dead = """    lhs = CanonicalizeConstantHandle(PruneDeadHandlePair(*lhs));
+    rhs = CanonicalizeConstantHandle(PruneDeadHandlePair(*rhs));"""
+    old_dead = """    lhs = PruneDeadHandlePair(*lhs);
+    rhs = PruneDeadHandlePair(*rhs);"""
+    assert combiner_owner.count(new_dead) == 1
+    old_dead_combiner = combiner_owner.replace(new_dead, old_dead, 1)
+    compile_run(tmp,"negative-dead-or-cbuf",owner,"g++",False,
+                "FC27_OR_DEAD_DYNAMIC_SOURCE_MUST_NOT_REJECT",old_dead_combiner)
     legacy_sort = """        (!both_dynamic && !lhs_dynamic && !rhs_dynamic &&
          (lhs->shift_left > 0 || lhs->index > rhs->index || lhs->offset > rhs->offset))"""
     fixed_sort = """        // Fixed CBUF words must also have a *total* order. The old
