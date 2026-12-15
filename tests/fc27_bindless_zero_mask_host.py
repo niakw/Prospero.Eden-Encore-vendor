@@ -14,6 +14,18 @@ import tempfile
 
 root=Path(__file__).resolve().parents[1]
 src=(root/"encore-active/eden/src/shader_recompiler/ir_opt/texture_pass.cpp").read_text()
+shader=(root/"encore-active/eden/src/shader_recompiler/shader_info.h").read_text()
+# Compile the real current handle-word evaluator and pair pruning owner,
+# not a stub, because the selected AND32 case calls both.
+transform=shader[shader.index("constexpr u32 TEXTURE_HANDLE_RIGHT_SHIFT ="):
+                 shader.index("\n// A logical shift can discard bits")]
+variable=src[src.index("u32 VariableHandleBits("):
+             src.index("\n// Exact reflected-handle ranges")]
+prune=src[src.index("ConstBufferAddr PruneDeadHandlePair("):
+          src.index("\n// Repeated reads of the same word")]
+assert "TransformTextureHandleWordWide(" in transform
+assert "VariableHandleBits(const ConstBufferAddr&" in variable
+assert "PruneDeadHandlePair(ConstBufferAddr" in prune
 start=src.index("    case IR::Opcode::BitwiseAnd32: {")
 end=src.index("    case IR::Opcode::CompositeExtractU32x2: {",start)
 actual=src[start:end]
@@ -75,6 +87,7 @@ cpp=r"""
 #include <string_view>
 #include <utility>
 using u32=std::uint32_t;
+using u64=std::uint64_t;
 struct NotImplementedException : std::runtime_error {
     explicit NotImplementedException(const char* msg)
         : std::runtime_error(std::string{msg} + "__REAL_SUFFIX__") {}
@@ -103,7 +116,8 @@ struct HostTranslateInfo {};
 struct ConstBufferAddr {
     u32 index{},offset{},literal_bits{},primary_mask{~u32{0}},shift_left{},
         secondary_mask{~u32{0}},secondary_shift_left{};
-    bool has_secondary{};
+    u32 secondary_index{},secondary_offset{},dynamic_offset{},count{1};
+    bool has_secondary{},secondary_is_dynamic{};
 };
 constexpr u32 IMMEDIATE_HANDLE_CBUF_INDEX=~u32{0};
 unsigned tracks{};
@@ -136,6 +150,7 @@ std::optional<ConstBufferAddr> IntersectHandleExpressions(
     return std::nullopt;
 }
 void AppendTextureHandleMask(u32& target,u32,const u32 mask) {target &= mask;}
+__EXACT_MAINTAINED_HELPERS__
 std::optional<ConstBufferAddr> Probe(const IR::Inst* inst,
     Environment& env,const HostTranslateInfo& host_info,const IR::Block* block) {
     switch (inst->GetOpcode()) {
@@ -201,6 +216,19 @@ int main() {
     assert(result && result->index==2 && result->offset==0x100);
     assert(result->primary_mask==0xff && result->literal_bits==0x40);
     assert(tracks==1);
+    // Exercise the real selected pair-pruning helper: the dead secondary
+    // word must not survive as a separately bound CBUF, and a double-dead
+    // expression must become a literal without losing its forced bits.
+    ConstBufferAddr pair{};
+    pair.index=2;pair.offset=0x100;pair.primary_mask=0xffU;
+    pair.has_secondary=true;pair.secondary_index=7;pair.secondary_offset=0x200;
+    pair.secondary_mask=0;
+    assert(VariableHandleBits(pair)==0xffU);
+    const auto single=PruneDeadHandlePair(pair);
+    assert(!single.has_secondary && single.index==2 && single.offset==0x100);
+    pair.primary_mask=0;pair.literal_bits=0x8421U;
+    const auto constant=PruneDeadHandlePair(pair);
+    assert(constant.index==IMMEDIATE_HANDLE_CBUF_INDEX && constant.offset==0x8421U);
     // Two genuinely distinct dynamic expressions remain unsupported.
     const IR::Inst two_variables{{dynamic,dynamic}};
     rejected=false;
@@ -213,6 +241,9 @@ int main() {
 # Compile the actual live throw reason, never a conveniently-correct mock.
 cpp=cpp.replace("__TRACK_CYCLIC_REASON__",json.dumps(active_reason))
 cpp=cpp.replace("__REAL_SUFFIX__",suffix)
+helpers=transform+"\n"+variable+"\n"+prune
+assert cpp.count("__EXACT_MAINTAINED_HELPERS__")==1
+cpp=cpp.replace("__EXACT_MAINTAINED_HELPERS__",helpers)
 # Mutate only the tracked throw, not the C++ suffix constructor.
 mismatch_cpp=cpp.replace("throw NotImplementedException("+json.dumps(active_reason)+");",
                           "throw NotImplementedException("+json.dumps(full_reason)+");",1)
