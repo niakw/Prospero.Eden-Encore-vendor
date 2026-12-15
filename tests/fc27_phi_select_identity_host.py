@@ -28,6 +28,11 @@ assert select_case.count("incoming = lhs;") == 1
 assert real.count("case IR::Opcode::Phi:") == 0
 assert fixture.count("__PRODUCTION_PHI_BACKEDGE__") == 1
 assert "IsIdempotentMaskedPhiBackedge" in real
+assert real.count("const IR::Inst* SkipMaskedPhiIdentityAlias(") == 1
+assert real.count("SkipMaskedPhiIdentityAlias(candidate) == operation") == 1
+assert real.count("SkipMaskedPhiIdentityAlias(seed)") == 1
+assert "wrapped_fixedpoint" in fixture
+assert "alias_cycle" in fixture
 assert "SelectU32" in fixture
 assert "Value::From(changing)" in fixture
 
@@ -60,5 +65,21 @@ for cxx in ("g++","clang++"):
 mutant = real[:select_start] + real[select_stop:]
 assert mutant != real
 run("clang++",["-O2"],mutant,False)
+# Force the old direct-Inst assumption into the real owner, leaving the
+# rest of the selected C++ untouched. The wrapped fixed-point cases must
+# fail against this mutant, while changing masks remain rejected.
+alias_mutant = real
+for before, after in (
+    ("const auto* operation = SkipMaskedPhiIdentityAlias(incoming);",
+     "const auto* operation = incoming.TryInstRecursive();"),
+    ("const auto* source = SkipMaskedPhiIdentityAlias(seed);",
+     "const auto* source = seed.TryInstRecursive();"),
+    ("if (SkipMaskedPhiIdentityAlias(candidate) == operation) {",
+     "if (candidate.TryInstRecursive() == operation) {"),
+):
+    assert alias_mutant.count(before) == 1, before
+    alias_mutant = alias_mutant.replace(before, after)
+assert alias_mutant != real
+run("clang++",["-O2"],alias_mutant,False)
 print("FC27_SELECT_PHI_BACKEDGE_REAL_CPP_PASS clang=2 gcc=2 old_mutant=DETECTED "
-      "changing_select=REJECTED PS5_GAMEPLAY=NOT_TESTED")
+      "masked_alias_mutant=DETECTED changing_select=REJECTED PS5_GAMEPLAY=NOT_TESTED")
