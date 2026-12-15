@@ -330,7 +330,10 @@ with tempfile.TemporaryDirectory(prefix="fc27-phi-effective-") as work:
     return mask_a==mask_b && shift_a==shift_b;
 }"""
     assert owner.count("bool SameEffectiveHandleTerm(") == 1
-    end = owner.index("\nbool SameHandleExpression(")
+    # Retain the independent constant-handle helper when mutating only
+    # SameEffectiveHandleTerm; otherwise the mutant fails to compile before
+    # the actual semantic assertion is reached.
+    end = owner.index("\nstd::optional<u32> ConstantTextureHandleValue(")
     old_owner = legacy + "\n" + owner[end+1:]
     compile_run(tmp,"negative-strict-mask",old_owner,"g++",False,
                 "FC27_PHI_LOST_EQUIVALENCE_LEFT_TRUNCATED")
