@@ -1322,6 +1322,15 @@ def restore_mesh_draw_limits(name, source):
     from ns1_rasterizer_post_mesh_successor import restore_native_rasterizer_post_mesh
     source = restore_shader_quad_control_dependency(name, source)
     source = restore_native_rasterizer_post_mesh(name, source)
+    # Review-only inverse of a native shader-worker callback lifetime guard.
+    # Preserve the live UAF fix; the frozen mesh receipt compares its parent.
+    if name.split('/')[-1] == 'vk_graphics_pipeline.h' and blob(source.encode()) == '099ad7be5f51f4d5ac623afccc84f0a43a87ef1d':
+        addition = "#ifdef PS5_NATIVE\n    // A FIFO GPU callback can finish the initial build before the queued\n    // shader-worker ticket runs. Keep its cancellation test alive after the\n    // owning pipeline is destroyed; never dereference a stale 'this'.\n    struct BuildQueueLifetime {\n        std::mutex mutex;\n        bool destroyed{};\n    };\n    std::shared_ptr<BuildQueueLifetime> build_queue_lifetime =\n        std::make_shared<BuildQueueLifetime>();\n#endif\n"
+        assert source.count(addition) == 1, (
+            'native pipeline lifetime header inverse drift', name)
+        source = source.replace(addition, '', 1)
+        assert blob(source.encode()) == '1b1f58870f8677b988ffe9570512ac34781d1bd7', (
+            'native pipeline lifetime predecessor drift', name)
     # Exact current Vulkan header successor: GPU SyncOperation retirement and
     # integer-target blend-cache keys. Reconstruct the frozen mesh receipt
     # ONLY from the reviewed whole-file blob; unknown changes still fail.
