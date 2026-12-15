@@ -112,6 +112,34 @@ int main() {
     valid &= fixedpoint(Opcode::BitwiseOr32,0x10U,0x10U,true);
     valid &= fixedpoint(Opcode::BitwiseOr32,0x30U,0x10U,true);
     valid &= fixedpoint(Opcode::BitwiseOr32,0x08U,0x10U,false);
+    // Same fixed-point proof through neutral SSA aliases on BOTH the
+    // loop-carried update and the constrained initial word. The old
+    // direct-Inst check rejected these cycles before comparing masks.
+    const auto wrapped_fixedpoint = [&](Opcode op, u32 initial_mask, u32 back_mask, bool expected) {
+        Inst seed{op,{Value::From(raw),Value::Constant(initial_mask)}};
+        Inst seed_alias{Opcode::Identity,{Value::From(seed)}};
+        Inst loop{Opcode::Phi,{}};
+        Inst backedge{op,{Value::From(loop),Value::Constant(back_mask)}};
+        Inst back_alias{Opcode::ConditionRef,{Value::From(backedge)}};
+        loop.args={Value::From(seed_alias),Value::From(back_alias)};
+        return IsIdempotentMaskedPhiBackedge(Value::From(back_alias),&loop)==expected;
+    };
+    valid &= wrapped_fixedpoint(Opcode::BitwiseAnd32,0x30U,0xf0U,true);
+    valid &= wrapped_fixedpoint(Opcode::BitwiseAnd32,0xffU,0xf0U,false);
+    valid &= wrapped_fixedpoint(Opcode::BitwiseOr32,0x30U,0x10U,true);
+    valid &= wrapped_fixedpoint(Opcode::BitwiseOr32,0x08U,0x10U,false);
+    Inst alias_cycle{Opcode::Identity,{}};
+    alias_cycle.args={Value::From(alias_cycle)};
+    Inst unrelated_loop{Opcode::Phi,{Value::Constant(0x10U),Value::From(alias_cycle)}};
+    valid &= !IsIdempotentMaskedPhiBackedge(Value::From(alias_cycle),&unrelated_loop);
+    // A real changing branch is not an alias even when one Select arm
+    // happens to be the original Phi: it still needs a dynamic program.
+    Inst changing_loop{Opcode::Phi,{}};
+    Inst varying{Opcode::SelectU32,{Value::From(condition),
+                  Value::From(changing_loop),Value::From(unrelated)}};
+    Inst masked{Opcode::BitwiseAnd32,{Value::From(varying),Value::Constant(0xf0U)}};
+    changing_loop.args={Value::Constant(0x30U),Value::From(masked)};
+    valid &= !IsIdempotentMaskedPhiBackedge(Value::From(masked),&changing_loop);
     // Never "pass" a mutant due to a crash elsewhere: require this witness.
     if (!valid) {
         std::fprintf(stderr, "P0_FC27_PHI_INVARIANT_REGRESSION\n");
