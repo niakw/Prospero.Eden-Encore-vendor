@@ -632,7 +632,30 @@ bool SameEffectiveHandleTerm(u32 mask_a, u32 shift_a,
     return lhs == rhs && (lhs == 0 || shift_a == shift_b);
 }
 
+
+std::optional<u32> ConstantTextureHandleValue(const ConstBufferAddr& addr) {
+    // When every source bit is masked out (or forced to one), the handle
+    // no longer depends on the originating CBUF, array index, or table
+    // extent. Do not equate any still-live source words from different
+    // banks: that needs Lichii's full draw-time handle program.
+    if (addr.index == IMMEDIATE_HANDLE_CBUF_INDEX)
+        return addr.offset;
+    const u32 primary = TransformTextureHandleWord(~0U, addr.primary_mask,
+                                                   addr.shift_left);
+    const u32 secondary = addr.has_secondary
+        ? TransformTextureHandleWord(~0U, addr.secondary_mask,
+                                     addr.secondary_shift_left)
+        : 0U;
+    if (((primary | secondary) & ~addr.literal_bits) != 0)
+        return std::nullopt;
+    return addr.literal_bits;
+}
+
 bool SameHandleExpression(const ConstBufferAddr& a, const ConstBufferAddr& b) {
+    const auto lhs_constant = ConstantTextureHandleValue(a);
+    const auto rhs_constant = ConstantTextureHandleValue(b);
+    if (lhs_constant || rhs_constant)
+        return lhs_constant && rhs_constant && *lhs_constant == *rhs_constant;
     // Do not infer identity from a currently cached descriptor value. Both
     // branches must read the exact same guest words and dynamic array index.
     if (a.index != b.index || a.offset != b.offset ||
@@ -1080,6 +1103,10 @@ std::optional<ConstBufferAddr> TryGetConstBuffer(const IR::Inst* inst, Environme
             chosen = value;
         }
         if (!chosen) throw NotImplementedException("Undefined bindless handle phi");
+        // A dead-source CBUF is a literal handle, not a memory dependency.
+        // Lower it as such so Vulkan need not bind/read a discarded bank.
+        if (const auto constant = ConstantTextureHandleValue(*chosen))
+            return LiteralHandle(*constant);
         return chosen;
     }
     case IR::Opcode::SelectU32: {
@@ -1090,6 +1117,8 @@ std::optional<ConstBufferAddr> TryGetConstBuffer(const IR::Inst* inst, Environme
         auto rhs = TrackCached(inst->Arg(2), env, host_info, block);
         if (!lhs || !rhs || !SameHandleExpression(*lhs, *rhs))
             throw NotImplementedException("Distinct bindless handle select arms");
+        if (const auto constant = ConstantTextureHandleValue(*lhs))
+            return LiteralHandle(*constant);
         return lhs;
     }
     case IR::Opcode::BitwiseXor32:

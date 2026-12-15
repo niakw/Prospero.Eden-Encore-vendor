@@ -92,6 +92,7 @@ tail = r'''
 }
 void Check(bool ok, const char* label) { if (!ok) Fail(label); }
 u32 Eval(const ConstBufferAddr& h, u32 primary, u32 secondary) {
+    if (h.index == IMMEDIATE_HANDLE_CBUF_INDEX) return h.offset;
     return TransformTextureHandleWord(primary,h.primary_mask,h.shift_left) |
         (h.has_secondary ? TransformTextureHandleWord(
             secondary,h.secondary_mask,h.secondary_shift_left) : 0U) |
@@ -112,6 +113,38 @@ bool CheckAllWords(const ConstBufferAddr& lhs,const ConstBufferAddr& rhs) {
     return true;
 }
 int main() {
+    // Even unrelated CBUF banks/strides collapse to the SAME guest value
+    // when the entire selected handle is provably constant. This used to
+    // throw "Distinct bindless handle phi arms" despite identical pixels.
+    ConstBufferAddr dead{};
+    dead.index=5; dead.offset=32; dead.primary_mask=0;
+    dead.literal_bits=0x12345678U;
+    auto dead_other=dead;
+    dead_other.index=7; dead_other.offset=128;
+    dead_other.dynamic_offset={55}; dead_other.count=64;
+    Check(SameHandleExpression(dead,dead_other), "FC27_PHI_DEAD_CBUF_ARMS");
+    Check(CheckAllWords(dead,dead_other), "FC27_PHI_DEAD_CBUF_ORACLE");
+    auto dead_literal=LiteralHandle(0x12345678U);
+    Check(SameHandleExpression(dead,dead_literal), "FC27_PHI_DEAD_TO_LITERAL");
+    Check(CheckAllWords(dead,dead_literal), "FC27_PHI_DEAD_TO_LITERAL_ORACLE");
+    Check(ConstantTextureHandleValue(dead) == 0x12345678U &&
+          ConstantTextureHandleValue(dead_other) == 0x12345678U,
+          "FC27_PHI_CONSTANT_CANONICALIZATION");
+    dead.primary_mask=0x80000000U;
+    dead.literal_bits|=0x80000000U; // source bit is forced to one.
+    Check(SameHandleExpression(dead,dead_literal),
+          "FC27_PHI_FORCED_SOURCE_CONSTANT");
+    Check(CheckAllWords(dead,dead_literal),
+          "FC27_PHI_FORCED_SOURCE_CONSTANT_ORACLE");
+    dead.primary_mask=1; dead.literal_bits=0x12345678U;
+    Check(!SameHandleExpression(dead,dead_literal),
+          "FC27_PHI_LIVE_CBUF_MUST_NOT_ALIAS_LITERAL");
+    Check(!CheckAllWords(dead,dead_literal),
+          "FC27_PHI_LIVE_CBUF_ORACLE");
+    dead.primary_mask=0; dead.literal_bits=0x12345679U;
+    Check(!SameHandleExpression(dead,dead_literal),
+          "FC27_PHI_DIFFERENT_LITERAL_REMAINS_DISTINCT");
+
     ConstBufferAddr a{};
     a.index=5;a.offset=32;a.primary_mask=~0U;
     ConstBufferAddr b=a;
@@ -300,6 +333,17 @@ with tempfile.TemporaryDirectory(prefix="fc27-phi-effective-") as work:
     old_owner = legacy + "\n" + owner[end+1:]
     compile_run(tmp,"negative-strict-mask",old_owner,"g++",False,
                 "FC27_PHI_LOST_EQUIVALENCE_LEFT_TRUNCATED")
+    # The former strict CBUF provenance rule rejects provably equal
+    # dead-source constants. Keep a negative mutant for the live owner.
+    constant_arm = """    const auto lhs_constant = ConstantTextureHandleValue(a);
+    const auto rhs_constant = ConstantTextureHandleValue(b);
+    if (lhs_constant || rhs_constant)
+        return lhs_constant && rhs_constant && *lhs_constant == *rhs_constant;
+"""
+    assert owner.count(constant_arm) == 1
+    old_source_owner=owner.replace(constant_arm, "")
+    compile_run(tmp,"negative-dead-source-phi",old_source_owner,"g++",False,
+                "FC27_PHI_DEAD_CBUF_ARMS")
     # Removing shift identity silently conflates two DIFFERENT source bits.
     bad = owner.replace("(lhs == 0 || shift_a == shift_b)", "true")
     assert bad != owner
@@ -325,4 +369,4 @@ with tempfile.TemporaryDirectory(prefix="fc27-phi-effective-") as work:
                 "FC27_AND_DEAD_CBUF_PHI_REJECT",mask_override=old_mask_finish)
     print("FC27_PHI_EFFECTIVE_MASK_SELECTED_CPP_PASS gcc=1 clang=1 "
           "strict_mutant=1 unsafe_mutant=1 legacy_fixed_or_mutant=1 "
-          "dead_pair_mutant=1")
+          "dead_pair_mutant=1 dead_source_phi_mutant=1")
