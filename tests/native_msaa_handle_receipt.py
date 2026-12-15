@@ -6925,7 +6925,64 @@ def restore_fc27_bounded_guest_shader_failures(name, source):
     return old_source
 
 
+
+def restore_fc27_failed_shader_environment_replay(name: str, source: str) -> str:
+    """Reverse ONLY the reviewed NS1 failure environment diagnostic on an audit COPY.
+
+    Both complete blobs are pinned, and the existing historical shader oracle
+    receives its byte-identical predecessor. Neither the live renderer nor
+    any historical assertion is changed or relaxed.
+    """
+    if name.split("/")[-1] != "vk_pipeline_cache_cost.cpp":
+        return source
+    predecessor = "6a65fd9db6120893a9cee0a54a9dee3dd2f50e49"
+    successor = "61bf9cac0979b183a6a73cf4dc0327005008a66a"
+    if blob(source.encode()) != successor:
+        return source
+    start = "#ifdef PS5_NATIVE\n// This is the existing detailed GPU failure's missing replay artifact, not a\n"
+    end = "std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(\n    ShaderPools& pools,"
+    assert source.count(start) == 1 and source.count(end) == 1
+    begin = source.index(start)
+    stop = source.index(end, begin)
+    helper = source[begin:stop]
+    assert helper.endswith("}\n#endif\n\n")
+    source = source[:begin] + source[stop:]
+    newer_before = (
+        "    // Only the detailed NS1 shader exception path increments this receipt.\n"
+        "    const unsigned shader_rejections_before =\n"
+        "        shader_error_receipts.load(std::memory_order_relaxed);\n"
+        "    std::unique_ptr<GraphicsPipeline> pipeline;\n"
+        "    if (parallel_environments) {"
+    )
+    older_before = (
+        "    std::unique_ptr<GraphicsPipeline> pipeline;\n"
+        "    if (parallel_environments) {"
+    )
+    newer_after = (
+        "    if (!pipeline &&\n"
+        "        ::Eden::Performance::detailed_gpu_profile.load(std::memory_order_relaxed)) {\n"
+        "        const unsigned shader_rejections_after =\n"
+        "            shader_error_receipts.load(std::memory_order_relaxed);\n"
+        "        SaveFailedNs1ShaderEnvironmentReplay(\n"
+        "            graphics_key, parallel_environments ? *parallel_environments : environments,\n"
+        "            pipeline_cache_filename, shader_rejections_before,\n"
+        "            shader_rejections_after, CACHE_VERSION);\n"
+        "    }\n"
+        "    auto& serialized_environments = parallel_environments ? *parallel_environments : environments;"
+    )
+    older_after = (
+        "    auto& serialized_environments = parallel_environments ? *parallel_environments : environments;"
+    )
+    for newer, older in ((newer_before, older_before), (newer_after, older_after)):
+        assert source.count(newer) == 1, ("FC27 failure replay inverse hunk drift", name)
+        source = source.replace(newer, older, 1)
+    assert blob(source.encode()) == predecessor, (
+        "FC27 failure replay predecessor drift", name, blob(source.encode()))
+    return source
+
+
 def restore_packed_r16(name, source):
+    source = restore_fc27_failed_shader_environment_replay(name, source)
     source = restore_fc27_bounded_guest_shader_failures(name, source)
     source = restore_fc27_dead_or_before_pair(name, source)
     source = restore_fc27_masked_phi_neutral_alias(name, source)
