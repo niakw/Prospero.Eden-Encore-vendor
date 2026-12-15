@@ -981,6 +981,14 @@ bool RasterizerVulkan::MustFlushRegion(DAddr addr, u64 size, VideoCommon::CacheT
             return true;
         }
     }
+    // Query reports can still live in the GPU query cache even when
+    // BufferCache finds no dirty bytes. A native GPFIFO submission must
+    // not reuse a CPU snapshot over pending query-produced command words.
+    // Query coherency is mandatory regardless of the NS1 GPU accuracy preset.
+    if (True(which & VideoCommon::CacheType::QueryCache) &&
+        query_cache.IsRegionGpuModified(addr, size)) {
+        return true;
+    }
     if (!Settings::IsGPULevelHigh()) {
         return false;
     }

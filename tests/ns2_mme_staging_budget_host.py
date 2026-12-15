@@ -372,3 +372,140 @@ with tempfile.TemporaryDirectory(prefix="ns2-mme-epoch-") as tmp:
             raise RuntimeError(f"{cc}: real process epoch lifetime regression failed:"
                                f"\n{result.stderr[-3000:]}\n{result.stdout[-3000:]}")
         print(cc,result.stdout.strip())
+
+
+# Regression on the ACTIVE query dirty decision used by native GPFIFO snapshot
+# admission and DMA-read prerequisites. Both rasterizer bodies and the
+# QueryCacheBase::IsRegionGpuModified implementation are compiled verbatim.
+# In particular, query reports are dirty at low GPU accuracy and do not
+# require an unrelated BufferCache dirty marker to be recognized.
+vk_source=(src/"video_core/renderer_vulkan/vk_rasterizer.cpp").read_text()
+gl_source=(src/"video_core/renderer_opengl/gl_rasterizer.cpp").read_text()
+query_source=(src/"video_core/query_cache/query_cache_base.h").read_text()
+def extract_must_flush(source, owner):
+    marker="bool Rasterizer"+owner+"::MustFlushRegion("
+    assert source.count(marker)==1
+    return marker + source.split(marker,1)[1].split("\n}",1)[0] + "\n}"
+assert query_source.count("[[nodiscard]] bool IsRegionGpuModified(VAddr addr, size_t size) {")==1
+query_method="    [[nodiscard]] bool IsRegionGpuModified(VAddr addr, size_t size) {" + query_source.split(
+    "[[nodiscard]] bool IsRegionGpuModified(VAddr addr, size_t size) {",1
+)[1].split("\n    }",1)[0] + "\n    }"
+query_witness=r"""
+#include <cassert>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <mutex>
+#include <utility>
+#include <vector>
+using u64=std::uint64_t;
+using DAddr=std::uint64_t;
+using VAddr=std::uint64_t;
+namespace VideoCommon {
+enum class CacheType:unsigned {None=0,BufferCache=1,TextureCache=2,QueryCache=4,All=7};
+constexpr CacheType operator&(CacheType a,CacheType b) {
+    return static_cast<CacheType>(static_cast<unsigned>(a)&static_cast<unsigned>(b));
+}
+}
+constexpr bool True(VideoCommon::CacheType v){return static_cast<unsigned>(v)!=0;}
+namespace Settings {
+bool high=false;
+bool IsGPULevelHigh(){return high;}
+}
+class QueryCache {
+public:
+    using QueryLocation=std::size_t;
+    struct Report {DAddr address;u64 size;bool dirty;};
+    std::vector<Report> reports{};
+    unsigned probes{};
+    template<bool,typename F>
+    void IterateCache(VAddr address,std::size_t size,F&& f) {
+        ++probes;
+        for(std::size_t i=0;i<reports.size();++i) {
+            const auto& r=reports[i];
+            if(address<r.address+r.size && r.address<address+size)
+                if(f(i))break;
+        }
+    }
+    bool IsQueryDirty(QueryLocation at) const {return reports.at(at).dirty;}
+""" + query_method + r"""
+};
+struct FakeCache {
+    std::mutex mutex{};
+    bool dirty{};
+    unsigned probes{};
+    bool IsRegionGpuModified(DAddr,u64){++probes;return dirty;}
+};
+class RasterizerVulkan {
+public:
+    FakeCache texture_cache,buffer_cache;
+    QueryCache query_cache;
+    bool MustFlushRegion(DAddr,u64,VideoCommon::CacheType);
+};
+class RasterizerOpenGL {
+public:
+    FakeCache texture_cache,buffer_cache;
+    QueryCache query_cache;
+    bool MustFlushRegion(DAddr,u64,VideoCommon::CacheType);
+};
+""" + extract_must_flush(vk_source,"Vulkan") + "\n" + extract_must_flush(gl_source,"OpenGL") + r"""
+template<class R> void Check() {
+    using C=VideoCommon::CacheType;
+    R r;
+    r.query_cache.reports.push_back({0x2000,16,true});
+    Settings::high=false;
+    assert(r.MustFlushRegion(0x2008,4,C::QueryCache));
+    assert(r.MustFlushRegion(0x2008,4,C::All));
+    assert(!r.MustFlushRegion(0x3000,4,C::QueryCache));
+    assert(!r.MustFlushRegion(0x2008,4,C::BufferCache));
+    assert(!r.MustFlushRegion(0x2008,4,C::TextureCache));
+    r.buffer_cache.dirty=true;
+    assert(r.MustFlushRegion(0x2008,4,C::BufferCache));
+    r.buffer_cache.dirty=false;
+    r.texture_cache.dirty=true;
+    assert(!r.MustFlushRegion(0x2008,4,C::TextureCache));
+    Settings::high=true;
+    assert(r.MustFlushRegion(0x2008,4,C::TextureCache));
+    assert(r.MustFlushRegion(0x2008,4,C::QueryCache));
+    r.query_cache.reports[0].dirty=false;
+    assert(!r.MustFlushRegion(0x2008,4,C::QueryCache));
+    // Query and buffer cache owners are independent and unchanged.
+    assert(r.query_cache.probes>=3);
+}
+int main() {
+    Check<RasterizerVulkan>();
+    Check<RasterizerOpenGL>();
+    std::puts("NS2_QUERY_DIRTY_GPU_SNAPSHOT_CPP_PASS vk=1 gl=1 query_only=1 low_accuracy=1");
+}
+"""
+with tempfile.TemporaryDirectory(prefix="ns2-query-native-coherence-") as tmp:
+    source=Path(tmp)/"query.cpp"
+    source.write_text(query_witness)
+    for cc in ("g++","clang++"):
+        binary=Path(tmp)/(cc+"-query")
+        subprocess.run(
+            [cc,"-std=c++20","-O1","-g0","-pthread","-Wall","-Wextra","-Werror",
+             "-fsanitize=undefined","-fno-sanitize-recover=all",
+             str(source),"-o",str(binary)],check=True,timeout=60)
+        result=subprocess.run([str(binary)],capture_output=True,text=True,timeout=30)
+        if result.returncode or "NS2_QUERY_DIRTY_GPU_SNAPSHOT_CPP_PASS" not in result.stdout:
+            raise RuntimeError(f"{cc}: real rasterizer/query cache source failed:"
+                               f"\n{result.stderr[-3000:]}\n{result.stdout[-3000:]}")
+        print(cc,result.stdout.strip())
+    # Negative mutant of the pre-fix rasterizer must NOT pass the same
+    # query-only low-accuracy test. A string check alone cannot certify it.
+    old_block = """    if (True(which & VideoCommon::CacheType::QueryCache) &&
+        query_cache.IsRegionGpuModified(addr, size)) {
+        return true;
+    }
+"""
+    assert query_witness.count(old_block)==2
+    mutant=Path(tmp)/"query-old.cpp"
+    mutant.write_text(query_witness.replace(old_block,""))
+    binary=Path(tmp)/"old-query"
+    subprocess.run(["g++","-std=c++20","-O0","-g0","-pthread",
+                    str(mutant),"-o",str(binary)],check=True,timeout=60)
+    old_run=subprocess.run([str(binary)],capture_output=True,text=True,timeout=30)
+    if old_run.returncode==0 or "Check()" not in old_run.stderr:
+        raise RuntimeError("Legacy query-dirty missing mutant was not rejected")
+    print("NS2_QUERY_DIRTY_MISSING_OWNER_MUTANT_DETECTED")
