@@ -6981,7 +6981,41 @@ def restore_fc27_failed_shader_environment_replay(name: str, source: str) -> str
     return source
 
 
+def restore_fc27_seeded_select_phi(name, source):
+    """Undo exactly the reviewed, seed-independent Select/Phi fixed-point
+    before replaying the old texture history. Preserve all earlier SHA seals.
+    """
+    if name != "texture_pass.cpp":
+        return source
+    successor = "f4960bca4b54da44e70808612278531a25543db9"
+    predecessor = "063f82b6f6f820e1a494defa1dfdfc857dc8e471"
+    if blob(source.encode()) != successor:
+        return source
+    first = "// A two-input loop Phi seeded by S and updated with Select(c, Phi, S)"
+    last = "\nstd::optional<ConstBufferAddr> TryGetConstBuffer("
+    assert source.count(first) == 1, ("seeded Phi inverse marker drift", name)
+    start = source.index(first)
+    end = source.index(last, start)
+    assert source[start:end].count("bool IsSeedPreservingSelectPhiBackedge(") == 1
+    source = source[:start] + source[end + 1:]
+    new_gate = (
+        "IsUnchangedPhiBackedge(inst->Arg(arg), inst) ||\n"
+        "                IsIdempotentMaskedPhiBackedge(inst->Arg(arg), inst) ||\n"
+        "                IsSeedPreservingSelectPhiBackedge(inst->Arg(arg), inst)) continue;"
+    )
+    old_gate = (
+        "IsUnchangedPhiBackedge(inst->Arg(arg), inst) ||\n"
+        "                IsIdempotentMaskedPhiBackedge(inst->Arg(arg), inst)) continue;"
+    )
+    assert source.count(new_gate) == 1, ("seeded Phi inverse gate drift", name)
+    source = source.replace(new_gate, old_gate, 1)
+    assert blob(source.encode()) == predecessor, (
+        "seeded Phi predecessor drift", name, blob(source.encode()))
+    return source
+
+
 def restore_packed_r16(name, source):
+    source = restore_fc27_seeded_select_phi(name, source)
     source = restore_fc27_failed_shader_environment_replay(name, source)
     source = restore_fc27_bounded_guest_shader_failures(name, source)
     source = restore_fc27_dead_or_before_pair(name, source)
