@@ -101,7 +101,18 @@ with tempfile.TemporaryDirectory(prefix="ps5-gpu-owner-shutdown-") as td:
         token="    ~Impl() {"
         assert source.count(token)==1
         begin=source.index(token)
-        end=source.index("    std::shared_ptr<Control::ChannelState> CreateChannel(",begin)
+        opening=source.index("{",begin)
+        depth=0
+        end=None
+        for pos in range(opening,len(source)):
+            if source[pos]=="{":
+                depth+=1
+            elif source[pos]=="}":
+                depth-=1
+                if depth==0:
+                    end=pos+1
+                    break
+        assert end is not None, (name,"unclosed production GPU destructor")
         destructor=source[begin:end].strip()
         assert destructor.startswith("~Impl() {") and destructor.endswith("}")
         assert destructor.count("NotifyShutdown();")==1
