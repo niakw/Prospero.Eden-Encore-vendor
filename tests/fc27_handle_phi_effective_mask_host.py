@@ -132,9 +132,10 @@ int main() {
           "FC27_PHI_CONSTANT_CANONICALIZATION");
     dead.primary_mask=0x80000000U;
     dead.literal_bits|=0x80000000U; // source bit is forced to one.
-    Check(SameHandleExpression(dead,dead_literal),
+    const auto forced_literal=LiteralHandle(0x92345678U);
+    Check(SameHandleExpression(dead,forced_literal),
           "FC27_PHI_FORCED_SOURCE_CONSTANT");
-    Check(CheckAllWords(dead,dead_literal),
+    Check(CheckAllWords(dead,forced_literal),
           "FC27_PHI_FORCED_SOURCE_CONSTANT_ORACLE");
     dead.primary_mask=1; dead.literal_bits=0x12345678U;
     Check(!SameHandleExpression(dead,dead_literal),
