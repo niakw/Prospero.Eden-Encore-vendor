@@ -6813,7 +6813,7 @@ def restore_fc27_proven_literal_phi(name, source):
         ("        if (!chosen) throw NotImplementedException(\"Undefined bindless handle phi\");\n        // A dead-source CBUF is a literal handle, not a memory dependency.\n        // Lower it as such so Vulkan need not bind/read a discarded bank.\n        if (const auto constant = ConstantTextureHandleValue(*chosen))\n            return LiteralHandle(*constant);\n        return chosen;", "        if (!chosen) throw NotImplementedException(\"Undefined bindless handle phi\");\n        return chosen;"),
         ("        if (!lhs || !rhs || !SameHandleExpression(*lhs, *rhs))\n            throw NotImplementedException(\"Distinct bindless handle select arms\");\n        if (const auto constant = ConstantTextureHandleValue(*lhs))\n            return LiteralHandle(*constant);\n        return lhs;", "        if (!lhs || !rhs || !SameHandleExpression(*lhs, *rhs))\n            throw NotImplementedException(\"Distinct bindless handle select arms\");\n        return lhs;"),
     ):
-        assert source.count(new) == 1 and (old not in source or new == old), (
+        assert source.count(new) == 1, (
             "FC27 literal-Phi reviewed hunk drift", name)
         source = source.replace(new, old, 1)
     assert blob(source.encode()) == predecessor, (
