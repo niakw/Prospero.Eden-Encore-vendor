@@ -136,3 +136,140 @@ print("PS5_GPU_SHUTDOWN_RENDERER_BEFORE_CHANNELS_HOST_PASS "
       "real_selected_g21_owners=5 GPU_worker_stopped=1 "
       "OpenGL_context_preserved=1 channel_uaf_order=prevented "
       "console_exit=unverified")
+
+
+# Real selected PS5 G21 retirement path: compile the SAME production method,
+# not a rewritten translation. The fake GPU worker/fence owner is limited to
+# testing receipt publication and refusal, not backend or console GPU timing.
+gpu_native = OWNERS["gl_native"].read_text()
+gpu_vk = OWNERS["vulkan"].read_text()
+def retire_method(source):
+    token = "    bool TryRetireNativeMappings() {"
+    assert source.count(token) == 1
+    begin = source.index(token)
+    opening = source.index("{", begin)
+    depth = 0
+    for pos in range(opening, len(source)):
+        if source[pos] == "{":
+            depth += 1
+        elif source[pos] == "}":
+            depth -= 1
+            if depth == 0:
+                return source[begin:pos + 1]
+    raise AssertionError("unbalanced production GPU retirement method")
+
+retire = retire_method(gpu_native)
+assert retire == retire_method(gpu_vk), "native G21 must share Vulkan's real retirement receipt"
+assert "return impl->TryRetireNativeMappings();" in gpu_native
+assert retire.index("VideoCommon::GPUThread::IsWorkerThread()") < retire.index(
+    "RetireChannelAtBoundary(") < retire.index("ReleaseFences(true)")
+assert "scheduler.HasPendingNativeChannels()" in retire
+assert "retired->store(true, std::memory_order_release);" in retire
+assert "retired->load(std::memory_order_acquire)" in retire
+
+retirement_cpp = r"""
+#include <atomic>
+#include <cassert>
+#include <functional>
+#include <memory>
+#include <stdexcept>
+namespace VideoCommon { namespace GPUThread {
+    bool worker_thread{};
+    bool IsWorkerThread() { return worker_thread; }
+}}
+struct Rasterizer {
+    unsigned fences{};
+    bool throw_fence{};
+    void ReleaseFences(bool force) {
+        assert(force);
+        ++fences;
+        if (throw_fence) throw std::runtime_error("fence rejected");
+    }
+};
+struct Renderer {
+    Rasterizer rasterizer;
+    Rasterizer* ReadRasterizer() { return &rasterizer; }
+};
+struct Scheduler {
+    bool pending{};
+    bool HasPendingNativeChannels() const { return pending; }
+};
+struct ThreadManager {
+    bool abandoned{}, shutdown_before_callback{};
+    unsigned queued{};
+    std::atomic_bool* shutdown{};
+    void RetireChannelAtBoundary(std::function<void()> action, bool async) {
+        assert(async);
+        ++queued;
+        if (abandoned) return;  // stopped queue: no retirement receipt
+        if (shutdown_before_callback) shutdown->store(true);
+        action();
+    }
+};
+struct Impl {
+    std::atomic_bool shutting_down{};
+    Renderer owned_renderer{};
+    Renderer* renderer{&owned_renderer};
+    Scheduler scheduler{};
+    ThreadManager gpu_thread{};
+    bool is_async{true};
+    Impl() { gpu_thread.shutdown = &shutting_down; }
+__PRODUCTION_RETIREMENT__
+};
+int main() {
+    {
+        Impl p;
+        assert(p.TryRetireNativeMappings());
+        assert(p.gpu_thread.queued == 1 && p.owned_renderer.rasterizer.fences == 1);
+    }
+    {
+        Impl p; p.scheduler.pending = true;
+        assert(!p.TryRetireNativeMappings());
+        assert(p.gpu_thread.queued == 1 && p.owned_renderer.rasterizer.fences == 0);
+    }
+    {
+        Impl p; VideoCommon::GPUThread::worker_thread = true;
+        assert(!p.TryRetireNativeMappings());
+        assert(p.gpu_thread.queued == 0);
+        VideoCommon::GPUThread::worker_thread = false;
+    }
+    {
+        Impl p; p.shutting_down.store(true);
+        assert(!p.TryRetireNativeMappings());
+        assert(p.gpu_thread.queued == 0);
+    }
+    {
+        Impl p; p.gpu_thread.abandoned = true;
+        assert(!p.TryRetireNativeMappings());
+        assert(p.owned_renderer.rasterizer.fences == 0);
+    }
+    {
+        Impl p; p.gpu_thread.shutdown_before_callback = true;
+        assert(!p.TryRetireNativeMappings());
+        assert(p.owned_renderer.rasterizer.fences == 0);
+    }
+    {
+        Impl p; p.owned_renderer.rasterizer.throw_fence = true;
+        bool rejected = false;
+        try { (void)p.TryRetireNativeMappings(); }
+        catch (const std::runtime_error&) { rejected = true; }
+        assert(rejected); // never forge an acknowledged GPU fence on failure
+    }
+}
+""".replace("__PRODUCTION_RETIREMENT__", retire)
+with tempfile.TemporaryDirectory(prefix="ps5-native-memory-retire-") as td:
+    source = Path(td)/"retire.cpp"
+    source.write_text(retirement_cpp)
+    for compiler in compilers:
+        exe = Path(td)/("retire-" + compiler.replace("+", "p"))
+        proc = subprocess.run(
+            [compiler, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror",
+             "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+             str(source), "-o", str(exe)], capture_output=True, text=True, timeout=60)
+        assert proc.returncode == 0, (compiler, proc.stderr[-4000:])
+        proc = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30)
+        assert proc.returncode == 0, (compiler, proc.stderr[-4000:])
+print("PS5_NATIVE_GPU_RETIRE_RECEIPT_HOST_PASS actual_G21_CPP=1 "
+      "success=1 pending_channel_refused=1 worker_recursion_refused=1 "
+      "shutdown_refused=1 abandoned_work_refused=1 backend_exception_refused=1 "
+      "PS5_console=unverified")
