@@ -1095,6 +1095,59 @@ bool IsIdempotentMaskedPhiBackedge(IR::Value incoming, const IR::Inst* phi) {
     return backedges == 1;
 }
 
+// A two-input loop Phi seeded by S and updated with Select(c, Phi, S)
+// remains S on every iteration, regardless of the runtime condition. This
+// is an exact SSA fixed point, not permission to choose either CBUF of a
+// genuinely dynamic Select. Require an independent seed: otherwise a
+// cyclic seed could manufacture a false constant texture provenance.
+bool IsSeedPreservingSelectPhiBackedge(IR::Value incoming, const IR::Inst* phi) {
+    if (phi->NumArgs() != 2) return false;
+    const auto* select = SkipMaskedPhiIdentityAlias(incoming);
+    if (!select || select->GetOpcode() != IR::Opcode::SelectU32) return false;
+    const auto left = select->Arg(1).Resolve();
+    const auto right = select->Arg(2).Resolve();
+    for (size_t arg = 0; arg < 2; ++arg) {
+        if (SkipMaskedPhiIdentityAlias(phi->Arg(arg)) != select) continue;
+        const auto seed = phi->Arg(1 - arg).Resolve();
+        if (!seed.IsImmediate()) {
+            const auto* source = seed.TryInstRecursive();
+            if (!source) return false;
+            boost::container::small_vector<const IR::Inst*, 16> pending{source};
+            boost::container::small_vector<const IR::Inst*, 16> seen;
+            while (!pending.empty()) {
+                const auto* node = pending.back();
+                pending.pop_back();
+                if (node->GetOpcode() == IR::Opcode::Phi ||
+                    node->GetOpcode() == IR::Opcode::UndefU32)
+                    return false;
+                if (std::ranges::find(seen, node) != seen.end()) continue;
+                if (seen.size() >= 128) return false;
+                seen.push_back(node);
+                for (size_t i = 0; i < node->NumArgs(); ++i) {
+                    const auto value = node->Arg(i).Resolve();
+                    if (value.IsImmediate()) continue;
+                    const auto* dependency = value.TryInstRecursive();
+                    if (!dependency || pending.size() >= 128) return false;
+                    pending.push_back(dependency);
+                }
+            }
+        }
+        const auto same_seed = [&](IR::Value arm) {
+            arm = arm.Resolve();
+            return arm == seed || (!seed.IsImmediate() &&
+                   SkipMaskedPhiIdentityAlias(arm) ==
+                   SkipMaskedPhiIdentityAlias(seed));
+        };
+        const bool self_left = SkipMaskedPhiIdentityAlias(left) == phi;
+        const bool self_right = SkipMaskedPhiIdentityAlias(right) == phi;
+        if ((self_left && same_seed(right)) ||
+            (self_right && same_seed(left)) ||
+            (same_seed(left) && same_seed(right)))
+            return true;
+    }
+    return false;
+}
+
 std::optional<ConstBufferAddr> TryGetConstBuffer(const IR::Inst* inst, Environment& env, const HostTranslateInfo& host_info, const IR::Block* block) {
     // As in the upstream handle tracker, a memory load's operands describe
     // its address, not the value it returned. Encore has no general memory
@@ -1130,7 +1183,8 @@ std::optional<ConstBufferAddr> TryGetConstBuffer(const IR::Inst* inst, Environme
             // Skip only that proven invariant; every other incoming arm is
             // tracked and compared before publishing a descriptor.
             if (IsUnchangedPhiBackedge(inst->Arg(arg), inst) ||
-                IsIdempotentMaskedPhiBackedge(inst->Arg(arg), inst)) continue;
+                IsIdempotentMaskedPhiBackedge(inst->Arg(arg), inst) ||
+                IsSeedPreservingSelectPhiBackedge(inst->Arg(arg), inst)) continue;
             const auto incoming = ResolveTextureHandleValue(inst->Arg(arg), block);
             const auto* source = incoming.TryInstRecursive();
             if (source && source->GetOpcode() == IR::Opcode::UndefU32) continue;

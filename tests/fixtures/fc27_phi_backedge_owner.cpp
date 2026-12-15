@@ -13,7 +13,7 @@ template<class T, std::size_t N> using small_vector = std::vector<T>;
 namespace IR {
 enum class Type { U32 };
 enum class Opcode {
-    Phi, Identity, ConditionRef, BitwiseOr32, BitwiseXor32, IAdd32,
+    Phi, UndefU32, Identity, ConditionRef, BitwiseOr32, BitwiseXor32, IAdd32,
     BitwiseAnd32, IMul32, ISub32, ShiftLeftLogical32,
     ShiftRightLogical32, ShiftRightArithmetic32, SelectU32
 };
@@ -128,6 +128,44 @@ int main() {
     valid &= wrapped_fixedpoint(Opcode::BitwiseAnd32,0xffU,0xf0U,false);
     valid &= wrapped_fixedpoint(Opcode::BitwiseOr32,0x30U,0x10U,true);
     valid &= wrapped_fixedpoint(Opcode::BitwiseOr32,0x08U,0x10U,false);
+    // Induction over a seeded Select: both loop iterations and arbitrary
+    // conditions must preserve the identical seed SSA expression.
+    const auto seeded_select = [&](bool swapped, bool wrapped, bool different,
+                                   bool dependent_seed, bool expected) {
+        Inst raw_seed{Opcode::Identity,{Value::Constant(0x20U)}};
+        Inst seed{Opcode::BitwiseAnd32,{Value::From(raw_seed),Value::Constant(0xf0U)}};
+        Inst loop{Opcode::Phi,{}};
+        Inst other_seed{Opcode::BitwiseAnd32,
+                        {Value::From(raw_seed),Value::Constant(0x30U)}};
+        Inst dependent{Opcode::BitwiseOr32,
+                       {Value::From(loop),Value::Constant(0x10U)}};
+        const Value seed_value = dependent_seed ? Value::From(dependent) : Value::From(seed);
+        const Value other = different ? Value::From(other_seed) : seed_value;
+        Inst select{Opcode::SelectU32,{Value::From(condition),
+                     swapped ? other : Value::From(loop),
+                     swapped ? Value::From(loop) : other}};
+        Inst alias{Opcode::ConditionRef,{Value::From(select)}};
+        loop.args={seed_value,wrapped ? Value::From(alias) : Value::From(select)};
+        const auto result = IsSeedPreservingSelectPhiBackedge(
+            wrapped ? Value::From(alias) : Value::From(select), &loop);
+        return result == expected;
+    };
+    valid &= seeded_select(false,false,false,false,true);
+    valid &= seeded_select(true,false,false,false,true);
+    valid &= seeded_select(false,true,false,false,true);
+    valid &= seeded_select(false,false,true,false,false);
+    valid &= seeded_select(true,true,true,false,false);
+    valid &= seeded_select(false,false,false,true,false);
+    // A literal seed is safe; a non-identical branch is not.
+    Inst literal_loop{Opcode::Phi,{}};
+    Inst literal_select{Opcode::SelectU32,
+                       {Value::From(condition),Value::From(literal_loop),zero}};
+    literal_loop.args={zero,Value::From(literal_select)};
+    valid &= IsSeedPreservingSelectPhiBackedge(Value::From(literal_select),&literal_loop);
+    Inst wrong_select{Opcode::SelectU32,
+                      {Value::From(condition),Value::From(literal_loop),one}};
+    literal_loop.args={zero,Value::From(wrong_select)};
+    valid &= !IsSeedPreservingSelectPhiBackedge(Value::From(wrong_select),&literal_loop);
     Inst alias_cycle{Opcode::Identity,{}};
     alias_cycle.args={Value::From(alias_cycle)};
     Inst unrelated_loop{Opcode::Phi,{Value::Constant(0x10U),Value::From(alias_cycle)}};

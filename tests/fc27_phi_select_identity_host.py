@@ -28,6 +28,9 @@ assert select_case.count("incoming = lhs;") == 1
 assert real.count("case IR::Opcode::Phi:") == 0
 assert fixture.count("__PRODUCTION_PHI_BACKEDGE__") == 1
 assert "IsIdempotentMaskedPhiBackedge" in real
+assert real.count("bool IsSeedPreservingSelectPhiBackedge(") == 1
+assert "IsSeedPreservingSelectPhiBackedge" in fixture
+assert "seeded_select" in fixture
 assert real.count("const IR::Inst* SkipMaskedPhiIdentityAlias(") == 1
 assert real.count("SkipMaskedPhiIdentityAlias(candidate) == operation") == 1
 assert real.count("SkipMaskedPhiIdentityAlias(seed)") == 1
@@ -81,5 +84,15 @@ for before, after in (
     alias_mutant = alias_mutant.replace(before, after)
 assert alias_mutant != real
 run("clang++",["-O2"],alias_mutant,False)
+# A regression disabling exactly this new induction must fail the positive
+# seeded-select witness without weakening existing dynamic-arm negatives.
+seed_mutant=real
+needle="""        if ((self_left && same_seed(right)) ||
+            (self_right && same_seed(left)) ||
+            (same_seed(left) && same_seed(right)))
+            return true;"""
+assert seed_mutant.count(needle) == 1
+seed_mutant=seed_mutant.replace(needle,needle.replace("return true;","return false;"))
+run("clang++",["-O2"],seed_mutant,False)
 print("FC27_SELECT_PHI_BACKEDGE_REAL_CPP_PASS clang=2 gcc=2 old_mutant=DETECTED "
-      "masked_alias_mutant=DETECTED changing_select=REJECTED PS5_GAMEPLAY=NOT_TESTED")
+      "masked_alias_mutant=DETECTED seeded_select_mutant=DETECTED changing_select=REJECTED PS5_GAMEPLAY=NOT_TESTED")
