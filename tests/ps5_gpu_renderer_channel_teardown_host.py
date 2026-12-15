@@ -35,9 +35,18 @@ mock = r"""
 struct State {
     bool channels_alive=true, worker_running=true, notified=false;
     bool context_current=false, renderer_destroyed=false;
-    unsigned stops=0, renderer_destroys=0, gl_finish=0;
+    unsigned stops=0, renderer_destroys=0, gl_finish=0, callbacks_retired=0, composites_cancelled=0;
 };
 static State state;
+namespace Eden {
+struct NativeRendererLifetime {
+    static void RetireMappingCallbacks() {
+        assert(!state.worker_running && state.channels_alive && state.notified);
+        assert(!state.renderer_destroyed);
+        ++state.callbacks_retired;
+    }
+};
+}
 namespace Settings { bool IsOpenGL() {return true;} }
 [[maybe_unused]] static void glFinish(){
     assert(!state.worker_running);
@@ -65,6 +74,10 @@ struct Renderer {
 };
 struct Impl {
     void NotifyShutdown(){state.notified=true;}
+    void CancelCompositeGuestActions(){
+        assert(state.notified && !state.worker_running);
+        ++state.composites_cancelled;
+    }
     // This mirrors the exact dangerous C++ member declaration order
     // from gpu_vulkan.cpp: renderer before channels, worker last.
     std::unique_ptr<Renderer> renderer{std::make_unique<Renderer>()};
