@@ -2488,14 +2488,24 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
     GuestShaderRetryPolicy::ObserveFailure(exception.what());
     // Retain NS1 guest translation failures; native Ampere has its own
     // authenticated diagnostics. Never spend the cap on unrelated NS2 titles.
+    // The Nov 24 FC27 trace built four of the exact pipeline keys that
+    // rejected on Dec 14. Pipeline hashes alone cannot identify the failing
+    // guest stage or its Phi operands. In an EXISTING detailed-log session,
+    // reuse the established .ash dump owner only for the first 16 NS1 shader
+    // translation failures per pipeline cache. Quiet release and NS2-native
+    // behavior stay unchanged; no dump is attempted on the hot draw path.
+    bool capture_failed_ns1_shader{};
     if (::Eden::Performance::detailed_gpu_profile.load(std::memory_order_relaxed) &&
         !Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance()
-             .CaptureGraphicsTicket(maxwell3d))
+             .CaptureGraphicsTicket(maxwell3d)) {
         ReportNativeShaderException(shader_error_receipts, "graphics", key.Hash(), exception);
-    // Failed first-use shaders can be retried. Do not rebuild their CFGs or
-    // write .ash dumps on the normal quiet PS5 path: this is optional debug
-    // work on the same GPU-owner thread that already failed translation.
-    if (Settings::values.dump_guest_shaders) {
+        capture_failed_ns1_shader =
+            shader_error_receipts.load(std::memory_order_relaxed) <= 16;
+    }
+    // A failed shader is not retried just for diagnostics. CFG and .ash
+    // recording happen only on explicit debug opt-in or this bounded,
+    // already-detailed failure path; errors never replace the real failure.
+    if (Settings::values.dump_guest_shaders || capture_failed_ns1_shader) {
         try {
 #endif
     auto hash = key.Hash();
@@ -2516,6 +2526,13 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
         cfg_cost.reset();
         cfg_stage_cost.Stop();
         env.Dump(hash, key.unique_hashes[index]);
+#ifdef PS5_NATIVE
+        if (capture_failed_ns1_shader) {
+            std::printf("EDEN_VULKAN_FAILED_SHADER_STAGE key=%016llx stage=%zu shader=%016llx\\n",
+                        static_cast<unsigned long long>(hash), index,
+                        static_cast<unsigned long long>(key.unique_hashes[index]));
+        }
+#endif
     }
 #ifdef PS5_NATIVE
         } catch (const std::exception& dump_error) {
@@ -2921,8 +2938,26 @@ std::unique_ptr<ComputePipeline> PipelineCache::CreateComputePipeline(
 } catch (const Shader::Exception& exception) {
 #ifdef PS5_NATIVE
     GuestShaderRetryPolicy::ObserveFailure(exception.what());
-    if (::Eden::Performance::detailed_gpu_profile.load(std::memory_order_relaxed))
+    if (::Eden::Performance::detailed_gpu_profile.load(std::memory_order_relaxed)) {
         ReportNativeShaderException(shader_error_receipts, "compute", key.Hash(), exception);
+        // Compute has a single known stage; the ordinary .ash dump happens
+        // before translation only when explicitly enabled. Record the first
+        // 16 rejected NS1 stages for offline Phi/cycle replay, not every draw.
+        if (!Settings::values.dump_guest_shaders &&
+            shader_error_receipts.load(std::memory_order_relaxed) <= 16) {
+            try {
+                env.Dump(key.Hash(), key.unique_hash);
+                std::printf("EDEN_VULKAN_FAILED_SHADER_STAGE key=%016llx stage=compute shader=%016llx\\n",
+                            static_cast<unsigned long long>(key.Hash()),
+                            static_cast<unsigned long long>(key.unique_hash));
+            } catch (const std::exception& dump_error) {
+                LOG_WARNING(Render_Vulkan, "Failed compute shader diagnostic dump: {}",
+                            dump_error.what());
+            } catch (...) {
+                LOG_WARNING(Render_Vulkan, "Failed compute shader diagnostic dump: unknown exception");
+            }
+        }
+    }
 #endif
     LOG_ERROR(Render_Vulkan, "{}", exception.what());
     return nullptr;
