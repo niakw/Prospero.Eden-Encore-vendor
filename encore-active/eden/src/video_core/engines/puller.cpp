@@ -37,6 +37,7 @@
 #include "video_core/host1x/host1x.h"
 #include "video_core/memory_manager.h"
 #include "video_core/rasterizer_interface.h"
+#include "video_core/renderer_base.h"
 #include "video_core/native_qmd.h"
 #include "video_core/native_combined_draw.h"
 #ifdef PS5_NATIVE
@@ -1206,6 +1207,20 @@ void Puller::CallNative3D(DmaPusher& pusher, u32 method,
                     return false;
                 }
 
+                // Guest conditional-render/query counters can still be queued
+                // for fence retirement even though their GPU VA is mapped.
+                // Lichii's NS2 QueryDma::FlushPending synchronizes these reports
+                // before MME_DMA_READ. In Encore, QueryCache::FlushRegion calls
+                // ReleaseFences(false), which is a no-op on async Vulkan. Force
+                // backend retirement only for a DIRTY query-backed DMA span,
+                // never for ordinary buffers or NS1 shader/texture reads.
+                const bool query_pending = pusher.memory_manager.IsMemoryDirty(
+                    source, bytes, VideoCommon::CacheType::QueryCache);
+                if (query_pending) {
+                    pusher.memory_manager.FlushRegion(
+                        source, bytes, VideoCommon::CacheType::QueryCache);
+                    pusher.system.GPU().Renderer().ReadRasterizer()->ReleaseFences(true);
+                }
                 std::array<u32, Tegra::NativeAmpereMacroState::MaxFifo> data{};
                 pusher.memory_manager.ReadBlock(source, data.data(), bytes);
                 // A concurrent unmap/remap must not turn a validated native MME

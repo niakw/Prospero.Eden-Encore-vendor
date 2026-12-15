@@ -509,3 +509,105 @@ with tempfile.TemporaryDirectory(prefix="ns2-query-native-coherence-") as tmp:
     if old_run.returncode==0 or "Check()" not in old_run.stderr:
         raise RuntimeError("Legacy query-dirty missing mutant was not rejected")
     print("NS2_QUERY_DIRTY_MISSING_OWNER_MUTANT_DETECTED")
+
+
+# Verify the actual active Puller C++ query-dependent DMA admission and
+# fence ordering. Query reports cannot be read before their host results
+# retire; plain buffer spans must not acquire a forced GPU wait.
+# This source-extracted test covers the owner, not a game-specific macro.
+puller_source=(src/"video_core/engines/puller.cpp").read_text()
+assert '#include "video_core/renderer_base.h"' in puller_source
+start_marker="                const bool query_pending = pusher.memory_manager.IsMemoryDirty(\n"
+end_marker="                pusher.memory_manager.ReadBlock(source, data.data(), bytes);"
+assert puller_source.count(start_marker)==1
+dma_read_owner=start_marker+puller_source.split(start_marker,1)[1].split(end_marker,1)[0]+end_marker
+assert dma_read_owner.count("ReleaseFences(true)") == 1
+assert dma_read_owner.index("FlushRegion(")<dma_read_owner.index("ReleaseFences(true)")<dma_read_owner.index("ReadBlock(")
+cpp=r"""
+#include <array>
+#include <cassert>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <vector>
+using u32=std::uint32_t;
+using GPUVAddr=std::uint64_t;
+namespace VideoCommon { enum class CacheType{QueryCache}; }
+namespace Tegra { struct NativeAmpereMacroState {static constexpr size_t MaxFifo=4096;}; }
+static std::vector<int> calls;
+static bool pending=false;
+static bool retired=false;
+struct FakeMemory {
+    bool IsMemoryDirty(GPUVAddr,size_t,VideoCommon::CacheType kind) {
+        assert(kind==VideoCommon::CacheType::QueryCache);
+        calls.push_back(1); return pending;
+    }
+    void FlushRegion(GPUVAddr,size_t,VideoCommon::CacheType kind) {
+        assert(kind==VideoCommon::CacheType::QueryCache);
+        calls.push_back(2);
+    }
+    void ReadBlock(GPUVAddr,void* out,size_t bytes) {
+        calls.push_back(4);
+        assert(!pending || retired);
+        assert(bytes<=Tegra::NativeAmpereMacroState::MaxFifo*4);
+        if(bytes) static_cast<u32*>(out)[0]=retired ? 0x1234u : 7u;
+    }
+};
+struct FakeRasterizer {
+    void ReleaseFences(bool forced) {
+        assert(forced);
+        calls.push_back(3); retired=true;
+    }
+};
+struct FakeRenderer { FakeRasterizer rasterizer;
+    FakeRasterizer* ReadRasterizer(){return &rasterizer;}
+};
+struct FakeGpu { FakeRenderer renderer;
+    FakeRenderer& Renderer(){return renderer;}
+};
+struct FakeSystem { FakeGpu gpu;
+    FakeGpu& GPU(){return gpu;}
+};
+struct FakePusher { FakeMemory memory_manager; FakeSystem system; };
+static void run_dma(FakePusher& pusher,GPUVAddr source,std::size_t bytes) {
+""" + dma_read_owner + r"""
+    assert(bytes==0 || data[0]==(retired?0x1234u:7u));
+}
+int main() {
+    FakePusher pusher;
+    calls.clear(); pending=false; retired=false;
+    run_dma(pusher,0x1000,4);
+    assert((calls==std::vector<int>{1,4}));
+    calls.clear(); pending=true; retired=false;
+    run_dma(pusher,0x1000,4);
+    assert((calls==std::vector<int>{1,2,3,4}));
+    std::puts("NS2_NATIVE_MME_QUERY_DMA_HOST_PASS dirty=waited clean=no_wait ordering=1");
+}
+"""
+with tempfile.TemporaryDirectory(prefix="ns2-mme-query-dma-") as tmp:
+    source=Path(tmp)/"mme_query.cpp"
+    source.write_text(cpp)
+    for cc in ("g++","clang++"):
+        binary=Path(tmp)/(cc+"-query")
+        subprocess.run(
+            [cc,"-std=c++20","-O1","-g0","-Wall","-Wextra","-Werror",
+             "-fsanitize=undefined","-fno-sanitize-recover=all",
+             str(source),"-o",str(binary)],check=True,timeout=60)
+        result=subprocess.run([str(binary)],capture_output=True,text=True,timeout=30)
+        if result.returncode or "NS2_NATIVE_MME_QUERY_DMA_HOST_PASS" not in result.stdout:
+            raise RuntimeError(f"{cc}: real MME DMA query ordering source failed:"
+                               f"\n{result.stderr[-3000:]}\n{result.stdout[-3000:]}")
+        print(cc,result.stdout.strip())
+    # Negative mutation: if the strict query fence disappears, dirty query
+    # bytes are read before report retirement and the same executable aborts.
+    mutant=Path(tmp)/"mme_query_unfenced.cpp"
+    assert cpp.count("ReleaseFences(true);")==1
+    mutant.write_text(cpp.replace(
+        "pusher.system.GPU().Renderer().ReadRasterizer()->ReleaseFences(true);",
+        "/* legacy async query release is not a GPU fence */"))
+    exe=Path(tmp)/"mme_query_unfenced"
+    subprocess.run(["g++","-std=c++20","-O0",str(mutant),"-o",str(exe)],
+                   check=True,timeout=60)
+    old_run=subprocess.run([str(exe)],capture_output=True,text=True,timeout=30)
+    assert old_run.returncode!=0, "missing query GPU retirement was not detected"
+    print("NS2_NATIVE_MME_QUERY_DMA_NOFENCE_MUTANT_DETECTED")
