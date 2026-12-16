@@ -152,14 +152,139 @@ ampere_wait=native_acquire.split("if (operation > 5U)",1)[1]
 assert "rasterizer->ReleaseFences(" not in ampere_wait
 assert "ReadCoherentNativeSemaphore(dma_pusher, address)" in ampere_wait
 
+# Extract and compile the actual native snapshot-epoch method. A completed
+# GPU semaphore cannot prove that a command list copied at SubmitGPFIFO is
+# immutable: MKW and Pokopia can populate an unread suffix before release.
+# Both producer types must force the exact same coherent unread-tail path.
+import shutil
+import subprocess
+import tempfile
+
+note_sig="    void NoteNativeAcquireResolved(bool gpu_produced) noexcept {"
+assert dma_header.count(note_sig)==1
+note_start=dma_header.index(note_sig)
+note_end=dma_header.index("\n    }",note_start)+len("\n    }")
+actual_note=dma_header[note_start:note_end]
+assert "native_snapshot_epoch.fetch_add(1, std::memory_order_release)" in actual_note
+assert "native_snapshot_refresh_pending = true;" in actual_note
+assert "native_snapshot_resume_safe = false;" in actual_note
+assert "if (native_using_snapshot)" in actual_note
+assert "if (gpu_produced)" not in actual_note, "GPU-complete is not snapshot immutable"
+assert "NoteNativeAcquireResolved(true);" in puller
+assert "NoteNativeAcquireResolved(observed.gpu_produced);" in puller
+# Preserve the existing full owner chain: epoch invalidates snapshots,
+# refresh skips consumed words, and SafeRead fetches the suffix.
+refresh=dma.split("void DmaPusher::RefreshQueuedNativeSnapshots() {",1)[1]
+for proof in (
+    "list.submitted_valid[i] = 0;",
+    "if (i < first_entry) continue;",
+    "list.snapshot_epoch = epoch;",
+):
+    assert proof in refresh, proof
+for proof in (
+    "command_list.snapshot_epoch ==",
+    "native_snapshot_epoch.load(std::memory_order_acquire)",
+    "command_resume_offset = offset_before + index;",
+    "headers.data(), headers.size()}.subspan(command_resume_offset)",
+):
+    assert proof in dma, proof
+
+snapshot_fixture=r"""
+#include <atomic>
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+using u64=std::uint64_t;
+struct DmaPusher {
+    std::atomic<u64> native_snapshot_epoch{0};
+    bool native_snapshot_refresh_pending{};
+    bool native_snapshot_resume_safe{};
+    bool native_using_snapshot{};
+    bool native_snapshot_restart{};
+    u64 NativeSnapshotEpoch() const noexcept {
+        return native_snapshot_epoch.load(std::memory_order_acquire);
+    }
+__ACTUAL_NATIVE_ACQUIRE_NOTE__
+};
+int main() {
+    // A snapshot of commands [semaphore, old_command] was taken at submit.
+    // The guest writes new_command before releasing either semaphore kind.
+    for (bool gpu_produced : {false,true}) {
+        DmaPusher p;
+        p.native_snapshot_epoch.store(7, std::memory_order_release);
+        p.native_snapshot_resume_safe=true;
+        p.native_using_snapshot=true;
+        const u64 copied_epoch=p.NativeSnapshotEpoch();
+        const unsigned old_command=0x111, new_command=0x222;
+        p.NoteNativeAcquireResolved(gpu_produced);
+        assert(p.NativeSnapshotEpoch()==copied_epoch+1);
+        assert(p.native_snapshot_refresh_pending);
+        assert(!p.native_snapshot_resume_safe);
+        assert(p.native_snapshot_restart);
+        // The real Step epoch check rejects the old copied command;
+        // refresh must copy only the unread suffix, not the semaphore.
+        const bool old_copy_eligible=copied_epoch==p.NativeSnapshotEpoch();
+        assert(!old_copy_eligible);
+        unsigned consumed_prefix=1;
+        unsigned executed_tail=old_copy_eligible ? old_command : new_command;
+        assert(consumed_prefix==1 && executed_tail==new_command);
+        // A parked (not currently scanning) channel still invalidates its
+        // future command lists, but need not restart a nonexistent reader.
+        p.native_snapshot_refresh_pending=false;
+        p.native_snapshot_restart=false;
+        p.native_using_snapshot=false;
+        const u64 later=p.NativeSnapshotEpoch();
+        p.NoteNativeAcquireResolved(gpu_produced);
+        assert(p.NativeSnapshotEpoch()==later+1);
+        assert(p.native_snapshot_refresh_pending);
+        assert(!p.native_snapshot_restart);
+    }
+    std::puts("NS2_NATIVE_GPFIFO_GPU_CPU_SEMAPHORE_SNAPSHOT_PASS");
+}
+""".replace("__ACTUAL_NATIVE_ACQUIRE_NOTE__",actual_note)
+assert "std::atomic<u64>" in snapshot_fixture and snapshot_fixture.count(actual_note)==1
+legacy_gpu_note=actual_note.replace(
+    "        (void)gpu_produced;\n",
+    "        if (gpu_produced) {\n"
+    "            native_snapshot_resume_safe = true;\n"
+    "            return;\n"
+    "        }\n",1)
+assert legacy_gpu_note!=actual_note
+legacy_fixture=snapshot_fixture.replace(actual_note,legacy_gpu_note)
+compilers=[cc for cc in ("clang++","g++") if shutil.which(cc)]
+assert len(compilers)==2,compilers
+with tempfile.TemporaryDirectory(prefix="encore-native-snapshot-") as directory:
+    for cc in compilers:
+        for label,source,expect_pass in (
+            ("current",snapshot_fixture,True),
+            ("old_gpu_reuse",legacy_fixture,False),
+        ):
+            unit=Path(directory)/(cc.replace("+","p")+label+".cpp")
+            unit.write_text(source)
+            executable=unit.with_suffix("")
+            build=subprocess.run(
+                [cc,"-std=c++20","-O2","-Wall","-Wextra","-Werror",
+                 "-UNDEBUG","-fsanitize=undefined","-fno-sanitize-recover=all",
+                 str(unit),"-o",str(executable)],
+                capture_output=True,text=True,timeout=60)
+            assert build.returncode==0,(cc,label,build.stderr[-2500:])
+            run=subprocess.run([str(executable)],capture_output=True,
+                               text=True,timeout=20)
+            assert (run.returncode==0)==expect_pass,(
+                cc,label,run.returncode,run.stderr[-1200:])
+            if expect_pass:
+                assert "NS2_NATIVE_GPFIFO_GPU_CPU_SEMAPHORE_SNAPSHOT_PASS" in run.stdout
+            print("NS2_NATIVE_GPFIFO_SNAPSHOT",cc,label,"PASS")
+
 # Generic NS2 frame ownership: CPU-authored populated GPFIFO words are copied
 # at SubmitGPFIFO without any per-title runtime exception. A completely zero
 # native snapshot has no meaningful command stream to preserve and therefore
 # remains on the execution-time coherent fetch path, matching hardware fetch
 # semantics and the upstream Bananza producer-race fix.
 assert "0x040074a01bf12000" not in native_nvhost
-# SubmitGPFIFO, but a CPU/unknown semaphore release invalidates those copies.
-# GPU-retired releases retain them and expose in-flight producer state to VI2.
+# SubmitGPFIFO, but any resolved native semaphore release invalidates unread
+# copies, including GPU-produced releases. Producer provenance still informs
+# VI2's wait policy; it must not authorize stale command snapshots.
 for token in (
     "std::vector<CommandHeader> submitted_words;",
     "std::vector<std::size_t> submitted_offsets;",

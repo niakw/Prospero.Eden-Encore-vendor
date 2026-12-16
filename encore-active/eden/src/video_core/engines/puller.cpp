@@ -597,8 +597,9 @@ bool Puller::ResumeNativeAcquire(DmaPusher& dma_pusher) {
     process_registry.RemoveSemaphoreWaiter(
         process_ticket, &dma_pusher.channel_state,
         ticket->channel_generation);
-    // GPU-produced semaphore values preserve the submit-time command image.
-    // CPU/unknown releases invalidate it before this parked channel resumes.
+    // CPU and GPU semaphore producers may both fill command lists after
+    // submission. The fence authenticates the release, not the old image:
+    // invalidate unread snapshots before this parked channel resumes.
     dma_pusher.NoteNativeAcquireResolved(observed.gpu_produced);
     pending_native_acquire.reset();
     return true;
@@ -840,8 +841,8 @@ void Puller::ProcessNativeSemaphoreExecute(DmaPusher& dma_pusher, u32 control) {
         return;
     }
     // Even an acquire already satisfied when parsed can separate a command
-    // list submitted before the guest CPU filled its later words. If that
-    // value is not proven GPU-produced, invalidate/restart a snapshot read.
+    // list submitted before CPU or GPU filled its later words. Invalidate
+    // the old snapshot regardless of semaphore producer provenance.
     dma_pusher.NoteNativeAcquireResolved(observed.gpu_produced);
 }
 

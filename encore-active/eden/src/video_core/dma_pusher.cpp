@@ -328,9 +328,9 @@ bool DmaPusher::Step() {
             ProcessCommands(submitted.subspan(command_resume_offset));
             native_using_snapshot = false;
             if (native_snapshot_restart) {
-                // An acquire inside this snapshot was satisfied by CPU or
-                // unknown provenance. Re-enter the same entry at the exact
-                // next word and fetch the remainder coherently from memory.
+                // An acquire can release after CPU OR GPU wrote new commands.
+                // Re-enter at the next word, preserving the consumed prefix,
+                // and fetch the unread suffix coherently from guest memory.
                 native_snapshot_restart = false;
                 return true;
             }
@@ -510,8 +510,8 @@ void DmaPusher::ProcessCommands(std::span<const CommandHeader> commands) {
         }
         if (HasPendingNativeAcquire() || native_snapshot_restart) {
             // All words through the semaphore were consumed, but nothing
-            // following it. A pending acquire parks the channel; an immediate
-            // CPU/unknown release simply restarts this entry from live memory.
+            // following it. A pending acquire parks the channel; a release
+            // from ANY producer restarts the unread suffix from live memory.
             command_resume_offset = offset_before + index;
             return;
         }
