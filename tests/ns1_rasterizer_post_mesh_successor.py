@@ -621,6 +621,16 @@ POST_2026_12_11_RASTERIZER_INVERSE = [
 
 def restore_native_rasterizer_post_mesh(name: str, source: str) -> str:
 
+    # PS5 C797 QueryCache dirty snapshot was repaired in the SELECTED
+    # native rasterizer after the historical mesh test was frozen.
+    # Reverse only that exact full-file owner in this audit copy.
+    if name.split("/")[-1] == "vulkan_rasterizer.cpp" and _git_blob(source) == "d32aff63c789ea5e2bd496db8205f06e2d442476":
+        added = "    // The PS5 native Vulkan build selects this rasterizer instead of\n    // vk_rasterizer.cpp. TU104 MME_DMA_READ probes QueryCache-only dirty\n    // reports before retiring their host fences. Query coherence cannot\n    // depend on the texture accuracy preset or BufferCache ownership.\n    if (True(which & VideoCommon::CacheType::QueryCache) &&\n        query_cache.IsRegionGpuModified(addr, size)) {\n        return true;\n    }\n"
+        assert source.count(added) == 1, ("native QueryCache historical inverse drift", name)
+        source = source.replace(added, "", 1)
+        assert _git_blob(source) == "8a2a6b1f56dd015b1de192727b8d56977e236760", (
+            "native QueryCache predecessor drift", name)
+
     # The Dec12 masked-colour-clear fix passes the actual nonzero MRT index
     # to the blitter. Reverse ONLY its byte-pinned one-line successor on this
     # historical audit copy. Never remove this fix from the live rasterizer.
