@@ -7029,24 +7029,24 @@ def restore_fc27_shifted_dead_pair(name, source):
         # The previous receipt chain still rejects unknown revisions.
         return source
     new_hunk = (
-        "        // Shifting a handle can discard every bit from one CBUF of a\\n"
-        "        // reflected pair. Prune that dead source before Phi/Select compares\\n"
-        "        // identities; retain the exact live word and guest bit positions.\\n"
+        "        // Shifting a handle can discard every bit from one CBUF of a\n"
+        "        // reflected pair. Prune that dead source before Phi/Select compares\n"
+        "        // identities; retain the exact live word and guest bit positions.\n"
         "        return ShiftExactHandle(*lhs, shift.U32(), right);"
     )
     old_hunk = (
-        "        const u32 extra = shift.U32();\\n"
-        "        const auto shift_word = [&](u32 word) {\\n"
-        "            if (extra >= 32) return 0U;\\n"
-        "            return right ? word >> extra : word << extra;\\n"
-        "        };\\n"
-        "        if (lhs->index == IMMEDIATE_HANDLE_CBUF_INDEX)\\n"
-        "            return LiteralHandle(shift_word(lhs->offset));\\n"
-        "        lhs->literal_bits = shift_word(lhs->literal_bits);\\n"
-        "        AppendTextureHandleShift(lhs->primary_mask, lhs->shift_left, extra, right);\\n"
-        "        if (lhs->has_secondary) {\\n"
-        "            AppendTextureHandleShift(lhs->secondary_mask, lhs->secondary_shift_left, extra, right);\\n"
-        "        }\\n"
+        "        const u32 extra = shift.U32();\n"
+        "        const auto shift_word = [&](u32 word) {\n"
+        "            if (extra >= 32) return 0U;\n"
+        "            return right ? word >> extra : word << extra;\n"
+        "        };\n"
+        "        if (lhs->index == IMMEDIATE_HANDLE_CBUF_INDEX)\n"
+        "            return LiteralHandle(shift_word(lhs->offset));\n"
+        "        lhs->literal_bits = shift_word(lhs->literal_bits);\n"
+        "        AppendTextureHandleShift(lhs->primary_mask, lhs->shift_left, extra, right);\n"
+        "        if (lhs->has_secondary) {\n"
+        "            AppendTextureHandleShift(lhs->secondary_mask, lhs->secondary_shift_left, extra, right);\n"
+        "        }\n"
         "        return lhs;"
     )
     assert source.count(new_hunk) == 1, ("unreviewed shifted handle inverse", name)
