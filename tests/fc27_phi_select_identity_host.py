@@ -11,14 +11,16 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 src = (ROOT / "encore-active/eden/src/shader_recompiler/ir_opt/texture_pass.cpp").read_text()
 fixture = (ROOT / "tests/fixtures/fc27_phi_backedge_owner.cpp").read_text()
-begin = ("const IR::Inst* SkipMaskedPhiIdentityAlias(IR::Value value);\n"\n         "bool IsUnchangedPhiBackedge(IR::Value incoming, const IR::Inst* phi) {")
+begin = ("const IR::Inst* SkipMaskedPhiIdentityAlias(IR::Value value);\n"
+         "bool IsUnchangedPhiBackedge(IR::Value incoming, const IR::Inst* phi) {")
 end = "\nstd::optional<ConstBufferAddr> TryGetConstBuffer("
 assert src.count(begin) == 1
 at = src.index(begin)
 assert src[at:].count(end) == 1
 real = src[at:src.index(end,at)]
 assert real.count("case IR::Opcode::SelectU32: {") == 1
-assert real.count("SkipMaskedPhiIdentityAlias(lhs) != phi") == 1\nassert real.count("SkipMaskedPhiIdentityAlias(rhs) != phi") == 1
+assert real.count("SkipMaskedPhiIdentityAlias(lhs) != phi") == 1
+assert real.count("SkipMaskedPhiIdentityAlias(rhs) != phi") == 1
 assert real.count("        case IR::Opcode::SelectU32: {") == 1
 select_start = real.index("        case IR::Opcode::SelectU32: {")
 select_stop = real.index("        case IR::Opcode::IMul32:",select_start)
