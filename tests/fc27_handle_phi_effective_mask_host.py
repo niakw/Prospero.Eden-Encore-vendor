@@ -20,6 +20,8 @@ def extract(source, start, end):
     return source[begin:source.index(end, begin)]
 transform = extract(shader, "constexpr u32 TEXTURE_HANDLE_RIGHT_SHIFT =",
                     "\n// A logical shift can discard bits")
+shift_transform = extract(shader, "constexpr void AppendTextureHandleShift(",
+                          "\nconstexpr void AppendTextureHandleMask(")
 dynamic = extract(texture, "bool SameHandleDynamicOffset(",
                   "\nbool SameHandlePrimarySource(")
 owner = extract(texture, "bool SameEffectiveHandleTerm(",
@@ -385,7 +387,7 @@ std::optional<ConstBufferAddr> PruneMaskedAndPair(std::optional<ConstBufferAddr>
 """ + mask_body + """    return lhs;
 }
 """
-    source.write_text(prefix+"\n"+transform+"\n"+dynamic+"\n"+literal_owner+"\n"+
+    source.write_text(prefix+"\n"+transform+"\n"+shift_transform+"\n"+dynamic+"\n"+literal_owner+"\n"+
                       body+"\n"+variable_owner+"\n"+
                       (mix_override if mix_override is not None else combiner_owner)+"\n"+
                       (shift_override if shift_override is not None else shift_owner)+"\n"+
