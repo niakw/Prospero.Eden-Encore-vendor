@@ -7014,6 +7014,30 @@ def restore_fc27_seeded_select_phi(name, source):
     return source
 
 
+def restore_fc27_phi_select_identity_alias(name, source):
+    """Undo one exact, independently tested Select/SSA Phi alias extension.
+
+    The rollback is ONLY for the frozen 2026-11 FC27 audit; the runtime C++
+    keeps the new code. Unknown owner SHA still fails in the existing chain.
+    """
+    if name != "texture_pass.cpp":
+        return source
+    predecessor = "3ed587b76423bba9b362d6073b490c58cc4481fd"
+    successor = "b81de14bb872985eeee7fcb523b7ac0b7bcf14ef"
+    if blob(source.encode()) != successor:
+        return source
+    inverse_hunks = (
+        ("// This is narrower than Lichii's general dynamic handle-program evaluator.\n// A Select's arms may be distinct SSA aliases of the SAME loop Phi.\n// The existing bounded identity-only walker is defined below.\nconst IR::Inst* SkipMaskedPhiIdentityAlias(IR::Value value);\nbool IsUnchangedPhiBackedge(IR::Value incoming, const IR::Inst* phi) {", "// This is narrower than Lichii's general dynamic handle-program evaluator.\nbool IsUnchangedPhiBackedge(IR::Value incoming, const IR::Inst* phi) {"),
+        ("            // Both branches must preserve the identical loop value.\n            // Two SSA aliases (Identity/ConditionRef) of Phi are just as\n            // invariant as Select(cond, Phi, Phi). Do not choose an arm if\n            // either has arithmetic, an independent seed or an alias cycle.\n            const IR::Value lhs = source->Arg(1).Resolve();\n            const IR::Value rhs = source->Arg(2).Resolve();\n            if (lhs != rhs &&\n                (SkipMaskedPhiIdentityAlias(lhs) != phi ||\n                 SkipMaskedPhiIdentityAlias(rhs) != phi)) return false;\n            incoming = lhs;", "            // A select with identical SSA arms is the same value for either\n            // condition, even when the condition is dynamic. In particular,\n            // Select(cond, Phi, Phi) is a neutral loop backedge, not a\n            // cyclic texture descriptor requiring a second handle source.\n            const IR::Value lhs = source->Arg(1).Resolve();\n            const IR::Value rhs = source->Arg(2).Resolve();\n            if (lhs != rhs) return false;\n            incoming = lhs;"),
+    )
+    for newer, older in inverse_hunks:
+        assert source.count(newer) == 1, ("FC27 Select/Phi alias inverse drift", name)
+        source = source.replace(newer, older, 1)
+    assert blob(source.encode()) == predecessor, (
+        "FC27 Select/Phi alias historical predecessor drift", name, blob(source.encode()))
+    return source
+
+
 def restore_fc27_shifted_dead_pair(name, source):
     """Audit-only reverse of the exact dead-CBUF shift-Phi patch.
 
@@ -7057,6 +7081,7 @@ def restore_fc27_shifted_dead_pair(name, source):
 
 
 def restore_packed_r16(name, source):
+    source = restore_fc27_phi_select_identity_alias(name, source)
     source = restore_fc27_shifted_dead_pair(name, source)
     source = restore_fc27_seeded_select_phi(name, source)
     source = restore_fc27_failed_shader_environment_replay(name, source)
