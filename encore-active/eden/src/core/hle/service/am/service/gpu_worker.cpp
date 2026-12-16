@@ -1895,7 +1895,11 @@ void IGpuWorker::ProcessDeferredReleases(std::stop_token stop) {
                 return;
             if (m_deferred_releases.empty())
                 continue;
-            const auto [id, notification] = *m_deferred_releases.begin();
+            auto selected = m_deferred_releases.upper_bound(m_last_deferred_release_id);
+            if (selected == m_deferred_releases.end())
+                selected = m_deferred_releases.begin();
+            const auto [id, notification] = *selected;
+            m_last_deferred_release_id = id;
             Result result = Kernel::ResultInvalidState;
             try {
                 result = ReleaseMemory(id, notification);

@@ -32,12 +32,14 @@ for token in (
     "std::condition_variable m_release_cv;",
     "std::map<u32, u32> m_deferred_releases;",
     "std::jthread m_release_thread;",
+    "u32 m_last_deferred_release_id{};",
 ):
     assert token in hdr,token
 assert runner.index("result = ReleaseMemory(") < runner.index("m_deferred_releases.erase(id)")
 assert "std::scoped_lock lock{m_mutex, m_shared->mutex};" in runner
 assert "if (m_deferred_releases.contains(release->id))" in handler
 assert "m_release_cv.wait_for(" in runner
+assert "m_deferred_releases.upper_bound(m_last_deferred_release_id)" in runner
 
 cpp=r"""
 #include <array>
@@ -98,16 +100,19 @@ public:
     std::mutex m_mutex;
     std::condition_variable m_release_cv;
     std::map<u32,u32> m_deferred_releases;
+    u32 m_last_deferred_release_id{};
     std::jthread m_release_thread;
     std::shared_ptr<Shared> m_shared=std::make_shared<Shared>();
     bool m_quarantined_nv_session{};
     std::atomic<bool> ready{false};
+    std::atomic<bool> ready_eight{false};
     std::atomic<bool> fail_after_ready{false};
-    std::atomic<int> signals{0}, freed{0}, attempts{0};
-    Result ReleaseMemory(u32,u32) {
+    std::atomic<int> signals{0}, freed{0}, attempts{0}, last_freed_id{0};
+    Result ReleaseMemory(u32 id,u32) {
         ++attempts;
-        if(!ready.load()) return Kernel::ResultBusy;
+        if(!(id==8 ? ready_eight.load() : ready.load())) return Kernel::ResultBusy;
         if(fail_after_ready.load()) return Kernel::ResultInvalidState;
+        last_freed_id.store(id);
         ++freed;++signals;return ResultSuccess;
     }
     Result QueueDeferredRelease(u32,u32);
@@ -142,6 +147,19 @@ int main(){
       {std::scoped_lock lock{w.m_mutex};assert(w.m_deferred_releases.empty());}
       assert(w.freed.load()==1);
     }
+    // Independent pending releases must not be starved by the first
+    // permanently pinned handle, or a later event will never fire.
+    { IGpuWorker w;
+      auto first=req(7,3),second=req(8,4);
+      w.DestroyGpuAccessibleMemory(first);
+      w.DestroyGpuAccessibleMemory(second);
+      assert(first.reply==0 && second.reply==0);
+      w.ready_eight.store(true);
+      wait_for_signal(w);
+      assert(w.last_freed_id.load()==8 && w.freed.load()==1);
+      w.Close();
+      assert(w.m_quarantined_nv_session);
+    }
     { IGpuWorker w;w.ready.store(true);
       auto c=req();w.DestroyGpuAccessibleMemory(c);
       assert(c.reply==0 && w.signals.load()==1 && w.freed.load()==1);
@@ -161,7 +179,7 @@ int main(){
       assert(w.m_quarantined_nv_session && w.signals.load()==0 &&
              w.freed.load()==0);
     }
-    std::puts("NS2_GSV102_ASYNC_SELECTED_CPP_PASS ack=1 delayed_event=1 double_free=0 shutdown_quarantine=1");
+    std::puts("NS2_GSV102_ASYNC_SELECTED_CPP_PASS ack=1 delayed_event=1 round_robin=1 double_free=0 shutdown_quarantine=1");
 }
 """
 # No unsafe polling of the non-atomic quarantine flag in the source-extracted

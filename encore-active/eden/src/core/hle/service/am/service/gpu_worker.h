@@ -55,6 +55,7 @@ private:
     // stoppable worker per GSV session, not a thread per guest handle.
     std::condition_variable m_release_cv;
     std::map<u32, u32> m_deferred_releases;
+    u32 m_last_deferred_release_id{}; // Round-robin; one pinned ID cannot starve the rest.
     std::jthread m_release_thread;
     std::shared_ptr<GpuWorkerSharedState> m_shared;
     std::optional<std::size_t> m_nv_session;
