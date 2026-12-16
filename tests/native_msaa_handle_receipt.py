@@ -7080,7 +7080,35 @@ def restore_fc27_shifted_dead_pair(name, source):
     return restored
 
 
+def restore_fc27_idempotent_phi_provenance(name, source):
+    """Audit-only reverse of the exact reviewed idempotent Phi and seed fix.
+
+    The selected shader runtime remains unchanged. This restores the exact
+    prior blob before all historical FC27 source receipts are verified.
+    A future change without a matching, byte-exact inverse must still fail.
+    """
+    if name != "texture_pass.cpp":
+        return source
+    predecessor = "b81de14bb872985eeee7fcb523b7ac0b7bcf14ef"
+    successor = "eff8aadb890451002df9d7c8c8767a2921703b75"
+    digest = blob(source.encode())
+    if digest == predecessor:
+        return source
+    assert digest == successor, ("unreviewed Phi provenance owner", name, digest)
+    inverse_hunks = (
+        ("        case IR::Opcode::BitwiseOr32:\n        case IR::Opcode::BitwiseAnd32: {\n            // x | x == x and x & x == x for every 32-bit handle. The\n            // two operands must BOTH be aliases of this very Phi; a\n            // different Phi or an unresolved alias is never sufficient.\n            if (SkipMaskedPhiIdentityAlias(source->Arg(0)) == phi &&\n                SkipMaskedPhiIdentityAlias(source->Arg(1)) == phi) {\n                incoming = source->Arg(0);\n                break;\n            }\n            const u32 neutral = source->GetOpcode() == IR::Opcode::BitwiseOr32\n                                    ? 0U : ~u32{0};\n            if (!follow_neutral_binary(neutral)) return false;\n            break;\n        }\n        case IR::Opcode::UMin32:\n        case IR::Opcode::UMax32:\n        case IR::Opcode::SMin32:\n        case IR::Opcode::SMax32:\n            // Ordered min/max also preserve an identical loop value.\n            // Signedness and runtime CBUF contents cannot affect x op x.\n            if (SkipMaskedPhiIdentityAlias(source->Arg(0)) != phi ||\n                SkipMaskedPhiIdentityAlias(source->Arg(1)) != phi) return false;\n            incoming = source->Arg(0);\n            break;\n        case IR::Opcode::BitwiseXor32:\n        case IR::Opcode::IAdd32:\n            if (!follow_neutral_binary(0)) return false;\n            break;\n", "        case IR::Opcode::BitwiseOr32:\n        case IR::Opcode::BitwiseXor32:\n        case IR::Opcode::IAdd32:\n            if (!follow_neutral_binary(0)) return false;\n            break;\n        case IR::Opcode::BitwiseAnd32:\n            if (!follow_neutral_binary(~u32{0})) return false;\n            break;\n"),
+        ("        const auto same_seed = [&](IR::Value arm) {\n            arm = arm.Resolve();\n            if (arm == seed) return true;\n            if (seed.IsImmediate()) return false;\n            // A depth-exhausted or cyclic alias walk returns nullptr.\n            // Two such failures are NOT a proof of equivalent handles.\n            const IR::Inst* const root = SkipMaskedPhiIdentityAlias(seed);\n            return root && SkipMaskedPhiIdentityAlias(arm) == root;\n        };\n", "        const auto same_seed = [&](IR::Value arm) {\n            arm = arm.Resolve();\n            return arm == seed || (!seed.IsImmediate() &&\n                   SkipMaskedPhiIdentityAlias(arm) ==\n                   SkipMaskedPhiIdentityAlias(seed));\n        };\n"),
+    )
+    for newer, older in inverse_hunks:
+        assert source.count(newer) == 1, ("FC27 Phi provenance inverse drift", name)
+        source = source.replace(newer, older, 1)
+    assert blob(source.encode()) == predecessor, (
+        "FC27 Phi provenance historical predecessor drift", name, blob(source.encode()))
+    return source
+
+
 def restore_packed_r16(name, source):
+    source = restore_fc27_idempotent_phi_provenance(name, source)
     source = restore_fc27_phi_select_identity_alias(name, source)
     source = restore_fc27_shifted_dead_pair(name, source)
     source = restore_fc27_seeded_select_phi(name, source)
