@@ -14,6 +14,7 @@
 #include <memory>
 #include <new>
 #include <optional>
+#include <thread>
 #include <utility>
 
 #include "common/alignment.h"
@@ -176,6 +177,15 @@ IGpuWorker::IGpuWorker(Core::System& system_, std::shared_ptr<Nvidia::Module> mo
 }
 
 IGpuWorker::~IGpuWorker() {
+    // The deferred 102 worker holds these GPU pages while it retries.
+    // Join before releasing NvCore, KProcess or notification events.
+    if (m_release_thread.joinable()) {
+        m_release_thread.request_stop();
+        m_release_cv.notify_all();
+        m_release_thread.join();
+    }
+    if (!m_deferred_releases.empty())
+        m_quarantined_nv_session = true;
     // Drain guest GPU work before removing any memory that can be consumed
     // by the native engine; do not release backing while it is still mapped.
     // Ordinary 211 GMMU mappings and 111 registered guest memory can also
@@ -1840,13 +1850,96 @@ void IGpuWorker::CreateGpuAccessibleMemory(HLERequestContext& ctx) {
     rb.Push(id);
 }
 
+Result IGpuWorker::QueueDeferredRelease(u32 id, u32 notification) {
+    // The caller holds both worker/shared locks; ReleaseMemory has already
+    // validated the handle/event but could not yet retire in-flight backing.
+    if (m_deferred_releases.contains(id))
+        return Kernel::ResultBusy;
+    try {
+        const auto [it, inserted] = m_deferred_releases.try_emplace(id, notification);
+        if (!inserted)
+            return Kernel::ResultBusy;
+        try {
+            if (!m_release_thread.joinable()) {
+                m_release_thread = std::jthread([this](std::stop_token stop) {
+                    ProcessDeferredReleases(stop);
+                });
+            }
+        } catch (const std::exception&) {
+            m_deferred_releases.erase(it);
+            return Kernel::ResultOutOfResource;
+        }
+    } catch (const std::bad_alloc&) {
+        return Kernel::ResultOutOfResource;
+    }
+    m_release_cv.notify_one();
+    // Do not signal notification here; only ReleaseMemory's successful
+    // final unlock is allowed to signal GPU retirement completion.
+    return ResultSuccess;
+}
+
+void IGpuWorker::ProcessDeferredReleases(std::stop_token stop) {
+    while (!stop.stop_requested()) {
+        {
+            std::unique_lock lock{m_mutex};
+            m_release_cv.wait(lock, [this, &stop] {
+                return stop.stop_requested() || !m_deferred_releases.empty();
+            });
+            if (stop.stop_requested())
+                return;
+        }
+        {
+            const std::scoped_lock lock{m_mutex, m_shared->mutex};
+            if (stop.stop_requested() || !system.IsPoweredOn() ||
+                system.IsShuttingDown())
+                return;
+            if (m_deferred_releases.empty())
+                continue;
+            const auto [id, notification] = *m_deferred_releases.begin();
+            Result result = Kernel::ResultInvalidState;
+            try {
+                result = ReleaseMemory(id, notification);
+            } catch (...) {
+                m_quarantined_nv_session = true;
+#ifdef PS5_NATIVE
+                ::Eden::RecordGpuFailure(std::current_exception());
+#endif
+                return;
+            }
+            if (result.IsSuccess()) {
+                m_deferred_releases.erase(id);
+            } else if (result.raw != Kernel::ResultBusy.raw &&
+                       result.raw != Kernel::ResultOutOfResource.raw) {
+                // Unexpected GPU retirement error: fail closed; never
+                // complete the event or force-free externally pinned RAM.
+                m_quarantined_nv_session = true;
+                LOG_ERROR(Service_AM, "NS2 GSV-102 deferred release failed id={} result={:#x}",
+                          id, result.raw);
+                return;
+            }
+        }
+        // A parked GPFIFO semaphore may need CPU progress before its
+        // backing is releasable. Do not block the caller's IPC thread.
+        std::unique_lock lock{m_mutex};
+        m_release_cv.wait_for(lock, std::chrono::milliseconds{8},
+                              [&stop] { return stop.stop_requested(); });
+    }
+}
+
 void IGpuWorker::DestroyGpuAccessibleMemory(HLERequestContext& ctx) {
     const auto* packet = ctx.CommandBuffer();
     const std::array<u32, 4> command{packet[0], packet[1], packet[2], packet[3]};
     Result result = Kernel::ResultInvalidCombination;
     if (const auto release = DecodeGpuMemoryRelease(command)) {
         const std::scoped_lock lock{m_mutex, m_shared->mutex};
-        result = ReleaseMemory(release->id, release->notification);
+        if (m_deferred_releases.contains(release->id)) {
+            // An accepted asynchronous release must never double-free.
+            result = Kernel::ResultBusy;
+        } else {
+            result = ReleaseMemory(release->id, release->notification);
+            if (result.raw == Kernel::ResultBusy.raw)
+                result = QueueDeferredRelease(release->id, release->notification);
+        }
     }
     TraceNs2WorkerResult(static_cast<unsigned>(ctx.GetCommand()), result.raw);
     IPC::ResponseBuilder rb{ctx, 2};

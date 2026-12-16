@@ -5,10 +5,13 @@
 // Experimental Switch 2 worker IPC endpoint. Having a kernel session does
 // not imply native 4-KiB VA mapping, NvMap registration or GPU submissions.
 #include <array>
+#include <condition_variable>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <stop_token>
+#include <thread>
 #include <tuple>
 #include <vector>
 #include "core/hle/service/service.h"
@@ -44,7 +47,15 @@ private:
     void ExecuteSparseMapRequests(HLERequestContext& ctx);
     Result RegisterMemory(u64 begin, u64 end, u32 flags, u32 device, u32& id);
     Result ReleaseMemory(u32 id, u32 notification);
+    Result QueueDeferredRelease(u32 id, u32 notification);
+    void ProcessDeferredReleases(std::stop_token stop);
     std::mutex m_mutex;
+    // A GSV-102 reply starts unregistering; the event reports when
+    // GMMU/NvMap/page-table retirement is actually completed. One
+    // stoppable worker per GSV session, not a thread per guest handle.
+    std::condition_variable m_release_cv;
+    std::map<u32, u32> m_deferred_releases;
+    std::jthread m_release_thread;
     std::shared_ptr<GpuWorkerSharedState> m_shared;
     std::optional<std::size_t> m_nv_session;
     // Only set after a sparse GMMU batch has poisoned its AS. Closing this
