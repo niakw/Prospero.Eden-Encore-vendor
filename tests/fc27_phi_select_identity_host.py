@@ -39,6 +39,10 @@ assert real.count("SkipMaskedPhiIdentityAlias(candidate) == operation") == 1
 # new independent seeded-Select proof. The two owners must both remain live.
 assert real.count("SkipMaskedPhiIdentityAlias(seed)") == 2
 assert "wrapped_fixedpoint" in fixture
+assert "deep_select" in fixture
+assert real.count("case IR::Opcode::UMin32:") == 1
+assert "root && SkipMaskedPhiIdentityAlias(arm) == root;" in real
+assert real.count("SkipMaskedPhiIdentityAlias(source->Arg(0)) == phi") == 1
 assert "alias_cycle" in fixture
 assert "SelectU32" in fixture
 assert "Value::From(changing)" in fixture
@@ -107,5 +111,19 @@ needle="""        if ((self_left && same_seed(right)) ||
 assert seed_mutant.count(needle) == 1
 seed_mutant=seed_mutant.replace(needle,needle.replace("return true;","return false;"))
 run("clang++",["-O2"],seed_mutant,False)
+# Reject the old accidental equality of two exhausted alias walks.
+null_alias_mutant = real.replace(
+    "return root && SkipMaskedPhiIdentityAlias(arm) == root;",
+    "return SkipMaskedPhiIdentityAlias(arm) == root;")
+assert null_alias_mutant != real
+run("clang++",["-O2"],null_alias_mutant,False)
+# A regression dropping idempotent loop-carried operators must fail the
+# production IR witnesses, including aliases of the same original Phi.
+idempotent_mutant = real.replace(
+    "if (SkipMaskedPhiIdentityAlias(source->Arg(0)) == phi &&",
+    "if (false && SkipMaskedPhiIdentityAlias(source->Arg(0)) == phi &&")
+assert idempotent_mutant != real
+run("clang++",["-O2"],idempotent_mutant,False)
 print("FC27_SELECT_PHI_BACKEDGE_REAL_CPP_PASS clang=2 gcc=2 old_mutant=DETECTED "
-      "masked_alias_mutant=DETECTED select_alias_mutant=DETECTED seeded_select_mutant=DETECTED changing_select=REJECTED PS5_GAMEPLAY=NOT_TESTED")
+      "masked_alias_mutant=DETECTED select_alias_mutant=DETECTED seeded_select_mutant=DETECTED deep_alias_mutant=DETECTED "
+      "idempotent_phi_mutant=DETECTED changing_select=REJECTED PS5_GAMEPLAY=NOT_TESTED")

@@ -15,7 +15,8 @@ enum class Type { U32 };
 enum class Opcode {
     Phi, UndefU32, Identity, ConditionRef, BitwiseOr32, BitwiseXor32, IAdd32,
     BitwiseAnd32, IMul32, ISub32, ShiftLeftLogical32,
-    ShiftRightLogical32, ShiftRightArithmetic32, SelectU32
+    ShiftRightLogical32, ShiftRightArithmetic32, SelectU32,
+    UMin32, UMax32, SMin32, SMax32
 };
 struct Inst;
 struct Value {
@@ -62,6 +63,13 @@ int main() {
     valid &= witness(Opcode::BitwiseXor32, zero, self, true);
     valid &= witness(Opcode::IAdd32, zero, self, true);
     valid &= witness(Opcode::BitwiseAnd32, self, all, true);
+    // Exact idempotent loop-carried expressions, not first-arm fallback.
+    valid &= witness(Opcode::BitwiseAnd32, self, self, true);
+    valid &= witness(Opcode::BitwiseOr32, self, self, true);
+    valid &= witness(Opcode::UMin32, self, self, true);
+    valid &= witness(Opcode::UMax32, self, self, true);
+    valid &= witness(Opcode::SMin32, self, self, true);
+    valid &= witness(Opcode::SMax32, self, self, true);
     valid &= witness(Opcode::IMul32, one, self, true);
     valid &= witness(Opcode::ISub32, self, zero, true);
     valid &= witness(Opcode::ShiftLeftLogical32, self, zero, true);
@@ -78,6 +86,12 @@ int main() {
     valid &= witness(Opcode::ShiftRightArithmetic32, self, one, false);
     Inst unrelated{Opcode::Phi, {zero}};
     valid &= !IsUnchangedPhiBackedge(Value::From(unrelated), &phi);
+    valid &= witness(Opcode::BitwiseAnd32, self, Value::From(unrelated), false);
+    valid &= witness(Opcode::BitwiseOr32, Value::From(unrelated), self, false);
+    valid &= witness(Opcode::UMin32, self, Value::From(unrelated), false);
+    valid &= witness(Opcode::UMax32, self, Value::From(unrelated), false);
+    valid &= witness(Opcode::SMin32, self, Value::From(unrelated), false);
+    valid &= witness(Opcode::SMax32, self, Value::From(unrelated), false);
     // Regression: a branch-identical select is mathematically the same
     // loop value; a changing arm or a common non-Phi arm is NOT.
     Inst condition{Opcode::ConditionRef,{zero}};
@@ -90,6 +104,15 @@ int main() {
     // cycle. Previous pointer-identity-only Select handling rejected both.
     Inst phi_identity{Opcode::Identity,{self}};
     Inst phi_condition{Opcode::ConditionRef,{self}};
+    Inst repeated_alias_and{Opcode::BitwiseAnd32,
+        {Value::From(phi_identity), Value::From(phi_condition)}};
+    Inst repeated_alias_or{Opcode::BitwiseOr32,
+        {Value::From(phi_identity), Value::From(phi_condition)}};
+    Inst repeated_alias_min{Opcode::SMin32,
+        {Value::From(phi_condition), Value::From(phi_identity)}};
+    valid &= IsUnchangedPhiBackedge(Value::From(repeated_alias_and), &phi);
+    valid &= IsUnchangedPhiBackedge(Value::From(repeated_alias_or), &phi);
+    valid &= IsUnchangedPhiBackedge(Value::From(repeated_alias_min), &phi);
     Inst branch_aliases{Opcode::SelectU32,
                         {Value::From(condition),Value::From(phi_identity),
                          Value::From(phi_condition)}};
@@ -192,6 +215,31 @@ int main() {
                       {Value::From(condition),Value::From(literal_loop),one}};
     literal_loop.args={zero,Value::From(wrong_select)};
     valid &= !IsSeedPreservingSelectPhiBackedge(Value::From(wrong_select),&literal_loop);
+    // Two alias chains beyond the 16-step provenance limit must not
+    // become equivalent merely because both walkers return nullptr.
+    // The entire seed graph is acyclic and independent of the loop.
+    std::vector<Inst> deep_seeds, deep_others;
+    deep_seeds.reserve(20);
+    deep_others.reserve(20);
+    Value deep_seed = Value::Constant(0x10U);
+    Value deep_other = Value::Constant(0x20U);
+    for (u32 depth = 0; depth < 18; ++depth) {
+        deep_seeds.push_back(Inst{Opcode::Identity, {deep_seed}});
+        deep_others.push_back(Inst{Opcode::Identity, {deep_other}});
+        deep_seed = Value::From(deep_seeds.back());
+        deep_other = Value::From(deep_others.back());
+    }
+    Inst deep_loop{Opcode::Phi,{}};
+    Inst deep_select{Opcode::SelectU32,
+                     {Value::From(condition),Value::From(deep_loop),deep_other}};
+    deep_loop.args={deep_seed,Value::From(deep_select)};
+    valid &= !IsSeedPreservingSelectPhiBackedge(Value::From(deep_select),&deep_loop);
+    Inst deep_correct_loop{Opcode::Phi,{}};
+    Inst deep_correct_select{Opcode::SelectU32,
+                     {Value::From(condition),Value::From(deep_correct_loop),deep_seed}};
+    deep_correct_loop.args={deep_seed,Value::From(deep_correct_select)};
+    valid &= IsSeedPreservingSelectPhiBackedge(Value::From(deep_correct_select),
+                                               &deep_correct_loop);
     Inst alias_cycle{Opcode::Identity,{}};
     alias_cycle.args={Value::From(alias_cycle)};
     Inst unrelated_loop{Opcode::Phi,{Value::Constant(0x10U),Value::From(alias_cycle)}};

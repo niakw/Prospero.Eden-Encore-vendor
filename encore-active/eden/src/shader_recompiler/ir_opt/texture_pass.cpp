@@ -974,12 +974,33 @@ bool IsUnchangedPhiBackedge(IR::Value incoming, const IR::Inst* phi) {
             incoming = source->Arg(0);
             break;
         case IR::Opcode::BitwiseOr32:
+        case IR::Opcode::BitwiseAnd32: {
+            // x | x == x and x & x == x for every 32-bit handle. The
+            // two operands must BOTH be aliases of this very Phi; a
+            // different Phi or an unresolved alias is never sufficient.
+            if (SkipMaskedPhiIdentityAlias(source->Arg(0)) == phi &&
+                SkipMaskedPhiIdentityAlias(source->Arg(1)) == phi) {
+                incoming = source->Arg(0);
+                break;
+            }
+            const u32 neutral = source->GetOpcode() == IR::Opcode::BitwiseOr32
+                                    ? 0U : ~u32{0};
+            if (!follow_neutral_binary(neutral)) return false;
+            break;
+        }
+        case IR::Opcode::UMin32:
+        case IR::Opcode::UMax32:
+        case IR::Opcode::SMin32:
+        case IR::Opcode::SMax32:
+            // Ordered min/max also preserve an identical loop value.
+            // Signedness and runtime CBUF contents cannot affect x op x.
+            if (SkipMaskedPhiIdentityAlias(source->Arg(0)) != phi ||
+                SkipMaskedPhiIdentityAlias(source->Arg(1)) != phi) return false;
+            incoming = source->Arg(0);
+            break;
         case IR::Opcode::BitwiseXor32:
         case IR::Opcode::IAdd32:
             if (!follow_neutral_binary(0)) return false;
-            break;
-        case IR::Opcode::BitwiseAnd32:
-            if (!follow_neutral_binary(~u32{0})) return false;
             break;
         case IR::Opcode::SelectU32: {
             // Both branches must preserve the identical loop value.
@@ -1139,9 +1160,12 @@ bool IsSeedPreservingSelectPhiBackedge(IR::Value incoming, const IR::Inst* phi) 
         }
         const auto same_seed = [&](IR::Value arm) {
             arm = arm.Resolve();
-            return arm == seed || (!seed.IsImmediate() &&
-                   SkipMaskedPhiIdentityAlias(arm) ==
-                   SkipMaskedPhiIdentityAlias(seed));
+            if (arm == seed) return true;
+            if (seed.IsImmediate()) return false;
+            // A depth-exhausted or cyclic alias walk returns nullptr.
+            // Two such failures are NOT a proof of equivalent handles.
+            const IR::Inst* const root = SkipMaskedPhiIdentityAlias(seed);
+            return root && SkipMaskedPhiIdentityAlias(arm) == root;
         };
         const bool self_left = SkipMaskedPhiIdentityAlias(left) == phi;
         const bool self_right = SkipMaskedPhiIdentityAlias(right) == phi;
