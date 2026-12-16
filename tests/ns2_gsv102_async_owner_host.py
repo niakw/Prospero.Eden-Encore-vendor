@@ -186,7 +186,7 @@ with tempfile.TemporaryDirectory(prefix="encore-gsv-102-") as directory:
     # Mutation back to the synchronous Busy response must fail the SAME test.
     old=cpp.replace(
         "result = QueueDeferredRelease(release->id, release->notification);",
-        "/* legacy synchronous Busy: no deferred completion */")
+        "result = Kernel::ResultBusy; /* legacy synchronous GSV Busy response */")
     assert old!=cpp
     old_src=Path(directory)/"old.cpp"
     old_src.write_text(old)
