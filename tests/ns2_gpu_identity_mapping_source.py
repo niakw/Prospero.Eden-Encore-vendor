@@ -194,6 +194,7 @@ snapshot_fixture=r"""
 #include <cassert>
 #include <cstdint>
 #include <cstdio>
+#include <initializer_list>
 using u64=std::uint64_t;
 struct DmaPusher {
     std::atomic<u64> native_snapshot_epoch{0};
