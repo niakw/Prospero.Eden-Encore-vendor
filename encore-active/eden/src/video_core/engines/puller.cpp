@@ -1214,11 +1214,21 @@ void Puller::CallNative3D(DmaPusher& pusher, u32 method,
                 // ReleaseFences(false), which is a no-op on async Vulkan. Force
                 // backend retirement only for a DIRTY query-backed DMA span,
                 // never for ordinary buffers or NS1 shader/texture reads.
+                // A timestamped TU104 query report spans up to 16 bytes.
+                // Its timestamp can overlap this DMA read even when the
+                // report begins before source (QueryDma::HoldsReports upstream).
+                // Probe only this native-MME read; NS1/ordinary buffers stay
+                // on their existing memory and fence paths.
+                constexpr GPUVAddr QueryReportOverlap = 15;
+                const GPUVAddr query_probe_start =
+                    source - (std::min)(source, QueryReportOverlap);
+                const std::size_t query_probe_bytes =
+                    bytes + static_cast<std::size_t>(source - query_probe_start);
                 const bool query_pending = pusher.memory_manager.IsMemoryDirty(
-                    source, bytes, VideoCommon::CacheType::QueryCache);
+                    query_probe_start, query_probe_bytes, VideoCommon::CacheType::QueryCache);
                 if (query_pending) {
                     pusher.memory_manager.FlushRegion(
-                        source, bytes, VideoCommon::CacheType::QueryCache);
+                        query_probe_start, query_probe_bytes, VideoCommon::CacheType::QueryCache);
                     pusher.system.GPU().Renderer().ReadRasterizer()->ReleaseFences(true);
                 }
                 std::array<u32, Tegra::NativeAmpereMacroState::MaxFifo> data{};

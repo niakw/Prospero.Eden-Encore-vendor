@@ -517,13 +517,15 @@ with tempfile.TemporaryDirectory(prefix="ns2-query-native-coherence-") as tmp:
 # This source-extracted test covers the owner, not a game-specific macro.
 puller_source=(src/"video_core/engines/puller.cpp").read_text()
 assert '#include "video_core/renderer_base.h"' in puller_source
-start_marker="                const bool query_pending = pusher.memory_manager.IsMemoryDirty(\n"
+start_marker="                constexpr GPUVAddr QueryReportOverlap = 15;\n"
 end_marker="                pusher.memory_manager.ReadBlock(source, data.data(), bytes);"
 assert puller_source.count(start_marker)==1
 dma_read_owner=start_marker+puller_source.split(start_marker,1)[1].split(end_marker,1)[0]+end_marker
 assert dma_read_owner.count("ReleaseFences(true)") == 1
+assert "query_probe_start, query_probe_bytes" in dma_read_owner
 assert dma_read_owner.index("FlushRegion(")<dma_read_owner.index("ReleaseFences(true)")<dma_read_owner.index("ReadBlock(")
 cpp=r"""
+#include <algorithm>
 #include <array>
 #include <cassert>
 #include <cstddef>
@@ -537,13 +539,17 @@ namespace Tegra { struct NativeAmpereMacroState {static constexpr size_t MaxFifo
 static std::vector<int> calls;
 static bool pending=false;
 static bool retired=false;
+static GPUVAddr report_start=0x1000;
 struct FakeMemory {
-    bool IsMemoryDirty(GPUVAddr,size_t,VideoCommon::CacheType kind) {
+    bool IsMemoryDirty(GPUVAddr begin,size_t size,VideoCommon::CacheType kind) {
         assert(kind==VideoCommon::CacheType::QueryCache);
-        calls.push_back(1); return pending;
+        calls.push_back(1);
+        // QueryCache stores the first word; a timestamp lives at +8.
+        return pending && begin<=report_start && report_start<begin+size;
     }
-    void FlushRegion(GPUVAddr,size_t,VideoCommon::CacheType kind) {
+    void FlushRegion(GPUVAddr begin,size_t size,VideoCommon::CacheType kind) {
         assert(kind==VideoCommon::CacheType::QueryCache);
+        assert(begin<=report_start && report_start<begin+size);
         calls.push_back(2);
     }
     void ReadBlock(GPUVAddr,void* out,size_t bytes) {
@@ -575,13 +581,21 @@ static void run_dma(FakePusher& pusher,GPUVAddr source,std::size_t bytes) {
 }
 int main() {
     FakePusher pusher;
-    calls.clear(); pending=false; retired=false;
-    run_dma(pusher,0x1000,4);
+    calls.clear(); pending=false; retired=false; report_start=0x1000;
+    run_dma(pusher,0x1008,4);
     assert((calls==std::vector<int>{1,4}));
-    calls.clear(); pending=true; retired=false;
+    // The guest reads only the timestamp at +8, not the query's base.
+    calls.clear(); pending=true; retired=false; report_start=0x1000;
+    run_dma(pusher,0x1008,4);
+    assert((calls==std::vector<int>{1,2,3,4}));
+    calls.clear(); pending=true; retired=false; report_start=0x1000;
     run_dma(pusher,0x1000,4);
     assert((calls==std::vector<int>{1,2,3,4}));
-    std::puts("NS2_NATIVE_MME_QUERY_DMA_HOST_PASS dirty=waited clean=no_wait ordering=1");
+    // Do not underflow the GPU address when the report starts at zero.
+    calls.clear(); pending=true; retired=false; report_start=0;
+    run_dma(pusher,8,4);
+    assert((calls==std::vector<int>{1,2,3,4}));
+    std::puts("NS2_NATIVE_MME_QUERY_DMA_HOST_PASS dirty=waited clean=no_wait timestamp_overlap=1 address_zero=1 ordering=1");
 }
 """
 with tempfile.TemporaryDirectory(prefix="ns2-mme-query-dma-") as tmp:
@@ -611,3 +625,20 @@ with tempfile.TemporaryDirectory(prefix="ns2-mme-query-dma-") as tmp:
     old_run=subprocess.run([str(exe)],capture_output=True,text=True,timeout=30)
     assert old_run.returncode!=0, "missing query GPU retirement was not detected"
     print("NS2_NATIVE_MME_QUERY_DMA_NOFENCE_MUTANT_DETECTED")
+    # Old exact-span probe misses the report whose timestamp is read.
+    old_span="""                const GPUVAddr query_probe_start =
+                    source - (std::min)(source, QueryReportOverlap);
+                const std::size_t query_probe_bytes =
+                    bytes + static_cast<std::size_t>(source - query_probe_start);
+"""
+    assert cpp.count(old_span)==1
+    mutant=Path(tmp)/"mme_query_exact_span.cpp"
+    mutant.write_text(cpp.replace(old_span, """                const GPUVAddr query_probe_start = source;
+                const std::size_t query_probe_bytes = bytes;
+"""))
+    exe=Path(tmp)/"mme_query_exact_span"
+    subprocess.run(["g++","-std=c++20","-O0",str(mutant),"-o",str(exe)],
+                   check=True,timeout=60)
+    old_run=subprocess.run([str(exe)],capture_output=True,text=True,timeout=30)
+    assert old_run.returncode!=0, "timestamp-overlap exact-span mutant not rejected"
+    print("NS2_NATIVE_MME_QUERY_DMA_EXACT_SPAN_MUTANT_DETECTED")
