@@ -30,6 +30,13 @@ combiner_owner = extract(texture, "ConstBufferAddr PruneDeadHandlePair(",
                          "\nConstBufferAddr MaskExactHandle(")
 variable_owner = extract(texture, "u32 VariableHandleBits(",
                          "\n// Exact reflected-handle ranges")
+shift_owner = extract(texture, "ConstBufferAddr ShiftExactHandle(",
+                      "\n// Decompose an OR-pair")
+shift_start = texture.rfind("    case IR::Opcode::ShiftLeftLogical32:")
+assert shift_start >= 0
+shift_end = texture.index("\n    case IR::Opcode::BitwiseAnd32:", shift_start)
+shift_case = texture[shift_start:shift_end]
+assert "return ShiftExactHandle(*lhs, shift.U32(), right);" in shift_case
 and_start = texture.index("    case IR::Opcode::BitwiseAnd32: {")
 and_end = texture.index("    case IR::Opcode::CompositeExtractU32x2: {", and_start)
 and_case = texture[and_start:and_end]
@@ -339,10 +346,37 @@ int main() {
     const auto live_pair=PruneMaskedAndPair(pair);
     Check(live_pair && live_pair->has_secondary,
           "FC27_AND_DISCARDED_LIVE_CBUF_TERM");
+    // The guest computation (A & 0x7fffffff | B & 0x80000000) << 1
+    // equals A << 1 for every word. The high bit of B is shifted away.
+    // The former direct shift retained B as a live descriptor source and
+    // incorrectly rejected an equivalent Phi arm.
+    ConstBufferAddr shift_pair{};
+    shift_pair.index=5; shift_pair.offset=32;
+    shift_pair.primary_mask=0x7fffffffU;
+    shift_pair.has_secondary=true;
+    shift_pair.secondary_index=7; shift_pair.secondary_offset=48;
+    shift_pair.secondary_mask=0x80000000U;
+    auto shift_single=shift_pair;
+    shift_single.has_secondary=false;
+    shift_single.secondary_index=0;shift_single.secondary_offset=0;
+    shift_single.primary_mask=~0U;
+    shift_single.shift_left=1;
+    const auto shifted=ShiftExactHandle(shift_pair,1,false);
+    Check(!shifted.has_secondary &&
+          SameHandleExpression(shifted,shift_single) &&
+          CheckAllWords(shifted,shift_single),
+          "FC27_SHIFT_DEAD_PAIR_PHI_REJECT");
+    // Witness the precise former mismatch (without altering the oracle).
+    auto unpruned=shift_pair;
+    AppendTextureHandleShift(unpruned.primary_mask,unpruned.shift_left,1,false);
+    AppendTextureHandleShift(unpruned.secondary_mask,unpruned.secondary_shift_left,1,false);
+    Check(!SameHandleExpression(unpruned,shift_single) &&
+          CheckAllWords(unpruned,shift_single),
+          "FC27_SHIFT_OLD_UNPRUNED_PHI_DISTINCT");
     std::printf("FC27_PHI_EFFECTIVE_MASK_SELECTED_CPP_PASS accepted=%u\n",accepted);
 }
 '''
-def compile_run(tmp, name, body, compiler, expect_pass, marker=None, mix_override=None, mask_override=None):
+def compile_run(tmp, name, body, compiler, expect_pass, marker=None, mix_override=None, mask_override=None, shift_override=None):
     source = tmp/(name+".cpp")
     exe = tmp/(name+".exe")
     mask_body = mask_finish if mask_override is None else mask_override
@@ -354,6 +388,7 @@ std::optional<ConstBufferAddr> PruneMaskedAndPair(std::optional<ConstBufferAddr>
     source.write_text(prefix+"\n"+transform+"\n"+dynamic+"\n"+literal_owner+"\n"+
                       body+"\n"+variable_owner+"\n"+
                       (mix_override if mix_override is not None else combiner_owner)+"\n"+
+                      (shift_override if shift_override is not None else shift_owner)+"\n"+
                       mask_prune+"\n"+tail)
     subprocess.run([compiler,"-std=c++20","-O1","-g0","-Wall","-Wextra","-Werror",
                     "-fsanitize=undefined","-fno-sanitize-recover=all",
@@ -440,6 +475,12 @@ with tempfile.TemporaryDirectory(prefix="fc27-phi-effective-") as work:
     assert old_mask_finish != mask_finish
     compile_run(tmp,"negative-dead-and-pair",owner,"g++",False,
                 "FC27_AND_DEAD_CBUF_PHI_REJECT",mask_override=old_mask_finish)
+    assert shift_owner.count("return PruneDeadHandlePair(addr);") == 1
+    old_shift_owner = shift_owner.replace("return PruneDeadHandlePair(addr);",
+                                          "return addr;", 1)
+    compile_run(tmp,"negative-unpruned-handle-shift",owner,"g++",False,
+                "FC27_SHIFT_DEAD_PAIR_PHI_REJECT",shift_override=old_shift_owner)
     print("FC27_PHI_EFFECTIVE_MASK_SELECTED_CPP_PASS gcc=1 clang=1 "
           "strict_mutant=1 unsafe_mutant=1 legacy_fixed_or_mutant=1 "
-          "dead_pair_mutant=1 dead_source_phi_mutant=1 dead_minmax_mutant=1")
+          "dead_pair_mutant=1 dead_source_phi_mutant=1 dead_minmax_mutant=1 "
+          "shift_dead_pair_mutant=1")
