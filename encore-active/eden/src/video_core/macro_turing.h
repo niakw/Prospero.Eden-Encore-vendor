@@ -141,18 +141,16 @@ public:
                 }
             };
             const Word mask = d.pred_mode ? (get(d.pred_reg, 0) ? d.mask_true : d.mask_false) : 15;
-            std::array<Word, 2> xs{}, ys{};
-            for (Word lane = 0; lane < 2; ++lane) {
-                if (mask & (1U << lane)) {
-                    xs[lane] = get(d.src_a[lane], lane);
-                    ys[lane] = get(d.src_b[lane], lane);
-                }
-            }
+            // Mesa mme_tu104_sim_core executes ALU0 before ALU1 and reads
+            // each lane's sources at execution. ALU1 can use an ALU0
+            // destination from this SAME 96-bit instruction. Pre-reading both
+            // lanes instead used stale Rn and could alter a loop/branch.
             Word next_pc = pc + 1;
             bool branch_cancels_end{};
             for (Word lane = 0; lane < 2 && error.empty(); ++lane) {
                 if (!(mask & (1U << lane))) continue;
-                const Word x = xs[lane], y = ys[lane];
+                const Word x = get(d.src_a[lane], lane);
+                const Word y = get(d.src_b[lane], lane);
                 const Word imm = d.imm[lane];
                 Word value{};
                 const auto condition = [&](Word comparison) {

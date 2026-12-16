@@ -75,6 +75,56 @@ static std::unique_ptr<State> Init(bool invalid_after_loop) {
     assert(state->BindPosition(0));
     return state;
 }
+// Real decoded TU104 two-ALU register RAW dependency (Mesa's sequential
+// eval_alu order). ALU1 must see ALU0's register write in the SAME instruction.
+static Instruction EncodeTwoAlus(bool end, Word imm0, Word imm1,
+                                 Word dst0, Word a0, Word b0,
+                                 Word dst1, Word a1, Word b1,
+                                 bool emit_alu1=false) {
+    std::array<Word,3> bits{};
+    const auto put=[&](unsigned start,unsigned width,Word value) {
+        for(unsigned n=0;n<width;++n)
+            if((value>>n)&1u) bits[(start+n)/32] |= Word{1}<<((start+n)%32);
+    };
+    put(0,1,end); put(10,5,0); put(15,5,dst0); // ADD in ALU0
+    put(20,5,a0); put(25,5,b0); put(30,16,imm0);
+    put(46,5,0); put(51,5,dst1); // ADD in ALU1
+    put(56,5,a1); put(61,5,b1); put(66,16,imm1);
+    if(emit_alu1) { put(82,3,5); put(85,4,2); } // method=imm0; emit ALU1
+    return {bits[2],bits[1],bits[0]};
+}
+static void VerifyIntraInstructionAluDependency() {
+    // PC0: R0 = 5. PC1: ALU0 increments R0 to 6, ALU1 reads
+    // that updated R0 and adds 1 => 7, emitted before the end delay slot.
+    // The old two-lane prefetch incorrectly emitted 6.
+    const std::array<Instruction,3> program{
+        EncodeTwoAlus(false,5,0,0,24,25,24,24,24),
+        EncodeTwoAlus(true,1,1,0,0,25,1,0,25,true),
+        EncodeTwoAlus(false,0,0,24,24,24,24,24,24),
+    };
+    std::array<Word,9> code{};
+    for(std::size_t pc=0;pc<program.size();++pc)
+        for(std::size_t part=0;part<3;++part)
+            code[pc*3+part]=program[pc][part];
+    Tegra::TuringMacroInterpreter interpreter;
+    std::vector<Word> fifo;
+    const auto read=[](Word) { return Word{0}; };
+    Word observed{};
+    unsigned emitted{};
+    const auto result=interpreter.Execute(
+        std::span<const Word>{code},0,fifo,read,
+        [&](Word method,Word value) {
+            assert(method==1);
+            ++emitted;
+            observed=value;
+            return true;
+        });
+    assert(result.success && result.pc==2 && result.consumed==0);
+    if(observed!=7) std::fprintf(stderr,"NS2_MME_ALU1_RAW_FAILED got=%u\\n",observed);
+    assert(emitted==1 && observed==7);
+    std::puts("NS2_MME_ALU1_RAW_PASS same_instruction=1 delay_slot=1");
+}
+
 static void VerifyInstructionBudget() {
     // The production TU104 interpreter must distinguish a huge finite LOOP
     // from a branch that never advances. Both fail safely at the same cap.
@@ -200,6 +250,7 @@ static void VerifyCodeUploadCursor() {
 }
 
 int main() {
+    VerifyIntraInstructionAluDependency();
     VerifyInstructionBudget();
     VerifyCodeUploadCursor();
     VerifyStagedRegisterEffects();
@@ -248,6 +299,8 @@ with tempfile.TemporaryDirectory(prefix="ns2-mme-budget-") as tmp:
         result=subprocess.run([str(binary)],capture_output=True,text=True,timeout=60)
         if result.returncode:
             raise RuntimeError(f"{cc} failed ({result.returncode}):\n{result.stderr[-3000:]}")
+        if "NS2_MME_ALU1_RAW_PASS" not in result.stdout:
+            raise RuntimeError(f"{cc}: real same-instruction RAW witness missing")
         if "NS2_MME_CODE_UPLOAD_CURSOR_PASS" not in result.stdout:
             raise RuntimeError(f"{cc}: real code-upload cursor witness missing")
         if "NS2_STAGED_REGISTER_EFFECTS_PASS" not in result.stdout:
@@ -274,6 +327,23 @@ with tempfile.TemporaryDirectory(prefix="ns2-mme-budget-") as tmp:
     if old_run.returncode==0 or "ok.success" not in old_run.stderr:
         raise RuntimeError("legacy 64K method-limit negative mutant not detected")
     print("NS2_MME_LEGACY_64K_MUTANT_DETECTED")
+    # Mesa evaluates ALU0, then fetches ALU1 sources; restoring the
+    # former eager two-lane reads must fail the executable RAW witness.
+    current_alu = "            // Mesa mme_tu104_sim_core executes ALU0 before ALU1 and reads\n            // each lane's sources at execution. ALU1 can use an ALU0\n            // destination from this SAME 96-bit instruction. Pre-reading both\n            // lanes instead used stale Rn and could alter a loop/branch.\n            Word next_pc = pc + 1;\n            bool branch_cancels_end{};\n            for (Word lane = 0; lane < 2 && error.empty(); ++lane) {\n                if (!(mask & (1U << lane))) continue;\n                const Word x = get(d.src_a[lane], lane);\n                const Word y = get(d.src_b[lane], lane);"
+    stale_alu = "            std::array<Word, 2> xs{}, ys{};\n            for (Word lane = 0; lane < 2; ++lane) {\n                if (mask & (1U << lane)) {\n                    xs[lane] = get(d.src_a[lane], lane);\n                    ys[lane] = get(d.src_b[lane], lane);\n                }\n            }\n            Word next_pc = pc + 1;\n            bool branch_cancels_end{};\n            for (Word lane = 0; lane < 2 && error.empty(); ++lane) {\n                if (!(mask & (1U << lane))) continue;\n                const Word x = xs[lane], y = ys[lane];"
+    assert interpreter.count(current_alu) == 1
+    legacy_alu = Path(tmp)/"legacy_alu/video_core"
+    legacy_alu.mkdir(parents=True)
+    (legacy_alu/"macro_turing.h").write_text(interpreter.replace(current_alu, stale_alu))
+    wrong_binary=Path(tmp)/"old-alu-host"
+    subprocess.run(["g++","-std=c++20","-O0","-g0","-pthread",
+                    "-I",str(legacy_alu.parent),"-I",str(src),
+                    str(source),"-o",str(wrong_binary)],check=True,timeout=90)
+    wrong_run=subprocess.run([str(wrong_binary)],capture_output=True,text=True,timeout=45)
+    if wrong_run.returncode == 0 or "NS2_MME_ALU1_RAW_FAILED got=6" not in wrong_run.stderr:
+        raise RuntimeError("legacy TU104 eager-ALU-read mutant not detected: "+wrong_run.stderr[-1000:])
+    print("NS2_MME_ALU1_EAGER_READ_MUTANT_DETECTED")
+
 print("NS2_MME_BUDGET_SELECTED_CPP_PASS gcc=1 clang=1 abort_late=1 mutant=1")
 
 
