@@ -374,12 +374,12 @@ with tempfile.TemporaryDirectory(prefix="ns2-mme-epoch-") as tmp:
         print(cc,result.stdout.strip())
 
 
-# Regression on the ACTIVE query dirty decision used by native GPFIFO snapshot
-# admission and DMA-read prerequisites. Both rasterizer bodies and the
-# QueryCacheBase::IsRegionGpuModified implementation are compiled verbatim.
-# In particular, query reports are dirty at low GPU accuracy and do not
-# require an unrelated BufferCache dirty marker to be recognized.
-vk_source=(src/"video_core/renderer_vulkan/vk_rasterizer.cpp").read_text()
+# Regression on the PS5-SELECTED native Vulkan query dirty decision used
+# by MME_DMA_READ; headless/vulkan.cmake replaces vk_rasterizer.cpp with
+# vulkan_rasterizer.cpp. Compile the selected C++ method, not just its pinned
+# non-native mirror. Also check the GL and QueryCacheBase contracts.
+# Reports can be dirty even at low GPU accuracy, independently of buffers.
+vk_source=(src/"video_core/renderer_vulkan/vulkan_rasterizer.cpp").read_text()
 gl_source=(src/"video_core/renderer_opengl/gl_rasterizer.cpp").read_text()
 query_source=(src/"video_core/query_cache/query_cache_base.h").read_text()
 def extract_must_flush(source, owner):
@@ -411,6 +411,12 @@ constexpr bool True(VideoCommon::CacheType v){return static_cast<unsigned>(v)!=0
 namespace Settings {
 bool high=false;
 bool IsGPULevelHigh(){return high;}
+}
+// These are the native Vulkan page ownership guards. Keep them permissive
+// here so the query-only test exercises QueryCache, never texture/buffer.
+namespace Eden {
+struct BufferPages {static bool NeverRegistered(DAddr,u64){return false;}};
+struct ImagePages {static bool NeverHeld(DAddr,u64){return false;}};
 }
 class QueryCache {
 public:
@@ -475,7 +481,7 @@ template<class R> void Check() {
 int main() {
     Check<RasterizerVulkan>();
     Check<RasterizerOpenGL>();
-    std::puts("NS2_QUERY_DIRTY_GPU_SNAPSHOT_CPP_PASS vk=1 gl=1 query_only=1 low_accuracy=1");
+    std::puts("NS2_QUERY_DIRTY_GPU_SNAPSHOT_CPP_PASS ps5_native_vk=1 gl=1 query_only=1 low_accuracy=1");
 }
 """
 with tempfile.TemporaryDirectory(prefix="ns2-query-native-coherence-") as tmp:

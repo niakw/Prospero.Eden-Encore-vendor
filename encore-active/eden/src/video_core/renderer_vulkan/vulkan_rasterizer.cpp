@@ -2760,6 +2760,14 @@ bool RasterizerVulkan::MustFlushRegion(DAddr addr, u64 size, VideoCommon::CacheT
             return true;
         }
     }
+    // The PS5 native Vulkan build selects this rasterizer instead of
+    // vk_rasterizer.cpp. TU104 MME_DMA_READ probes QueryCache-only dirty
+    // reports before retiring their host fences. Query coherence cannot
+    // depend on the texture accuracy preset or BufferCache ownership.
+    if (True(which & VideoCommon::CacheType::QueryCache) &&
+        query_cache.IsRegionGpuModified(addr, size)) {
+        return true;
+    }
     if (!Settings::IsGPULevelHigh()) {
         return false;
     }
