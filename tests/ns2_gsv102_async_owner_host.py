@@ -39,6 +39,27 @@ assert runner.index("result = ReleaseMemory(") < runner.index("m_deferred_releas
 assert "std::scoped_lock lock{m_mutex, m_shared->mutex};" in runner
 assert "if (m_deferred_releases.contains(release->id))" in handler
 assert "m_release_cv.wait_for(" in runner
+
+# Source-extracted admission policy: once 102 is accepted, other GSV
+# operations must never create a fresh 211/216 pin on its handle. Existing
+# 213/215 unmap and worker-retirement operations remain callable.
+map211=src.split("void IGpuWorker::NormalMapGpuMemory4K(",1)[1].split(
+    "void IGpuWorker::NormalModifyGpuMemory4K(",1)[0]
+map216=src.split("void IGpuWorker::ExecuteSparseMapRequests(",1)[1].split(
+    "Result IGpuWorker::RegisterMemory(",1)[0]
+guard211="!m_deferred_releases.contains(request->memory)"
+guard216="""if (m_deferred_releases.contains(range->handle)) {
+                                result = Kernel::ResultBusy;
+                                break;
+                            }"""
+assert map211.count(guard211)==1
+assert map211.index(guard211)<map211.index("as->MapNative4K(")
+assert map216.count(guard216)==1
+assert map216.index(guard216)<map216.index("staged.push_back(staged_entry)")
+assert "m_deferred_releases" not in src.split(
+    "void IGpuWorker::NormalUnmapGpuMemory4K(",1)[1].split(
+    "void IGpuWorker::CreateSparseRegion(",1)[0]
+
 assert "m_deferred_releases.upper_bound(m_last_deferred_release_id)" in runner
 
 cpp=r"""
@@ -108,6 +129,20 @@ public:
     std::atomic<bool> ready_eight{false};
     std::atomic<bool> fail_after_ready{false};
     std::atomic<int> signals{0}, freed{0}, attempts{0}, last_freed_id{0};
+    bool CanMap211(u32 memory) {
+        struct { u32 memory; } request_owner{memory};
+        auto* request=&request_owner;
+        return __GSV211_ADMISSION__;
+    }
+    Result TryMap216(u32 handle) {
+        struct { u32 handle; } range_owner{handle};
+        auto* range=&range_owner;
+        Result result=ResultSuccess;
+        for(int i=0;i<1;++i) {
+__GSV216_GUARD__
+        }
+        return result;
+    }
     Result ReleaseMemory(u32 id,u32) {
         ++attempts;
         if(!(id==8 ? ready_eight.load() : ready.load())) return Kernel::ResultBusy;
@@ -123,7 +158,8 @@ public:
     }
     ~IGpuWorker(){Close();}
 };
-""" + queue + runner + handler + r"""
+""".replace("__GSV211_ADMISSION__",guard211).replace(
+    "__GSV216_GUARD__",guard216) + queue + runner + handler + r"""
 static HLERequestContext req(u32 id=7,u32 event=3){
     HLERequestContext c;
     c.words[0]=102;c.words[2]=id;c.words[3]=event;
@@ -138,6 +174,10 @@ int main(){
     { IGpuWorker w;
       auto c=req();w.DestroyGpuAccessibleMemory(c);
       assert(c.reply==0 && w.signals.load()==0 && w.freed.load()==0);
+      assert(!w.CanMap211(7));
+      assert(w.CanMap211(8));
+      assert(w.TryMap216(7).raw==Kernel::ResultBusy.raw);
+      assert(w.TryMap216(8).IsSuccess());
       auto second=req();w.DestroyGpuAccessibleMemory(second);
       assert(second.reply==Kernel::ResultBusy.raw && w.freed.load()==0);
       std::this_thread::sleep_for(std::chrono::milliseconds{15});
@@ -146,6 +186,8 @@ int main(){
       wait_for_signal(w);
       {std::scoped_lock lock{w.m_mutex};assert(w.m_deferred_releases.empty());}
       assert(w.freed.load()==1);
+      assert(w.CanMap211(7));
+      assert(w.TryMap216(7).IsSuccess());
     }
     // Independent pending releases must not be starved by the first
     // permanently pinned handle, or a later event will never fire.
@@ -179,7 +221,7 @@ int main(){
       assert(w.m_quarantined_nv_session && w.signals.load()==0 &&
              w.freed.load()==0);
     }
-    std::puts("NS2_GSV102_ASYNC_SELECTED_CPP_PASS ack=1 delayed_event=1 round_robin=1 double_free=0 shutdown_quarantine=1");
+    std::puts("NS2_GSV102_ASYNC_SELECTED_CPP_PASS ack=1 delayed_event=1 round_robin=1 211_216_admission=1 double_free=0 shutdown_quarantine=1");
 }
 """
 # No unsafe polling of the non-atomic quarantine flag in the source-extracted

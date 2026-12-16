@@ -673,8 +673,13 @@ void IGpuWorker::NormalMapGpuMemory4K(HLERequestContext& ctx) {
     u32 selected{};
     if (const auto request = GW::DecodeMap(command)) {
         const std::scoped_lock lock{m_mutex, m_shared->mutex};
-        result = Kernel::ResultNotFound;
+        // GSV sub-102 starts unregistration before its completion event.
+        // Another 211 must not pin the same NVMap memory again while the
+        // deferred owner is waiting for its old GPU views to retire.
+        result = m_deferred_releases.contains(request->memory)
+            ? Kernel::ResultBusy : Kernel::ResultNotFound;
         if (!m_quarantined_nv_session &&
+            !m_deferred_releases.contains(request->memory) &&
             m_shared->address_spaces.Owns(request->address_space) &&
             m_shared->devices.Get(request->device).has_value() &&
             m_shared->events[request->notification] &&
@@ -1277,6 +1282,13 @@ void IGpuWorker::ExecuteSparseMapRequests(HLERequestContext& ctx) {
                         }
                         u8 effective = element.fallback_kind;
                         if (range->handle) {
+                            // A pending 102 owns final retirement. Do not
+                            // install new sparse PTEs/pins for this handle
+                            // after its unregister request was accepted.
+                            if (m_deferred_releases.contains(range->handle)) {
+                                result = Kernel::ResultBusy;
+                                break;
+                            }
                             if (std::find(m_memory.begin(), m_memory.end(),
                                           range->handle) == m_memory.end()) {
                                 result = Kernel::ResultNotFound;
