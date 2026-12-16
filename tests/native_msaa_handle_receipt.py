@@ -7080,44 +7080,7 @@ def restore_fc27_shifted_dead_pair(name, source):
     return restored
 
 
-def restore_fc27_and_bank1_mask_fallback(name, source):
-    """Undo this exact AND-owner delta in an in-memory historical audit copy."""
-    if name != "texture_pass.cpp":
-        return source
-    predecessor = "b81de14bb872985eeee7fcb523b7ac0b7bcf14ef"
-    successor = "20fcec3fe20bb413615a8574051458798496844d"
-    digest = blob(source.encode())
-    if digest == predecessor:
-        return source
-    if digest != successor:
-        return source
-    newer = """            // Exact symbolic intersection takes priority. If its traversal
-            // rejects a cyclic operand, the existing bank-1 constant-mask
-            // fallback may still prove the AND result. Preserve the refusal
-            // without a bank-1 mask; nonzero masks still track the live side.
-            std::optional<ConstBufferAddr> lhs, rhs;
-            try {
-                lhs = TrackCached(op1, env, host_info, block);
-                rhs = TrackCached(op2, env, host_info, block);
-            } catch (const NotImplementedException&) {
-                if (!TryGetConstant(op1, env) && !TryGetConstant(op2, env))
-                    throw;
-            }
-            if (lhs && rhs) {
-                if (auto exact = IntersectHandleExpressions(*lhs, *rhs)) return exact;
-            }"""
-    older = """            const auto lhs = TrackCached(op1, env, host_info, block);
-            const auto rhs = TrackCached(op2, env, host_info, block);
-            if (lhs && rhs) {
-                if (auto exact = IntersectHandleExpressions(*lhs, *rhs)) return exact;
-            }"""
-    assert source.count(newer) == 1, ("FC27 AND fallback inverse drift", name)
-    restored = source.replace(newer, older, 1)
-    assert blob(restored.encode()) == predecessor, ("FC27 AND predecessor mismatch", name)
-    return restored
-
 def restore_packed_r16(name, source):
-    source = restore_fc27_and_bank1_mask_fallback(name, source)
     source = restore_fc27_phi_select_identity_alias(name, source)
     source = restore_fc27_shifted_dead_pair(name, source)
     source = restore_fc27_seeded_select_phi(name, source)

@@ -1434,18 +1434,8 @@ std::optional<ConstBufferAddr> TryGetConstBuffer(const IR::Inst* inst, Environme
             // Prefer a descriptor expression valid for every CBUF value.
             // If that is not representable, retain the established
             // bank-1 specialized mask path and its environment read.
-            // Exact symbolic intersection takes priority. If its traversal
-            // rejects a cyclic operand, the existing bank-1 constant-mask
-            // fallback may still prove the AND result. Preserve the refusal
-            // without a bank-1 mask; nonzero masks still track the live side.
-            std::optional<ConstBufferAddr> lhs, rhs;
-            try {
-                lhs = TrackCached(op1, env, host_info, block);
-                rhs = TrackCached(op2, env, host_info, block);
-            } catch (const NotImplementedException&) {
-                if (!TryGetConstant(op1, env) && !TryGetConstant(op2, env))
-                    throw;
-            }
+            const auto lhs = TrackCached(op1, env, host_info, block);
+            const auto rhs = TrackCached(op2, env, host_info, block);
             if (lhs && rhs) {
                 if (auto exact = IntersectHandleExpressions(*lhs, *rhs)) return exact;
             }
