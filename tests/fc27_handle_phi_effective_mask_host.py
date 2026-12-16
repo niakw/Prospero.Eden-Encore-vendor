@@ -534,8 +534,10 @@ enum class Opcode { BitwiseAnd32, GetCbufU32, Cycle, Unsupported };
 struct Inst;
 struct Value {
     const Inst* node{}; u32 val{}; bool immediate{};
-    static Value From(const Inst& i) {return {&i,0,false};}
-    static Value Imm(u32 x) {return {nullptr,x,true};}
+    Value() = default;
+    Value(u32 x) : node(nullptr), val(x), immediate(true) {}
+    static Value From(const Inst& i) {Value v;v.node=&i;return v;}
+    static Value Imm(u32 x) {return Value{x};}
     Value Resolve() const {return *this;}
     bool IsImmediate() const {return immediate;}
     u32 U32() const {assert(immediate);return val;}
