@@ -26,10 +26,13 @@ prune=src[src.index("ConstBufferAddr PruneDeadHandlePair("):
 assert "TransformTextureHandleWordWide(" in transform
 assert "VariableHandleBits(const ConstBufferAddr&" in variable
 assert "PruneDeadHandlePair(ConstBufferAddr" in prune
-start=src.index("    case IR::Opcode::BitwiseAnd32: {")
+owner=src.index("std::optional<ConstBufferAddr> TryGetConstBuffer(const IR::Inst* inst, Environment& env, const HostTranslateInfo& host_info, const IR::Block* block) {")
+start=src.index("    case IR::Opcode::BitwiseAnd32: {",owner)
 end=src.index("    case IR::Opcode::CompositeExtractU32x2: {",start)
 actual=src[start:end]
-assert src.count("    case IR::Opcode::BitwiseAnd32: {")==1
+# The Phi backedge now has its own AND case. The dedicated texture
+# switch must still have exactly one AND owner after TryGetConstBuffer.
+assert src[owner:].count("    case IR::Opcode::BitwiseAnd32: {")==1
 assert actual.count("std::optional<ConstBufferAddr> lhs;")==1
 assert actual.count("Cyclic bindless handle expression is not implemented")==1
 # The source-extracted case and the ACTUAL TrackCached throw must agree.

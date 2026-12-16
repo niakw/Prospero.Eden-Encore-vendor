@@ -10,7 +10,9 @@ import tempfile
 
 ROOT=Path(__file__).resolve().parents[1]
 src=(ROOT/"encore-active/eden/src/shader_recompiler/ir_opt/texture_pass.cpp").read_text()
-anchor=src.index("    case IR::Opcode::BitwiseAnd32: {",src.index("std::optional<ConstBufferAddr> TryGetConstBuffer("))
+owner=src.index("std::optional<ConstBufferAddr> TryGetConstBuffer(const IR::Inst* inst, Environment& env, const HostTranslateInfo& host_info, const IR::Block* block) {")
+anchor=src.index("    case IR::Opcode::BitwiseAnd32: {",owner)
+assert src[owner:].count("    case IR::Opcode::BitwiseAnd32: {")==1
 start=src.index("    case IR::Opcode::CompositeExtractU32x2: {",anchor)
 end=src.index("    case IR::Opcode::CompositeExtractU32x3:",start)
 selected=src[start:end]
