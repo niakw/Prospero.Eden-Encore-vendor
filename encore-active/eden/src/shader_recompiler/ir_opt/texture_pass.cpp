@@ -943,6 +943,9 @@ constexpr u32 HandleFieldMask(u32 width) {
 // Non-neutral operations
 // can change the descriptor in later iterations and MUST still be rejected.
 // This is narrower than Lichii's general dynamic handle-program evaluator.
+// A Select's arms may be distinct SSA aliases of the SAME loop Phi.
+// The existing bounded identity-only walker is defined below.
+const IR::Inst* SkipMaskedPhiIdentityAlias(IR::Value value);
 bool IsUnchangedPhiBackedge(IR::Value incoming, const IR::Inst* phi) {
     boost::container::small_vector<const IR::Inst*, 16> visited;
     for (u32 depth = 0; depth < 16; ++depth) {
@@ -979,13 +982,15 @@ bool IsUnchangedPhiBackedge(IR::Value incoming, const IR::Inst* phi) {
             if (!follow_neutral_binary(~u32{0})) return false;
             break;
         case IR::Opcode::SelectU32: {
-            // A select with identical SSA arms is the same value for either
-            // condition, even when the condition is dynamic. In particular,
-            // Select(cond, Phi, Phi) is a neutral loop backedge, not a
-            // cyclic texture descriptor requiring a second handle source.
+            // Both branches must preserve the identical loop value.
+            // Two SSA aliases (Identity/ConditionRef) of Phi are just as
+            // invariant as Select(cond, Phi, Phi). Do not choose an arm if
+            // either has arithmetic, an independent seed or an alias cycle.
             const IR::Value lhs = source->Arg(1).Resolve();
             const IR::Value rhs = source->Arg(2).Resolve();
-            if (lhs != rhs) return false;
+            if (lhs != rhs &&
+                (SkipMaskedPhiIdentityAlias(lhs) != phi ||
+                 SkipMaskedPhiIdentityAlias(rhs) != phi)) return false;
             incoming = lhs;
             break;
         }

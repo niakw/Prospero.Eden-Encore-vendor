@@ -86,6 +86,32 @@ int main() {
     valid &= IsUnchangedPhiBackedge(Value::From(same), &phi);
     Inst nested{Opcode::BitwiseAnd32,{Value::From(same), all}};
     valid &= IsUnchangedPhiBackedge(Value::From(nested), &phi);
+    // Two DIFFERENT SSA wrappers of the same Phi must not manufacture a
+    // cycle. Previous pointer-identity-only Select handling rejected both.
+    Inst phi_identity{Opcode::Identity,{self}};
+    Inst phi_condition{Opcode::ConditionRef,{self}};
+    Inst branch_aliases{Opcode::SelectU32,
+                        {Value::From(condition),Value::From(phi_identity),
+                         Value::From(phi_condition)}};
+    valid &= IsUnchangedPhiBackedge(Value::From(branch_aliases), &phi);
+    Inst alias_neutral{Opcode::BitwiseAnd32,{Value::From(branch_aliases), all}};
+    valid &= IsUnchangedPhiBackedge(Value::From(alias_neutral), &phi);
+    Inst other_identity{Opcode::Identity,{Value::From(unrelated)}};
+    Inst changed_alias{Opcode::SelectU32,
+                       {Value::From(condition),Value::From(phi_identity),
+                        Value::From(other_identity)}};
+    valid &= !IsUnchangedPhiBackedge(Value::From(changed_alias), &phi);
+    Inst actual_change{Opcode::BitwiseOr32,{self,one}};
+    Inst changed_arith{Opcode::SelectU32,
+                       {Value::From(condition),Value::From(phi_condition),
+                        Value::From(actual_change)}};
+    valid &= !IsUnchangedPhiBackedge(Value::From(changed_arith), &phi);
+    Inst alias_cycle_branch{Opcode::Identity,{}};
+    alias_cycle_branch.args={Value::From(alias_cycle_branch)};
+    Inst cycle_alias{Opcode::SelectU32,
+                     {Value::From(condition),Value::From(phi_identity),
+                      Value::From(alias_cycle_branch)}};
+    valid &= !IsUnchangedPhiBackedge(Value::From(cycle_alias), &phi);
     Inst changing{Opcode::SelectU32,
                   {Value::From(condition), self, Value::From(unrelated)}};
     valid &= !IsUnchangedPhiBackedge(Value::From(changing), &phi);

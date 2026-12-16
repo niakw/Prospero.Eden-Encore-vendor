@@ -11,19 +11,19 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 src = (ROOT / "encore-active/eden/src/shader_recompiler/ir_opt/texture_pass.cpp").read_text()
 fixture = (ROOT / "tests/fixtures/fc27_phi_backedge_owner.cpp").read_text()
-begin = "bool IsUnchangedPhiBackedge(IR::Value incoming, const IR::Inst* phi) {"
+begin = ("const IR::Inst* SkipMaskedPhiIdentityAlias(IR::Value value);\n"\n         "bool IsUnchangedPhiBackedge(IR::Value incoming, const IR::Inst* phi) {")
 end = "\nstd::optional<ConstBufferAddr> TryGetConstBuffer("
 assert src.count(begin) == 1
 at = src.index(begin)
 assert src[at:].count(end) == 1
 real = src[at:src.index(end,at)]
 assert real.count("case IR::Opcode::SelectU32: {") == 1
-assert real.count("if (lhs != rhs) return false;") == 1
+assert real.count("SkipMaskedPhiIdentityAlias(lhs) != phi") == 1\nassert real.count("SkipMaskedPhiIdentityAlias(rhs) != phi") == 1
 assert real.count("        case IR::Opcode::SelectU32: {") == 1
 select_start = real.index("        case IR::Opcode::SelectU32: {")
 select_stop = real.index("        case IR::Opcode::IMul32:",select_start)
 select_case = real[select_start:select_stop]
-assert select_case.count("if (lhs != rhs) return false;") == 1
+assert select_case.count("if (lhs != rhs &&") == 1
 assert select_case.count("incoming = lhs;") == 1
 assert real.count("case IR::Opcode::Phi:") == 0
 assert fixture.count("__PRODUCTION_PHI_BACKEDGE__") == 1
@@ -31,7 +31,7 @@ assert "IsIdempotentMaskedPhiBackedge" in real
 assert real.count("bool IsSeedPreservingSelectPhiBackedge(") == 1
 assert "IsSeedPreservingSelectPhiBackedge" in fixture
 assert "seeded_select" in fixture
-assert real.count("const IR::Inst* SkipMaskedPhiIdentityAlias(") == 1
+assert real.count("const IR::Inst* SkipMaskedPhiIdentityAlias(") == 2
 assert real.count("SkipMaskedPhiIdentityAlias(candidate) == operation") == 1
 # One seed alias in the existing masked-backedge proof and one in the
 # new independent seeded-Select proof. The two owners must both remain live.
@@ -70,6 +70,15 @@ for cxx in ("g++","clang++"):
 mutant = real[:select_start] + real[select_stop:]
 assert mutant != real
 run("clang++",["-O2"],mutant,False)
+# Old SSA pointer equality incorrectly rejects Select(cond, Identity(Phi),
+# ConditionRef(Phi)) even though both arms are invariant. The mutant must
+# fail the real branch-alias fixture, while the selected owner must pass.
+alias_strict=real.replace("""            if (lhs != rhs &&
+                (SkipMaskedPhiIdentityAlias(lhs) != phi ||
+                 SkipMaskedPhiIdentityAlias(rhs) != phi)) return false;""",
+                         "            if (lhs != rhs) return false;")
+assert alias_strict != real
+run("clang++",["-O2"],alias_strict,False)
 # Force the old direct-Inst assumption into the real owner, leaving the
 # rest of the selected C++ untouched. The wrapped fixed-point cases must
 # fail against this mutant, while changing masks remain rejected.
@@ -97,4 +106,4 @@ assert seed_mutant.count(needle) == 1
 seed_mutant=seed_mutant.replace(needle,needle.replace("return true;","return false;"))
 run("clang++",["-O2"],seed_mutant,False)
 print("FC27_SELECT_PHI_BACKEDGE_REAL_CPP_PASS clang=2 gcc=2 old_mutant=DETECTED "
-      "masked_alias_mutant=DETECTED seeded_select_mutant=DETECTED changing_select=REJECTED PS5_GAMEPLAY=NOT_TESTED")
+      "masked_alias_mutant=DETECTED select_alias_mutant=DETECTED seeded_select_mutant=DETECTED changing_select=REJECTED PS5_GAMEPLAY=NOT_TESTED")
