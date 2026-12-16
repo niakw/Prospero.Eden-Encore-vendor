@@ -158,8 +158,7 @@ __GSV216_GUARD__
     }
     ~IGpuWorker(){Close();}
 };
-""".replace("__GSV211_ADMISSION__",guard211).replace(
-    "__GSV216_GUARD__",guard216) + queue + runner + handler + r"""
+""" + queue + runner + handler + r"""
 static HLERequestContext req(u32 id=7,u32 event=3){
     HLERequestContext c;
     c.words[0]=102;c.words[2]=id;c.words[3]=event;
@@ -224,6 +223,15 @@ int main(){
     std::puts("NS2_GSV102_ASYNC_SELECTED_CPP_PASS ack=1 delayed_event=1 round_robin=1 211_216_admission=1 double_free=0 shutdown_quarantine=1");
 }
 """
+# Replace both source-extracted mapping guards in the COMPLETE harness,
+# including its class definition. Previously the replacement touched only
+# the tail literal after the class and left undeclared placeholders.
+assert cpp.count("__GSV211_ADMISSION__")==1
+assert cpp.count("__GSV216_GUARD__")==1
+cpp=cpp.replace("__GSV211_ADMISSION__",guard211).replace(
+    "__GSV216_GUARD__",guard216)
+assert "__GSV" not in cpp
+
 # No unsafe polling of the non-atomic quarantine flag in the source-extracted
 # test. The cancellation checks read that state only after joining.
 cpp=cpp.replace(
