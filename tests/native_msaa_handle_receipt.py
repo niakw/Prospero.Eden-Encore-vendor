@@ -7014,7 +7014,50 @@ def restore_fc27_seeded_select_phi(name, source):
     return source
 
 
+def restore_fc27_shifted_dead_pair(name, source):
+    """Audit-only reverse of the exact dead-CBUF shift-Phi patch.
+
+    This restores only the known whole-file blob before historical source
+    receipts. Every earlier assertion, SHA seal and negative witness remains.
+    """
+    if name.split("/")[-1] != "texture_pass.cpp":
+        return source
+    predecessor = "f4960bca4b54da44e70808612278531a25543db9"
+    successor = "3ed587b76423bba9b362d6073b490c58cc4481fd"
+    current = blob(source.encode())
+    if current != successor:
+        # The previous receipt chain still rejects unknown revisions.
+        return source
+    new_hunk = (
+        "        // Shifting a handle can discard every bit from one CBUF of a\\n"
+        "        // reflected pair. Prune that dead source before Phi/Select compares\\n"
+        "        // identities; retain the exact live word and guest bit positions.\\n"
+        "        return ShiftExactHandle(*lhs, shift.U32(), right);"
+    )
+    old_hunk = (
+        "        const u32 extra = shift.U32();\\n"
+        "        const auto shift_word = [&](u32 word) {\\n"
+        "            if (extra >= 32) return 0U;\\n"
+        "            return right ? word >> extra : word << extra;\\n"
+        "        };\\n"
+        "        if (lhs->index == IMMEDIATE_HANDLE_CBUF_INDEX)\\n"
+        "            return LiteralHandle(shift_word(lhs->offset));\\n"
+        "        lhs->literal_bits = shift_word(lhs->literal_bits);\\n"
+        "        AppendTextureHandleShift(lhs->primary_mask, lhs->shift_left, extra, right);\\n"
+        "        if (lhs->has_secondary) {\\n"
+        "            AppendTextureHandleShift(lhs->secondary_mask, lhs->secondary_shift_left, extra, right);\\n"
+        "        }\\n"
+        "        return lhs;"
+    )
+    assert source.count(new_hunk) == 1, ("unreviewed shifted handle inverse", name)
+    restored = source.replace(new_hunk, old_hunk, 1)
+    assert blob(restored.encode()) == predecessor, (
+        "shifted handle historical predecessor drift", name, blob(restored.encode()))
+    return restored
+
+
 def restore_packed_r16(name, source):
+    source = restore_fc27_shifted_dead_pair(name, source)
     source = restore_fc27_seeded_select_phi(name, source)
     source = restore_fc27_failed_shader_environment_replay(name, source)
     source = restore_fc27_bounded_guest_shader_failures(name, source)
