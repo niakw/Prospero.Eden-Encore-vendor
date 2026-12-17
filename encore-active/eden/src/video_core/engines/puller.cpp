@@ -522,6 +522,23 @@ static CoherentNativeSemaphoreValue ReadCoherentNativeSemaphore(
 // release for the same process/page/word is already in flight. This is the
 // generic distinction VI2 needs between "Present must return so the CPU can
 // release it" and GPU->GPU channel dependencies.
+// The advertised shim is a read-only GPU virtual aperture, not a GMMU
+// allocation. Recognize padding as well so it cannot fall through to RAM.
+static bool NativeShimContains(const DmaPusher& pusher, GPUVAddr address) {
+    const auto base = pusher.memory_manager.GetNativeSyncpointShim();
+    const auto stride = pusher.memory_manager.GetNativeSyncpointShimStride();
+    return base != 0 && stride >= sizeof(u32) && address >= base &&
+           (address - base) / stride < Tegra::Host1x::SyncpointManager::NativeSyncpointCount;
+}
+
+static std::optional<u32> NativeShimId(const DmaPusher& pusher, GPUVAddr address) {
+    if (!NativeShimContains(pusher, address)) return {};
+    const auto offset = address - pusher.memory_manager.GetNativeSyncpointShim();
+    const auto stride = pusher.memory_manager.GetNativeSyncpointShimStride();
+    if (offset % stride != 0) return {};
+    return static_cast<u32>(offset / stride);
+}
+
 bool Puller::PendingNativeAcquireHasGpuProducer(
     const DmaPusher& dma_pusher) const {
     if (!pending_native_acquire) return false;
@@ -533,6 +550,12 @@ bool Puller::PendingNativeAcquireHasGpuProducer(
         ticket->generation != pending.process_generation ||
         ticket->channel_generation != pending.channel_generation)
         return false;
+    if (pending.shim_epoch) {
+        // Display releases can depend on the VI2 caller returning to Present.
+        // Do not block that caller on a presumed in-flight producer.
+        return dma_pusher.system.Host1x().GetSyncpointManager()
+            .HasPendingGpuRetirement(pending.shim_id);
+    }
     return Service::Nvidia::Devices::NativeGpuProcessRegistry::Instance()
         .HasPendingGpuSemaphoreRelease(
             ProcessTicket(*ticket), pending.address, pending.cpu_address);
@@ -559,6 +582,23 @@ bool Puller::ResumeNativeAcquire(DmaPusher& dma_pusher) {
         ticket->channel_generation != pending.channel_generation ||
         !registry.IsCurrent(&dma_pusher.channel_state, *ticket)) {
         dma_pusher.FailNativeSubmission("Ampere SEM_EXECUTE: parked acquire channel epoch retired");
+    }
+    if (pending.shim_epoch) {
+        const auto id = NativeShimId(dma_pusher, pending.address);
+        auto& counters = dma_pusher.system.Host1x().GetSyncpointManager();
+        if (!id || *id != pending.shim_id ||
+            counters.GetNativeShimEpoch(*id) != pending.shim_epoch) {
+            dma_pusher.FailNativeSubmission("Ampere SEM_EXECUTE: parked shim reservation retired");
+        }
+        const u32 observed = counters.GetNativeRetiredShimValue(*id);
+        if (counters.GetNativeShimEpoch(*id) != pending.shim_epoch)
+            dma_pusher.FailNativeSubmission("Ampere SEM_EXECUTE: shim reservation changed during read");
+        const auto ready = NativeSemaphore::AcquireReady(pending.operation, observed, pending.value);
+        if (!ready) dma_pusher.FailNativeSubmission("Ampere SEM_EXECUTE: invalid shim acquire");
+        if (!*ready) return false;
+        dma_pusher.NoteNativeAcquireResolved(false);
+        pending_native_acquire.reset();
+        return true;
     }
     const auto cpu_before = dma_pusher.memory_manager.GpuToCpuAddress(
         pending.address, sizeof(u32));
@@ -689,12 +729,42 @@ void Puller::ProcessNativeSemaphoreExecute(DmaPusher& dma_pusher, u32 control,
         : NativeSemaphore::Address(regs.reg_array[0x18], regs.reg_array[0x17]);
     const u32 value = regs.reg_array[legacy_trigger ? 6 : 0x19];
     const u32 operation = legacy_trigger ? *legacy_operation : control & 7U;
+    if (NativeShimContains(dma_pusher, address)) {
+        const auto id = NativeShimId(dma_pusher, address);
+        if (!id || !NativeSemaphore::AcquireReady(operation, 0, value).has_value())
+            dma_pusher.FailNativeSubmission("Ampere SEM_EXECUTE: invalid or writable shim access");
+        auto& registry = Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance();
+        const auto ticket = registry.CaptureTicket(&dma_pusher.channel_state);
+        if (!ticket || !registry.IsCurrent(&dma_pusher.channel_state, *ticket))
+            dma_pusher.FailNativeSubmission("Ampere SEM_EXECUTE: shim channel epoch retired");
+        auto& counters = dma_pusher.system.Host1x().GetSyncpointManager();
+        const auto epoch = counters.GetNativeShimEpoch(*id);
+        if (!(epoch & 1U))
+            dma_pusher.FailNativeSubmission("Ampere SEM_EXECUTE: shim counter not reserved");
+        const u32 observed = counters.GetNativeRetiredShimValue(*id);
+        if (counters.GetNativeShimEpoch(*id) != epoch)
+            dma_pusher.FailNativeSubmission("Ampere SEM_EXECUTE: shim reservation changed during read");
+        if (*NativeSemaphore::AcquireReady(operation, observed, value)) {
+            dma_pusher.NoteNativeAcquireResolved(false);
+        } else {
+            pending_native_acquire = PendingNativeAcquire{
+                address, value, operation, 0, ticket->process, ticket->generation,
+                ticket->channel_generation, epoch, *id};
+        }
+        return;
+    }
     // A valid 49-bit number is not necessarily a mapped GMMU word. Do not
     // queue a RELEASE or acknowledge a pending ACQUIRE against a freed VA.
     // GPU-only pages are allowed: this checks GMMU residency, not a CPU alias.
     if (!NativeSemaphore::IsAddressAdmissible(address) ||
         !dma_pusher.memory_manager.IsFullyMappedRange(address, sizeof(u32))) {
-        dma_pusher.FailNativeSubmission("Ampere SEM_EXECUTE: invalid/unmapped GPU address");
+        char detail[192];
+        std::snprintf(detail, sizeof(detail),
+                      "Ampere SEM_EXECUTE: invalid/unmapped GPU address=0x%llx method=0x%x control=0x%x shim=0x%llx stride=0x%x",
+                      static_cast<unsigned long long>(address), legacy_trigger ? 7U : 0x1bU,
+                      control, static_cast<unsigned long long>(dma_pusher.memory_manager.GetNativeSyncpointShim()),
+                      static_cast<unsigned>(dma_pusher.memory_manager.GetNativeSyncpointShimStride()));
+        dma_pusher.FailNativeSubmission(detail);
     }
     if (operation == 1) { // RELEASE: schedule a genuine GPU fence write.
         // QueryCacheBase::CounterReport needs a CPU backing address to

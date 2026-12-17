@@ -174,6 +174,9 @@ private:
         const void* process{};
         u64 process_generation{};
         u64 channel_generation{};
+        // Virtual Host1x counter: no physical RAM alias or buffer-cache flush.
+        u64 shim_epoch{};
+        u32 shim_id{};
     };
     std::optional<PendingNativeAcquire> pending_native_acquire;
     std::array<EngineID, 8> bound_engines{};

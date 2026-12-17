@@ -74,6 +74,26 @@ public:
             ? static_cast<u32>(GetNativeGuestSyncpointValue(id))
             : GetGuestSyncpointValue(id);
     }
+    // Reservation epochs authenticate virtual semaphore reads, independently
+    // of the RAM-backed semaphore registry. Owners serialize reserve/free.
+    // Odd epochs are live; even epochs are unreserved. Counters never reset.
+    void SetNativeShimReservation(u32 id, bool live) noexcept {
+        if (id >= NativeSyncpointCount) return;
+        auto& epoch = native_shim_epochs[id];
+        const u64 old = epoch.load(std::memory_order_relaxed);
+        if (bool(old & 1U) != live)
+            epoch.store(old + 1, std::memory_order_release);
+    }
+    u64 GetNativeShimEpoch(u32 id) const noexcept {
+        return id < NativeSyncpointCount
+            ? native_shim_epochs[id].load(std::memory_order_acquire) : 0;
+    }
+    // A native GPU wait cannot consume the earlier producer-visible increment.
+    u32 GetNativeRetiredShimValue(u32 id) const {
+        return IsNativeDisplayReleaseId(id)
+            ? static_cast<u32>(GetNativeGuestSyncpointValue(id))
+            : GetHostSyncpointValue(id);
+    }
     std::optional<u32> TryAllocateNativeDisplayRelease();
     // Only the serialized VI2 owner calls these after its real release.
     // An abandoned counter with outstanding work is never recycled.
@@ -172,6 +192,7 @@ private:
     std::array<std::atomic<u32>, NUM_MAX_SYNCPOINTS> syncpoints_guest{};
     std::array<std::atomic<u32>, NUM_MAX_SYNCPOINTS> syncpoints_host{};
     std::array<std::atomic<u64>, NativeSyncpointCount> native_guest_counts{};
+    std::array<std::atomic<u64>, NativeSyncpointCount> native_shim_epochs{};
     std::array<std::list<RegisteredAction>, NativeSyncpointCount> native_guest_actions;
     std::array<bool, NativeDisplayReleaseCount> display_release_used{};
     std::array<std::atomic<u32>, NativeDisplayReleaseCount> display_release_low{};

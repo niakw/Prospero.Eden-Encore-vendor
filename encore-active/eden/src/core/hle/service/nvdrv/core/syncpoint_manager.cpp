@@ -28,9 +28,12 @@ SyncpointManager::SyncpointManager(Tegra::Host1x::Host1x& host1x_) : host1x{host
 
 SyncpointManager::~SyncpointManager() {
     // Queued command lists may retain the token, not this manager.
-    for (auto& syncpoint : syncpoints) {
+    for (u32 id = 0; id < syncpoints.size(); ++id) {
+        auto& syncpoint = syncpoints[id];
         if (syncpoint.native_wait_lease)
             syncpoint.native_wait_lease->store(false, std::memory_order_release);
+        if (syncpoint.reserved)
+            host1x.GetSyncpointManager().SetNativeShimReservation(id, false);
     }
 }
 
@@ -44,6 +47,7 @@ u32 SyncpointManager::ReserveSyncpoint(u32 id, bool client_managed) {
 
     syncpoint.reserved = true;
     syncpoint.interface_managed = client_managed;
+    host1x.GetSyncpointManager().SetNativeShimReservation(id, true);
 
     return id;
 }
@@ -88,6 +92,7 @@ void SyncpointManager::FreeSyncpoint(u32 id) {
         syncpoint.native_wait_lease->store(false, std::memory_order_release);
         syncpoint.native_wait_lease.reset();
     }
+    host1x.GetSyncpointManager().SetNativeShimReservation(id, false);
     syncpoint.reserved = false;
 }
 

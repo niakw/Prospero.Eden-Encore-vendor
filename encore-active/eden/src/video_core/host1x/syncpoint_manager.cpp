@@ -139,6 +139,7 @@ std::optional<u32> SyncpointManager::TryAllocateNativeDisplayRelease() {
         if (!used && native_guest_actions[id].empty() &&
             native_guest_counts[id].load(std::memory_order_relaxed) < (~u64{0} - 1)) {
             used = true;
+            SetNativeShimReservation(id, true);
             return id;
         }
     }
@@ -150,8 +151,10 @@ void SyncpointManager::FreeNativeDisplayRelease(u32 id) {
     std::scoped_lock lk(guard);
     // Keep an ID quarantined if any unresolved wait remains. Completed
     // thresholds are never reset, including across clean client reuse.
-    if (native_guest_actions[id].empty())
+    if (native_guest_actions[id].empty()) {
+        SetNativeShimReservation(id, false);
         display_release_used[id - NativeDisplayReleaseBegin] = false;
+    }
 }
 
 void SyncpointManager::IncrementNativeDisplayRelease(u32 id) {
