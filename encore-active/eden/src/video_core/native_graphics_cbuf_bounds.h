@@ -44,6 +44,19 @@ template <typename RootTables>
     }
     return roots.tables[offset / 256][(offset % 256) / sizeof(std::uint32_t)];
 }
+// Native BRX table reads retain the original 256-byte bank boundary.
+// The lowered Maxwell bank-17 alias is for shader-visible CBUF loads only.
+template <typename RootTables>
+[[nodiscard]] constexpr std::optional<std::uint32_t> NativeRootBankWord(
+    const RootTables& roots, std::uint32_t bank,
+    std::uint32_t offset) noexcept {
+    if (bank < 24 || bank > 31 || (offset & 3U) ||
+        offset > 256U - sizeof(std::uint32_t)) {
+        return std::nullopt;
+    }
+    return NativeRootTableWord(roots, (bank - 24U) * 256U + offset);
+}
+
 // Root-table SSBO descriptors are register bytes, never GMMU addresses.
 // An eight-byte pointer at the end of the last table is legal; a size word
 // is used only when its entire eight bytes are present.

@@ -196,15 +196,17 @@ inline std::vector<CaptureIndirectBranch> TrackCaptureIndirectBranches(std::span
         if (!maximum || !maximum_index ||
             !transparent_gap(*maximum_index + 1, *shift_index))
             continue;
-        // CBUF tables cannot wrap the 64-KiB shader constant-buffer
-        // address space. The last entry must be entirely mapped, with
-        // U32 alignment; rejecting the motif here prevents a future GPU
-        // reader from probing an unrelated bank or a wrapped offset.
+        // Ordinary CBUF banks use the 64-KiB Ampere window; the native
+        // NVN2 root-bank selectors 24..31 instead address eight independent
+        // 256-byte register tables. Never treat a root index as a GMMU bank
+        // or let a jump table wrap into the next root table.
         const u32 bank = (load.words[1] >> 22) & 0x1f;
         const u32 offset = (load.words[1] >> 6) & 0xffff;
         const u32 entries = *maximum + 1;
-        if (bank >= 18 || (offset & 3U) ||
-            offset > 0x10000U - entries * sizeof(u32))
+        const bool root_table = bank >= 24 && bank <= 31;
+        const u32 window = root_table ? 256U : 0x10000U;
+        if ((!root_table && bank >= 18) || (offset & 3U) ||
+            offset > window - entries * sizeof(u32))
             continue;
         result.push_back({.index = branch_index,
                           .cbuf_index = bank,
