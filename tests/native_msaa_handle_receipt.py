@@ -1319,6 +1319,7 @@ def restore_shader_quad_control_dependency(name, source):
     return source
 
 def restore_mesh_draw_limits(name, source):
+    source = restore_masked_mrt_successor(name, source)
     from ns1_rasterizer_post_mesh_successor import restore_native_rasterizer_post_mesh
     source = restore_shader_quad_control_dependency(name, source)
     source = restore_native_rasterizer_post_mesh(name, source)
@@ -6044,6 +6045,23 @@ def restore_masked_mrt_successor(name, source):
     No test hash is updated; old historical SHAs must still match verbatim.
     """
     filename = name.split('/')[-1]
+    if filename == 'vk_graphics_pipeline.h':
+        decl = '    [[nodiscard]] const Framebuffer* DrawFramebuffer() const;\n'
+        member = '    u8 color_slots{0xff};\n'
+        if decl in source:
+            assert source.count(decl) == 1 and source.count(member) == 1, (
+                'masked MRT graphics header drift', filename)
+            source = source.replace(decl, '', 1).replace(member, '', 1)
+    if filename == 'fixed_pipeline_state.cpp':
+        include = '#include "video_core/renderer_vulkan/disabled_color_aliases.h"\n'
+        after = '    color_formats = DrawColorFormats(regs);'
+        before = ('    for (size_t i = 0; i < regs.rt.size(); ++i) {\n'
+                  '        color_formats[i] = static_cast<u8>(regs.rt[i].format);\n'
+                  '    }')
+        if after in source:
+            assert source.count(after) == 1 and source.count(include) == 1, (
+                'masked MRT pipeline key drift', filename)
+            source = source.replace(include, '', 1).replace(after, before, 1)
     if filename == 'texture_cache.h':
         newer = "template <class P>\ntypename P::Framebuffer* TextureCache<P>::GetFramebuffer(u8 color_slots) {\n    if (last_framebuffer_id && last_framebuffer_serial == render_targets_serial &&\n        last_framebuffer_color_slots == color_slots) {\n        return &slot_framebuffers[last_framebuffer_id];\n    }\n    const FramebufferId framebuffer_id =\n        GetFramebufferId(render_targets.WithColorSlots(color_slots));\n    last_framebuffer_id = framebuffer_id;\n    last_framebuffer_serial = render_targets_serial;\n    last_framebuffer_color_slots = color_slots;\n    return &slot_framebuffers[framebuffer_id];\n}\n"
         older = "template <class P>\ntypename P::Framebuffer* TextureCache<P>::GetFramebuffer() {\n    if (last_framebuffer_id && last_framebuffer_serial == render_targets_serial) {\n        return &slot_framebuffers[last_framebuffer_id];\n    }\n    const FramebufferId framebuffer_id = GetFramebufferId(render_targets);\n    last_framebuffer_id = framebuffer_id;\n    last_framebuffer_serial = render_targets_serial;\n    return &slot_framebuffers[framebuffer_id];\n}\n"
@@ -7372,6 +7390,7 @@ def restore_f07_texture_upload_phase_owner(name, source):
     return source
 
 def restore_native_qmd_image_write(name, source):
+    source = restore_masked_mrt_successor(name, source)
     source = restore_f07_texture_upload_phase_owner(name, source)
     source = restore_native_cost_physical_views(name, source)
     source = restore_host_view_range_owner(name, source)

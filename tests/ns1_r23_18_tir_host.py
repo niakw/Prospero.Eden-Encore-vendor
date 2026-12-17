@@ -2,7 +2,7 @@
 """NS1 #18 coherent four-owner TIR mixed-sample scratch/resolve source contract."""
 from pathlib import Path
 import hashlib
-from native_msaa_handle_receipt import restore_integrated_vk_texture_except_blit, restore_native_qmd_image_write, restore_texture_sync_20261206, restore_bcn_guest_staging, restore_texture_revision_20261207, restore_ns2_framebuffer_formats, restore_native_cost_physical_views, restore_f07_texture_upload_phase_owner
+from native_msaa_handle_receipt import restore_integrated_vk_texture_except_blit, restore_native_qmd_image_write, restore_texture_sync_20261206, restore_bcn_guest_staging, restore_texture_revision_20261207, restore_ns2_framebuffer_formats, restore_native_cost_physical_views, restore_f07_texture_upload_phase_owner, restore_masked_mrt_successor
 import os
 import subprocess
 import tempfile
@@ -107,6 +107,8 @@ files={
 }
 for name,expected in files.items():
  raw=(r/name).read_bytes()
+ if Path(name).name == "fixed_pipeline_state.cpp":
+  raw=restore_masked_mrt_successor(name, raw.decode()).encode()
  if Path(name).name == "vk_texture_cache_cost.cpp":
   # Revert only the exact reviewed native owner successor, then replay
   # all original historical R23 predecessor assertions unchanged.
@@ -118,6 +120,7 @@ for name,expected in files.items():
   if Path(name).name == "texture_cache.h":
    # Normalize the exact reviewed native profiling successor FIRST. The
    # subsequent independent Linux TIC inverse changes the whole-file SHA.
+   source=restore_masked_mrt_successor("texture_cache.h", source)
    source=restore_f07_texture_upload_phase_owner("texture_cache.h", source)
    source=restore_shared_native_tic_retry(source)
   if Path(name).name == "vk_texture_cache.h":
