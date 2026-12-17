@@ -681,9 +681,10 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
         scheduler.RequestOutsideRenderPassOperationContext();
     }
 
-    // Without EDS, only vkCmdSetVertexInputEXT publishes the stride.
-    // BufferCache consumes VertexBuffers before UpdateVertexInput runs.
-    if (key.state.dynamic_vertex_input && !key.state.extended_dynamic_state &&
+    // Dynamic vertex input declares strides through vkCmdSetVertexInputEXT,
+    // even with extended dynamic state. BindVertexBuffers2 cannot replace
+    // those declarations. Re-arm before BufferCache consumes VertexBuffers.
+    if (key.state.dynamic_vertex_input &&
         maxwell3d->dirty.flags[VideoCommon::Dirty::VertexBuffers]) {
         maxwell3d->dirty.flags[Dirty::VertexInput] = true;
     }
