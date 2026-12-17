@@ -1668,8 +1668,13 @@ TextureInst MakeInst(Environment& env, IR::Block* block, IR::Inst& inst, const H
             throw NotImplementedException("Failed to track bindless texture constant buffer");
         }
     } else {
+        // Bound handles must not turn a guest bank into an internal sentinel.
+        const u32 bank = env.TextureBoundBuffer();
+        if (bank >= Info::MAX_CBUFS) {
+            throw NotImplementedException("Invalid bound texture CBUF bank");
+        }
         addr = ConstBufferAddr{
-            .index = env.TextureBoundBuffer(),
+            .index = bank,
             .offset = inst.Arg(0).U32(),
             .shift_left = 0,
             .secondary_index = 0,

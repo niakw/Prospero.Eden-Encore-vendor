@@ -522,7 +522,11 @@ u32 GraphicsEnvironment::ReadCbufValue(u32 cbuf_index, u32 cbuf_offset) {
     } else
 #endif
     {
-        const auto& cbuf{maxwell3d->state.shader_stages[stage_index].const_buffers[cbuf_index]};
+        const auto& buffers = maxwell3d->state.shader_stages[stage_index].const_buffers;
+        if (cbuf_index >= buffers.size()) {
+            throw Shader::LogicError("Graphics CBUF index out of bounds");
+        }
+        const auto& cbuf = buffers[cbuf_index];
         ASSERT(cbuf.enabled);
         if (cbuf_offset < cbuf.size) {
             value = gpu_memory->Read<u32>(cbuf.address + cbuf_offset);
@@ -631,6 +635,9 @@ ComputeEnvironment::ComputeEnvironment(Tegra::Engines::KeplerCompute& kepler_com
 
 u32 ComputeEnvironment::ReadCbufValue(u32 cbuf_index, u32 cbuf_offset) {
     const auto& qmd{kepler_compute->launch_description};
+    if (cbuf_index >= qmd.const_buffer_config.size()) {
+        throw Shader::LogicError("Compute CBUF index out of bounds");
+    }
     ASSERT(((qmd.const_buffer_enable_mask.Value() >> cbuf_index) & 1) != 0);
     const auto& cbuf{qmd.const_buffer_config[cbuf_index]};
     u32 value{};

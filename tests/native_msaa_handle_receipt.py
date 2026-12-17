@@ -7108,6 +7108,12 @@ def restore_fc27_idempotent_phi_provenance(name, source):
 
 
 def restore_packed_r16(name, source):
+    if name.split('/')[-1] == "texture_pass.cpp" and "Invalid bound texture CBUF bank" in source:
+        newer = "    } else {\n        // Bound handles must not turn a guest bank into an internal sentinel.\n        const u32 bank = env.TextureBoundBuffer();\n        if (bank >= Info::MAX_CBUFS) {\n            throw NotImplementedException(\"Invalid bound texture CBUF bank\");\n        }\n        addr = ConstBufferAddr{\n            .index = bank,"
+        older = "    } else {\n        addr = ConstBufferAddr{\n            .index = env.TextureBoundBuffer(),"
+        assert source.count(newer) == 1
+        source = source.replace(newer, older, 1)
+        assert blob(source.encode()) == "eff8aadb890451002df9d7c8c8767a2921703b75"
     source = restore_fc27_idempotent_phi_provenance(name, source)
     source = restore_fc27_phi_select_identity_alias(name, source)
     source = restore_fc27_shifted_dead_pair(name, source)
