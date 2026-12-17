@@ -875,13 +875,29 @@ void Puller::ProcessSemaphoreAcquire(DmaPusher& dma_pusher) {
 void Puller::CallPullerMethod(DmaPusher& dma_pusher, const MethodCall& method_call) {
     regs.reg_array[method_call.method] = method_call.argument;
     const auto method = static_cast<BufferMethods>(method_call.method);
+    // Ampere C76F host SEM_ADDR_LO/HI and SEM_PAYLOAD_LO are ordinary
+    // register writes (byte methods 0x5c/0x60/0x64, word methods 0x17..0x19).
+    // SEM_EXECUTE (0x1b) consumes these stored words; treating them as
+    // unsupported host methods prevents the semaphore from ever executing.
+    // Lichii stores these words before its legacy default log. Admit only
+    // these three verified state writes on authenticated native channels.
+    if (method_call.method >= 0x17 && method_call.method <= 0x19 &&
+        Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance().IsNative(
+            &dma_pusher.channel_state)) {
+        return;
+    }
     // A native GPFIFO must not finish a command it only logged as
     // unimplemented. NS1 retains the historical Maxwell puller policy.
     const auto reject_unsupported_native = [&] {
 #ifdef PS5_NATIVE
         if (Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance().IsNative(
                 &dma_pusher.channel_state)) {
-            dma_pusher.FailNativeSubmission("Native GPFIFO puller method unsupported");
+            std::array<char, 112> detail{};
+            std::snprintf(detail.data(), detail.size(),
+                          "Native GPFIFO puller method unsupported: method=0x%x sub=%u",
+                          static_cast<unsigned>(method_call.method),
+                          static_cast<unsigned>(method_call.subchannel));
+            dma_pusher.FailNativeSubmission(detail.data());
         }
 #endif
     };

@@ -2065,7 +2065,6 @@ for reason in (
     "Native GPFIFO syncpoint has no strict renderer fence",
     "Ampere SEM_EXECUTE: unmapped acquire address",
     "Ampere SEM_EXECUTE: parked acquire channel epoch retired",
-    "Native GPFIFO puller method unsupported",
     "Native Ampere 3D macro channel unavailable",
     "Native Ampere Compute macro channel unavailable",
     "Native inline QMD destination unmapped",
@@ -2834,3 +2833,114 @@ with tempfile.TemporaryDirectory(prefix="encore-102-native-alias-") as directory
         n+=1
     assert n>0
 print("NS2_GPU102_NATIVE_ALIAS_HOST_PASS compilers=",n,"PS5_GAMEPLAY=NOT_TESTED")
+
+
+# Real CallPullerMethod dispatch: DKB/Pokopia 17/12 now reach a rejected
+# native host method. C76F SEM_ADDR_LO/HI and SEM_PAYLOAD_LO are state writes,
+# NOT operations. Test the actual selected method, including all four
+# semaphore words and the subsequent 0x1b execution/NS1 separation.
+# NVIDIA/open-gpu-doc classes/host/clc76f.h blob a88e9c1b.
+from pathlib import Path as _PullerPath
+import shutil as _puller_shutil
+import subprocess as _puller_subprocess
+import tempfile as _puller_tempfile
+_puller_begin = "void Puller::CallPullerMethod(DmaPusher& dma_pusher, const MethodCall& method_call) {"
+_puller_end = "\n// Research-only native Ampere 3D MME."
+assert puller.count(_puller_begin) == 1 and puller.count(_puller_end) == 1
+_puller_method = _puller_begin + puller.split(_puller_begin,1)[1].split(_puller_end,1)[0]
+_puller_enum = "enum class BufferMethods : u32 {" + dma_header.split("enum class BufferMethods : u32 {",1)[1].split("};",1)[0] + "};"
+_puller_fixture = r"""
+#include <array>
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#include <stdexcept>
+#include <string>
+using u32 = std::uint32_t;
+#define PS5_NATIVE 1
+#define LOG_ERROR(...) do {} while (0)
+struct Channel { bool native{}; };
+namespace Service::Nvidia::Devices {
+struct NativeGpuChannelRegistry {
+    static NativeGpuChannelRegistry& Instance() { static NativeGpuChannelRegistry r; return r; }
+    bool IsNative(const Channel* channel) const { return channel->native; }
+};
+}
+struct Rasterizer {
+    unsigned references{}, idle{}, invalidations{};
+    void SignalReference() { ++references; }
+    void WaitForIdle() { ++idle; }
+    void InvalidateGPUCache() { ++invalidations; }
+};
+struct DmaPusher {
+    Channel channel_state{};
+    Rasterizer rasterizer_object{};
+    Rasterizer* rasterizer{&rasterizer_object};
+    [[noreturn]] void FailNativeSubmission(const char* reason) { throw std::runtime_error(reason); }
+};
+__ENUM__
+struct Puller {
+    struct MethodCall {u32 method, argument, subchannel;};
+    struct {std::array<u32,64> reg_array{};} regs;
+    unsigned native_exec{}, legacy_acquire{}, legacy_release{}, binds{}, fence{}, trigger{};
+    std::array<u32,4> consumed{};
+    u32 control{};
+    void ProcessBindMethod(DmaPusher&, const MethodCall&) { ++binds; }
+    void ProcessFenceActionMethod(DmaPusher&) { ++fence; }
+    void ProcessSemaphoreTriggerMethod(DmaPusher&) { ++trigger; }
+    void ProcessSemaphoreAcquire(DmaPusher&) { ++legacy_acquire; }
+    void ProcessSemaphoreRelease(DmaPusher&) { ++legacy_release; }
+    void ProcessNativeSemaphoreExecute(DmaPusher&,u32 v) {
+        ++native_exec; control=v;
+        for (u32 n=0;n<4;++n) consumed[n]=regs.reg_array[0x17+n];
+    }
+    void CallPullerMethod(DmaPusher&,const MethodCall&);
+};
+__METHOD__
+int main() {
+    Puller p; DmaPusher d; d.channel_state.native=true;
+    for (u32 n=0;n<4;++n) {
+        p.CallPullerMethod(d,{0x17+n,0x100+n,2});
+        assert(p.regs.reg_array[0x17+n]==0x100+n);
+        assert(p.native_exec==0 && p.legacy_acquire==0 && p.legacy_release==0);
+    }
+    p.CallPullerMethod(d,{0x1b,1,2});
+    assert(p.native_exec==1 && p.control==1);
+    for (u32 n=0;n<4;++n) assert(p.consumed[n]==0x100+n);
+    for (u32 method: {0x1u,0x7u,0x8u,0x16u,0x1fu,0x20u,0x21u}) {
+        bool rejected=false;
+        try { p.CallPullerMethod(d,{method,0,2}); }
+        catch(const std::runtime_error& e) {
+            char expected[112]{};
+            std::snprintf(expected,sizeof(expected),"Native GPFIFO puller method unsupported: method=0x%x sub=2",method);
+            rejected=std::string(e.what())==expected;
+        }
+        assert(rejected);
+    }
+    assert(p.native_exec==1 && p.trigger==0);
+    d.channel_state.native=false;
+    for (u32 n=0;n<3;++n) p.CallPullerMethod(d,{0x17+n,0x200+n,2});
+    p.CallPullerMethod(d,{0x1a,0x555,2});
+    p.CallPullerMethod(d,{0x1b,0x666,2});
+    assert(p.native_exec==1 && p.legacy_acquire==1 && p.legacy_release==1);
+    p.CallPullerMethod(d,{0x7,0,2});
+    assert(p.trigger==1);
+    std::puts("NS2_NATIVE_SEMAPHORE_HOST_DISPATCH_CPP_PASS");
+}
+""".replace("__ENUM__",_puller_enum).replace("__METHOD__",_puller_method)
+with _puller_tempfile.TemporaryDirectory(prefix="encore-native-sem-host-dispatch-") as directory:
+    src=_PullerPath(directory)/"puller.cpp"; src.write_text(_puller_fixture)
+    n=0
+    for compiler in ("g++","clang++"):
+        if not _puller_shutil.which(compiler): continue
+        out=_PullerPath(directory)/compiler.replace("+","p")
+        proc=_puller_subprocess.run([compiler,"-std=c++20","-O1","-Wall","-Wextra","-Werror",
+            "-fsanitize=undefined","-fno-sanitize-recover=all",str(src),"-o",str(out)],
+            capture_output=True,text=True,timeout=60)
+        assert proc.returncode==0,(compiler,proc.stderr[-4000:])
+        executed=_puller_subprocess.run([str(out)],capture_output=True,text=True,timeout=10)
+        assert executed.returncode==0,(compiler,executed.stderr[-4000:])
+        assert "NS2_NATIVE_SEMAPHORE_HOST_DISPATCH_CPP_PASS" in executed.stdout
+        n+=1
+    assert n>0
+print("NS2_NATIVE_SEMAPHORE_HOST_DISPATCH_HOST_PASS compilers=",n,"PS5_GAMEPLAY=NOT_TESTED")
