@@ -899,7 +899,7 @@ void Visit(Info& info, IR::Inst& inst) {
     VisitCbufs(info, inst);
 }
 
-void GatherInfoFromHeader(Environment& env, Info& info) {
+void GatherInfoFromHeader(Environment& env, Info& info, const VaryingState& direct_stores) {
     Stage stage{env.ShaderStage()};
     if (stage == Stage::Compute) {
         return;
@@ -985,6 +985,10 @@ void GatherInfoFromHeader(Environment& env, Info& info) {
         info.stores.Set(IR::Attribute::InstanceId, header.vtg.omap_systemc.instance_id != 0);
         info.stores.Set(IR::Attribute::VertexId, header.vtg.omap_systemc.vertex_id != 0);
         // TODO: Legacy varyings
+        // The output map controls indexed stores; directly written attributes
+        // still need declared SPIR-V outputs even when the map omits them.
+        info.indexed_stores = info.stores;
+        info.stores.mask |= direct_stores.mask;
     }
 }
 } // Anonymous namespace
@@ -1018,12 +1022,18 @@ void CollectShaderInfoPass(Environment& env, IR::Program& program) {
         info.uses_local_invocation_id = true;
     }
 
+    // A merged VertexA/VertexB program can inherit VertexA header outputs.
+    // Count only real SetAttribute instructions as direct stores.
+    VaryingState direct_stores;
     for (IR::Block* const block : program.post_order_blocks) {
         for (IR::Inst& inst : block->Instructions()) {
             Visit(info, inst);
+            if (inst.GetOpcode() == IR::Opcode::SetAttribute) {
+                direct_stores.Set(inst.Arg(0).Attribute());
+            }
         }
     }
-    GatherInfoFromHeader(env, info);
+    GatherInfoFromHeader(env, info, direct_stores);
 }
 
 } // namespace Shader::Optimization

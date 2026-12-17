@@ -390,6 +390,8 @@ struct Info {
     std::array<Interpolation, 32> interpolation{};
     VaryingState loads;
     VaryingState stores;
+    // The guest output map: the only outputs an indexed store may address.
+    VaryingState indexed_stores;
     VaryingState passthrough;
 
     std::map<IR::Attribute, IR::Attribute> legacy_stores_mapping;

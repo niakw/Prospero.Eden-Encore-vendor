@@ -871,21 +871,31 @@ void EmitContext::DefineAttributeMemAccess(const Info& info) {
         const Id base_index{OpShiftRightArithmetic(U32[1], offset, Const(2U))};
         const Id masked_index{OpBitwiseAnd(U32[1], base_index, Const(3U))};
         const Id compare_index{OpShiftRightArithmetic(U32[1], base_index, Const(2U))};
+        // Direct outputs remain declared, but an indexed write may only
+        // target attributes listed by the actual guest output map.
+        const bool indexed_position{
+            info.indexed_stores.AnyComponent(IR::Attribute::PositionX) &&
+            info.stores.AnyComponent(IR::Attribute::PositionX)};
+        const auto indexed_generic = [&](size_t index) {
+            return info.indexed_stores.Generic(index) && info.stores.Generic(index);
+        };
+        const bool indexed_clip_distances{
+            info.indexed_stores.ClipDistances() && info.stores.ClipDistances()};
         std::vector<Sirit::Literal> literals;
         std::vector<Id> labels;
-        if (info.stores.AnyComponent(IR::Attribute::PositionX)) {
+        if (indexed_position) {
             literals.push_back(static_cast<u32>(IR::Attribute::PositionX) >> 2);
             labels.push_back(OpLabel());
         }
         const u32 base_attribute_value = static_cast<u32>(IR::Attribute::Generic0X) >> 2;
         for (size_t index = 0; index < IR::NUM_GENERICS; ++index) {
-            if (!info.stores.Generic(index)) {
+            if (!indexed_generic(index)) {
                 continue;
             }
             literals.push_back(base_attribute_value + static_cast<u32>(index));
             labels.push_back(OpLabel());
         }
-        if (info.stores.ClipDistances()) {
+        if (indexed_clip_distances) {
             if (profile.max_user_clip_distances >= 4) {
                 literals.push_back(static_cast<u32>(IR::Attribute::ClipDistance0) >> 2);
                 labels.push_back(OpLabel());
@@ -900,7 +910,7 @@ void EmitContext::DefineAttributeMemAccess(const Info& info) {
         AddLabel(default_label);
         OpReturn();
         size_t label_index{0};
-        if (info.stores.AnyComponent(IR::Attribute::PositionX)) {
+        if (indexed_position) {
             AddLabel(labels[label_index]);
             const Id pointer{is_array
                                  ? OpAccessChain(output_f32, output_position, vertex, masked_index)
@@ -910,7 +920,7 @@ void EmitContext::DefineAttributeMemAccess(const Info& info) {
             ++label_index;
         }
         for (size_t index = 0; index < IR::NUM_GENERICS; ++index) {
-            if (!info.stores.Generic(index)) {
+            if (!indexed_generic(index)) {
                 continue;
             }
             const auto& elements{output_generics[index]};
@@ -959,7 +969,7 @@ void EmitContext::DefineAttributeMemAccess(const Info& info) {
             }
             ++label_index;
         }
-        if (info.stores.ClipDistances()) {
+        if (indexed_clip_distances) {
             if (profile.max_user_clip_distances >= 4) {
                 AddLabel(labels[label_index]);
                 const Id pointer{is_array
