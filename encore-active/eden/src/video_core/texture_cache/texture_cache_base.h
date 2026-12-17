@@ -273,7 +273,7 @@ public:
 
     /// Find a framebuffer with the currently bound render targets
     /// UpdateRenderTargets should be called before this
-    Framebuffer* GetFramebuffer();
+    Framebuffer* GetFramebuffer(u8 color_slots = 0xff);
 
     /// Mark images in a range as modified from the CPU
     void WriteMemory(DAddr cpu_addr, size_t size);
@@ -561,6 +561,7 @@ private:
 #endif
     FramebufferId last_framebuffer_id{};
     u64 last_framebuffer_serial = 0;
+    u8 last_framebuffer_color_slots{};
 
     ::Common::unordered_map<RenderTargets, FramebufferId> framebuffers;
     ::Common::unordered_map<u64, std::vector<ImageMapId>, Common::IdentityHash<u64>> page_table;

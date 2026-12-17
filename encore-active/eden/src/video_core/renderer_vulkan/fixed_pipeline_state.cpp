@@ -14,6 +14,7 @@
 #include "common/common_types.h"
 #include "common/settings.h"
 #include "video_core/engines/maxwell_3d.h"
+#include "video_core/renderer_vulkan/disabled_color_aliases.h"
 #include "video_core/renderer_vulkan/fixed_pipeline_state.h"
 #include "video_core/renderer_vulkan/vk_state_tracker.h"
 
@@ -183,9 +184,7 @@ void FixedPipelineState::Refresh(Tegra::Engines::Maxwell3D& maxwell3d, DynamicFe
     line_stipple_factor = regs.line_stipple_params.factor;
     line_stipple_pattern = regs.line_stipple_params.pattern;
 
-    for (size_t i = 0; i < regs.rt.size(); ++i) {
-        color_formats[i] = static_cast<u8>(regs.rt[i].format);
-    }
+    color_formats = DrawColorFormats(regs);
     // Lichii #121 / PS5 patch 0075: ignore a reference the alpha test cannot consume,
     // and quantize active comparisons to the 8-bit alpha precision visible in textures. This
     // prevents fades from generating a distinct graphics pipeline for sub-1/255 changes.

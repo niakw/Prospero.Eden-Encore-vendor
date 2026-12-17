@@ -289,7 +289,7 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, std::optional<u32> mesh_grou
     }
 #if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
     if (report_draw) {
-        const Framebuffer* const framebuffer = texture_cache.GetFramebuffer();
+        const Framebuffer* const framebuffer = pipeline->DrawFramebuffer();
         const auto area = framebuffer->RenderArea();
         std::array<std::size_t, 8> targets{};
         for (u32 slot = 0; slot < targets.size(); ++slot) {

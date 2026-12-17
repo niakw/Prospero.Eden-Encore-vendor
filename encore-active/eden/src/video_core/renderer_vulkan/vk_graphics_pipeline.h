@@ -91,6 +91,7 @@ public:
         const std::array<const Shader::Info*, NUM_STAGES>& infos);
 
     bool HasDynamicVertexInput() const noexcept { return key.state.dynamic_vertex_input; }
+    [[nodiscard]] const Framebuffer* DrawFramebuffer() const;
     // Only queried once Configure() has completed/published the pipeline.
     [[nodiscard]] VkRenderPass NativeRenderPass() const noexcept {
         return native_render_pass;
@@ -273,6 +274,7 @@ private:
     void Validate();
 
     const GraphicsPipelineCacheKey key;
+    u8 color_slots{0xff};
     Tegra::Engines::Maxwell3D* maxwell3d;
     Tegra::MemoryManager* gpu_memory;
     const Device& device;
