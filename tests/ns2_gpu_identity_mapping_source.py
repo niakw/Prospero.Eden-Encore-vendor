@@ -62,7 +62,8 @@ for token in (
 code_bank=native_mme_state.split("struct CodeBank {",1)[1].split("\n    };",1)[0]
 assert "std::size_t write_offset{};" in code_bank
 assert "position_pointer" not in code_bank
-private_state=native_mme_state.split("\nprivate:",1)[1]
+native_state_owner=native_mme_state.split("class NativeAmpereMacroState final {",1)[1]
+private_state=native_state_owner.split("\nprivate:",1)[1]
 assert "Word position_pointer{};" in private_state
 assert "    std::size_t write_offset{};" not in private_state
 for token in (
