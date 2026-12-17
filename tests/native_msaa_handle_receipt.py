@@ -6038,7 +6038,48 @@ def restore_graphics_indirect_upload_successor(name, source):
         "graphics indirect upload predecessor drift", name)
     return source
 
+def restore_native_root_table_handles(name, source):
+    filename = name.split('/')[-1]
+    prior = {
+        "vk_graphics_pipeline.cpp": "21680a2b97cd1039d7fd9d17c1baf75205d383f0",
+        "vk_graphics_pipeline_cost.cpp": "be15200eb91579024db34727653df383e0a42232",
+    }.get(filename)
+    if prior is None or 'VideoCommon::NativeRootTableSpan(root_tables' not in source:
+        return source
+    for older, newer, count in (
+        ("#include \"video_core/renderer_vulkan/vk_graphics_pipeline.h\"\n", "#include \"video_core/renderer_vulkan/vk_graphics_pipeline.h\"\n#include \"video_core/native_graphics_cbuf_bounds.h\"\n", 1),
+        ("        const auto& cbufs{maxwell3d->state.shader_stages[stage].const_buffers};\n        // Every texture/image", "        const auto& cbufs{maxwell3d->state.shader_stages[stage].const_buffers};\n        const auto& root_tables = maxwell3d->root_tables;\n        // Every texture/image", 1),
+        ("    const auto mapped_handle_span = [&](u32 bank, u32 first, u64 last_word) {\n        const auto& cbuf = cbufs[bank];\n        if (last_word < first ||", "    const auto mapped_handle_span = [&](u32 bank, u32 first, u64 last_word,\n                                        bool aligned_stride) {\n        const auto& cbuf = cbufs[bank];\n        if (VideoCommon::NativeRootTableAlias(bank, cbuf.enabled)) {\n            return VideoCommon::NativeRootTableSpan(root_tables, first, last_word,\n                                                    aligned_stride);\n        }\n        if (!cbuf.enabled || last_word < first ||", 1),
+        ("                if (desc.cbuf_index >= cbufs.size() ||\n                    !cbufs[desc.cbuf_index].enabled || desc.size_shift >= 32) {", "                if (desc.cbuf_index >= cbufs.size() || desc.size_shift >= 32) {", 1),
+        ("                if (desc.has_secondary &&\n                    (desc.secondary_cbuf_index >= cbufs.size() ||\n                     !cbufs[desc.secondary_cbuf_index].enabled)) {", "                if (desc.has_secondary && desc.secondary_cbuf_index >= cbufs.size()) {", 1),
+        ("                                        u64{desc.cbuf_offset} + last_index_offset) ||", "                                        u64{desc.cbuf_offset} + last_index_offset,\n                                        desc.count == 1 || desc.size_shift >= 2) ||", 1),
+        ("                                             (desc.secondary_is_dynamic ? last_index_offset : 0)))) {", "                                             (desc.secondary_is_dynamic ? last_index_offset : 0),\n                                         !desc.secondary_is_dynamic || desc.count == 1 ||\n                                             desc.size_shift >= 2))) {", 1),
+        ("        const auto read_handle{[&](const auto& desc, u32 index) {", "        // All words were admitted above. Read live register-owned root words\n        // on the GPU owner, just as ordinary handles are read each draw.\n        const auto read_cbuf_word = [&](u32 bank, u32 offset) -> u32 {\n            if (VideoCommon::NativeRootTableAlias(bank, cbufs[bank].enabled)) {\n                return VideoCommon::NativeRootTableWord(root_tables, offset).value();\n            }\n            return gpu_memory->Read<u32>(cbufs[bank].address + offset);\n        };\n        const auto read_handle{[&](const auto& desc, u32 index) {", 1),
+        ("            ASSERT(cbufs[desc.cbuf_index].enabled);\n", "            ASSERT(cbufs[desc.cbuf_index].enabled ||\n                   VideoCommon::NativeRootTableAlias(desc.cbuf_index, false));\n", 1),
+        ("            const GPUVAddr addr{cbufs[desc.cbuf_index].address + offset};\n", "", 1),
+        ("                    ASSERT(cbufs[desc.secondary_cbuf_index].enabled);\n", "                    ASSERT(cbufs[desc.secondary_cbuf_index].enabled ||\n                           VideoCommon::NativeRootTableAlias(desc.secondary_cbuf_index, false));\n", 1),
+        ("                    const GPUVAddr separate_addr{cbufs[desc.secondary_cbuf_index].address +\n                                                 second_offset};\n", "", 1),
+        ("gpu_memory->Read<u32>(addr), desc.primary_mask", "read_cbuf_word(desc.cbuf_index, offset), desc.primary_mask", 2),
+        ("gpu_memory->Read<u32>(separate_addr), desc.secondary_mask", "read_cbuf_word(desc.secondary_cbuf_index, second_offset), desc.secondary_mask", 1),
+    )[::-1]:
+        if newer:
+            assert source.count(newer) == count, ("root table inverse drift", filename, newer)
+            source = source.replace(newer, older, count)
+        elif older.startswith('            const GPUVAddr addr'):
+            anchor = '            const u32 offset{desc.cbuf_offset + index_offset};\n'
+            assert source.count(anchor) == 1
+            source = source.replace(anchor, anchor + older, 1)
+        elif older.startswith('                    const GPUVAddr separate_addr'):
+            anchor = '                    const u32 second_offset{Shader::SecondaryTextureHandleOffset(desc, index_offset)};\n'
+            assert source.count(anchor) == 1
+            source = source.replace(anchor, anchor + older, 1)
+        else:
+            raise AssertionError(older)
+    assert blob(source.encode()) == prior, ("root table predecessor drift", filename)
+    return source
+
 def restore_literal_bits(name, source):
+    source = restore_native_root_table_handles(name, source)
     # This function is the immediate source-blob seal. Normalize later
     # reviewed queued-builder lifetime edits here, before any old descriptor
     # hunk is checked; the active runtime is never changed.
@@ -7108,6 +7149,7 @@ def restore_fc27_idempotent_phi_provenance(name, source):
 
 
 def restore_packed_r16(name, source):
+    source = restore_native_root_table_handles(name, source)
     if name.split('/')[-1] == "texture_pass.cpp" and "Invalid bound texture CBUF bank" in source:
         newer = "    } else {\n        // Bound handles must not turn a guest bank into an internal sentinel.\n        const u32 bank = env.TextureBoundBuffer();\n        if (bank >= Info::MAX_CBUFS) {\n            throw NotImplementedException(\"Invalid bound texture CBUF bank\");\n        }\n        addr = ConstBufferAddr{\n            .index = bank,"
         older = "    } else {\n        addr = ConstBufferAddr{\n            .index = env.TextureBoundBuffer(),"

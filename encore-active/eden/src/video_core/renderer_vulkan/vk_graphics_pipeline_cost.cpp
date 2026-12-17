@@ -31,6 +31,7 @@
 #include "video_core/renderer_vulkan/pipeline_statistics.h"
 #include "video_core/renderer_vulkan/vk_buffer_cache.h"
 #include "video_core/renderer_vulkan/vk_graphics_pipeline.h"
+#include "video_core/native_graphics_cbuf_bounds.h"
 #include "video_core/renderer_vulkan/vk_compute_storage_layout.h"
 #include "video_core/renderer_vulkan/vk_render_pass_cache.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
@@ -710,6 +711,7 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
             if (!valid_storage_layout) return false;
         }
         const auto& cbufs{maxwell3d->state.shader_stages[stage].const_buffers};
+        const auto& root_tables = maxwell3d->root_tables;
         // Every texture/image handle read indexes the Maxwell CBUF bank.
         // Shader reflection is guest-derived; ASSERT-enabled is not a
         // release-mode range check. Validate the entire active descriptor
@@ -717,9 +719,14 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
         // Shader reflection describes a whole handle array, not proof that its
     // guest CBUF words are mapped. Check the exact first-through-last span
     // before issuing any 32-bit GMMU read or publishing a descriptor.
-    const auto mapped_handle_span = [&](u32 bank, u32 first, u64 last_word) {
+    const auto mapped_handle_span = [&](u32 bank, u32 first, u64 last_word,
+                                        bool aligned_stride) {
         const auto& cbuf = cbufs[bank];
-        if (last_word < first ||
+        if (VideoCommon::NativeRootTableAlias(bank, cbuf.enabled)) {
+            return VideoCommon::NativeRootTableSpan(root_tables, first, last_word,
+                                                    aligned_stride);
+        }
+        if (!cbuf.enabled || last_word < first ||
             last_word > u64{~u32{0}} - (sizeof(u32) - 1) ||
             last_word + sizeof(u32) > cbuf.size) {
             return false;
@@ -745,13 +752,10 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
                     // The native cost owner resolves the current per-draw attribute handle.
                     continue;
                 }
-                if (desc.cbuf_index >= cbufs.size() ||
-                    !cbufs[desc.cbuf_index].enabled || desc.size_shift >= 32) {
+                if (desc.cbuf_index >= cbufs.size() || desc.size_shift >= 32) {
                     return false;
                 }
-                if (desc.has_secondary &&
-                    (desc.secondary_cbuf_index >= cbufs.size() ||
-                     !cbufs[desc.secondary_cbuf_index].enabled)) {
+                if (desc.has_secondary && desc.secondary_cbuf_index >= cbufs.size()) {
                     return false;
                 }
                 // The GPU handle walker computes index << size_shift and
@@ -765,12 +769,15 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
                     return false;
                 }
                 if (!mapped_handle_span(desc.cbuf_index, desc.cbuf_offset,
-                                        u64{desc.cbuf_offset} + last_index_offset) ||
+                                        u64{desc.cbuf_offset} + last_index_offset,
+                                        desc.count == 1 || desc.size_shift >= 2) ||
                     (desc.has_secondary &&
                      !mapped_handle_span(desc.secondary_cbuf_index,
                                          desc.secondary_cbuf_offset,
                                          u64{desc.secondary_cbuf_offset} +
-                                             (desc.secondary_is_dynamic ? last_index_offset : 0)))) {
+                                             (desc.secondary_is_dynamic ? last_index_offset : 0),
+                                         !desc.secondary_is_dynamic || desc.count == 1 ||
+                                             desc.size_shift >= 2))) {
                     return false;
                 }
             }
@@ -784,6 +791,14 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
             (Spec::has_images && !valid_handles(info.image_descriptors))) {
             return false;
         }
+        // All words were admitted above. Read live register-owned root words
+        // on the GPU owner, just as ordinary handles are read each draw.
+        const auto read_cbuf_word = [&](u32 bank, u32 offset) -> u32 {
+            if (VideoCommon::NativeRootTableAlias(bank, cbufs[bank].enabled)) {
+                return VideoCommon::NativeRootTableWord(root_tables, offset).value();
+            }
+            return gpu_memory->Read<u32>(cbufs[bank].address + offset);
+        };
         const auto read_handle{[&](const auto& desc, u32 index) {
             if (desc.cbuf_index == Shader::IMMEDIATE_HANDLE_CBUF_INDEX) {
                 ASSERT(desc.count == 1);
@@ -792,29 +807,28 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
             if (desc.cbuf_index == Shader::ATTRIBUTE_HANDLE_CBUF_INDEX) {
                 return TexturePair(attribute_handle, via_header_index);
             }
-            ASSERT(cbufs[desc.cbuf_index].enabled);
+            ASSERT(cbufs[desc.cbuf_index].enabled ||
+                   VideoCommon::NativeRootTableAlias(desc.cbuf_index, false));
             const u32 index_offset{index << desc.size_shift};
             const u32 offset{desc.cbuf_offset + index_offset};
-            const GPUVAddr addr{cbufs[desc.cbuf_index].address + offset};
             if constexpr (std::is_same_v<decltype(desc), const Shader::TextureDescriptor&> ||
                           std::is_same_v<decltype(desc), const Shader::TextureBufferDescriptor&> ||
                           std::is_same_v<decltype(desc), const Shader::ImageDescriptor&> ||
                           std::is_same_v<decltype(desc), const Shader::ImageBufferDescriptor&>) {
                 if (desc.has_secondary) {
-                    ASSERT(cbufs[desc.secondary_cbuf_index].enabled);
+                    ASSERT(cbufs[desc.secondary_cbuf_index].enabled ||
+                           VideoCommon::NativeRootTableAlias(desc.secondary_cbuf_index, false));
                     const u32 second_offset{Shader::SecondaryTextureHandleOffset(desc, index_offset)};
-                    const GPUVAddr separate_addr{cbufs[desc.secondary_cbuf_index].address +
-                                                 second_offset};
                     const u32 lhs_raw = Shader::TransformTextureHandleWord(
-                        gpu_memory->Read<u32>(addr), desc.primary_mask, desc.shift_left);
+                        read_cbuf_word(desc.cbuf_index, offset), desc.primary_mask, desc.shift_left);
                     const u32 rhs_raw = Shader::TransformTextureHandleWord(
-                        gpu_memory->Read<u32>(separate_addr), desc.secondary_mask, desc.secondary_shift_left);
+                        read_cbuf_word(desc.secondary_cbuf_index, second_offset), desc.secondary_mask, desc.secondary_shift_left);
                     const u32 raw{lhs_raw | rhs_raw | desc.literal_bits};
                     return TexturePair(raw, via_header_index);
                 }
             }
             return TexturePair(Shader::TransformTextureHandleWord(
-            gpu_memory->Read<u32>(addr), desc.primary_mask, desc.shift_left) | desc.literal_bits, via_header_index);
+            read_cbuf_word(desc.cbuf_index, offset), desc.primary_mask, desc.shift_left) | desc.literal_bits, via_header_index);
         }};
         const auto add_image{[&](const auto& desc, bool blacklist) LAMBDA_FORCEINLINE {
             for (u32 index = 0; index < desc.count; ++index) {

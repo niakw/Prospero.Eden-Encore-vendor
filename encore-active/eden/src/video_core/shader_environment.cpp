@@ -29,6 +29,7 @@
 #include "video_core/engines/kepler_compute.h"
 #include "video_core/memory_manager.h"
 #include "video_core/shader_environment.h"
+#include "video_core/native_graphics_cbuf_bounds.h"
 #include "video_core/texture_cache/format_lookup_table.h"
 #ifdef PS5_NATIVE
 #include "core/hle/service/nvdrv/devices/native_gpu_channel_registry.h"
@@ -527,9 +528,19 @@ u32 GraphicsEnvironment::ReadCbufValue(u32 cbuf_index, u32 cbuf_offset) {
             throw Shader::LogicError("Graphics CBUF index out of bounds");
         }
         const auto& cbuf = buffers[cbuf_index];
-        ASSERT(cbuf.enabled);
-        if (cbuf_offset < cbuf.size) {
-            value = gpu_memory->Read<u32>(cbuf.address + cbuf_offset);
+        // NVN2 root tables are register-owned, not GMMU-backed. The native
+        // shader path is synchronous; never bypass the immutable worker snapshot.
+        if (NativeRootTableAlias(cbuf_index, cbuf.enabled)) {
+            const auto word = NativeRootTableWord(maxwell3d->root_tables, cbuf_offset);
+            if (!word) {
+                throw Shader::LogicError("Invalid or unloaded NVN2 root table word");
+            }
+            value = *word;
+        } else {
+            ASSERT(cbuf.enabled);
+            if (cbuf_offset < cbuf.size) {
+                value = gpu_memory->Read<u32>(cbuf.address + cbuf_offset);
+            }
         }
     }
     cbuf_values.emplace(MakeCbufKey(cbuf_index, cbuf_offset), value);

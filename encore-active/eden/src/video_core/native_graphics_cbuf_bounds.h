@@ -3,6 +3,7 @@
 // Native Ampere graphics CBUF reads: 64-KiB hardware window, 49-bit GPU VA.
 // Does not change the common Maxwell/NS1 CBUF reader.
 #include <cstdint>
+#include <optional>
 
 namespace VideoCommon {
 [[nodiscard]] constexpr bool NativeGraphicsCbufWordAdmissible(
@@ -18,5 +19,29 @@ namespace VideoCommon {
            byte_offset <= declared_bytes - word_bytes &&
            byte_offset <= va_limit - base &&
            word_bytes <= va_limit - base - byte_offset;
+}
+// The root table alias is used only when the physical CBUF is unbound.
+[[nodiscard]] constexpr bool NativeRootTableAlias(std::uint32_t bank, bool enabled) noexcept {
+    return bank == 17 && !enabled;
+}
+
+template <typename RootTables>
+[[nodiscard]] constexpr bool NativeRootTableSpan(const RootTables& roots,
+                                                std::uint32_t first,
+                                                std::uint64_t last_word,
+                                                bool aligned_stride = true) noexcept {
+    static_assert(sizeof(roots.tables) == 8 * 256);
+    return roots.loaded && aligned_stride && (first & 3U) == 0 &&
+           (last_word & 3U) == 0 && last_word >= first &&
+           last_word <= sizeof(roots.tables) - sizeof(std::uint32_t);
+}
+
+template <typename RootTables>
+[[nodiscard]] constexpr std::optional<std::uint32_t> NativeRootTableWord(
+    const RootTables& roots, std::uint32_t offset) noexcept {
+    if (!NativeRootTableSpan(roots, offset, offset)) {
+        return std::nullopt;
+    }
+    return roots.tables[offset / 256][(offset % 256) / sizeof(std::uint32_t)];
 }
 } // namespace VideoCommon
