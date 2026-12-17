@@ -52,9 +52,20 @@ Container::~Container() {
 
 void Container::OnTerminate() {
     std::scoped_lock lk{m_lock};
-    // std::stop_callback fires before the GPU renderer has been destroyed.
-    // Quiesce VI immediately, but never abandon a live Vulkan composite.
+    if (m_is_shut_down) return;
+    // The global stop token fires while the GPU may still own acquired
+    // buffers. Do NOT destroy layers, disconnect consumers or retire fences
+    // here. Stop the host IPC dequeuers, otherwise VI's ServerManager waits
+    // forever for a Binder request blocked on a now-idle consumer queue.
     m_is_shut_down = true;
+    m_layers.ForEachLayer([&](auto& layer) {
+        const auto binder = m_binder_driver->GetServer()->TryGetBinder(
+            layer.GetProducerBinderId());
+        if (binder) {
+            std::static_pointer_cast<android::BufferQueueProducer>(binder)
+                ->CancelPendingDequeuesForShutdown();
+        }
+    });
 }
 
 SharedBufferManager* Container::GetSharedBufferManager() {

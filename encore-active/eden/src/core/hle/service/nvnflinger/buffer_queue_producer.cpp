@@ -71,8 +71,8 @@ private:
     std::shared_ptr<IProducerListener> delegate;
 };
 
-// Keep the pinned BufferQueueProducer declaration unchanged. Registrations
-// exist only for active producers and are removed on destruction; the queue
+// Release-wake registrations exist only for active producers and are
+// removed on destruction; the queue
 // may retain a callback copy past that point, safely deactivated by Stop().
 namespace {
 std::mutex release_wakes_mutex;
@@ -110,6 +110,16 @@ BufferQueueProducer::~BufferQueueProducer() {
     }
     if (wake) wake->Stop();
     service_context.CloseEvent(buffer_wait_event);
+}
+
+void BufferQueueProducer::CancelPendingDequeuesForShutdown() {
+    // The global VI stop callback can run while Vulkan is still retiring.
+    // Do not disconnect the consumer, free buffers or signal guest release:
+    // only unblock a host IPC thread so ServerManager can finish its loop.
+    std::scoped_lock lk{core->mutex};
+    if (core->dequeue_shutdown) return;
+    core->dequeue_shutdown = true;
+    core->SignalDequeueCondition(); // broadcast under the shared slot mutex
 }
 
 Status BufferQueueProducer::RequestBuffer(s32 slot, std::shared_ptr<GraphicBuffer>* buf) {
@@ -206,6 +216,10 @@ Status BufferQueueProducer::WaitForFreeSlotThenRelock(bool async, s32* found, St
     bool try_again = true;
 
     while (try_again) {
+        if (core->dequeue_shutdown) {
+            // No slot can be handed to the guest after VI shutdown begins.
+            return Status::NoInit;
+        }
         if (core->is_abandoned) {
             LOG_ERROR(Service_Nvnflinger, "BufferQueue has been abandoned");
             return Status::NoInit;

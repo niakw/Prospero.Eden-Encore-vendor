@@ -79,6 +79,9 @@ private:
     std::vector<BufferItem> queue;
     s32 override_max_buffer_count{};
     std::condition_variable dequeue_condition;
+    // Stop only dequeue waiters when a VI service is shutting down.
+    // Never free a slot here: Vulkan may still own its acquired image.
+    bool dequeue_shutdown{}; // protected by mutex
     // A wakeup is a broadcast, not a consumable token: all blocked producers
     // must recheck their buffer-slot predicate after the queue changes.
     std::atomic<std::uint64_t> dequeue_epoch{};

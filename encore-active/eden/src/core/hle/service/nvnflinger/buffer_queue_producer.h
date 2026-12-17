@@ -51,6 +51,10 @@ public:
                                  Service::Nvidia::NvCore::NvMap& nvmap_);
     ~BufferQueueProducer() override;
 
+    // Called by VI's stop-token owner before its blocked Binder loop can join.
+    // This cancels only a host dequeue wait; buffers/fences retire separately.
+    void CancelPendingDequeuesForShutdown();
+
     void Transact(u32 code, std::span<const u8> parcel_data, std::span<u8> parcel_reply,
                   u32 flags) override;
 
