@@ -98,7 +98,11 @@ constexpr u64 NULL_TEXTURE_2D_KEY = 0xffffffff00000001ULL;
 constexpr u32 NULL_TEXTURE_2D_VALUE = 1;
 
 static void NormalizeEmptyTexture(Tegra::Texture::TICEntry& entry) {
-    if (entry.raw != decltype(entry.raw){}) {
+    // An unassigned TIC can carry nonzero header/shape bits while its format
+    // and address are both zero. Normalize it like an all-zero null TIC so the
+    // shader never compiles a false 1D view (Lichii #2220).
+    if (entry.raw != decltype(entry.raw){} &&
+        (entry.format.Value() != Tegra::Texture::TextureFormat{} || entry.Address() != 0)) {
         return;
     }
     entry.format.Assign(Tegra::Texture::TextureFormat::A8B8G8R8);
