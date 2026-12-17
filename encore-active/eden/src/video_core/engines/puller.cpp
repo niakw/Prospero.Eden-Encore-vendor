@@ -673,11 +673,22 @@ template <typename Completion>
 // 0xC797 Ampere host SEM_EXECUTE (0x1b) uses registers 0x17/0x18
 // for the address and 0x19 for payload. Never send the method argument
 // through the Maxwell/NS1 semaphore-release path as a fake payload.
-void Puller::ProcessNativeSemaphoreExecute(DmaPusher& dma_pusher, u32 control) {
-    const GPUVAddr address = NativeSemaphore::Address(
-        regs.reg_array[0x18], regs.reg_array[0x17]);
-    const u32 value = regs.reg_array[0x19];
-    const u32 operation = control & 7U;
+void Puller::ProcessNativeSemaphoreExecute(DmaPusher& dma_pusher, u32 control,
+                                           bool legacy_trigger) {
+    // C76F exposes BOTH SEMAPHORED (0x7) and SEM_EXECUTE (0x1b).
+    // Keep their register banks independent; both use the same coherent
+    // wait/retirement owner, not the NS1 synchronous trigger fallback.
+    const auto legacy_operation = legacy_trigger
+        ? NativeSemaphore::DecodeLegacyControl(control) : std::optional<u32>{};
+    if (legacy_trigger && !legacy_operation) {
+        dma_pusher.FailNativeSubmission(
+            "Ampere SEMAPHORED: unsupported control or 16-byte release");
+    }
+    const GPUVAddr address = legacy_trigger
+        ? NativeSemaphore::LegacyAddress(regs.reg_array[4], regs.reg_array[5])
+        : NativeSemaphore::Address(regs.reg_array[0x18], regs.reg_array[0x17]);
+    const u32 value = regs.reg_array[legacy_trigger ? 6 : 0x19];
+    const u32 operation = legacy_trigger ? *legacy_operation : control & 7U;
     // A valid 49-bit number is not necessarily a mapped GMMU word. Do not
     // queue a RELEASE or acknowledge a pending ACQUIRE against a freed VA.
     // GPU-only pages are allowed: this checks GMMU residency, not a CPU alias.
@@ -924,12 +935,13 @@ void Puller::CallPullerMethod(DmaPusher& dma_pusher, const MethodCall& method_ca
         dma_pusher.rasterizer->WaitForIdle();
         break;
     case BufferMethods::SemaphoreOperation: {
-        // The legacy Maxwell trigger only releases fences and returns after
-        // an unmet acquire; it does not park the native GPFIFO. Ampere native
-        // semaphore operations use the verified SEM_EXECUTE (0x1b) route.
-        // Never acknowledge an unreviewed 0x7 command as completed.
-        reject_unsupported_native();
-        ProcessSemaphoreTriggerMethod(dma_pusher);
+        // A native channel can issue the C76F legacy-format semaphore
+        // as well as SEM_EXECUTE. Never use the NS1 non-parking wait path.
+        if (Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance()
+                .IsNative(&dma_pusher.channel_state))
+            ProcessNativeSemaphoreExecute(dma_pusher, method_call.argument, true);
+        else
+            ProcessSemaphoreTriggerMethod(dma_pusher);
         break;
     }
     case BufferMethods::NonStallInterrupt: {

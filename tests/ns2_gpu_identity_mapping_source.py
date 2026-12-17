@@ -2884,14 +2884,15 @@ struct Puller {
     unsigned native_exec{}, legacy_acquire{}, legacy_release{}, binds{}, fence{}, trigger{};
     std::array<u32,4> consumed{};
     u32 control{};
+    bool legacy_trigger{};
     void ProcessBindMethod(DmaPusher&, const MethodCall&) { ++binds; }
     void ProcessFenceActionMethod(DmaPusher&) { ++fence; }
     void ProcessSemaphoreTriggerMethod(DmaPusher&) { ++trigger; }
     void ProcessSemaphoreAcquire(DmaPusher&) { ++legacy_acquire; }
     void ProcessSemaphoreRelease(DmaPusher&) { ++legacy_release; }
-    void ProcessNativeSemaphoreExecute(DmaPusher&,u32 v) {
-        ++native_exec; control=v;
-        for (u32 n=0;n<4;++n) consumed[n]=regs.reg_array[0x17+n];
+    void ProcessNativeSemaphoreExecute(DmaPusher&,u32 v,bool legacy=false) {
+        ++native_exec; control=v; legacy_trigger=legacy;
+        for (u32 n=0;n<4;++n) consumed[n]=regs.reg_array[(legacy ? 4 : 0x17)+n];
     }
     void CallPullerMethod(DmaPusher&,const MethodCall&);
 };
@@ -2906,7 +2907,16 @@ int main() {
     p.CallPullerMethod(d,{0x1b,1,2});
     assert(p.native_exec==1 && p.control==1);
     for (u32 n=0;n<4;++n) assert(p.consumed[n]==0x100+n);
-    for (u32 method: {0x1u,0x7u,0x8u,0x16u,0x1fu,0x20u,0x21u}) {
+    assert(!p.legacy_trigger);
+    p.CallPullerMethod(d,{4,0x12,6});
+    p.CallPullerMethod(d,{5,0x3450,6});
+    p.CallPullerMethod(d,{6,0x789,6});
+    p.CallPullerMethod(d,{7,0x1000002,6});
+    assert(p.native_exec==2 && p.legacy_trigger && p.control==0x1000002);
+    assert(p.consumed[0]==0x12 && p.consumed[1]==0x3450 &&
+           p.consumed[2]==0x789 && p.consumed[3]==0x1000002);
+    for (u32 n=0;n<4;++n) assert(p.regs.reg_array[0x17+n]==0x100+n);
+    for (u32 method: {0x1u,0x8u,0x16u,0x1fu,0x20u,0x21u}) {
         bool rejected=false;
         try { p.CallPullerMethod(d,{method,0,2}); }
         catch(const std::runtime_error& e) {
@@ -2916,12 +2926,12 @@ int main() {
         }
         assert(rejected);
     }
-    assert(p.native_exec==1 && p.trigger==0);
+    assert(p.native_exec==2 && p.trigger==0);
     d.channel_state.native=false;
     for (u32 n=0;n<3;++n) p.CallPullerMethod(d,{0x17+n,0x200+n,2});
     p.CallPullerMethod(d,{0x1a,0x555,2});
     p.CallPullerMethod(d,{0x1b,0x666,2});
-    assert(p.native_exec==1 && p.legacy_acquire==1 && p.legacy_release==1);
+    assert(p.native_exec==2 && p.legacy_acquire==1 && p.legacy_release==1);
     p.CallPullerMethod(d,{0x7,0,2});
     assert(p.trigger==1);
     std::puts("NS2_NATIVE_SEMAPHORE_HOST_DISPATCH_CPP_PASS");
