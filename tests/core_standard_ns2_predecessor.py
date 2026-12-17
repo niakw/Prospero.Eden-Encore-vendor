@@ -13,7 +13,44 @@ def git_blob(text: str) -> str:
     return hashlib.sha1(b"blob " + str(len(raw)).encode() + b"\0" + raw).hexdigest()
 
 
+def reverse_portable_teardown(current: str) -> str:
+    # Preserve the exact predecessor oracle after checking the new live
+    # ordering against the active native VI/NVDRV lifetime contract.
+    old = """        // Keep SM's NVDRV factories (and their Module/Container) alive while
+        // the GPU still holds address-space leases. Stop service producers
+        // first, but release GPU channels before the NVMap owner or KProcess.
+        if (service_manager) service_manager->Close();
+        kernel.CloseServices();
+        services.reset();
+        gpu_core.reset();
+        if (service_manager) service_manager->ReleaseRegisteredHandlersForShutdown();
+        kernel.ShutdownCores();"""
+    new = """        // Match the native Core::System lifetime contract: VI's final
+        // Container destructor may release acquired buffers only after GPU
+        // retirement. The stop token above already quiesces composition.
+        // Keep NVDRV/Host1x alive while the GPU drains its channel leases.
+        gpu_core.reset();
+        if (service_manager) service_manager->Close();
+        kernel.CloseServices();
+        applet_manager.DropPendingProcess();
+        if (service_manager) service_manager->ReleaseRegisteredHandlersForShutdown();
+        services.reset();
+        kernel.ShutdownCores();"""
+    assert current.count(new) == 1, "portable teardown contract drift"
+    shutdown = current.split("    void ShutdownMainProcess() {", 1)[1].split(
+        "\n    bool IsShuttingDown()", 1)[0]
+    order = ("stop_event.request_stop();", "kernel.SuspendEmulation(true);",
+             "gpu_core.reset();", "service_manager->Close();", "kernel.CloseServices();",
+             "applet_manager.DropPendingProcess();",
+             "service_manager->ReleaseRegisteredHandlersForShutdown();",
+             "services.reset();", "kernel.ShutdownCores();", "host1x_core.reset();")
+    positions = [shutdown.index(marker) for marker in order]
+    assert positions == sorted(positions), "portable VI/GPU/SM lifetime order"
+    return current.replace(new, old, 1)
+
+
 def reverse_ns2_host_prekernel_port(current: str, ps5_owner: str) -> str:
+    current = reverse_portable_teardown(current)
     assert git_blob(current) == "2a2ed2d3dc674130e12f363da07d9656b322d12f", (
         "unreviewed active Linux Core::System source drift"
     )
