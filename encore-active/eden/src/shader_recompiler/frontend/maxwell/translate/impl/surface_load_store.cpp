@@ -157,13 +157,18 @@ unsigned SwizzleMask(u64 swizzle) {
     return MASK[swizzle];
 }
 
-IR::Value MakeColor(IR::IREmitter& ir, IR::Reg reg, int num_regs) {
+IR::Value MakeColor(IR::IREmitter& ir, IR::Reg reg, unsigned mask) {
+    // Surface data registers are packed in channel order; the image-write
+    // vector must retain their actual SUST.P channel positions.
     std::array<IR::U32, 4> colors;
-    for (int i = 0; i < num_regs; ++i) {
-        colors[static_cast<size_t>(i)] = ir.GetReg(reg + i);
-    }
-    for (int i = num_regs; i < 4; ++i) {
-        colors[static_cast<size_t>(i)] = ir.Imm32(0);
+    unsigned source = 0;
+    for (unsigned component = 0; component < colors.size(); ++component) {
+        if ((mask & (1U << component)) != 0) {
+            colors[component] = ir.GetReg(reg + static_cast<int>(source));
+            ++source;
+        } else {
+            colors[component] = ir.Imm32(0);
+        }
     }
     return ir.CompositeConstruct(colors[0], colors[1], colors[2], colors[3]);
 }
@@ -271,16 +276,15 @@ void TranslatorVisitor::SUST(u64 insn) {
     IR::Value color;
     if (is_typed) {
         info.image_byte_address.Assign(byte_address ? 1 : 0);
-        color = MakeColor(ir, sust.data_reg, SizeInRegs(sust.size));
+        color = MakeColor(ir, sust.data_reg, (1U << SizeInRegs(sust.size)) - 1U);
     } else {
         const unsigned mask{SwizzleMask(sust.swizzle)};
-        // Native Ampere SUST.P uses PTX scalar, pair and quartet stores.
-        // Do not read omitted guest registers. Keep the existing Maxwell
-        // admission contract for ordinary NS1 shaders.
-        if (mask != 0xf && (!env.HasNativeInstructions() || (mask != 0x1 && mask != 0x3))) {
+        // NS1 keeps its historical full-vector admission. Native Ampere
+        // permits sparse masks; the selected source registers remain packed.
+        if (mask == 0 || (!env.HasNativeInstructions() && mask != 0xf)) {
             throw NotImplementedException("Unsupported formatted surface store mask {:#x}", mask);
         }
-        color = MakeColor(ir, sust.data_reg, std::popcount(mask));
+        color = MakeColor(ir, sust.data_reg, mask);
     }
     ir.ImageWrite(handle, coords, color, info);
 }

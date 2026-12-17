@@ -1987,8 +1987,7 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
                 dimension == 2 || dimension > 5 || channels == 0 ||
                 handle >= reserved || data + count > reserved ||
                 coordinate + (dimension >= 4 ? 3U : dimension == 3 ? 2U : 1U) > reserved ||
-                (store && (dest != 0 ||
-                           (channels != 1 && channels != 3 && channels != 15))) ||
+                (store && dest != 0) ||
                 (!store && (data % (count == 3 ? 4U : count))))
                 return fail(index, "native bindless formatted surface mode");
             emit((store ? 0xeb20000000000000ULL : 0xeb00000000000000ULL) |
@@ -2045,7 +2044,7 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
             const u32 coords = dimension >= 4 ? 3U : dimension == 3 ? 2U : 1U;
             const u32 reserved = std::min<u32>(reserved_register, 246U);
             if ((!strong && (insn.words[2] & ~0xf00U) != 0x00100000) ||
-                (store_mask != 15 && store_mask != 3 && store_mask != 1) ||
+                store_mask == 0 ||
                 dimension == 2 || dimension > 5 ||
                 binding >= 18 || offset > 0x1fff || insn.Bits(59, 2) ||
                 data + channels > reserved || coordinate + coords > reserved)
