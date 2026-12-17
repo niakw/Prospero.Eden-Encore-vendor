@@ -2857,7 +2857,6 @@ _puller_fixture = r"""
 #include <stdexcept>
 #include <string>
 using u32 = std::uint32_t;
-#define PS5_NATIVE 1
 #define LOG_ERROR(...) do {} while (0)
 struct Channel { bool native{}; };
 namespace Service::Nvidia::Devices {
@@ -2933,14 +2932,17 @@ with _puller_tempfile.TemporaryDirectory(prefix="encore-native-sem-host-dispatch
     n=0
     for compiler in ("g++","clang++"):
         if not _puller_shutil.which(compiler): continue
-        out=_PullerPath(directory)/compiler.replace("+","p")
-        proc=_puller_subprocess.run([compiler,"-std=c++20","-O1","-Wall","-Wextra","-Werror",
-            "-fsanitize=undefined","-fno-sanitize-recover=all",str(src),"-o",str(out)],
-            capture_output=True,text=True,timeout=60)
-        assert proc.returncode==0,(compiler,proc.stderr[-4000:])
-        executed=_puller_subprocess.run([str(out)],capture_output=True,text=True,timeout=10)
-        assert executed.returncode==0,(compiler,executed.stderr[-4000:])
-        assert "NS2_NATIVE_SEMAPHORE_HOST_DISPATCH_CPP_PASS" in executed.stdout
+        for platform in ("linux", "ps5"):
+            out=_PullerPath(directory)/(compiler.replace("+","p")+"-"+platform)
+            defines=["-DPS5_NATIVE=1"] if platform=="ps5" else []
+            proc=_puller_subprocess.run([compiler,"-std=c++20","-O1","-Wall","-Wextra","-Werror",
+                "-fsanitize=undefined","-fno-sanitize-recover=all",*defines,str(src),"-o",str(out)],
+                capture_output=True,text=True,timeout=60)
+            assert proc.returncode==0,(compiler,platform,proc.stderr[-4000:])
+            executed=_puller_subprocess.run([str(out)],capture_output=True,text=True,timeout=10)
+            assert executed.returncode==0,(compiler,platform,executed.stderr[-4000:])
+            assert "NS2_NATIVE_SEMAPHORE_HOST_DISPATCH_CPP_PASS" in executed.stdout
+            print("NS2_NATIVE_SEMAPHORE_HOST_DISPATCH_PLATFORM_PASS",compiler,platform)
         n+=1
     assert n>0
-print("NS2_NATIVE_SEMAPHORE_HOST_DISPATCH_HOST_PASS compilers=",n,"PS5_GAMEPLAY=NOT_TESTED")
+print("NS2_NATIVE_SEMAPHORE_HOST_DISPATCH_HOST_PASS compilers=",n,"platforms=2 PS5_GAMEPLAY=NOT_TESTED")

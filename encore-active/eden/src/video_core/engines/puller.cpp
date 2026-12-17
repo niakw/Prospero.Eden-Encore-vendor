@@ -889,7 +889,8 @@ void Puller::CallPullerMethod(DmaPusher& dma_pusher, const MethodCall& method_ca
     // A native GPFIFO must not finish a command it only logged as
     // unimplemented. NS1 retains the historical Maxwell puller policy.
     const auto reject_unsupported_native = [&] {
-#ifdef PS5_NATIVE
+        // Guest-method admission is portable. Linux must reproduce the
+        // same invalid native packet as PS5, not silently consume it.
         if (Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance().IsNative(
                 &dma_pusher.channel_state)) {
             std::array<char, 112> detail{};
@@ -899,7 +900,6 @@ void Puller::CallPullerMethod(DmaPusher& dma_pusher, const MethodCall& method_ca
                           static_cast<unsigned>(method_call.subchannel));
             dma_pusher.FailNativeSubmission(detail.data());
         }
-#endif
     };
 
     switch (method) {
