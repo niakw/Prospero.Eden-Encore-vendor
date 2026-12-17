@@ -23,9 +23,9 @@ EXPECTED={
 # Reviewed FC27 successor: pin each complete changed production blob
 # while retaining the immutable historical R23 oracle for unchanged owners.
 CURRENT_ATTRIBUTE_SOURCE={
-  # Original reviewed snapshot remains verified by the attribute receipt
-  # below; only the current, independently SHA-inverted owner changed.
-  "encore-active/eden/src/shader_recompiler/shader_info.h": "d3f79dbaf0670b9575bcb6786d113ce3ae7e5b33",
+  # gitblob() below intentionally verifies the historical, source-normalized
+  # attribute owner. The raw live indexed-output owner is checked separately.
+  "encore-active/eden/src/shader_recompiler/shader_info.h": "b0ec194089a0ec9ebb0ff46461f4607c3a7ba889",
   "encore-active/eden/src/shader_recompiler/ir_opt/texture_pass.cpp": "4301e9dbc19c4e07e7c24af23177cf5fa2142f1a",
   "encore-active/eden/src/video_core/renderer_vulkan/vk_graphics_pipeline.h": "c1ed0200afd3666056dfe0ef60705015a923dac7",
   "encore-active/eden/src/video_core/renderer_vulkan/vk_graphics_pipeline_cost.cpp": "df36d210d04411b87e1fdad7fbd0689b1e4d3488",
@@ -87,6 +87,11 @@ POST_TEARDOWN = "RasterizerVulkan::~RasterizerVulkan() {\n    // QueryCache has 
 PRE_TEARDOWN = "RasterizerVulkan::~RasterizerVulkan() {\n    scheduler.WaitWorker();\n    scheduler.Finish();\n}"
 POST_HOST_INFO_ORDER = "        .support_viewport_mask = device.IsNvViewportArray2Supported(),\n        .support_geometry_shader_passthrough = device.IsNvGeometryShaderPassthroughSupported(),\n        .support_conditional_barrier = device.SupportsConditionalBarriers(),"
 PRE_HOST_INFO_ORDER = "        .support_geometry_shader_passthrough = device.IsNvGeometryShaderPassthroughSupported(),\n        .support_conditional_barrier = device.SupportsConditionalBarriers(),\n        .support_viewport_mask = device.IsNvViewportArray2Supported(),"
+# Never confuse a raw native source hash with the historical source receipt.
+# Both are independently sealed, so an unrelated shader-info change still fails.
+live_info=(ROOT/"encore-active/eden/src/shader_recompiler/shader_info.h").read_bytes()
+assert hashlib.sha1(b"blob "+str(len(live_info)).encode()+bytes([0])+live_info).hexdigest()==(
+ "d3f79dbaf0670b9575bcb6786d113ce3ae7e5b33"), "current indexed-output Info ABI drift"
 for path,sha in EXPECTED.items():
  raw=audited_source(ROOT/path).encode()
  if Path(path).name == 'texture_pass.cpp':
