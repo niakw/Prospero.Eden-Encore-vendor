@@ -6040,6 +6040,15 @@ def restore_graphics_indirect_upload_successor(name, source):
 
 def restore_native_root_table_handles(name, source):
     filename = name.split('/')[-1]
+    # Audit-copy only: undo the 17 Dec stride-owner successor before the
+    # original root-table predecessor blob is checked. No live code changes.
+    if filename in ('vk_graphics_pipeline.cpp', 'vk_graphics_pipeline_cost.cpp'):
+        new_guard = "    // Dynamic vertex input declares strides through vkCmdSetVertexInputEXT,\n    // even with extended dynamic state. BindVertexBuffers2 cannot replace\n    // those declarations. Re-arm before BufferCache consumes VertexBuffers.\n    if (key.state.dynamic_vertex_input &&\n        maxwell3d->dirty.flags[VideoCommon::Dirty::VertexBuffers]) {"
+        old_guard = "    // Without EDS, only vkCmdSetVertexInputEXT publishes the stride.\n    // BufferCache consumes VertexBuffers before UpdateVertexInput runs.\n    if (key.state.dynamic_vertex_input && !key.state.extended_dynamic_state &&\n        maxwell3d->dirty.flags[VideoCommon::Dirty::VertexBuffers]) {"
+        if new_guard in source:
+            assert source.count(new_guard) == 1 and old_guard not in source, (
+                'dynamic vertex stride successor drift', filename)
+            source = source.replace(new_guard, old_guard, 1)
     prior = {
         "vk_graphics_pipeline.cpp": "21680a2b97cd1039d7fd9d17c1baf75205d383f0",
         "vk_graphics_pipeline_cost.cpp": "be15200eb91579024db34727653df383e0a42232",
