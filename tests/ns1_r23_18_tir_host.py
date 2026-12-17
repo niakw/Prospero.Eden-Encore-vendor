@@ -452,6 +452,9 @@ for name,expected in files.items():
     active_bcn=selected_method(shadow)
     # The F07 refresh phase changes the full blob; unwind that reviewed
     # successor before the TIC retry and older BCn/format receipts.
+    # The reviewed draw-framebuffer mask changes the owner SHA, not BCn staging.
+    # Normalize it before the historical SHA-guarded texture owner inverses.
+    shadow=restore_masked_mrt_successor("texture_cache.h",shadow)
     shadow_prior=restore_shared_native_tic_retry(restore_f07_texture_upload_phase_owner("texture_cache.h",shadow))
     assert selected_method(shadow_prior)==active_bcn, "Linux TIC retry unexpectedly touched BCn staging"
     for marker in ("task.total_size = image.guest_size_bytes;",
