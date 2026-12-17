@@ -400,7 +400,8 @@ assert gfx.count("const u32 second_offset{desc.secondary_cbuf_offset};")==1
 assert "desc.secondary_cbuf_offset + index_offset" not in gfx
 assert cmp.count("const u32 secondary_offset{desc.secondary_cbuf_offset};")==1
 assert "desc.secondary_cbuf_offset + index_offset" not in cmp
-assert "constexpr u32 CACHE_VERSION = 21;" in cache
+assert "constexpr u32 CACHE_VERSION = 22;" in cache
+assert "constexpr u32 CACHE_VERSION = 21;" not in cache
 
 # Existing descriptor budgeting stays active; this patch does not blindly pull
 # Lichii's later NS2 handle-table machinery into NS1.

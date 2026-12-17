@@ -223,7 +223,8 @@ for needle in (
     assert src.count(needle)==1, needle
 assert "FoldHalvesRecombine" not in pinned
 assert "void FoldIMul32" not in pinned
-assert "constexpr u32 CACHE_VERSION = 21;" in cache
+assert "constexpr u32 CACHE_VERSION = 22;" in cache
+assert "constexpr u32 CACHE_VERSION = 21;" not in cache
 assert "constexpr u32 CACHE_VERSION = 20;" not in cache
 assert "constexpr u32 CACHE_VERSION = 19;" not in cache
 

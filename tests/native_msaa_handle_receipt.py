@@ -7205,6 +7205,18 @@ def restore_fc27_idempotent_phi_provenance(name, source):
 
 
 def restore_packed_r16(name, source):
+    # The FC27 null-TIC / indexed-output compiler changes require a new
+    # native Vulkan environment-cache generation. For historical shader
+    # receipts, reconstruct the exact previous owner *before* all existing
+    # per-feature reverse checks; no historical fingerprint is replaced.
+    if name.split('/')[-1] == "vk_pipeline_cache_cost.cpp" and (
+        blob(source.encode()) == "8a335d070713e20d78b7c005527749f49f957f68"
+    ):
+        assert source.count("constexpr u32 CACHE_VERSION = 22;") == 1
+        source = source.replace("constexpr u32 CACHE_VERSION = 22;",
+                                "constexpr u32 CACHE_VERSION = 21;", 1)
+        assert blob(source.encode()) == "61bf9cac0979b183a6a73cf4dc0327005008a66a", (
+            "FC27 cache-v22 predecessor drift", blob(source.encode()))
     source = restore_native_root_table_handles(name, source)
     if name.split('/')[-1] == "texture_pass.cpp" and "Invalid bound texture CBUF bank" in source:
         newer = "    } else {\n        // Bound handles must not turn a guest bank into an internal sentinel.\n        const u32 bank = env.TextureBoundBuffer();\n        if (bank >= Info::MAX_CBUFS) {\n            throw NotImplementedException(\"Invalid bound texture CBUF bank\");\n        }\n        addr = ConstBufferAddr{\n            .index = bank,"
