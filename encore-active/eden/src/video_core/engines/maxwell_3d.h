@@ -3209,6 +3209,13 @@ public:
 
     u64 GetVertexStreamByteSize(size_t index) const;
 
+    // C797 SET_INDEX_BUFFER_SIZE_A/B (40-bit byte count), not B197's limit address.
+    static constexpr u32 NativeIndexSizeMethodBase = 0x0238 / sizeof(u32);
+    static constexpr bool IsNativeIndexSizeMethod(u32 method) {
+        return method == NativeIndexSizeMethodBase || method == NativeIndexSizeMethodBase + 1;
+    }
+    u64 GetIndexBufferByteSize(const Regs::IndexBuffer& index_buffer) const;
+
     u32 GetMaxCurrentVertices();
 
     size_t EstimateIndexBufferSize();

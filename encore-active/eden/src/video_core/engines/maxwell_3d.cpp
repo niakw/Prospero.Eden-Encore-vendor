@@ -276,20 +276,32 @@ u32 Maxwell3D::GetMaxCurrentVertices() {
     return num_vertices;
 }
 
+u64 Maxwell3D::GetIndexBufferByteSize(const Regs::IndexBuffer& index_buffer) const {
+    const GPUVAddr begin = index_buffer.StartAddress();
+    if (Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance().CaptureGraphicsTicket(this)) {
+        const u64 size = DecodeNativeVertexSize(regs.reg_array[NativeIndexSizeMethodBase],
+                                                regs.reg_array[NativeIndexSizeMethodBase + 1]);
+        return size <= (std::numeric_limits<GPUVAddr>::max)() - begin ? size : 0;
+    }
+    // Preserve the established Maxwell extent calculation for NS1.
+    const GPUVAddr end = index_buffer.EndAddress();
+    return end > begin ? end - begin : 0;
+}
+
 size_t Maxwell3D::EstimateIndexBufferSize() {
     GPUVAddr start_address = regs.index_buffer.StartAddress();
-    GPUVAddr end_address = regs.index_buffer.EndAddress();
+    const u64 address_size = GetIndexBufferByteSize(regs.index_buffer);
     auto const byte_size = regs.index_buffer.FormatSizeInBytes();
     auto const max_size = 1ull << (byte_size * CHAR_BIT);
     // Guest vertex counts can exceed the 32-bit product (vertices * 4 * index_bytes).
     // Never wrap a valid index extent or admit a reversed guest address span.
-    if (end_address <= start_address) {
+    if (address_size == 0) {
         return 0;
     }
     // HLE indexed-indirect draw counts are *indices*, not bytes. Dividing
     // both the address span and the memory layout by the element width is
     // required: the former used to admit up to 4x too many 32-bit indices.
-    const u64 index_range = (end_address - start_address) / byte_size;
+    const u64 index_range = address_size / byte_size;
     const u32 max_vertices = GetMaxCurrentVertices();
     // Vertex pulling does not enable classic vertex streams. A zero vertex
     // count therefore means "no vertex cap available", not "zero indices".
@@ -340,6 +352,10 @@ void Maxwell3D::ProcessDirtyRegisters(u32 method, u32 argument) {
             .CaptureGraphicsTicket(this)) {
         dirty.flags[VideoCommon::Dirty::VertexBuffers] = true;
         dirty.flags[VideoCommon::Dirty::VertexBuffer0 + NativeVertexSizeStream(method)] = true;
+    }
+    if (IsNativeIndexSizeMethod(method) &&
+        Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance().CaptureGraphicsTicket(this)) {
+        dirty.flags[VideoCommon::Dirty::IndexBuffer] = true;
     }
 }
 
