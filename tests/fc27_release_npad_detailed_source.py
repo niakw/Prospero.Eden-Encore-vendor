@@ -37,9 +37,36 @@ prior=prior.replace(helper,"#include \"hid_core/resources/shared_memory_format.h
 host_state="#ifndef PS5_NATIVE\n    // All published applet/controller entries, not just the first one\n    // sampled by the slow periodic NPad watchdog below.\n    u64 eden_host_published_buttons = 0;\n#endif\n"
 host_publish="#ifndef PS5_NATIVE\n            eden_host_published_buttons |= static_cast<u64>(pad_state.npad_buttons.raw);\n#endif\n"
 host_probe="#ifndef PS5_NATIVE\n    // A 250 ms button press is invisible to the 2.4 s watchdog sample.\n    // Report ONLY the first four real nonzero rising edges written to\n    // guest HID shared memory, and ONLY during the opt-in host stimulus.\n    // The sample originates after WriteNextEntry, not from mock PadRead.\n    static const bool host_pad_probe = [] {\n        const char* const value = std::getenv(\"EDEN_HOST_PAD_STIMULUS\");\n        // Both bounded Linux PadRead schedules use the same real guest\n        // NPad publication path. The post-title schedule must retain\n        // its HID edge receipts; PS5_NATIVE never compiles this witness.\n        return value &&\n               (std::strcmp(value, \"confirm\") == 0 ||\n                std::strcmp(value, \"confirm-late\") == 0);\n    }();\n    if (host_pad_probe) {\n        static std::atomic<u64> previous_buttons{0};\n        static std::atomic<u32> emitted_edges{0};\n        const u64 prior = previous_buttons.exchange(eden_host_published_buttons,\n                                                     std::memory_order_relaxed);\n        const u64 rising = eden_host_published_buttons & ~prior;\n        if (rising && emitted_edges.fetch_add(1, std::memory_order_relaxed) < 4) {\n            LOG_INFO(Service_HID,\n                     \"EDEN_HOST_GUEST_HID_EDGE buttons={:016X} rising={:016X} sample={} wrote={}\",\n                     eden_host_published_buttons, rising, eden_watchdog_sample,\n                     eden_watchdog_wrote);\n        }\n    }\n#endif\n"
-assert 'std::strcmp(value, "confirm-late") == 0' in host_probe
+# Restore precisely the opt-in fifth-edge Linux diagnostic from vendor 825fb9bc.
+# This is an audit copy only: the native HID implementation and its four-edge
+# default stay untouched. Check every byte of the new form BEFORE reversing it
+# into the old source hash, rather than weakening the historical assertion.
+five_probe = """        // The separate, bounded five-confirmation original-race witness
+        // needs its fifth guest edge. Every prior/production profile still
+        // emits the same four receipts, and PS5_NATIVE never compiles this.
+        static const bool five_confirmations = [] {
+            const char* const mode = std::getenv("EDEN_HOST_PAD_GAMEPLAY");
+            return mode && std::strcmp(mode, "menu-five") == 0;
+        }();
+"""
+five_scope_original = "    if (host_pad_probe) {\n        static std::atomic<u64> previous_buttons{0};\n"
+five_scope_new = "    if (host_pad_probe) {\n" + five_probe + "        static std::atomic<u64> previous_buttons{0};\n"
+five_count_original = "        if (rising && emitted_edges.fetch_add(1, std::memory_order_relaxed) < 4) {\n"
+five_count_new = (
+    "        if (rising && emitted_edges.fetch_add(1, std::memory_order_relaxed) <\n"
+    "                          (five_confirmations ? 5U : 4U)) {\n"
+)
+assert host_probe.count(five_scope_original) == 1
+assert host_probe.count(five_count_original) == 1
+host_probe_five = host_probe.replace(five_scope_original, five_scope_new, 1)
+host_probe_five = host_probe_five.replace(five_count_original, five_count_new, 1)
+assert text.count(host_probe_five) == 1
+assert text.count(host_probe) == 0
 assert text.index(host_publish) > text.index("npad->system_ext_lifo.WriteNextEntry(libnx_state);")
-assert text.index(host_probe) > text.index("press_state |= static_cast<u64>(pad_state.npad_buttons.raw);")
+assert text.index(host_probe_five) > text.index("press_state |= static_cast<u64>(pad_state.npad_buttons.raw);")
+assert prior.count(host_probe_five) == 1
+prior = prior.replace(host_probe_five, host_probe, 1)
+# The remaining unchanged rollback checks and final old Git blob still apply.
 for host_block in (host_state, host_publish, host_probe):
     assert prior.count(host_block)==1
     prior=prior.replace(host_block,"",1)
