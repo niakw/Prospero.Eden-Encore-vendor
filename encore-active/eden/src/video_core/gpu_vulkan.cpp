@@ -217,6 +217,9 @@ struct GPU::Impl {
     template <typename Func>
     [[nodiscard]] u64 RequestSyncOperation(Func&& action) {
         std::unique_lock lck{sync_request_mutex};
+        // Shutdown does not complete an abandoned callback or publish its result.
+        if (shutting_down.load(std::memory_order_acquire))
+            return last_sync_fence.load(std::memory_order_relaxed) + 1;
         // Publish a fence only AFTER the queue owns its callback. If
         // allocating this node throws, no fence is skipped: subsequent waits
         // must still be reachable by TickWork's completed-request counter.
@@ -232,8 +235,7 @@ struct GPU::Impl {
 
     void WaitForSyncOperation(const u64 fence) {
         std::unique_lock lck{sync_request_mutex};
-        while (!shutting_down.load(std::memory_order_relaxed) &&
-               CurrentSyncRequestFence() < fence) {
+        while (!sync_requests_stopped && CurrentSyncRequestFence() < fence) {
             // A failed GPU worker cannot advance this fence. Preserve the
             // published exception for every waiter instead of hanging the
             // launcher/guest-stop path indefinitely.
@@ -289,7 +291,7 @@ struct GPU::Impl {
             return;
         }
         std::unique_lock lck{sync_request_mutex};
-        while (!sync_requests.empty()) {
+        while (!shutting_down.load(std::memory_order_acquire) && !sync_requests.empty()) {
             auto request = std::move(sync_requests.front());
             sync_requests.pop_front();
             // Keep the RAII lock's ownership state consistent if a GPU
@@ -333,9 +335,22 @@ struct GPU::Impl {
     }
 
     void NotifyShutdown() {
-        std::unique_lock lk{sync_mutex};
-        shutting_down.store(true, std::memory_order::relaxed);
-        sync_cv.notify_all();
+        {
+            std::unique_lock lk{sync_mutex};
+            shutting_down.store(true, std::memory_order_release);
+            sync_cv.notify_all();
+        }
+        // Match the native owner: cancel FIFO producers before the kernel
+        // waits for guest suspension. Keep the renderer, channels and NVMap
+        // alive until the ordinary destructor. No sync waiter may outlive
+        // a running callback or mistake a discarded request for completion.
+        gpu_thread.Stop();
+        {
+            std::scoped_lock lock{sync_request_mutex};
+            sync_requests.clear();
+            sync_requests_stopped = true;
+        }
+        sync_request_cv.notify_all();
     }
 
     /// Obtain the CPU Context
@@ -564,6 +579,7 @@ struct GPU::Impl {
     std::atomic<u64> last_sync_fence{};
     std::mutex sync_request_mutex;
     std::condition_variable sync_request_cv;
+    bool sync_requests_stopped{};
 
     const bool is_async;
 
