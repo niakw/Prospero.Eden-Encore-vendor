@@ -3953,6 +3953,22 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
                  (u64{insn.Bits(74, 1)} << 13) | (u64{insn.Bits(78, 2)} << 39));
             break;
         }
+        case 0xb06: { // I2F.F32.{U,S}32 from a direct constant buffer word.
+            // Ring Racers, real TestBench #50066092425 attempt 3:
+            // 00037b06:00800100:00201400:000e4200 (F32.S32 c[2][4]).
+            // Mesa NAK SM70 OpI2F and SM50 OpI2F agree on format, sign
+            // and rounding fields; Maxwell's existing I2F_cbuf reads the
+            // word directly. Preserve the CBUF binding, including the
+            // authenticated root-table remap, rather than folding a value.
+            if ((insn.words[2] & ~0x0000c400U) != 0x00201000U ||
+                insn.Bits(24, 8) || insn.Bits(32, 6) ||
+                insn.Bits(59, 5) || !valid_cbuf())
+                return fail(index, "native 32-bit integer-to-float constant source mode");
+            emit(base(0x4cb8000000000000ULL) | (u64{2} << 8) | (u64{2} << 10) |
+                 cbuf() | (u64{insn.Bits(74, 1)} << 13) |
+                 (u64{insn.Bits(78, 2)} << 39));
+            break;
+        }
         case 0x306: case 0xd06: { // I2F.F32 from the low 8/16/32 bits of a register, sign at bit 74
             // Source size (bits 84-85), signedness (74) and rounding (78-79) use the same value
             // order as the Maxwell I2F fields; only the F32 destination (75-76 == 2) is accepted.
