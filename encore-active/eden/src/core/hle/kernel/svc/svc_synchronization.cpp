@@ -13,6 +13,10 @@
 #include "core/hle/kernel/svc.h"
 #include "core/hle/kernel/svc_results.h"
 
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+#include "core/hle/kernel/guest_wait_witness.h"
+#endif
+
 namespace Kernel::Svc {
 
 /// Close a handle
@@ -98,6 +102,15 @@ Result WaitSynchronization(Core::System& system, int32_t* out_index, u64 user_ha
     }
 
     // Wait on the objects.
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+    // Only the primary-priority guest waiters are needed for the bounded
+    // stall snapshot. The SVC still owns every reference at this point.
+    if (timeout_ns != 0 && GetCurrentThread(system.Kernel()).GetPriority() <= 44) {
+        Eden::GuestWaitWitness::Record(GetCurrentThread(system.Kernel()).GetThreadId(),
+                                      timeout_ns, static_cast<unsigned>(num_handles),
+                                      objs.data(), handles.data());
+    }
+#endif
     Result res = KSynchronizationObject::Wait(system.Kernel(), out_index, objs.data(), num_handles, timeout);
 
     R_SUCCEED_IF(res == ResultSessionClosed);

@@ -14,6 +14,10 @@
 #include "core/hle/kernel/k_scoped_resource_reservation.h"
 #include "core/hle/service/kernel_helpers.h"
 
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+#include "core/hle/kernel/guest_wait_witness.h"
+#endif
+
 namespace Service::KernelHelpers {
 
 ServiceContext::ServiceContext(Core::System& system_, std::string name_)
@@ -63,12 +67,18 @@ Kernel::KEvent* ServiceContext::CreateEvent(std::string&& name) {
 
     // Register the event.
     Kernel::KEvent::Register(kernel, event);
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+    Eden::GuestWaitWitness::RegisterEvent(&event->GetReadableEvent(), name);
+#endif
 
     return event;
 }
 
 void ServiceContext::CloseEvent(Kernel::KEvent* event) {
     if (event) {
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+        Eden::GuestWaitWitness::UnregisterEvent(&event->GetReadableEvent());
+#endif
         event->GetReadableEvent().Close(kernel);
         event->Close(kernel);
     }
