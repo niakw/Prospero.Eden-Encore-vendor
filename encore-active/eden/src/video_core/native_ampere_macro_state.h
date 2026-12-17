@@ -18,6 +18,69 @@
 #include "video_core/macro_turing.h"
 
 namespace Tegra {
+// A C797 macro may emit CBUF data, then DMA_READ the same guest bytes
+// before its GPU methods can safely commit. Model only those pending CBUF
+// writes here: never publish memory or descriptor/cache state on a rejected
+// macro. The real Maxwell3D::ProcessCBData remains the sole commit owner.
+class NativeMmeCbufWriteOverlay final {
+public:
+    using Word = std::uint32_t;
+    template<class Read>
+    void StageIfCbufData(Word method, Word value, Word data_start,
+                         Word size_reg, Word address_high_reg, Word address_low_reg,
+                         Word offset_reg, const Read& read) {
+        if (method < data_start || method - data_start >= 16) return;
+        const Word offset = read(offset_reg);
+        const Word size = read(size_reg);
+        // Maxwell3D::ProcessCBMultiData clips to complete words inside the
+        // declared CBUF size, but always advances its register cursor.
+        if (offset > size || size - offset < sizeof(Word)) return;
+        const std::uint64_t base =
+            (std::uint64_t{read(address_high_reg)} << 32) | read(address_low_reg);
+        if (!base || base > UINT64_MAX - std::uint64_t{offset} - 3) return;
+        StageWord(base + offset, value);
+    }
+
+    void Apply(std::uint64_t address, std::span<Word> data) const {
+        if (patches.empty()) return;
+        for (std::size_t i = 0; i < data.size(); ++i) {
+            Word value = data[i];
+            for (unsigned byte = 0; byte < sizeof(Word); ++byte) {
+                const std::uint64_t at = address + i * sizeof(Word) + byte;
+                const auto patch = patches.find(at & ~std::uint64_t{3});
+                if (patch == patches.end()) continue;
+                const unsigned lane = static_cast<unsigned>(at & 3);
+                if (!(patch->second.valid & (1U << lane))) continue;
+                const Word mask = Word{0xff} << (byte * 8);
+                const Word replacement = ((patch->second.value >> (lane * 8)) & 0xffU)
+                                         << (byte * 8);
+                value = (value & ~mask) | replacement;
+            }
+            data[i] = value;
+        }
+    }
+
+private:
+    struct Patch {
+        Word value{};
+        std::uint8_t valid{};
+    };
+    void StageWord(std::uint64_t address, Word value) {
+        // CBUF offsets are normally aligned, but hardware accepts byte
+        // offsets: a four-byte write may span two DMA-read words.
+        for (unsigned byte = 0; byte < sizeof(Word); ++byte) {
+            const std::uint64_t at = address + byte;
+            auto& patch = patches[at & ~std::uint64_t{3}];
+            const unsigned lane = static_cast<unsigned>(at & 3);
+            const Word mask = Word{0xff} << (lane * 8);
+            patch.value = (patch.value & ~mask) |
+                          (((value >> (byte * 8)) & 0xffU) << (lane * 8));
+            patch.valid |= static_cast<std::uint8_t>(1U << lane);
+        }
+    }
+    std::unordered_map<std::uint64_t, Patch> patches;
+};
+
 class NativeAmpereMacroState final {
 public:
     using Word=std::uint32_t;

@@ -22,6 +22,13 @@ assert "MAXWELL3D_REG_INDEX(load_mme.instruction_ptr)]" in puller
 assert "MAXWELL3D_REG_INDEX(load_mme.instruction)" in puller
 assert "MAXWELL3D_REG_INDEX(shadow_scratch)," in puller
 assert "MAXWELL3D_REG_INDEX(shadow_scratch[0])" not in puller
+assert "Tegra::NativeMmeCbufWriteOverlay staged_cbuf_writes;" in puller
+assert "staged_cbuf_writes.StageIfCbufData(" in puller
+assert "staged_cbuf_writes.Apply(source," in puller
+assert puller.index("staged_cbuf_writes.StageIfCbufData(") < puller.index(
+    "NativeMME::ProjectNative3DRegisterEffects(")
+assert puller.index("pusher.memory_manager.ReadBlock(source, data.data(), bytes);") < puller.index(
+    "staged_cbuf_writes.Apply(source,")
 assert "TuringMacroInterpreter::MaxSteps" in state
 assert "for (Word steps = 0; steps < MaxSteps; ++steps)" in interpreter
 
@@ -160,6 +167,111 @@ static void VerifyInstructionBudget() {
     std::puts("NS2_MME_LIMIT_FRONTIER_PASS finite_oversize=1 branch_loop=1");
 }
 
+static void VerifyStagedCbufOverlay() {
+    // Execute the actual production overlay on a byte-for-byte guest memory
+    // image. The first CBUF word crosses a DMA_READ word boundary on purpose.
+    Tegra::NativeMmeCbufWriteOverlay overlay;
+    std::array<Word,0x200> regs{};
+    regs[0x170]=16; regs[0x171]=0; regs[0x172]=0x1000; regs[0x173]=2;
+    const auto read=[&](Word reg) {return regs.at(reg);};
+    overlay.StageIfCbufData(0x180,0xa1b2c3d4U,
+                            0x180,0x170,0x171,0x172,0x173,read);
+    regs[0x173]=6;
+    overlay.StageIfCbufData(0x18f,0x55667788U,
+                            0x180,0x170,0x171,0x172,0x173,read);
+    // Two writes: 1002..1005 = d4 c3 b2 a1, 1006..1009 = 88 77 66 55.
+    std::array<Word,2> data{0x11111111,0x22222222};
+    overlay.Apply(0x1002,std::span<Word>{data});
+    assert(data[0]==0xa1b2c3d4U && data[1]==0x55667788U);
+    // Later writes to the same CBUF byte range win.
+    regs[0x173]=2;
+    overlay.StageIfCbufData(0x180,0x12345678U,
+                            0x180,0x170,0x171,0x172,0x173,read);
+    data={0,0};
+    overlay.Apply(0x1002,std::span<Word>{data});
+    assert(data[0]==0x12345678U && data[1]==0x55667788U);
+    // Maxwell's clipped CBUF tail must not create phantom bytes.
+    regs[0x173]=15;
+    overlay.StageIfCbufData(0x180,0xffffffffU,
+                            0x180,0x170,0x171,0x172,0x173,read);
+    data={0,0};
+    overlay.Apply(0x100e,std::span<Word>{data});
+    assert(data[0]==0 && data[1]==0);
+    // An overflowing 64-bit address must not alias a valid low GPU VA.
+    regs[0x171]=0xffffffffU;regs[0x172]=0xfffffffeU;regs[0x173]=0;
+    overlay.StageIfCbufData(0x180,0xffffffffU,
+                            0x180,0x170,0x171,0x172,0x173,read);
+    data={0,0};
+    overlay.Apply(0,std::span<Word>{data});
+    assert(data[0]==0 && data[1]==0);
+    std::puts("NS2_STAGED_CBUF_OVERLAY_PASS unaligned=1 last_write=1 clipped=1 overflow=1");
+}
+
+static void VerifyStagedCbufDmaRollback() {
+    using Overlay=Tegra::NativeMmeCbufWriteOverlay;
+    constexpr State::Native3DReadbackMethods methods{
+        0x120,0x121,0x118,0x119,0x122,0x123,0x180,0x173};
+    const std::array<Instruction,3> program{{
+        Encode(false,0,24,0x4455,0x180,true), // CBUF data
+        Encode(true,0,24,1,0x157,true),      // DMA_READ 1 word
+        Encode(false,0,24,7,0x200,true),    // delayed final GPU method
+    }};
+    for (bool reject_late : {false,true}) {
+        State::DataRam dram{};
+        dram[0]=0xcafefeedU;
+        State macro{&dram};
+        assert(macro.SetCodePointer(0));
+        for (const auto& instruction : program)
+            for (const Word part : instruction)
+                assert(macro.PushCode(part));
+        assert(macro.SetPositionPointer(12));
+        assert(macro.BindPosition(0));
+        std::array<Word,0x200> regs{};
+        regs[0x170]=16; regs[0x171]=0; regs[0x172]=0x1000;regs[0x173]=0;
+        regs[0x154]=0; regs[0x155]=0x1000; regs[0x156]=0;
+        Word guest_word=0xdeadbeefU;
+        unsigned commits=0;
+        bool observed_uncommitted=false;
+        Overlay overlay;
+        const auto read=[&](Word reg) {return regs.at(reg);};
+        const auto effect=[&](Word method,Word value,std::vector<Word>&,
+                              State::DataRam& ram,const auto& staged_read,
+                              const auto& before_write,const auto& stage_write) {
+            overlay.StageIfCbufData(method,value,0x180,0x170,0x171,0x172,
+                                    0x173,staged_read);
+            State::ProjectNative3DRegisterEffects(
+                methods,method,staged_read,stage_write);
+            if(method==0x157) {
+                assert(guest_word==0xdeadbeefU);
+                std::array<Word,1> dma_data{guest_word};
+                overlay.Apply(0x1000,std::span<Word>{dma_data});
+                before_write();
+                ram[0]=dma_data[0];
+                observed_uncommitted=(dma_data[0]==0x4455U);
+            }
+            return true;
+        };
+        const auto allowed=[&](Word method,Word) {
+            return method<0xe00 && (!reject_late || method!=0x200);
+        };
+        const auto commit=[&](Word method,Word value) {
+            ++commits;
+            if(method==0x180) guest_word=value;
+        };
+        const auto result=macro.ExecuteStagedWithEffects(
+            0xe18,std::span<const Word>{},read,allowed,effect,commit,
+            [] {return true;});
+        assert(observed_uncommitted);
+        if(reject_late) {
+            assert(!result.success && commits==0);
+            assert(guest_word==0xdeadbeefU && dram[0]==0xcafefeedU);
+        } else {
+            assert(result.success && commits==3);
+            assert(guest_word==0x4455U && dram[0]==0x4455U);
+        }
+    }
+    std::puts("NS2_STAGED_CBUF_DMA_ROLLBACK_PASS raw=1 commit=1 abort=1");
+}
 static void VerifyStagedRegisterEffects() {
     // All three indirect GPU register mutations are part of the selected
     // C797 method owner. A macro can read them BEFORE its methods commit.
@@ -254,6 +366,8 @@ int main() {
     VerifyInstructionBudget();
     VerifyCodeUploadCursor();
     VerifyStagedRegisterEffects();
+    VerifyStagedCbufOverlay();
+    VerifyStagedCbufDmaRollback();
     // The valid stream exceeds the old staging ceiling but remains well
     // below the interpreter's existing one-million-step loop limit.
     constexpr Word iterations=65540;
@@ -303,6 +417,8 @@ with tempfile.TemporaryDirectory(prefix="ns2-mme-budget-") as tmp:
             raise RuntimeError(f"{cc}: real same-instruction RAW witness missing")
         if "NS2_MME_CODE_UPLOAD_CURSOR_PASS" not in result.stdout:
             raise RuntimeError(f"{cc}: real code-upload cursor witness missing")
+        if "NS2_STAGED_CBUF_OVERLAY_PASS" not in result.stdout or            "NS2_STAGED_CBUF_DMA_ROLLBACK_PASS" not in result.stdout:
+            raise RuntimeError(f"{cc}: real staged CBUF DMA rollback witness missing")
         if "NS2_STAGED_REGISTER_EFFECTS_PASS" not in result.stdout:
             raise RuntimeError(f"{cc}: real staged side-effects witness missing")
         if "NS2_STAGED_LONG_MACRO_PASS" not in result.stdout:

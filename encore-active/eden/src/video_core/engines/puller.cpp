@@ -1137,6 +1137,7 @@ void Puller::CallNative3D(DmaPusher& pusher, u32 method,
         // already-fatal one-line receipt but identify the first DMA fault
         // without exposing guest addresses or dumping macro code.
         const char* native_dma_rejection = nullptr;
+        Tegra::NativeMmeCbufWriteOverlay staged_cbuf_writes;
         const auto mme_dma_effect =
             [&](u32 address, u32 count, std::vector<u32>& fifo,
                 Tegra::NativeAmpereMacroState::DataRam& dram,
@@ -1159,6 +1160,16 @@ void Puller::CallNative3D(DmaPusher& pusher, u32 method,
                     MAXWELL3D_REG_INDEX(const_buffer.buffer),
                     MAXWELL3D_REG_INDEX(const_buffer.offset),
                 };
+                // Maxwell3D::ProcessCBData writes the guest CBUF before a
+                // subsequent TU104 DMA_READ. GPU methods remain atomic until
+                // the entire macro validates; stage only an address/byte
+                // overlay, BEFORE projecting the CBUF cursor's +4 side effect.
+                staged_cbuf_writes.StageIfCbufData(
+                    address, count, readback.cb_data_start,
+                    MAXWELL3D_REG_INDEX(const_buffer.size),
+                    MAXWELL3D_REG_INDEX(const_buffer.address_high),
+                    MAXWELL3D_REG_INDEX(const_buffer.address_low),
+                    readback.cb_data_offset, staged_read);
                 NativeMME::ProjectNative3DRegisterEffects(
                     readback, address, staged_read, staged_register_write);
                 constexpr u32 MemAddressA = 0x154;
@@ -1240,6 +1251,10 @@ void Puller::CallNative3D(DmaPusher& pusher, u32 method,
                     native_dma_rejection = "MME DMA guest mapping changed";
                     return false;
                 }
+                // Preserve same-macro read-after-write: the guest DMA sees
+                // CBUF words emitted earlier in this invocation, without
+                // exposing any of them to actual GPU memory before commit.
+                staged_cbuf_writes.Apply(source, std::span<u32>{data.data(), words});
                 if (address == DmaReadFifoed) {
                     fifo.insert(fifo.end(), data.begin(), data.begin() + words);
                 } else if (ram < dram.size()) {
