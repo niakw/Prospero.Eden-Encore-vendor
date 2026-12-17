@@ -1224,16 +1224,24 @@ private:
     void Open(HLERequestContext& ctx) {
         const auto* p=ctx.CommandBuffer();
         Result result=Kernel::ResultInvalidCombination;
-        if(p[0]==0x75&&p[1]==3&&W(p,2)==Default&&p[4]==1){
+        // Command 101 carries the display's notification index, not a
+        // fixed flag (libounce vi2OpenDisplay / vi2CloseDisplay).
+        // Keep ownership distinct from layer notification indices.
+        if(p[0]==0x75&&p[1]==3&&W(p,2)==Default&&p[4]>0&&p[4]<=Vi2NotificationLimit){
+            const u32 bit=1U<<p[4];
             result=Kernel::ResultInvalidState;
-            if(!m_display){
+            if(!m_display && !(m_slots&bit)){
                 auto root=system.ServiceManager().GetService<VI::IManagerRootService>("vi:m",true);
                 if(root)result=root->GetDisplayService(&m_vi,VI::Policy::Compositor);
                 if(result.IsSuccess()&&m_vi) {
                     u64 id{};result=m_vi->OpenDefaultDisplay(&id);
-                    if(result.IsSuccess())m_display=id;
-                }
-            }else if(m_refs<1024)result=ResultSuccess;
+                    if(result.IsSuccess()){
+                        m_display=id;
+                        m_display_notification=p[4];
+                        m_slots|=bit;
+                    }
+                }else if(result.IsSuccess())result=Kernel::ResultInvalidState;
+            }else if(m_display&&m_display_notification==p[4]&&m_refs<1024)result=ResultSuccess;
             if(result.IsSuccess())++m_refs;
         }
         IPC::ResponseBuilder rb{ctx,2};rb.Push(result.raw);
@@ -1243,13 +1251,23 @@ private:
         Result result=Kernel::ResultInvalidCombination;
         if(p[0]==0x76&&p[1]==2&&W(p,2)==Default){
             result=Kernel::ResultNotFound;
-            if(m_display&&m_refs){
+            if(m_display&&m_vi&&m_refs&&m_display_notification){
                 result=ResultSuccess;
                 if(m_refs==1){
                     result=m_vi->CloseDisplay(*m_display);
                     if(result.IsSuccess())m_display.reset();
                 }
-                if(result.IsSuccess())--m_refs;
+                if(result.IsSuccess()){
+                    // The client waits on this exact index after command
+                    // 102; a successful reply alone never completes close.
+                    const u32 index=*m_display_notification;
+                    --m_refs;
+                    if(!m_refs){
+                        m_slots&=~(1U<<index);
+                        m_display_notification.reset();
+                    }
+                    Signal(index);
+                }
             }
         }
         IPC::ResponseBuilder rb{ctx,2};rb.Push(result.raw);
@@ -1826,6 +1844,7 @@ private:
     u32 m_slots{};
     std::shared_ptr<VI::IApplicationDisplayService> m_vi;
     std::optional<u64> m_display;
+    std::optional<u32> m_display_notification;
     std::optional<u64> m_endpoint;
     u32 m_refs{};
     std::array<u32,32> m_notes{};
