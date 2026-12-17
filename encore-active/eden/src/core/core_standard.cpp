@@ -640,14 +640,16 @@ struct System::Impl {
         core_timing.SyncPause(false);
         Network::CancelPendingSocketOperations();
         kernel.SuspendEmulation(true);
-        // Keep SM's NVDRV factories (and their Module/Container) alive while
-        // the GPU still holds address-space leases. Stop service producers
-        // first, but release GPU channels before the NVMap owner or KProcess.
+        // Match the native Core::System lifetime contract: VI's final
+        // Container destructor may release acquired buffers only after GPU
+        // retirement. The stop token above already quiesces composition.
+        // Keep NVDRV/Host1x alive while the GPU drains its channel leases.
+        gpu_core.reset();
         if (service_manager) service_manager->Close();
         kernel.CloseServices();
-        services.reset();
-        gpu_core.reset();
+        applet_manager.DropPendingProcess();
         if (service_manager) service_manager->ReleaseRegisteredHandlersForShutdown();
+        services.reset();
         kernel.ShutdownCores();
         service_manager.reset();
         fs_controller.Reset();
