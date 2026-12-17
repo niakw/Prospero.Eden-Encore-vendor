@@ -6038,8 +6038,37 @@ def restore_graphics_indirect_upload_successor(name, source):
         "graphics indirect upload predecessor drift", name)
     return source
 
+def restore_masked_mrt_successor(name, source):
+    """Undo only the reviewed masked-MRT successor in a historical audit copy.
+
+    No test hash is updated; old historical SHAs must still match verbatim.
+    """
+    filename = name.split('/')[-1]
+    if filename == 'texture_cache.h':
+        newer = "template <class P>\ntypename P::Framebuffer* TextureCache<P>::GetFramebuffer(u8 color_slots) {\n    if (last_framebuffer_id && last_framebuffer_serial == render_targets_serial &&\n        last_framebuffer_color_slots == color_slots) {\n        return &slot_framebuffers[last_framebuffer_id];\n    }\n    const FramebufferId framebuffer_id =\n        GetFramebufferId(render_targets.WithColorSlots(color_slots));\n    last_framebuffer_id = framebuffer_id;\n    last_framebuffer_serial = render_targets_serial;\n    last_framebuffer_color_slots = color_slots;\n    return &slot_framebuffers[framebuffer_id];\n}\n"
+        older = "template <class P>\ntypename P::Framebuffer* TextureCache<P>::GetFramebuffer() {\n    if (last_framebuffer_id && last_framebuffer_serial == render_targets_serial) {\n        return &slot_framebuffers[last_framebuffer_id];\n    }\n    const FramebufferId framebuffer_id = GetFramebufferId(render_targets);\n    last_framebuffer_id = framebuffer_id;\n    last_framebuffer_serial = render_targets_serial;\n    return &slot_framebuffers[framebuffer_id];\n}\n"
+        if newer in source:
+            assert source.count(newer) == 1 and older not in source, ('masked MRT texture cache drift', filename)
+            source = source.replace(newer, older, 1)
+    if filename in ('vk_graphics_pipeline.cpp', 'vk_graphics_pipeline_cost.cpp'):
+        method = "const Framebuffer* GraphicsPipeline::DrawFramebuffer() const {\n    return texture_cache.GetFramebuffer(color_slots);\n}\n\n"
+        ctor = ("    color_slots = 0;\n"
+                "    for (size_t i = 0; i < key.state.color_formats.size(); ++i) {\n"
+                "        if (key.state.color_formats[i] != static_cast<u8>(Tegra::RenderTargetFormat::NONE)) {\n"
+                "            color_slots |= static_cast<u8>(1U << i);\n"
+                "        }\n"
+                "    }\n")
+        after = 'scheduler.RequestRenderpass(DrawFramebuffer());'
+        before = 'scheduler.RequestRenderpass(texture_cache.GetFramebuffer());'
+        if method in source:
+            assert source.count(method) == 1 and source.count(ctor) == 1 and source.count(after) == 1
+            assert before not in source, ('masked MRT graphics successor drift', filename)
+            source = source.replace(method, '', 1).replace(ctor, '', 1).replace(after, before, 1)
+    return source
+
 def restore_native_root_table_handles(name, source):
     filename = name.split('/')[-1]
+    source = restore_masked_mrt_successor(name, source)
     # Audit-copy only: undo the 17 Dec stride-owner successor before the
     # original root-table predecessor blob is checked. No live code changes.
     if filename in ('vk_graphics_pipeline.cpp', 'vk_graphics_pipeline_cost.cpp'):
