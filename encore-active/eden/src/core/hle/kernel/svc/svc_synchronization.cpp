@@ -103,15 +103,20 @@ Result WaitSynchronization(Core::System& system, int32_t* out_index, u64 user_ha
 
     // Wait on the objects.
 #if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
-    // Only the primary-priority guest waiters are needed for the bounded
-    // stall snapshot. The SVC still owns every reference at this point.
-    if (timeout_ns != 0 && GetCurrentThread(system.Kernel()).GetPriority() <= 44) {
-        Eden::GuestWaitWitness::Record(GetCurrentThread(system.Kernel()).GetThreadId(),
-                                      timeout_ns, static_cast<unsigned>(num_handles),
+    // Store only active handle waits, including lower-priority producers.
+    // The SVC still owns every reference; no pointer escapes this record.
+    const auto witness_tid = GetCurrentThread(system.Kernel()).GetThreadId();
+    const bool record_wait = timeout_ns != 0 && num_handles > 0;
+    if (record_wait) {
+        Eden::GuestWaitWitness::Record(witness_tid, timeout_ns,
+                                      static_cast<unsigned>(num_handles),
                                       objs.data(), handles.data());
     }
 #endif
     Result res = KSynchronizationObject::Wait(system.Kernel(), out_index, objs.data(), num_handles, timeout);
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+    if (record_wait) Eden::GuestWaitWitness::Complete(witness_tid);
+#endif
 
     R_SUCCEED_IF(res == ResultSessionClosed);
     R_RETURN(res);

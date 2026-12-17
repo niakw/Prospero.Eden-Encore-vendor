@@ -68,6 +68,12 @@ void Record(std::uint64_t tid, std::int64_t timeout_ns, unsigned count,
         }
     }
 }
+inline void Complete(std::uint64_t tid) {
+    std::scoped_lock lock{mutex};
+    for (auto& wait : waits) {
+        if (wait.tid == tid) { wait = {}; return; }
+    }
+}
 inline Wait Snapshot(std::uint64_t tid) {
     std::scoped_lock lock{mutex};
     for (const auto& wait : waits) if (wait.tid == tid) return wait;

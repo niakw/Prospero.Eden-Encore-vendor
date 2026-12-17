@@ -1378,6 +1378,18 @@ private:
                 if(result.IsSuccess())mask=c->available;
 #if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
                 std::fputs("EDEN_HOST_FRAME stage=vi2_availability_reply\n", stderr);
+                // The aggregate reply count cannot distinguish free slots
+                // from an empty mask. Sample the actual returned payload.
+                static std::atomic<unsigned> samples{0};
+                const unsigned sample = samples.fetch_add(1, std::memory_order_relaxed) + 1;
+                if (sample <= 16 || (sample & (sample - 1)) == 0) {
+                    std::fprintf(stderr,
+                        "EDEN_HOST_VI2_AVAIL sample=%u token=%#llx mask=%#llx queued=%zu\n",
+                        sample, static_cast<unsigned long long>(c->token),
+                        static_cast<unsigned long long>(mask),
+                        static_cast<std::size_t>(std::ranges::count_if(
+                            c->queued, [](const auto& slot) { return slot.has_value(); })));
+                }
 #endif
             }
         }
