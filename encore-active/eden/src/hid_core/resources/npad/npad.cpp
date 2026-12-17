@@ -741,12 +741,20 @@ void NPad::OnUpdate(Kernel::KernelCore& kernel, const Core::Timing::CoreTiming& 
                 std::strcmp(value, "confirm-late") == 0);
     }();
     if (host_pad_probe) {
+        // The separate, bounded five-confirmation original-race witness
+        // needs its fifth guest edge. Every prior/production profile still
+        // emits the same four receipts, and PS5_NATIVE never compiles this.
+        static const bool five_confirmations = [] {
+            const char* const mode = std::getenv("EDEN_HOST_PAD_GAMEPLAY");
+            return mode && std::strcmp(mode, "menu-five") == 0;
+        }();
         static std::atomic<u64> previous_buttons{0};
         static std::atomic<u32> emitted_edges{0};
         const u64 prior = previous_buttons.exchange(eden_host_published_buttons,
                                                      std::memory_order_relaxed);
         const u64 rising = eden_host_published_buttons & ~prior;
-        if (rising && emitted_edges.fetch_add(1, std::memory_order_relaxed) < 4) {
+        if (rising && emitted_edges.fetch_add(1, std::memory_order_relaxed) <
+                          (five_confirmations ? 5U : 4U)) {
             LOG_INFO(Service_HID,
                      "EDEN_HOST_GUEST_HID_EDGE buttons={:016X} rising={:016X} sample={} wrote={}",
                      eden_host_published_buttons, rising, eden_watchdog_sample,
