@@ -16,6 +16,7 @@
 
 #include "common/range_sets.inc"
 #include "video_core/buffer_cache/buffer_cache_base.h"
+#include "video_core/native_graphics_cbuf_bounds.h"
 #include "video_core/guest_memory.h"
 #include "video_core/host1x/gpu_device_memory_manager.h"
 #include "video_core/texture_cache/util.h"
@@ -1035,29 +1036,48 @@ bool BufferCache<P>::BindGraphicsStorageBuffer(size_t stage, size_t ssbo_index, 
 
     const auto& cbufs = maxwell3d->state.shader_stages[stage];
     const auto& cbuf = cbufs.const_buffers[cbuf_index];
-    // Match compute: a disabled CBUF retains its register address, but
-    // must not source an SSBO. Preserve the reflected descriptor position
-    // and discard guest write tracking for the absent storage buffer.
-    if (!cbuf.enabled) {
-        channel_state->storage_buffers[stage][ssbo_index] = NULL_BINDING;
-        channel_state->written_storage_buffers[stage] &= ~(u64{1} << ssbo_index);
-        return false;
-    }
+    // Native banks 24..31 are lowered into unbound bank 17. Their SSBO
+    // pointer/size words live in the 2-KiB register tables, not at a guest
+    // GMMU address. Keep real bank-17 CBUF ownership authoritative.
+    const bool root_alias = NativeRootTableAlias(cbuf_index, cbuf.enabled);
     auto& binding = channel_state->storage_buffers[stage][ssbo_index];
-    const u32 available = cbuf_offset <= cbuf.size ? cbuf.size - cbuf_offset : 0;
-    const bool has_size_word = available >= 2 * sizeof(u64);
-    if (available < sizeof(u64) ||
-        !IsValidSsboDescriptorAddress(cbuf.address, cbuf_offset,
-                                      has_size_word ? 16 : 8) ||
-        !gpu_memory->IsFullyMappedRange(cbuf.address + cbuf_offset,
-                                        has_size_word ? 16 : 8)) {
+    if (!cbuf.enabled && !root_alias) {
         binding = NULL_BINDING;
         channel_state->written_storage_buffers[stage] &= ~(u64{1} << ssbo_index);
         return false;
     }
-    const GPUVAddr ssbo_addr = cbuf.address + cbuf_offset;
-    binding = StorageBufferBinding(ssbo_addr, cbuf_index, is_written, has_size_word,
-                                   nvn_sized);
+    if (root_alias) {
+        const auto descriptor =
+            NativeRootTableStorageWords(maxwell3d->root_tables, cbuf_offset);
+        if (!descriptor) {
+            binding = NULL_BINDING;
+            channel_state->written_storage_buffers[stage] &= ~(u64{1} << ssbo_index);
+            return false;
+        }
+        // A root-table pointer is native/bare: a neighboring size can extend
+        // its safe mapping reach, never truncate it to an unrelated small
+        // value. StorageBufferBinding still validates VA, mapping and writability.
+        binding = StorageBufferBinding(0, cbuf_index, is_written,
+            descriptor->has_size_word, true,
+            std::optional<u64>{descriptor->address},
+            descriptor->has_size_word ? std::optional<u64>{descriptor->size}
+                                      : std::nullopt);
+    } else {
+        const u32 available = cbuf_offset <= cbuf.size ? cbuf.size - cbuf_offset : 0;
+        const bool has_size_word = available >= 2 * sizeof(u64);
+        if (available < sizeof(u64) ||
+            !IsValidSsboDescriptorAddress(cbuf.address, cbuf_offset,
+                                          has_size_word ? 16 : 8) ||
+            !gpu_memory->IsFullyMappedRange(cbuf.address + cbuf_offset,
+                                            has_size_word ? 16 : 8)) {
+            binding = NULL_BINDING;
+            channel_state->written_storage_buffers[stage] &= ~(u64{1} << ssbo_index);
+            return false;
+        }
+        const GPUVAddr ssbo_addr = cbuf.address + cbuf_offset;
+        binding = StorageBufferBinding(ssbo_addr, cbuf_index, is_written, has_size_word,
+                                       nvn_sized);
+    }
     if (binding.size == 0) {
         // Keep the descriptor position, but an absent resource cannot be written.
         channel_state->written_storage_buffers[stage] &= ~(u64{1} << ssbo_index);
@@ -3627,8 +3647,11 @@ void BufferCache<P>::DeleteBuffer(BufferId buffer_id, bool do_not_mark) {
 template <class P>
 Binding BufferCache<P>::StorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
                                              bool is_written, bool has_size_word,
-                                             bool nvn_sized) const {
-    const GPUVAddr gpu_addr = gpu_memory->Read<u64>(ssbo_addr);
+                                             bool nvn_sized,
+                                             std::optional<u64> resolved_addr,
+                                             std::optional<u64> resolved_size) const {
+    const GPUVAddr gpu_addr = resolved_addr ? *resolved_addr
+                                            : gpu_memory->Read<u64>(ssbo_addr);
 
     // The address originates from guest CBUF bytes. A nonzero pointer can
     // still be outside this Maxwell/Ampere address space; do not query the
@@ -3643,7 +3666,10 @@ Binding BufferCache<P>::StorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
             u64{gpu_memory->GetMemoryLayoutSize(gpu_addr)}, u64{~u32{0}}));
         // Native bare-pointer records may end after the first u64. Never
         // interpret the next CBUF's word as this descriptor's size.
-        const u64 next_qword = has_size_word ? gpu_memory->Read<u64>(ssbo_addr + 8) : 0;
+        const u64 next_qword = has_size_word
+            ? (resolved_addr ? resolved_size.value_or(0)
+                             : gpu_memory->Read<u64>(ssbo_addr + 8))
+            : 0;
         const u32 packed_size = static_cast<u32>(next_qword);
         const bool next_qword_is_size = static_cast<u32>(next_qword >> 32) == 0 &&
                                         packed_size != 0 &&

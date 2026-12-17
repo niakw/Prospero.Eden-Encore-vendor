@@ -623,7 +623,9 @@ private:
 
     [[nodiscard]] Binding StorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
                                                bool is_written, bool has_size_word,
-                                               bool nvn_sized = false) const;
+                                               bool nvn_sized = false,
+                                               std::optional<u64> resolved_addr = std::nullopt,
+                                               std::optional<u64> resolved_size = std::nullopt) const;
 
     [[nodiscard]] TextureBufferBinding GetTextureBufferBinding(GPUVAddr gpu_addr, u32 size,
                                                                PixelFormat format);

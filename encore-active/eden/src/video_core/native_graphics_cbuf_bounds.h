@@ -44,4 +44,33 @@ template <typename RootTables>
     }
     return roots.tables[offset / 256][(offset % 256) / sizeof(std::uint32_t)];
 }
+// Root-table SSBO descriptors are register bytes, never GMMU addresses.
+// An eight-byte pointer at the end of the last table is legal; a size word
+// is used only when its entire eight bytes are present.
+struct NativeRootTableStorageDescriptor {
+    std::uint64_t address{};
+    std::uint64_t size{};
+    bool has_size_word{};
+};
+template <typename RootTables>
+[[nodiscard]] constexpr std::optional<NativeRootTableStorageDescriptor>
+NativeRootTableStorageWords(const RootTables& roots, std::uint32_t offset) noexcept {
+    constexpr std::uint64_t bytes = sizeof(roots.tables);
+    if (!roots.loaded || (offset & 3U) != 0 ||
+        std::uint64_t{offset} > bytes - sizeof(std::uint64_t)) {
+        return std::nullopt;
+    }
+    const auto read_u64 = [&](std::uint32_t at) {
+        const std::uint64_t lo = *NativeRootTableWord(roots, at);
+        const std::uint64_t hi = *NativeRootTableWord(roots, at + 4);
+        return lo | (hi << 32);
+    };
+    NativeRootTableStorageDescriptor out{};
+    out.address = read_u64(offset);
+    out.has_size_word = std::uint64_t{offset} <= bytes - 2 * sizeof(std::uint64_t);
+    if (out.has_size_word) {
+        out.size = read_u64(offset + 8);
+    }
+    return out;
+}
 } // namespace VideoCommon
