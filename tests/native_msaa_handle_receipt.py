@@ -7205,6 +7205,18 @@ def restore_fc27_idempotent_phi_provenance(name, source):
 
 
 def restore_packed_r16(name, source):
+    # Lichii #3471 inserted exactly one indexed-store output mask in the
+    # active shader reflection ABI. Older NS1 attribute receipts operate on
+    # an in-memory view without it; keep the exact predecessor SHA sealed.
+    if name.split('/')[-1] == "shader_info.h" and (
+        blob(source.encode()) == "d3f79dbaf0670b9575bcb6786d113ce3ae7e5b33"
+    ):
+        marker = ("    // The guest output map: the only outputs an indexed store may address.\n"
+                  "    VaryingState indexed_stores;\n")
+        assert source.count(marker) == 1
+        source = source.replace(marker, "", 1)
+        assert blob(source.encode()) == "1ae5b9cc3f30d4dd58059f5f90ec1fee3103ea26", (
+            "indexed-output mask ABI predecessor drift", blob(source.encode()))
     # The FC27 null-TIC / indexed-output compiler changes require a new
     # native Vulkan environment-cache generation. For historical shader
     # receipts, reconstruct the exact previous owner *before* all existing
