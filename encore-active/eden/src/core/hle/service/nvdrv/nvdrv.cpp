@@ -5,6 +5,8 @@
 // SPDX-FileCopyrightText: 2021 Skyline Team and Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <atomic>
+#include <cstdio>
 #include <utility>
 
 #include <fmt/ranges.h>
@@ -230,6 +232,16 @@ NvResult Module::VerifyFD(DeviceFD fd) const {
 }
 
 DeviceFD Module::Open(const std::string& device_name, NvCore::SessionId session_id) {
+#ifdef PS5_NATIVE
+    const auto trace_open = [&device_name](DeviceFD opened_fd) {
+        static std::atomic<unsigned> trace_count{};
+        const auto n = trace_count.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (n <= 96 || (n & (n - 1)) == 0) {
+            std::fprintf(stderr, "EDEN_NS2_NVD_OPEN device=%s fd=%d count=%u\n",
+                         device_name.c_str(), opened_fd, n);
+        }
+    };
+#endif
     auto it = builders.find(device_name);
     const auto* session = container.GetSession(session_id);
     const bool is_switch2_session =
@@ -251,6 +263,9 @@ DeviceFD Module::Open(const std::string& device_name, NvCore::SessionId session_
             open_files.erase(fd);
             throw;
         }
+#ifdef PS5_NATIVE
+        trace_open(fd);
+#endif
         return fd;
     }
     if (it == builders.end()) {
@@ -274,6 +289,9 @@ DeviceFD Module::Open(const std::string& device_name, NvCore::SessionId session_
         throw;
     }
 
+#ifdef PS5_NATIVE
+    trace_open(fd);
+#endif
     return fd;
 }
 
@@ -291,7 +309,21 @@ NvResult Module::Ioctl1(DeviceFD fd, Ioctl command, std::span<const u8> input,
         return NvResult::NotImplemented;
     }
 
-    return itr->second->Ioctl1(fd, command, input, output);
+    const NvResult result = itr->second->Ioctl1(fd, command, input, output);
+#ifdef PS5_NATIVE
+    if (result != NvResult::Success) {
+        static std::atomic<unsigned> failure_count{};
+        const auto n = failure_count.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (n <= 64 || (n & (n - 1)) == 0) {
+            std::fprintf(stderr,
+                         "EDEN_NS2_NVD_IOCTL_FAIL op=1 fd=%d ioctl=%08X in=%zu out=%zu "
+                         "result=%u count=%u\n",
+                         fd, command.raw, input.size(), output.size(),
+                         static_cast<unsigned>(result), n);
+        }
+    }
+#endif
+    return result;
 }
 
 NvResult Module::Ioctl2(DeviceFD fd, Ioctl command, std::span<const u8> input,
@@ -308,7 +340,21 @@ NvResult Module::Ioctl2(DeviceFD fd, Ioctl command, std::span<const u8> input,
         return NvResult::NotImplemented;
     }
 
-    return itr->second->Ioctl2(fd, command, input, inline_input, output);
+    const NvResult result = itr->second->Ioctl2(fd, command, input, inline_input, output);
+#ifdef PS5_NATIVE
+    if (result != NvResult::Success) {
+        static std::atomic<unsigned> failure_count{};
+        const auto n = failure_count.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (n <= 64 || (n & (n - 1)) == 0) {
+            std::fprintf(stderr,
+                         "EDEN_NS2_NVD_IOCTL_FAIL op=2 fd=%d ioctl=%08X in=%zu inl=%zu "
+                         "out=%zu result=%u count=%u\n",
+                         fd, command.raw, input.size(), inline_input.size(), output.size(),
+                         static_cast<unsigned>(result), n);
+        }
+    }
+#endif
+    return result;
 }
 
 NvResult Module::Ioctl3(DeviceFD fd, Ioctl command, std::span<const u8> input, std::span<u8> output,
@@ -325,7 +371,21 @@ NvResult Module::Ioctl3(DeviceFD fd, Ioctl command, std::span<const u8> input, s
         return NvResult::NotImplemented;
     }
 
-    return itr->second->Ioctl3(fd, command, input, output, inline_output);
+    const NvResult result = itr->second->Ioctl3(fd, command, input, output, inline_output);
+#ifdef PS5_NATIVE
+    if (result != NvResult::Success) {
+        static std::atomic<unsigned> failure_count{};
+        const auto n = failure_count.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (n <= 64 || (n & (n - 1)) == 0) {
+            std::fprintf(stderr,
+                         "EDEN_NS2_NVD_IOCTL_FAIL op=3 fd=%d ioctl=%08X in=%zu out=%zu "
+                         "inl_out=%zu result=%u count=%u\n",
+                         fd, command.raw, input.size(), output.size(),
+                         inline_output.size(), static_cast<unsigned>(result), n);
+        }
+    }
+#endif
+    return result;
 }
 
 NvResult Module::Close(DeviceFD fd) {

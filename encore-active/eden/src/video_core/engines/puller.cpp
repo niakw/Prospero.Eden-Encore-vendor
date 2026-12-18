@@ -1834,6 +1834,20 @@ void Puller::ProcessNativeComputeReportSemaphore(DmaPusher& pusher, u32 control)
     const bool reduction_enabled = (control & (1U << 3)) != 0;
     const std::size_t write_bytes =
         (reduction_enabled || one_word) ? sizeof(u32) : 16U;
+    // Donkey Kong Bananza programs SET_REPORT_SEMAPHORE_A-D with a cleared
+    // address and operation=0 (release) at startup: operation=0 address=0x0.
+    // A cleared address cannot name guest memory, so the report has no
+    // observable destination. Lichii/EglantinePS5 do not fail the channel on
+    // this encoding; aborting the submission leaves the title stuck. Ignore
+    // only this exact no-op encoding; any nonzero address or other operation
+    // keeps the strict admission below.
+    if (address == 0 && operation == 0) {
+        LOG_WARNING(HW_GPU,
+                    "Native Compute report semaphore ignored: null address no-op "
+                    "control={:#x} regs={:#x},{:#x},{:#x}",
+                    control, regs[0x6c0], regs[0x6c1], regs[0x6c2]);
+        return;
+    }
     if ((operation != 0 && operation != 2) ||
         !Tegra::NativeComputeSemaphoreSpanValid(address, write_bytes) ||
         !memory->IsFullyMappedRange(address, write_bytes)) {

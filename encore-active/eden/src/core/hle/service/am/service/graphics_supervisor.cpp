@@ -332,18 +332,25 @@ private:
             : syncpoint < HostSyncpoints
                 ? static_cast<u64>(manager.GetGuestSyncpointValue(syncpoint))
                 : std::numeric_limits<u64>::max();
-#ifndef PS5_NATIVE
-        // Bounded host qualification: correlate the queried producer with
-        // NVDRV's reserved target, without changing counter semantics.
+        // Bounded qualification: correlate the queried producer with NVDRV's
+        // reserved target, without changing counter semantics.
         const auto sample = ++m_counter_queries;
         if (sample <= 32 || (sample & (sample - 1)) == 0) {
+#ifdef PS5_NATIVE
+            std::fprintf(stderr,
+                "EDEN_NS2_SYNCPT_QUERY sample=%u id=%u guest=%llu retired=%u\n",
+                sample, syncpoint, static_cast<unsigned long long>(value),
+                syncpoint < HostSyncpoints
+                    ? system.Host1x().GetSyncpointManager().GetHostSyncpointValue(syncpoint)
+                    : 0U);
+#else
             LOG_INFO(Service_NVDRV, "EDEN_HOST_NS2_SYNCPT_QUERY sample={} id={} guest={} retired={}",
                      sample, syncpoint, value,
                      syncpoint < HostSyncpoints
                          ? system.Host1x().GetSyncpointManager().GetHostSyncpointValue(syncpoint)
                          : 0U);
-        }
 #endif
+        }
         NativeTipcReplyWords(ctx, {static_cast<u32>(value), static_cast<u32>(value >> 32),
                                    display_release ? 1U : 0U});
     }
@@ -388,6 +395,31 @@ private:
         const u32 slot = wait->slot;
         const u32 syncpoint = wait->id;
         const u64 value = wait->threshold;
+#ifdef PS5_NATIVE
+        {
+            static std::atomic<u32> wait_trace{};
+            const auto n = wait_trace.fetch_add(1, std::memory_order_relaxed) + 1;
+            if (n <= 48 || (n & (n - 1)) == 0) {
+                auto& trace_manager = system.Host1x().GetSyncpointManager();
+                const bool host_id =
+                    syncpoint < Tegra::Host1x::SyncpointManager::NUM_MAX_SYNCPOINTS;
+                const bool native_id =
+                    syncpoint < Tegra::Host1x::SyncpointManager::NativeSyncpointCount;
+                std::fprintf(stderr,
+                    "EDEN_NS2_SYNCPT_WAIT slot=%u id=%u target=%llu wide=%u "
+                    "guest=%u host=%u native=%llu count=%u\n",
+                    slot, syncpoint, static_cast<unsigned long long>(value),
+                    unsigned(wait->wide),
+                    host_id ? trace_manager.GetGuestSyncpointValue(syncpoint) : 0U,
+                    host_id ? trace_manager.GetHostSyncpointValue(syncpoint) : 0U,
+                    native_id
+                        ? static_cast<unsigned long long>(
+                              trace_manager.GetNativeGuestSyncpointValue(syncpoint))
+                        : 0ULL,
+                    n);
+            }
+        }
+#endif
         auto* event = EventFor(slot);
         if (!event) {
             IPC::ResponseBuilder rb{ctx, 2};
@@ -468,9 +500,7 @@ private:
     u32 m_configured_slots{MaxSlots};
     std::shared_ptr<SharedState> m_shared = std::make_shared<SharedState>();
     std::atomic<u32> m_trace_count{};
-#ifndef PS5_NATIVE
     u64 m_counter_queries{};
-#endif
 };
 
 struct NativeSyncptState : std::enable_shared_from_this<NativeSyncptState> {
