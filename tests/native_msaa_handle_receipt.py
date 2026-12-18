@@ -7212,8 +7212,8 @@ def restore_packed_r16(name, source):
     if name.split('/')[-1] == "texture_pass.cpp" and (
         blob(source.encode()) == "c1b369b865e434a63efd00c209e591531d2f6f42"
     ):
-        begin = "        case IR::Opcode::BitFieldInsert: {\\n"
-        end = "        case IR::Opcode::ISub32: {\\n"
+        begin = "        case IR::Opcode::BitFieldInsert: {\n"
+        end = "        case IR::Opcode::ISub32: {\n"
         assert source.count(begin) == 1 and source.count(end) == 1, (
             "FC27 bitfield Phi inverse anchors drift")
         first = source.index(begin)
