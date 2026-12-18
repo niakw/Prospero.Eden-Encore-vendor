@@ -1,0 +1,23 @@
+name: tmp-ns2-patch
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Apply engine patch
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/niakw/ProsperoEden-Encore/freebuff/7a2bc7308ece49d1ae9e644d/.github/ns2_vendor_patch.diff -o /tmp/ns2.diff
+          git apply --check /tmp/ns2.diff
+          git apply /tmp/ns2.diff
+          git -c user.name='Eden Encore Agent' -c user.email='agent@users.noreply.github.com' commit -am 'NS2: DKB null report semaphore no-op; syncpt/NVDRV diagnostics'
+          git push
+      - name: Remove temporary workflow
+        run: |
+          git rm .github/workflows/tmp-ns2-patch.yml
+          git -c user.name='Eden Encore Agent' -c user.email='agent@users.noreply.github.com' commit -m 'tmp: remove workflow'
+          git push
