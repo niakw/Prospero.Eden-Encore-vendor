@@ -21,21 +21,21 @@ jobs:
           while read -r sha path; do
             test "$(git hash-object "$path")" = "$sha" || { echo "blob mismatch $path"; exit 1; }
           done <<'HASHES'
-e82057f7b6e743fdf3e55a3ab59b7f2e81212df3 encore-active/eden/src/shader_recompiler/environment.h
-63c01417c6049540624aa9f7e4fba8bb1cc53deb encore-active/eden/src/shader_recompiler/ir_opt/texture_pass.cpp
-307fc5b1012fd7d431e5ad742cfc15a165c06fc7 encore-active/eden/src/shader_recompiler/shader_info.h
-7c906a3170a07aaa07918ae38223f473f6c5e0c7 encore-active/eden/src/video_core/CMakeLists.txt
-8785a347a736feb3adbd0a7a018325ee0e669c8c encore-active/eden/src/video_core/shader_handle_program.h
-4f23ba2a632efd143af658775158e0091928777c encore-active/eden/src/video_core/renderer_opengl/gl_compute_pipeline.cpp
-c82545a4f4821b3b0eaf3907bdf3ce688efe13cf encore-active/eden/src/video_core/renderer_opengl/gl_graphics_pipeline.cpp
-73a53c23ba5168ef8c57cff91e9b16940f7d3673 encore-active/eden/src/video_core/renderer_vulkan/vk_compute_pipeline.cpp
-d016a5e8cee5c4a3d81788aa0d9ee382a61fcc79 encore-active/eden/src/video_core/renderer_vulkan/vk_compute_pipeline_cost.cpp
-01615e31f1de6e5c88909b13d8ebef7b83822b1d encore-active/eden/src/video_core/renderer_vulkan/vk_graphics_pipeline.cpp
-1b2f33ae15d138fa25ce4127f676782006bd2edd encore-active/eden/src/video_core/renderer_vulkan/vk_graphics_pipeline_cost.cpp
-143ac95257f27f7dcc8977b4daddc21d80069271 tests/fc27_bindless_zero_mask_host.py
-da1c92ba44e1b3b8c06791a3526ec5554fadc9df tests/fc27_handle_phi_effective_mask_host.py
-ef531664599e3859751bef457e68a2f416b675ba tests/native_msaa_handle_receipt.py
-f25eee2e869772051269a2bed93b786d81c864ef tests/ns1_r23_35_attribute_handle.py
+          e82057f7b6e743fdf3e55a3ab59b7f2e81212df3 encore-active/eden/src/shader_recompiler/environment.h
+          63c01417c6049540624aa9f7e4fba8bb1cc53deb encore-active/eden/src/shader_recompiler/ir_opt/texture_pass.cpp
+          307fc5b1012fd7d431e5ad742cfc15a165c06fc7 encore-active/eden/src/shader_recompiler/shader_info.h
+          7c906a3170a07aaa07918ae38223f473f6c5e0c7 encore-active/eden/src/video_core/CMakeLists.txt
+          8785a347a736feb3adbd0a7a018325ee0e669c8c encore-active/eden/src/video_core/shader_handle_program.h
+          4f23ba2a632efd143af658775158e0091928777c encore-active/eden/src/video_core/renderer_opengl/gl_compute_pipeline.cpp
+          c82545a4f4821b3b0eaf3907bdf3ce688efe13cf encore-active/eden/src/video_core/renderer_opengl/gl_graphics_pipeline.cpp
+          73a53c23ba5168ef8c57cff91e9b16940f7d3673 encore-active/eden/src/video_core/renderer_vulkan/vk_compute_pipeline.cpp
+          d016a5e8cee5c4a3d81788aa0d9ee382a61fcc79 encore-active/eden/src/video_core/renderer_vulkan/vk_compute_pipeline_cost.cpp
+          01615e31f1de6e5c88909b13d8ebef7b83822b1d encore-active/eden/src/video_core/renderer_vulkan/vk_graphics_pipeline.cpp
+          1b2f33ae15d138fa25ce4127f676782006bd2edd encore-active/eden/src/video_core/renderer_vulkan/vk_graphics_pipeline_cost.cpp
+          143ac95257f27f7dcc8977b4daddc21d80069271 tests/fc27_bindless_zero_mask_host.py
+          da1c92ba44e1b3b8c06791a3526ec5554fadc9df tests/fc27_handle_phi_effective_mask_host.py
+          ef531664599e3859751bef457e68a2f416b675ba tests/native_msaa_handle_receipt.py
+          f25eee2e869772051269a2bed93b786d81c864ef tests/ns1_r23_35_attribute_handle.py
           HASHES
       - name: Run focused FC27 handle program and historical source checks
         run: |
