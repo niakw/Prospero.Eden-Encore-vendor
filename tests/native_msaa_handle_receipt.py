@@ -7205,6 +7205,24 @@ def restore_fc27_idempotent_phi_provenance(name, source):
 
 
 def restore_packed_r16(name, source):
+    # Audit-only inverse of the *whole-file authenticated* native Phi
+    # bitfield identity extension. Historical FC27 receipts must still see
+    # their byte-identical predecessor, never a relaxed source fingerprint.
+    # This never touches the selected C++ shader runtime or source fixture.
+    if name.split('/')[-1] == "texture_pass.cpp" and (
+        blob(source.encode()) == "c1b369b865e434a63efd00c209e591531d2f6f42"
+    ):
+        begin = "        case IR::Opcode::BitFieldInsert: {\\n"
+        end = "        case IR::Opcode::ISub32: {\\n"
+        assert source.count(begin) == 1 and source.count(end) == 1, (
+            "FC27 bitfield Phi inverse anchors drift")
+        first = source.index(begin)
+        last = source.index(end, first)
+        assert first < last, "FC27 bitfield Phi inverse order changed"
+        historical = source[:first] + source[last:]
+        assert blob(historical.encode()) == "b88925acc46947d656a5befeaf42bdce3033e2f9", (
+            "FC27 bitfield Phi predecessor drift", blob(historical.encode()))
+        source = historical
     # Lichii #3471 inserted exactly one indexed-store output mask in the
     # active shader reflection ABI. Older NS1 attribute receipts operate on
     # an in-memory view without it; keep the exact predecessor SHA sealed.
