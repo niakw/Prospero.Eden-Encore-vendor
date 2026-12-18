@@ -991,13 +991,34 @@ bool IsUnchangedPhiBackedge(IR::Value incoming, const IR::Inst* phi) {
         case IR::Opcode::UMin32:
         case IR::Opcode::UMax32:
         case IR::Opcode::SMin32:
-        case IR::Opcode::SMax32:
-            // Ordered min/max also preserve an identical loop value.
-            // Signedness and runtime CBUF contents cannot affect x op x.
-            if (SkipMaskedPhiIdentityAlias(source->Arg(0)) != phi ||
-                SkipMaskedPhiIdentityAlias(source->Arg(1)) != phi) return false;
+        case IR::Opcode::SMax32: {
+            // Ordered min/max also preserve an identical loop value, and an
+            // immediate neutral bound preserves every 32-bit word:
+            // UMin(~0), UMax(0), SMin(INT_MAX), SMax(INT_MIN). Signedness
+            // and runtime CBUF contents cannot change those identities.
+            const u32 neutral = source->GetOpcode() == IR::Opcode::UMin32 ? ~u32{0} :
+                                source->GetOpcode() == IR::Opcode::UMax32 ? 0U :
+                                source->GetOpcode() == IR::Opcode::SMin32 ? 0x7FFFFFFFU :
+                                                                           0x80000000U;
+            const auto is_phi = [&](IR::Value operand) {
+                return SkipMaskedPhiIdentityAlias(operand) == phi;
+            };
+            const auto is_neutral = [&](IR::Value operand) {
+                return operand.IsImmediate() && operand.Type() == IR::Type::U32 &&
+                       operand.U32() == neutral;
+            };
+            if (is_phi(source->Arg(0)) && is_neutral(source->Arg(1))) {
+                incoming = source->Arg(0);
+                break;
+            }
+            if (is_phi(source->Arg(1)) && is_neutral(source->Arg(0))) {
+                incoming = source->Arg(1);
+                break;
+            }
+            if (!is_phi(source->Arg(0)) || !is_phi(source->Arg(1))) return false;
             incoming = source->Arg(0);
             break;
+        }
         case IR::Opcode::BitwiseXor32:
         case IR::Opcode::IAdd32:
             if (!follow_neutral_binary(0)) return false;
@@ -1020,16 +1041,23 @@ bool IsUnchangedPhiBackedge(IR::Value incoming, const IR::Inst* phi) {
             break;
         case IR::Opcode::BitFieldInsert: {
             // The IR's bitfield insertion has no effect when the inserted
-            // field is empty or begins after the 32-bit destination.
-            // Ignore the inserted value ONLY after proving those immediate
-            // bounds; a nonempty field may alter the handle on each loop.
+            // field is empty or begins after the 32-bit destination, and it
+            // yields the inserted word when the whole 32-bit word is written
+            // at offset zero. Prove those immediate bounds first; a partial
+            // field may alter the handle on each loop.
             const IR::Value offset = source->Arg(2).Resolve();
             const IR::Value count = source->Arg(3).Resolve();
             if (!offset.IsImmediate() || !count.IsImmediate() ||
-                offset.Type() != IR::Type::U32 || count.Type() != IR::Type::U32 ||
-                (count.U32() != 0 && offset.U32() < 32)) return false;
-            incoming = source->Arg(0);
-            break;
+                offset.Type() != IR::Type::U32 || count.Type() != IR::Type::U32) return false;
+            if (count.U32() == 0 || offset.U32() >= 32) {
+                incoming = source->Arg(0);
+                break;
+            }
+            if (offset.U32() == 0 && count.U32() >= 32) {
+                incoming = source->Arg(1);
+                break;
+            }
+            return false;
         }
         case IR::Opcode::BitFieldUExtract:
         case IR::Opcode::BitFieldSExtract: {

@@ -7205,6 +7205,98 @@ def restore_fc27_idempotent_phi_provenance(name, source):
 
 
 def restore_packed_r16(name, source):
+    # Audit-only inverse of the whole-file authenticated native Phi neutral
+    # min/max and full-width insertion identity extension. Historical FC27
+    # receipts must still see their byte-identical predecessor, never a
+    # relaxed source fingerprint. This never touches the selected C++ shader
+    # runtime or source fixture.
+    if name.split('/')[-1] == "texture_pass.cpp" and (
+        blob(source.encode()) == "60265a5a3f1b71000f5189e876c50e7e3610d168"
+    ):
+        minmax_new = '''        case IR::Opcode::UMin32:
+        case IR::Opcode::UMax32:
+        case IR::Opcode::SMin32:
+        case IR::Opcode::SMax32: {
+            // Ordered min/max also preserve an identical loop value, and an
+            // immediate neutral bound preserves every 32-bit word:
+            // UMin(~0), UMax(0), SMin(INT_MAX), SMax(INT_MIN). Signedness
+            // and runtime CBUF contents cannot change those identities.
+            const u32 neutral = source->GetOpcode() == IR::Opcode::UMin32 ? ~u32{0} :
+                                source->GetOpcode() == IR::Opcode::UMax32 ? 0U :
+                                source->GetOpcode() == IR::Opcode::SMin32 ? 0x7FFFFFFFU :
+                                                                           0x80000000U;
+            const auto is_phi = [&](IR::Value operand) {
+                return SkipMaskedPhiIdentityAlias(operand) == phi;
+            };
+            const auto is_neutral = [&](IR::Value operand) {
+                return operand.IsImmediate() && operand.Type() == IR::Type::U32 &&
+                       operand.U32() == neutral;
+            };
+            if (is_phi(source->Arg(0)) && is_neutral(source->Arg(1))) {
+                incoming = source->Arg(0);
+                break;
+            }
+            if (is_phi(source->Arg(1)) && is_neutral(source->Arg(0))) {
+                incoming = source->Arg(1);
+                break;
+            }
+            if (!is_phi(source->Arg(0)) || !is_phi(source->Arg(1))) return false;
+            incoming = source->Arg(0);
+            break;
+        }
+'''
+        minmax_old = '''        case IR::Opcode::UMin32:
+        case IR::Opcode::UMax32:
+        case IR::Opcode::SMin32:
+        case IR::Opcode::SMax32:
+            // Ordered min/max also preserve an identical loop value.
+            // Signedness and runtime CBUF contents cannot affect x op x.
+            if (SkipMaskedPhiIdentityAlias(source->Arg(0)) != phi ||
+                SkipMaskedPhiIdentityAlias(source->Arg(1)) != phi) return false;
+            incoming = source->Arg(0);
+            break;
+'''
+        insert_new = '''        case IR::Opcode::BitFieldInsert: {
+            // The IR's bitfield insertion has no effect when the inserted
+            // field is empty or begins after the 32-bit destination, and it
+            // yields the inserted word when the whole 32-bit word is written
+            // at offset zero. Prove those immediate bounds first; a partial
+            // field may alter the handle on each loop.
+            const IR::Value offset = source->Arg(2).Resolve();
+            const IR::Value count = source->Arg(3).Resolve();
+            if (!offset.IsImmediate() || !count.IsImmediate() ||
+                offset.Type() != IR::Type::U32 || count.Type() != IR::Type::U32) return false;
+            if (count.U32() == 0 || offset.U32() >= 32) {
+                incoming = source->Arg(0);
+                break;
+            }
+            if (offset.U32() == 0 && count.U32() >= 32) {
+                incoming = source->Arg(1);
+                break;
+            }
+            return false;
+        }
+'''
+        insert_old = '''        case IR::Opcode::BitFieldInsert: {
+            // The IR's bitfield insertion has no effect when the inserted
+            // field is empty or begins after the 32-bit destination.
+            // Ignore the inserted value ONLY after proving those immediate
+            // bounds; a nonempty field may alter the handle on each loop.
+            const IR::Value offset = source->Arg(2).Resolve();
+            const IR::Value count = source->Arg(3).Resolve();
+            if (!offset.IsImmediate() || !count.IsImmediate() ||
+                offset.Type() != IR::Type::U32 || count.Type() != IR::Type::U32 ||
+                (count.U32() != 0 && offset.U32() < 32)) return false;
+            incoming = source->Arg(0);
+            break;
+        }
+'''
+        assert source.count(minmax_new) == 1 and source.count(insert_new) == 1, (
+            "FC27 neutral min/max Phi inverse anchors drift")
+        historical = source.replace(minmax_new, minmax_old, 1).replace(insert_new, insert_old, 1)
+        assert blob(historical.encode()) == "c1b369b865e434a63efd00c209e591531d2f6f42", (
+            "FC27 neutral min/max Phi predecessor drift", blob(historical.encode()))
+        source = historical
     # Audit-only inverse of the *whole-file authenticated* native Phi
     # bitfield identity extension. Historical FC27 receipts must still see
     # their byte-identical predecessor, never a relaxed source fingerprint.
