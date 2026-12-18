@@ -1,0 +1,88 @@
+name: FC27 Phi neutral bounds identity (temporary apply)
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  apply-and-verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Apply reviewed FC27 Phi identity patch and verify exact source blobs
+        run: |
+          set -eu
+          cat > /tmp/fc27.b64 <<'B64'
+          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
+          ETAAAA==
+          B64
+          base64 -d /tmp/fc27.b64 | gunzip > /tmp/fc27_phi_identity.patch
+          git apply /tmp/fc27_phi_identity.patch
+          test "$(git hash-object encore-active/eden/src/shader_recompiler/ir_opt/texture_pass.cpp)" = "60265a5a3f1b71000f5189e876c50e7e3610d168"
+          test "$(git hash-object tests/fixtures/fc27_phi_backedge_owner.cpp)" = "c2e77111214c337dbfa664c0784257861152a3bc"
+          test "$(git hash-object tests/native_msaa_handle_receipt.py)" = "d4f3a526d022376ea8b7966e9e7b99e110cf7dcb"
+      - name: Run focused FC27 and historical receipt host checks
+        run: |
+          set -eu
+          python3 -B tests/fc27_phi_select_identity_host.py
+          python3 -B tests/fc27_bindless_zero_mask_host.py
+          python3 -B tests/fc27_wide_cbuf_lane_host.py
+          python3 -B tests/fc27_dynamic_texture_static_sampler_host.py
+          python3 -B tests/fc27_handle_phi_effective_mask_host.py
+          python3 -B tests/fc27_xmad_pointer_fold_host.py
+          python3 -B tests/ns1_r23_35_attribute_handle.py
+          python3 -B tests/ns1_r23_58_bindless_phi.py
+          python3 -B tests/ns1_r23_58_conditional_phi.py
+          python3 -B tests/ns1_r23_2_depth_clip.py
+          python3 -B tests/ns2_dynamic_texture_found_bit_limit_host.py
+      - name: Commit the applied fix and remove this temporary workflow
+        run: |
+          set -eu
+          git rm -q .github/workflows/fc27-phi-identity-neutral-bounds-apply.yml
+          git add -A
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -q -m "Prove neutral min/max bounds and full-word insertion through FC27 loop Phi handles"
+          git push origin HEAD:main
