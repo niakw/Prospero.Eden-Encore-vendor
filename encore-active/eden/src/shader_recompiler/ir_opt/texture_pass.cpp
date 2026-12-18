@@ -1018,6 +1018,31 @@ bool IsUnchangedPhiBackedge(IR::Value incoming, const IR::Inst* phi) {
         case IR::Opcode::IMul32:
             if (!follow_neutral_binary(1)) return false;
             break;
+        case IR::Opcode::BitFieldInsert: {
+            // The IR's bitfield insertion has no effect when the inserted
+            // field is empty or begins after the 32-bit destination.
+            // Ignore the inserted value ONLY after proving those immediate
+            // bounds; a nonempty field may alter the handle on each loop.
+            const IR::Value offset = source->Arg(2).Resolve();
+            const IR::Value count = source->Arg(3).Resolve();
+            if (!offset.IsImmediate() || !count.IsImmediate() ||
+                offset.Type() != IR::Type::U32 || count.Type() != IR::Type::U32 ||
+                (count.U32() != 0 && offset.U32() < 32)) return false;
+            incoming = source->Arg(0);
+            break;
+        }
+        case IR::Opcode::BitFieldUExtract:
+        case IR::Opcode::BitFieldSExtract: {
+            // Extracting all 32 bits at offset zero is an identity for both
+            // signed and unsigned reads. Partial/variable fields are not.
+            const IR::Value offset = source->Arg(1).Resolve();
+            const IR::Value count = source->Arg(2).Resolve();
+            if (!offset.IsImmediate() || !count.IsImmediate() ||
+                offset.Type() != IR::Type::U32 || count.Type() != IR::Type::U32 ||
+                offset.U32() != 0 || count.U32() < 32) return false;
+            incoming = source->Arg(0);
+            break;
+        }
         case IR::Opcode::ISub32: {
             // x - 0 == x; 0 - x is NOT an identity.
             const IR::Value rhs = source->Arg(1).Resolve();
