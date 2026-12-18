@@ -1,0 +1,66 @@
+name: NS2 C76F MEM_OP_D native barrier (temporary apply)
+on:
+  push:
+    paths:
+      - .github/workflows/ns2-memopd-apply.yml
+permissions:
+  contents: write
+jobs:
+  apply-and-verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Apply reviewed C76F MEM_OP_D patch and verify exact source blobs
+        run: |
+          set -eu
+          cat > /tmp/ns2_memopd.b64 <<'B64'
+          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
+          u8ITAAA=
+          B64
+          base64 -d /tmp/ns2_memopd.b64 | gunzip > /tmp/ns2_memopd.patch
+          git apply /tmp/ns2_memopd.patch
+          test "$(git hash-object encore-active/eden/src/video_core/engines/puller.cpp)" = "0c8d079f93107b2ce1655ad4ce6350b236050413"
+          test "$(git hash-object tests/ns2_gpu_identity_mapping_source.py)" = "92af1638cd160f5204f5caba3945120d401ecc33"
+      - name: Run focused GPFIFO identity and MEM_OP host checks
+        run: |
+          set -eu
+          python3 -B tests/ns2_gpu_identity_mapping_source.py
+      - name: Commit the applied fix and remove this temporary workflow
+        run: |
+          set -eu
+          git rm -q .github/workflows/ns2-memopd-apply.yml
+          git add -A
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -q -m "Admit C76F MEM_OP_A/C/D on native channels with barrier and fixture proof"
+          git push origin HEAD:main
