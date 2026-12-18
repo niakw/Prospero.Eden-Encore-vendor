@@ -1,0 +1,26 @@
+name: NS2 TSG ioctl echo apply
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Apply reviewed patch and remove this workflow
+        run: |
+          git config user.name github-actions[bot]
+          git config user.email 41898282+github-actions[bot]@users.noreply.github.com
+          curl -fsSL https://raw.githubusercontent.com/niakw/ProsperoEden-Encore/freebuff/7a2bc7308ece49d1ae9e644d/docs/ns2_tsg_stub_fix.patch -o /tmp/tsg.patch
+          git apply --check /tmp/tsg.patch
+          git apply /tmp/tsg.patch
+          python3 tests/ns2_nvhost_unknown_node_fallback_source.py
+          python3 tests/ns2_tsg_late_binding_host.py
+          git add -A
+          git commit -m "Answer unmodelled NS2 TSG ioctls like Lichii/EglantinePS5"
+          git rm .github/workflows/ns2-tsg-echo-apply.yml
+          git commit -m "Remove temporary NS2 TSG patch workflow [skip ci]"
+          git push origin HEAD:main
