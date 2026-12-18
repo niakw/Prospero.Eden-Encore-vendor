@@ -181,9 +181,12 @@ private:
 
         const std::scoped_lock lock{tsg_mutex};
         if (HasBoundTsgChannels()) {
-            // not implemented yet on Encore: changing scheduling after bind
-            // requires a real runlist reload/preemption boundary.
-            return NvResult::NotImplemented;
+            // Lichii and EglantinePS5 accept the TSG scheduling ioctls with an
+            // input-echoing success. Encore has no real runlist reload, so it
+            // records the requested value without claiming preemption.
+            LOG_WARNING(Service_NVDRV,
+                        "(STUBBED) {} scheduling change after bind accepted: value={}",
+                        name, value);
         }
 
         if (interleave)
@@ -205,8 +208,25 @@ private:
         return NvResult::Success;
     }
 
-    NvResult TsgIoctl(Ioctl command, std::span<const u8> input,
-                      std::span<u8> output) {
+    // Lichii and EglantinePS5 serve /dev/nvhost-tsg-gpu with a logged,
+    // input-echoing success for every ioctl they do not model. Returning
+    // NotImplemented for setup or telemetry ioctls made the guest treat the
+    // TSG as unusable (MKW's Prepare Thread then dereferenced a null object).
+    NvResult EchoUnknownTsgIoctl(DeviceFD fd, Ioctl command,
+                                 std::span<const u8> input, std::span<u8> output,
+                                 std::span<u8> inline_output) {
+        LOG_WARNING(Service_NVDRV,
+                    "(STUBBED) {} fd={} ioctl={:08X} group={:01X} command={:02X} in={:#x}",
+                    name, fd, command.raw, command.group, command.cmd, input.size());
+        // Echo the input (in/out ioctls keep their fields), zero the rest.
+        std::fill(output.begin(), output.end(), u8{0});
+        std::copy_n(input.begin(), std::min(input.size(), output.size()), output.begin());
+        std::fill(inline_output.begin(), inline_output.end(), u8{0});
+        return NvResult::Success;
+    }
+
+    NvResult TsgIoctl(DeviceFD fd, Ioctl command, std::span<const u8> input,
+                      std::span<u8> output, std::span<u8> inline_output) {
         switch (static_cast<u32>(command.raw)) {
         case 0xC0045401U: // BIND_CHANNEL: s32 channel FD
             return BindTsgChannel(input, output, false);
@@ -225,17 +245,10 @@ private:
             if (!input.empty() || !output.empty()) return NvResult::InvalidSize;
             return SetTsgEnabled(false);
         case 0x00005405U: // PREEMPT
-            // not implemented yet on Encore: requires a real GPU preemption boundary.
-            return NvResult::NotImplemented;
         case 0xC0105409U: // EVENT_ID_CTRL
-            // not implemented yet on Encore: TSG event delivery is not modeled.
-            return NvResult::NotImplemented;
         case 0xC018540CU: // READ_SINGLE_SM_ERROR_STATE
-            // not implemented yet on Encore: no per-TSG hardware SM error state exists.
-            return NvResult::NotImplemented;
         case 0xC008540DU: // Ounce SET_L2_SECTOR_PROMOTION
-            // not implemented yet on Encore: requires TSG-scoped L2 cache policy.
-            return NvResult::NotImplemented;
+            return EchoUnknownTsgIoctl(fd, command, input, output, inline_output);
         case 0xC0045402U: { // UNBIND_CHANNEL
             const auto request = DecodeNativeTsgBinding(input, false);
             if (!request || output.size() < input.size())
@@ -263,15 +276,13 @@ private:
             return NvResult::BadParameter;
         }
         default:
-            // Preempt, event control and post-bind runlist scheduling cannot
-            // be claimed until backed by real host GPU scheduling/events.
-            return NvResult::NotImplemented;
+            return EchoUnknownTsgIoctl(fd, command, input, output, inline_output);
         }
     }
     NvResult Stub(DeviceFD fd, Ioctl command, std::span<const u8> input,
                   std::span<u8> output, std::span<u8> inline_output) {
         if (name == "/dev/nvhost-tsg-gpu")
-            return TsgIoctl(command, input, output);
+            return TsgIoctl(fd, command, input, output, inline_output);
         LOG_WARNING(Service_NVDRV,
                     "(NOT IMPLEMENTED) {} fd={} ioctl={:08X} group={:01X} command={:02X} in={:#x}",
                     name, fd, command.raw, command.group, command.cmd, input.size());

@@ -81,6 +81,7 @@ fixture=r"""
 #include <cassert>
 #include <cstring>
 #include <map>
+#include <vector>
 #include "core/hle/service/nvdrv/devices/nx2_stub_device.h"
 int main() {
  using namespace Service::Nvidia;
@@ -155,6 +156,20 @@ int main() {
  nx2_stub_device dormant(system,"/dev/nvhost-tsg-gpu",
                          make_verify(3),make_control(3),make_claim(3),make_release(3));
  dormant.OnOpen(42,3);
+ // Lichii and EglantinePS5 answer unmodelled TSG ioctls with an
+ // input-echoing success instead of NotImplemented.
+ auto echo=[&](nx2_stub_device& device,DeviceFD fd,u32 raw,size_t bytes) {
+     std::vector<u8> in(bytes),out(bytes);
+     for(size_t i=0;i<bytes;++i) in[i]=u8(0x40+i);
+     auto status=device.Ioctl1(fd,Ioctl{raw},in,out);
+     assert(status==NvResult::Success);
+     for(size_t i=0;i<bytes;++i) assert(out[i]==u8(0x40+i));
+ };
+ echo(dormant,3,0x00005405U,0);
+ echo(dormant,3,0xC0105409U,16);
+ echo(dormant,3,0xC018540CU,24);
+ echo(dormant,3,0xC008540DU,8);
+ echo(dormant,3,0xDEADBEEFU,8);
  // A different TSG FD in the SAME session must never release the
  // first TSG's claim or its still-runnable GPU channel.
  make_release(3)(42,8);
