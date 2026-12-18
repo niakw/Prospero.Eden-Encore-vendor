@@ -2866,10 +2866,11 @@ struct NativeGpuChannelRegistry {
 };
 }
 struct Rasterizer {
-    unsigned references{}, idle{}, invalidations{};
+    unsigned references{}, idle{}, invalidations{}, fences{};
     void SignalReference() { ++references; }
     void WaitForIdle() { ++idle; }
     void InvalidateGPUCache() { ++invalidations; }
+    void ReleaseFences() { ++fences; }
 };
 struct DmaPusher {
     Channel channel_state{};
@@ -2927,6 +2928,26 @@ int main() {
         assert(rejected);
     }
     assert(p.native_exec==2 && p.trigger==0);
+    // C76F MEM_OP_A/C only store controls; MEM_OP_D executes the selected
+    // operation. Every documented L2/TLB operation is one host cache flush
+    // plus one fence retirement; unknown operations stay refused.
+    p.CallPullerMethod(d,{0xa,0x1234,2});
+    p.CallPullerMethod(d,{0xc,0x5678,2});
+    assert(d.rasterizer_object.invalidations==0 && d.rasterizer_object.fences==0);
+    for (u32 op: {0x05u,0x09u,0x0au,0x0bu,0x0du,0x0eu,0x0fu,0x10u,0x15u,0x16u}) {
+        const unsigned inv=d.rasterizer_object.invalidations, fen=d.rasterizer_object.fences;
+        p.CallPullerMethod(d,{0xd,op<<27,2});
+        assert(d.rasterizer_object.invalidations==inv+1 && d.rasterizer_object.fences==fen+1);
+    }
+    {
+        bool rejected=false;
+        try { p.CallPullerMethod(d,{0xd,0x1bu<<27,2}); }
+        catch(const std::runtime_error& e) {
+            rejected=std::string(e.what()).find("arg=0xd8000000")!=std::string::npos;
+        }
+        assert(rejected);
+        assert(d.rasterizer_object.invalidations==10 && d.rasterizer_object.fences==10);
+    }
     d.channel_state.native=false;
     for (u32 n=0;n<3;++n) p.CallPullerMethod(d,{0x17+n,0x200+n,2});
     p.CallPullerMethod(d,{0x1a,0x555,2});

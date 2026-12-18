@@ -1020,6 +1020,13 @@ void Puller::CallPullerMethod(DmaPusher& dma_pusher, const MethodCall& method_ca
         break;
     }
     case BufferMethods::MemOpA: {
+        // C76F MEM_OP_A carries the low address and cancel controls for a
+        // following MEM_OP_C/D. It has no immediate effect of its own; the
+        // cache and TLB maintenance runs when MEM_OP_D is executed.
+        if (Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance().IsNative(
+                &dma_pusher.channel_state)) {
+            break;
+        }
         LOG_ERROR(HW_GPU, "Memory Operation A");
         reject_unsupported_native();
         break;
@@ -1031,8 +1038,38 @@ void Puller::CallPullerMethod(DmaPusher& dma_pusher, const MethodCall& method_ca
     }
     case BufferMethods::MemOpC:
     case BufferMethods::MemOpD: {
-        LOG_ERROR(HW_GPU, "Memory Operation C,D");
-        reject_unsupported_native();
+        if (!Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance().IsNative(
+                &dma_pusher.channel_state)) {
+            LOG_ERROR(HW_GPU, "Memory Operation C,D");
+            break;
+        }
+        // C76F MEM_OP_C stores the MEMBAR type and TLB invalidate controls;
+        // MEM_OP_D executes the operation selected in bits 31:27. The
+        // emulator owns no guest-visible GPU L2 or TLB, so every documented
+        // cache or TLB operation maps to the same barrier: publish pending
+        // guest writes to the host caches, then retire prior GPU work so
+        // every later command observes the barrier. Unknown operations stay
+        // refused and report the exact argument for the next diagnosis.
+        if (method == BufferMethods::MemOpC) {
+            break;
+        }
+        const u32 operation = method_call.argument >> 27;
+        const bool known_operation =
+            operation == 0x05 || operation == 0x09 || operation == 0x0a ||
+            operation == 0x0b || operation == 0x0d || operation == 0x0e ||
+            operation == 0x0f || operation == 0x10 || operation == 0x15 ||
+            operation == 0x16;
+        if (!known_operation) {
+            std::array<char, 144> detail{};
+            std::snprintf(detail.data(), detail.size(),
+                          "Native GPFIFO puller method unsupported: method=0x%x sub=%u arg=0x%08x",
+                          static_cast<unsigned>(method_call.method),
+                          static_cast<unsigned>(method_call.subchannel),
+                          method_call.argument);
+            dma_pusher.FailNativeSubmission(detail.data());
+        }
+        dma_pusher.rasterizer->InvalidateGPUCache();
+        dma_pusher.rasterizer->ReleaseFences();
         break;
     }
     case BufferMethods::SemaphoreAcquire: {
