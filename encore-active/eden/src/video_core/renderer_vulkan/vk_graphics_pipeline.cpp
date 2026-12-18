@@ -29,6 +29,7 @@
 #include "video_core/renderer_vulkan/vk_state_tracker.h"
 #include "video_core/renderer_vulkan/vk_texture_cache.h"
 #include "video_core/renderer_vulkan/vk_update_descriptor.h"
+#include "video_core/shader_handle_program.h"
 #include "video_core/shader_notify.h"
 #include "video_core/texture_cache/texture_cache.h"
 #include "video_core/vulkan_common/vulkan_device.h"
@@ -461,6 +462,12 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
     const auto valid_handles{[&](const auto& descriptors) {
             for (const auto& desc : descriptors) {
                 if (desc.count == 0) continue;
+                if (desc.handle_program != ~0U) {
+                    if (desc.count != 1 || desc.handle_program >= info.handle_programs.size()) {
+                        return false;
+                    }
+                    continue;
+                }
                 if (desc.cbuf_index == Shader::IMMEDIATE_HANDLE_CBUF_INDEX) {
                     if (desc.count != 1) return false;
                     continue;
@@ -516,7 +523,20 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
             }
             return gpu_memory->Read<u32>(cbufs[bank].address + offset);
         };
+        const auto cbuf_binding{[&](u32 cbuf) -> VideoCommon::CbufBinding {
+            if (cbuf >= cbufs.size() || !cbufs[cbuf].enabled) {
+                return {};
+            }
+            return {cbufs[cbuf].address, static_cast<u32>(cbufs[cbuf].size)};
+        }};
         const auto read_handle{[&](const auto& desc, u32 index) {
+            if (desc.handle_program != ~0U) {
+                // Handle computed from the live constant and storage buffer words.
+                return TexturePair(VideoCommon::EvaluateTextureHandle(
+                                       info, desc.handle_program, *gpu_memory, cbuf_binding,
+                                       device.GetStorageBufferAlignment(), index),
+                                   via_header_index);
+            }
             if (desc.cbuf_index == Shader::IMMEDIATE_HANDLE_CBUF_INDEX) {
                 ASSERT(desc.count == 1);
                 return TexturePair(desc.cbuf_offset, via_header_index);

@@ -91,7 +91,7 @@ PRE_HOST_INFO_ORDER = "        .support_geometry_shader_passthrough = device.IsN
 # Both are independently sealed, so an unrelated shader-info change still fails.
 live_info=(ROOT/"encore-active/eden/src/shader_recompiler/shader_info.h").read_bytes()
 assert hashlib.sha1(b"blob "+str(len(live_info)).encode()+bytes([0])+live_info).hexdigest()==(
- "d3f79dbaf0670b9575bcb6786d113ce3ae7e5b33"), "current indexed-output Info ABI drift"
+ "307fc5b1012fd7d431e5ad742cfc15a165c06fc7"), "current indexed-output Info ABI drift"
 for path,sha in EXPECTED.items():
  raw=audited_source(ROOT/path).encode()
  if Path(path).name == 'texture_pass.cpp':

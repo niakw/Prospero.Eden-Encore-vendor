@@ -78,6 +78,7 @@ struct ConstBufferAddr {
     u32 primary_mask{~0U};
     u32 secondary_mask{~0U};
     u32 literal_bits{};
+    u32 handle_program{~0U}; ///< index in Info::handle_programs for a handle computed per draw
 };
 
 class Environment {

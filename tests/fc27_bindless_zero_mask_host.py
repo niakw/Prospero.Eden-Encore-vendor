@@ -120,6 +120,7 @@ struct ConstBufferAddr {
     u32 index{},offset{},literal_bits{},primary_mask{~u32{0}},shift_left{},
         secondary_mask{~u32{0}},secondary_shift_left{};
     u32 secondary_index{},secondary_offset{},dynamic_offset{},count{1};
+    u32 handle_program{~u32{0}};
     bool has_secondary{},secondary_is_dynamic{};
 };
 constexpr u32 IMMEDIATE_HANDLE_CBUF_INDEX=~u32{0};

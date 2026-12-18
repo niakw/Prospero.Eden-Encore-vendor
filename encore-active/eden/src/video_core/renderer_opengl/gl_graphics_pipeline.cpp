@@ -17,6 +17,7 @@
 #include "video_core/renderer_opengl/gl_shader_manager.h"
 #include "video_core/renderer_opengl/gl_shader_util.h"
 #include "video_core/renderer_opengl/gl_state_tracker.h"
+#include "video_core/shader_handle_program.h"
 #include "video_core/shader_notify.h"
 #include "video_core/texture_cache/texture_cache.h"
 
@@ -305,7 +306,20 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
             }
         }
         const auto& cbufs{maxwell3d->state.shader_stages[stage].const_buffers};
+        const auto cbuf_binding{[&](u32 cbuf) -> VideoCommon::CbufBinding {
+            if (cbuf >= cbufs.size() || !cbufs[cbuf].enabled) {
+                return {};
+            }
+            return {cbufs[cbuf].address, static_cast<u32>(cbufs[cbuf].size)};
+        }};
         const auto read_handle{[&](const auto& desc, u32 index) {
+            if (desc.handle_program != ~0U) {
+                // Handle computed from the live constant and storage buffer words.
+                return TexturePair(VideoCommon::EvaluateTextureHandle(
+                                       info, desc.handle_program, *gpu_memory, cbuf_binding,
+                                       1, index),
+                                   via_header_index);
+            }
             if (desc.cbuf_index == Shader::IMMEDIATE_HANDLE_CBUF_INDEX) {
                 ASSERT(desc.count == 1);
                 return TexturePair(desc.cbuf_offset, via_header_index);

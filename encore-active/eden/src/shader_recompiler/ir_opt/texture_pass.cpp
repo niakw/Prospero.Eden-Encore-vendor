@@ -7,8 +7,13 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <exception>
 #include <optional>
+#include <queue>
 #include <string_view>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
 #include "common/container/unordered_map.h"
 #include <tuple>
 #include <limits>
@@ -389,7 +394,7 @@ u32 DynamicSampledTextureArrayCount(Environment& env, const TextureInstVector& t
     // array. Counting each instruction used to divide the descriptor budget by
     // the number of samples, then clamp valid dynamic indices to a wrong slot.
     // Mirror that descriptor identity, excluding the flags Add combines with OR.
-    using ArrayKey = std::array<u32, 15>;
+    using ArrayKey = std::array<u32, 16>;
     boost::container::small_vector<ArrayKey, 16> arrays;
     for (const TextureInst& inst : to_replace) {
         const auto opcode = IndexedInstruction(*inst.inst);
@@ -408,6 +413,7 @@ u32 DynamicSampledTextureArrayCount(Environment& env, const TextureInstVector& t
             cbuf.secondary_index, cbuf.secondary_offset, cbuf.secondary_shift_left,
             cbuf.count, DynamicDescriptorSizeShift(cbuf.dynamic_offset),
             cbuf.secondary_is_dynamic ? 1U : 0U, cbuf.primary_mask, cbuf.secondary_mask, cbuf.literal_bits,
+            cbuf.handle_program,
         };
         if (std::ranges::find(arrays, key) == arrays.end()) {
             arrays.push_back(key);
@@ -491,6 +497,7 @@ static inline bool IsAttributeHandle(const ConstBufferAddr& cbuf) {
 
 static inline u32 GetTextureHandleCached(Environment& env, const ConstBufferAddr& cbuf) {
     if (cbuf.index == IMMEDIATE_HANDLE_CBUF_INDEX) return cbuf.offset;
+    if (cbuf.handle_program != ~0U) return 0;
     const HandleKey hk{cbuf.index, cbuf.offset, cbuf.shift_left, cbuf.secondary_index,
                        cbuf.secondary_offset, cbuf.secondary_shift_left, cbuf.count,
                        cbuf.has_secondary, cbuf.primary_mask, cbuf.secondary_mask, cbuf.literal_bits};
@@ -509,14 +516,14 @@ static inline u32 GetTextureHandleCached(Environment& env, const ConstBufferAddr
 
 // Cached variants of existing helpers
 static inline TextureType ReadTextureTypeCached(Environment& env, const ConstBufferAddr& cbuf) {
-    if (IsAttributeHandle(cbuf)) {
+    if (IsAttributeHandle(cbuf) || cbuf.handle_program != ~0U) {
         return TextureType::Color2D;
     }
     return env.ReadTextureType(GetTextureHandleCached(env, cbuf));
 }
 static inline TexturePixelFormat ReadTexturePixelFormatCached(Environment& env,
                                                                 const ConstBufferAddr& cbuf) {
-    if (IsAttributeHandle(cbuf)) {
+    if (IsAttributeHandle(cbuf) || cbuf.handle_program != ~0U) {
         return TexturePixelFormat::A8B8G8R8_UNORM;
     }
     return env.ReadTexturePixelFormat(GetTextureHandleCached(env, cbuf));
@@ -658,7 +665,8 @@ bool SameHandleExpression(const ConstBufferAddr& a, const ConstBufferAddr& b) {
         return lhs_constant && rhs_constant && *lhs_constant == *rhs_constant;
     // Do not infer identity from a currently cached descriptor value. Both
     // branches must read the exact same guest words and dynamic array index.
-    if (a.index != b.index || a.offset != b.offset ||
+    if (a.handle_program != b.handle_program ||
+        a.index != b.index || a.offset != b.offset ||
         !SameHandleDynamicOffset(a.dynamic_offset, b.dynamic_offset) ||
         a.count != b.count || a.literal_bits != b.literal_bits ||
         a.has_secondary != b.has_secondary ||
@@ -719,7 +727,7 @@ std::optional<bool> ChooseOrderedHandle(u32 lhs_fixed, u32 lhs_variable, u32 rhs
 // must not require that word's CBUF or a separate sampler binding.
 // Keep the original index/stride only when the surviving term uses it.
 ConstBufferAddr PruneDeadHandlePair(ConstBufferAddr addr) {
-    if (!addr.has_secondary) return addr;
+    if (!addr.has_secondary || addr.handle_program != ~0U) return addr;
     const u32 primary = TransformTextureHandleWord(~0U, addr.primary_mask, addr.shift_left)
                       & ~addr.literal_bits;
     const u32 secondary = TransformTextureHandleWord(~0U, addr.secondary_mask,
@@ -1682,6 +1690,409 @@ std::optional<u32> IsAttributeSourcedHandle(const IR::Value& handle) {
     return attribute;
 }
 
+
+// Builds a handle program (shader_info.h) for a value computed from constant buffer and storage
+// buffer words; false when the value depends on anything else. Mirrors the Lichii/EglantinePS5
+// draw-time handle programs: a handle the static tracker cannot prove invariant is evaluated from
+// the live constant and storage buffer words when the pipeline binds the texture.
+thread_local IR::Opcode g_handle_failure{IR::Opcode::Void}; // the first operation not supported
+
+bool IsUndefined(IR::Opcode opcode) {
+    return opcode == IR::Opcode::UndefU1 || opcode == IR::Opcode::UndefU8 ||
+           opcode == IR::Opcode::UndefU16 || opcode == IR::Opcode::UndefU32 ||
+           opcode == IR::Opcode::UndefU64;
+}
+
+thread_local std::unordered_map<const IR::Inst*, u32> g_handle_slots;
+thread_local u32 g_handle_slot_count{};
+thread_local int g_handle_depth{};
+thread_local bool g_handle_too_deep{};
+constexpr int MaxHandleDepth = 256;
+
+bool BuildHandleNode(const IR::Value& value, std::vector<u32>& code, int& budget,
+                     const IR::Block* block);
+
+bool BuildHandleProgram(const IR::Value& value, std::vector<u32>& code, int& budget,
+                        const IR::Block* block) {
+    using Op = HandleOp;
+    if (value.IsImmediate()) {
+        return BuildHandleNode(value, code, budget, block);
+    }
+    if (g_handle_depth >= MaxHandleDepth) {
+        g_handle_failure = value.InstRecursive()->GetOpcode();
+        g_handle_too_deep = true;
+        budget = -1;
+        return false;
+    }
+    const bool outermost = g_handle_depth++ == 0;
+    if (outermost) {
+        g_handle_slots.clear();
+        g_handle_slot_count = 0;
+    }
+    SCOPE_EXIT {
+        --g_handle_depth;
+        if (outermost) {
+            g_handle_slots.clear();
+            g_handle_slot_count = 0;
+        }
+    };
+    const IR::Inst* const inst{value.InstRecursive()};
+    bool result;
+    if (const auto it = g_handle_slots.find(inst); it != g_handle_slots.end()) {
+        if (it->second == ~0U) {
+            // Reached again while building it: a loop carries the value, which no single
+            // evaluation can give.
+            g_handle_failure = IR::Opcode::Phi;
+            result = false;
+        } else {
+            code.push_back(static_cast<u32>(Op::Load));
+            code.push_back(it->second);
+            result = true;
+        }
+    } else {
+        g_handle_slots.emplace(inst, ~0U);
+        const size_t start = code.size();
+        const u32 first_slot = g_handle_slot_count;
+        result = BuildHandleNode(value, code, budget, block);
+        g_handle_slots.erase(inst);
+        if (!result) {
+            // The Tee of every value the dropped code kept goes with it: a later use of one of
+            // them (another Phi input) must build it again, not load a slot nothing wrote.
+            code.resize(start);
+            std::erase_if(g_handle_slots, [first_slot](const auto& entry) {
+                return entry.second != ~0U && entry.second >= first_slot;
+            });
+            g_handle_slot_count = first_slot;
+        }
+        if (result && inst->UseCount() > 1 && g_handle_slots.size() < 256) {
+            const u32 slot = g_handle_slot_count++;
+            g_handle_slots.emplace(inst, slot);
+            code.push_back(static_cast<u32>(Op::Tee));
+            code.push_back(slot);
+        }
+    }
+    return result;
+}
+
+bool BuildHandleNode(const IR::Value& value, std::vector<u32>& code, int& budget,
+                     const IR::Block* block) {
+    if (--budget < 0) {
+        return false;
+    }
+    using Op = HandleOp;
+    const auto emit = [&](Op op) { code.push_back(static_cast<u32>(op)); };
+    if (value.IsImmediate()) {
+        emit(Op::Immediate);
+        code.push_back(value.Type() == IR::Type::U1 ? (value.U1() ? 1U : 0U) : value.U32());
+        return true;
+    }
+    const IR::Inst* const inst{value.InstRecursive()};
+    const auto build = [&](size_t arg) { return BuildHandleProgram(inst->Arg(arg), code, budget, block); };
+    const auto binary = [&](Op op) {
+        if (!build(0) || !build(1)) return false;
+        emit(op);
+        return true;
+    };
+    const auto unary = [&](Op op) {
+        if (!build(0)) return false;
+        emit(op);
+        return true;
+    };
+    // A word of a constant buffer read or of a storage buffer load, at byte offset +extra.
+    const auto load_word = [&](const IR::Inst* source, u32 extra) {
+        const auto add_extra = [&] {
+            if (extra != 0) {
+                emit(Op::Immediate);
+                code.push_back(extra);
+                emit(Op::Add);
+            }
+        };
+        switch (source->GetOpcode()) {
+        case IR::Opcode::GetCbufU32:
+        case IR::Opcode::GetCbufU32x2: {
+            const IR::Value index{source->Arg(0)};
+            const IR::Value offset{source->Arg(1)};
+            if (!index.IsImmediate()) return false;
+            if (offset.IsImmediate()) {
+                emit(Op::Cbuf);
+                code.push_back(index.U32());
+                code.push_back(offset.U32() + extra);
+                return true;
+            }
+            if (!BuildHandleProgram(offset, code, budget, block)) return false;
+            add_extra();
+            emit(Op::CbufDynamic);
+            code.push_back(index.U32());
+            return true;
+        }
+        case IR::Opcode::LoadStorage32:
+        case IR::Opcode::LoadStorage64:
+        case IR::Opcode::LoadStorage128: {
+            const IR::Value binding{source->Arg(0)};
+            if (!binding.IsImmediate()) return false;
+            if (!BuildHandleProgram(source->Arg(1), code, budget, block)) return false;
+            add_extra();
+            emit(Op::Storage);
+            code.push_back(binding.U32());
+            return true;
+        }
+        default:
+            return false;
+        }
+    };
+    switch (inst->GetOpcode()) {
+    case IR::Opcode::Identity:
+    case IR::Opcode::ConditionRef:
+    case IR::Opcode::ShuffleIndex: // a value made uniform (R2UR): the same in every lane
+    case IR::Opcode::VoteAny:      // of a condition on per-draw words only, the same in every lane
+    case IR::Opcode::VoteAll:
+        return build(0);
+    case IR::Opcode::GetCbufU32:
+    case IR::Opcode::LoadStorage32:
+        return load_word(inst, 0);
+    case IR::Opcode::CompositeExtractU32x2:
+    case IR::Opcode::CompositeExtractU32x3:
+    case IR::Opcode::CompositeExtractU32x4: {
+        const IR::Value element{inst->Arg(1)};
+        if (!element.IsImmediate() || inst->Arg(0).IsImmediate()) return false;
+        return load_word(inst->Arg(0).InstRecursive(), element.U32() * 4);
+    }
+    case IR::Opcode::Phi: {
+        // Keep the incoming value that is defined; of two, the one made uniform (the
+        // register-to-uniform move a conditional block makes for the handle).
+        const IR::Value resolved{ResolveConditionalPhi(value, block)};
+        if (resolved.IsImmediate() || resolved.InstRecursive() != inst) {
+            return BuildHandleProgram(resolved, code, budget, block);
+        }
+        std::optional<size_t> chosen;
+        for (size_t arg = 0; arg < inst->NumArgs(); ++arg) {
+            const IR::Value incoming{inst->Arg(arg)};
+            if (!incoming.IsImmediate() && IsUndefined(incoming.InstRecursive()->GetOpcode())) {
+                continue;
+            }
+            IR::Value probe{incoming};
+            bool shuffled = false;
+            for (int depth = 0; depth < 8 && !probe.IsImmediate(); ++depth) {
+                const IR::Inst* const probe_inst{probe.InstRecursive()};
+                if (probe_inst->GetOpcode() == IR::Opcode::ShuffleIndex) {
+                    shuffled = true;
+                    break;
+                }
+                if (probe_inst->GetOpcode() != IR::Opcode::Identity) break;
+                probe = probe_inst->Arg(0);
+            }
+            if (!chosen || shuffled) chosen = arg;
+        }
+        if (chosen && build(*chosen)) {
+            return true;
+        }
+        for (size_t arg = 0; arg < inst->NumArgs(); ++arg) {
+            const IR::Value incoming{inst->Arg(arg)};
+            if (arg == chosen || (!incoming.IsImmediate() && IsUndefined(incoming.InstRecursive()->GetOpcode()))) {
+                continue;
+            }
+            if (build(arg)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    case IR::Opcode::IAdd32: return binary(Op::Add);
+    case IR::Opcode::ISub32: return binary(Op::Sub);
+    case IR::Opcode::IMul32: return binary(Op::Mul);
+    case IR::Opcode::BitwiseAnd32: return binary(Op::And);
+    case IR::Opcode::BitwiseOr32: return binary(Op::Or);
+    case IR::Opcode::BitwiseXor32: return binary(Op::Xor);
+    case IR::Opcode::ShiftLeftLogical32: return binary(Op::Shl);
+    case IR::Opcode::ShiftRightLogical32: return binary(Op::Shr);
+    case IR::Opcode::ShiftRightArithmetic32: return binary(Op::Sar);
+    case IR::Opcode::INeg32: return unary(Op::Neg);
+    case IR::Opcode::BitwiseNot32: return unary(Op::Not);
+    case IR::Opcode::UMin32: return binary(Op::UMin);
+    case IR::Opcode::UMax32: return binary(Op::UMax);
+    case IR::Opcode::SMin32: return binary(Op::SMin);
+    case IR::Opcode::SMax32: return binary(Op::SMax);
+    case IR::Opcode::SLessThan: return binary(Op::SLt);
+    case IR::Opcode::SLessThanEqual: return binary(Op::SLe);
+    case IR::Opcode::SGreaterThan: return binary(Op::SGt);
+    case IR::Opcode::SGreaterThanEqual: return binary(Op::SGe);
+    case IR::Opcode::ULessThan: return binary(Op::ULt);
+    case IR::Opcode::ULessThanEqual: return binary(Op::ULe);
+    case IR::Opcode::UGreaterThan: return binary(Op::UGt);
+    case IR::Opcode::UGreaterThanEqual: return binary(Op::UGe);
+    case IR::Opcode::IEqual: return binary(Op::Eq);
+    case IR::Opcode::INotEqual: return binary(Op::Ne);
+    case IR::Opcode::LogicalAnd: return binary(Op::LAnd);
+    case IR::Opcode::LogicalOr: return binary(Op::LOr);
+    case IR::Opcode::LogicalXor: return binary(Op::LXor);
+    case IR::Opcode::LogicalNot: return unary(Op::LNot);
+    case IR::Opcode::GetZeroFromOp: // the flag a producing operation sets on its result
+        if (!build(0)) return false;
+        emit(Op::Immediate);
+        code.push_back(0);
+        emit(Op::Eq);
+        return true;
+    case IR::Opcode::GetSignFromOp:
+        if (!build(0)) return false;
+        emit(Op::Immediate);
+        code.push_back(0);
+        emit(Op::SLt);
+        return true;
+    case IR::Opcode::GetCarryFromOp: {
+        // The carry of a 32-bit addition: the sum below an operand.
+        const IR::Value op{inst->Arg(0)};
+        if (op.IsImmediate() || op.InstRecursive()->GetOpcode() != IR::Opcode::IAdd32) {
+            g_handle_failure = inst->GetOpcode();
+            return false;
+        }
+        const IR::Inst* const add{op.InstRecursive()};
+        if (!BuildHandleProgram(op, code, budget, block) ||
+            !BuildHandleProgram(add->Arg(0), code, budget, block)) {
+            return false;
+        }
+        emit(Op::ULt);
+        return true;
+    }
+    case IR::Opcode::BitCastU32F32:
+    case IR::Opcode::BitCastF32U32:
+        return build(0);
+    case IR::Opcode::UndefU1:
+    case IR::Opcode::UndefU32:
+        // Read before any write on some path: no value to compute, take zero.
+        emit(Op::Immediate);
+        code.push_back(0);
+        return true;
+    case IR::Opcode::BitFieldUExtract: {
+        // (base >> offset) & ((1 << count) - 1), the shift by 32 giving the all-ones mask.
+        const auto mask = [&] {
+            emit(Op::Immediate);
+            code.push_back(1);
+            if (!build(2)) return false;
+            emit(Op::Shl);
+            emit(Op::Immediate);
+            code.push_back(1);
+            emit(Op::Sub);
+            return true;
+        };
+        if (!build(0) || !build(1)) return false;
+        emit(Op::Shr);
+        if (!mask()) return false;
+        emit(Op::And);
+        return true;
+    }
+    case IR::Opcode::BitFieldSExtract: {
+        // (base << (32 - offset - count)) >> (32 - count), arithmetic.
+        if (!build(0)) return false;
+        emit(Op::Immediate);
+        code.push_back(32);
+        if (!build(1)) return false;
+        emit(Op::Sub);
+        if (!build(2)) return false;
+        emit(Op::Sub);
+        emit(Op::Shl);
+        emit(Op::Immediate);
+        code.push_back(32);
+        if (!build(2)) return false;
+        emit(Op::Sub);
+        emit(Op::Sar);
+        return true;
+    }
+    case IR::Opcode::BitFieldInsert: {
+        // (base & ~mask) | ((insert << offset) & mask), mask = ((1 << count) - 1) << offset.
+        const auto mask = [&] {
+            emit(Op::Immediate);
+            code.push_back(1);
+            if (!build(3)) return false;
+            emit(Op::Shl);
+            emit(Op::Immediate);
+            code.push_back(1);
+            emit(Op::Sub);
+            if (!build(2)) return false;
+            emit(Op::Shl);
+            return true;
+        };
+        if (!build(0) || !mask()) return false;
+        emit(Op::Not);
+        emit(Op::And);
+        if (!build(1) || !build(2)) return false;
+        emit(Op::Shl);
+        if (!mask()) return false;
+        emit(Op::And);
+        emit(Op::Or);
+        return true;
+    }
+    case IR::Opcode::UClamp32:
+    case IR::Opcode::SClamp32: {
+        const bool is_signed = inst->GetOpcode() == IR::Opcode::SClamp32;
+        if (!build(0) || !build(1)) return false;
+        emit(is_signed ? Op::SMax : Op::UMax);
+        if (!build(2)) return false;
+        emit(is_signed ? Op::SMin : Op::UMin);
+        return true;
+    }
+    case IR::Opcode::SelectU1:
+    case IR::Opcode::SelectU32:
+        if (!build(0) || !build(1) || !build(2)) return false;
+        emit(Op::Select);
+        return true;
+    default:
+        g_handle_failure = inst->GetOpcode();
+        return false;
+    }
+}
+
+// Programs built while making the texture instructions of the pass running on this thread.
+thread_local std::vector<std::vector<u32>>* g_handle_programs{};
+
+bool IsMemoryLoad(IR::Opcode opcode) {
+    switch (opcode) {
+    case IR::Opcode::LoadGlobalU8: case IR::Opcode::LoadGlobalS8: case IR::Opcode::LoadGlobalU16:
+    case IR::Opcode::LoadGlobalS16: case IR::Opcode::LoadGlobal32: case IR::Opcode::LoadGlobal64:
+    case IR::Opcode::LoadGlobal128: case IR::Opcode::LoadStorageU8: case IR::Opcode::LoadStorageS8:
+    case IR::Opcode::LoadStorageU16: case IR::Opcode::LoadStorageS16: case IR::Opcode::LoadStorage32:
+    case IR::Opcode::LoadStorage64: case IR::Opcode::LoadStorage128: case IR::Opcode::LoadLocal:
+    case IR::Opcode::LoadSharedU8: case IR::Opcode::LoadSharedS8: case IR::Opcode::LoadSharedU16:
+    case IR::Opcode::LoadSharedS16: case IR::Opcode::LoadSharedU32: case IR::Opcode::LoadSharedU64:
+    case IR::Opcode::LoadSharedU128:
+        return true;
+    default:
+        return false;
+    }
+}
+
+// First constant buffer word reachable from a handle expression. Used only when no draw-wide
+// handle program can represent the value (a handle that changes in a loop), so the shader still
+// compiles with one texture instead of being rejected.
+std::optional<ConstBufferAddr> LegacyTrackHandle(const IR::Value& value, Environment& env,
+                                                 const HostTranslateInfo& host_info,
+                                                 const IR::Block* block) {
+    const IR::Value start{ResolveTextureHandleValue(value, block)};
+    if (start.IsImmediate()) return std::nullopt;
+    std::unordered_set<const IR::Inst*> visited;
+    std::vector<const IR::Inst*> stack{start.InstRecursive()};
+    visited.insert(start.InstRecursive());
+    while (!stack.empty()) {
+        const IR::Inst* const inst{stack.back()};
+        stack.pop_back();
+        try {
+            if (const auto found = TryGetConstBuffer(inst, env, host_info, block)) {
+                if (found->handle_program == ~0U) return found;
+            }
+        } catch (const NotImplementedException&) {
+        }
+        if (IsMemoryLoad(inst->GetOpcode()) || IsTextureInstruction(*inst)) continue;
+        for (size_t arg = inst->NumArgs(); arg--;) {
+            const IR::Value arg_value{ResolveTextureHandleValue(inst->Arg(arg), block)};
+            if (arg_value.IsImmediate()) continue;
+            const IR::Inst* const arg_inst{arg_value.InstRecursive()};
+            if (visited.insert(arg_inst).second) {
+                stack.push_back(arg_inst);
+            }
+        }
+    }
+    return std::nullopt;
+}
+
 TextureInst MakeInst(Environment& env, IR::Block* block, IR::Inst& inst, const HostTranslateInfo& host_info) {
     ConstBufferAddr addr;
     if (IsBindless(inst)) {
@@ -1696,7 +2107,16 @@ TextureInst MakeInst(Environment& env, IR::Block* block, IR::Inst& inst, const H
                 .block = block,
             };
         }
-        const std::optional<ConstBufferAddr> track_addr{TrackCached(handle, env, host_info, block)};
+        std::optional<ConstBufferAddr> track_addr;
+        std::exception_ptr track_error;
+        try {
+            track_addr = TrackCached(handle, env, host_info, block);
+        } catch (const NotImplementedException&) {
+            // A handle the static tracker cannot prove identical on every path (distinct Phi or
+            // Select arms, a cycle, an arithmetic expression) is tried as a draw-time program
+            // below, like Lichii and EglantinePS5.
+            track_error = std::current_exception();
+        }
 
         const auto attribute_source = host_info.support_attribute_texture_handle
                                           ? IsAttributeSourcedHandle(handle)
@@ -1718,7 +2138,49 @@ TextureInst MakeInst(Environment& env, IR::Block* block, IR::Inst& inst, const H
                 .has_secondary = false,
             };
         } else {
-            throw NotImplementedException("Failed to track bindless texture constant buffer");
+            // Compute the handle from the live constant and storage buffer words when the
+            // pipeline binds the texture.
+            bool built{};
+            if (g_handle_programs) {
+                std::vector<u32> code;
+                int budget = 4096;
+                g_handle_failure = IR::Opcode::Void;
+                g_handle_too_deep = false;
+                built = BuildHandleProgram(inst.Arg(0), code, budget, block) && !g_handle_too_deep;
+                if (built) {
+                    auto& programs{*g_handle_programs};
+                    auto it{std::ranges::find(programs, code)};
+                    if (it == programs.end()) {
+                        programs.push_back(std::move(code));
+                        it = programs.end() - 1;
+                    }
+                    addr = ConstBufferAddr{
+                        .index = 0,
+                        .offset = 0,
+                        .shift_left = 0,
+                        .secondary_index = 0,
+                        .secondary_offset = 0,
+                        .secondary_shift_left = 0,
+                        .dynamic_offset = {},
+                        .count = 1,
+                        .has_secondary = false,
+                        .handle_program = static_cast<u32>(it - programs.begin()),
+                    };
+                }
+            }
+            if (!built) {
+                // A handle that changes in a loop has no draw-wide value: keep the earlier
+                // first-word search instead of rejecting the shader.
+                const auto legacy = LegacyTrackHandle(inst.Arg(0), env, host_info, block);
+                if (legacy) {
+                    addr = *legacy;
+                } else if (track_error) {
+                    std::rethrow_exception(track_error);
+                } else {
+                    throw NotImplementedException("Failed to track bindless texture constant buffer (stopped at {})",
+                                                  g_handle_failure);
+                }
+            }
         }
     } else {
         // Bound handles must not turn a guest bank into an internal sentinel.
@@ -1791,7 +2253,8 @@ public:
                    desc.secondary_shift_left == existing.secondary_shift_left &&
                    desc.secondary_is_dynamic == existing.secondary_is_dynamic &&
                    desc.count == existing.count && desc.size_shift == existing.size_shift &&
-                   desc.has_secondary == existing.has_secondary;
+                   desc.has_secondary == existing.has_secondary &&
+                   desc.handle_program == existing.handle_program;
         });
     }
 
@@ -1808,7 +2271,8 @@ public:
                    desc.secondary_shift_left == existing.secondary_shift_left &&
                    desc.secondary_is_dynamic == existing.secondary_is_dynamic &&
                    desc.secondary_mask == existing.secondary_mask &&
-                   desc.size_shift == existing.size_shift;
+                   desc.size_shift == existing.size_shift &&
+                   desc.handle_program == existing.handle_program;
         })};
         image_buffer_descriptors[index].is_written |= desc.is_written;
         image_buffer_descriptors[index].is_read |= desc.is_read;
@@ -1830,7 +2294,8 @@ public:
                    desc.secondary_cbuf_offset == existing.secondary_cbuf_offset &&
                    desc.secondary_shift_left == existing.secondary_shift_left &&
                    desc.secondary_is_dynamic == existing.secondary_is_dynamic &&
-                   desc.count == existing.count && desc.size_shift == existing.size_shift;
+                   desc.count == existing.count && desc.size_shift == existing.size_shift &&
+                   desc.handle_program == existing.handle_program;
         })};
         // TODO: Read this from TIC
         texture_descriptors[index].is_multisample |= desc.is_multisample;
@@ -1852,7 +2317,8 @@ public:
                    desc.secondary_shift_left == existing.secondary_shift_left &&
                    desc.secondary_is_dynamic == existing.secondary_is_dynamic &&
                    desc.secondary_mask == existing.secondary_mask &&
-                   desc.size_shift == existing.size_shift;
+                   desc.size_shift == existing.size_shift &&
+                   desc.handle_program == existing.handle_program;
         })};
         image_descriptors[index].is_written |= desc.is_written;
         image_descriptors[index].is_read |= desc.is_read;
@@ -1947,6 +2413,8 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
     env.cbuf_word_cache.clear();
     env.handle_cache.clear();
     env.track_cache.clear();
+    g_handle_programs = &program.info.handle_programs;
+    SCOPE_EXIT { g_handle_programs = nullptr; };
     TextureInstVector to_replace;
     for (IR::Block* const block : program.post_order_blocks) {
         env.track_cache.clear();
@@ -1960,7 +2428,8 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
     // Sort instructions to visit textures by constant buffer index, then by offset
     std::ranges::sort(to_replace, [](const auto& a, const auto& b) {
         if (a.cbuf.index != b.cbuf.index) return a.cbuf.index < b.cbuf.index;
-        return a.cbuf.offset < b.cbuf.offset;
+        if (a.cbuf.offset != b.cbuf.offset) return a.cbuf.offset < b.cbuf.offset;
+        return a.cbuf.handle_program < b.cbuf.handle_program;
     });
     Descriptors descriptors{
         program.info.texture_buffer_descriptors,
@@ -1974,7 +2443,7 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
     std::optional<u32> last_format_handle;
     bool last_is_integer{false};
     const auto is_texture_pixel_format_integer{[&](const ConstBufferAddr& cbuf_addr) {
-        if (IsAttributeHandle(cbuf_addr)) {
+        if (IsAttributeHandle(cbuf_addr) || cbuf_addr.handle_program != ~0U) {
             return false;
         }
         const u32 handle = GetTextureHandleCached(env, cbuf_addr);
@@ -2041,7 +2510,8 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
                 if (!env.HasNativeInstructions() || env.ShaderStage() != Stage::Compute ||
                     inst->GetOpcode() != IR::Opcode::ImageWrite ||
                     flags.image_format != ImageFormat::R32_UINT ||
-                    flags.type != TextureType::Color2D || count != 1 || IsAttributeHandle(cbuf)) {
+                    flags.type != TextureType::Color2D || count != 1 || IsAttributeHandle(cbuf) ||
+                    cbuf.handle_program != ~0U) {
                     throw NotImplementedException("Byte-addressed image store descriptor mode");
                 }
                 const auto pixel_format{ReadTexturePixelFormatCached(env, cbuf)};
@@ -2073,6 +2543,7 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
                     .shift_left = cbuf.shift_left,
                     .primary_mask = cbuf.primary_mask,
                     .literal_bits = cbuf.literal_bits,
+                    .handle_program = cbuf.handle_program,
                     .has_secondary = cbuf.has_secondary,
                     .secondary_cbuf_index = cbuf.secondary_index,
                     .secondary_cbuf_offset = cbuf.secondary_offset,
@@ -2095,6 +2566,7 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
                     .shift_left = cbuf.shift_left,
                     .primary_mask = cbuf.primary_mask,
                     .literal_bits = cbuf.literal_bits,
+                    .handle_program = cbuf.handle_program,
                     .has_secondary = cbuf.has_secondary,
                     .secondary_cbuf_index = cbuf.secondary_index,
                     .secondary_cbuf_offset = cbuf.secondary_offset,
@@ -2121,6 +2593,7 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
                     .primary_mask = cbuf.primary_mask,
                     .secondary_mask = cbuf.secondary_mask,
                     .literal_bits = cbuf.literal_bits,
+                    .handle_program = cbuf.handle_program,
                 });
             } else {
                 count = std::min(count, sampled_dynamic_cap);
@@ -2145,6 +2618,7 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
                     .primary_mask = cbuf.primary_mask,
                     .secondary_mask = cbuf.secondary_mask,
                     .literal_bits = cbuf.literal_bits,
+                    .handle_program = cbuf.handle_program,
                 });
                 flags.is_integer.Assign(is_integer ? 1 : 0);
             }
@@ -2352,6 +2826,18 @@ void LimitSampledTextureArrays(IR::Program& program, const HostTranslateInfo& ho
 }
 
 JoinedTextureDescriptors JoinTextureInfo(Info& base, Info& source) {
+    // The handle programs of source join those of base (once each), and the joined
+    // descriptors refer to them at their new index.
+    std::vector<u32> program_index(source.handle_programs.size(), ~0U);
+    for (size_t program = 0; program < source.handle_programs.size(); ++program) {
+        auto& code{source.handle_programs[program]};
+        auto it{std::ranges::find(base.handle_programs, code)};
+        if (it == base.handle_programs.end()) {
+            base.handle_programs.push_back(std::move(code));
+            it = base.handle_programs.end() - 1;
+        }
+        program_index[program] = static_cast<u32>(it - base.handle_programs.begin());
+    }
     Descriptors descriptors{
         base.texture_buffer_descriptors,
         base.image_buffer_descriptors,
@@ -2359,17 +2845,27 @@ JoinedTextureDescriptors JoinTextureInfo(Info& base, Info& source) {
         base.image_descriptors,
     };
     JoinedTextureDescriptors joined;
+    const auto add = [&](auto desc, std::vector<u32>& indices) {
+        if (desc.handle_program != ~0U) {
+            if (desc.handle_program >= program_index.size() ||
+                program_index[desc.handle_program] == ~0U) {
+                throw NotImplementedException("Unresolved dual vertex handle program");
+            }
+            desc.handle_program = program_index[desc.handle_program];
+        }
+        indices.push_back(descriptors.Add(desc));
+    };
     for (const auto& desc : source.texture_buffer_descriptors) {
-        joined.texture_buffers.push_back(descriptors.Add(desc));
+        add(desc, joined.texture_buffers);
     }
     for (const auto& desc : source.image_buffer_descriptors) {
-        joined.image_buffers.push_back(descriptors.Add(desc));
+        add(desc, joined.image_buffers);
     }
     for (const auto& desc : source.texture_descriptors) {
-        joined.textures.push_back(descriptors.Add(desc));
+        add(desc, joined.textures);
     }
     for (const auto& desc : source.image_descriptors) {
-        joined.images.push_back(descriptors.Add(desc));
+        add(desc, joined.images);
     }
     return joined;
 }

@@ -34,9 +34,10 @@ variable_owner = extract(texture, "u32 VariableHandleBits(",
                          "\n// Exact reflected-handle ranges")
 shift_owner = extract(texture, "ConstBufferAddr ShiftExactHandle(",
                       "\n// Decompose an OR-pair")
-shift_start = texture.rfind("    case IR::Opcode::ShiftLeftLogical32:")
+owner_start = texture.index("bool BuildHandleNode(")
+shift_start = texture.rfind("    case IR::Opcode::ShiftLeftLogical32:", 0, owner_start)
 assert shift_start >= 0
-shift_end = texture.index("\n    case IR::Opcode::BitwiseAnd32:", shift_start)
+shift_end = texture.index("\n    case IR::Opcode::BitwiseAnd32:", shift_start, owner_start)
 shift_case = texture[shift_start:shift_end]
 assert "return ShiftExactHandle(*lhs, shift.U32(), right);" in shift_case
 and_start = texture.index("    case IR::Opcode::BitwiseAnd32: {")
@@ -85,6 +86,7 @@ struct ConstBufferAddr {
     u32 secondary_index{},secondary_offset{},secondary_shift_left{};
     IR::U32 dynamic_offset{};
     u32 count{1};
+    u32 handle_program{~0U};
     bool has_secondary{},secondary_is_dynamic{};
     u32 primary_mask{~0U},secondary_mask{~0U},literal_bits{};
 };

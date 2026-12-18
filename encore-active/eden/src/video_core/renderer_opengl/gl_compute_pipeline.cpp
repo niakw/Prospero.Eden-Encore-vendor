@@ -12,6 +12,7 @@
 #include "video_core/renderer_opengl/gl_compute_pipeline.h"
 #include "video_core/renderer_opengl/gl_shader_manager.h"
 #include "video_core/renderer_opengl/gl_shader_util.h"
+#include "video_core/shader_handle_program.h"
 
 namespace OpenGL {
 
@@ -104,7 +105,19 @@ bool ComputePipeline::Configure() {
     const auto& qmd{kepler_compute->launch_description};
     const auto& cbufs{qmd.const_buffer_config};
     const bool via_header_index{qmd.linked_tsc != 0};
+    const auto cbuf_binding{[&](u32 cbuf) -> VideoCommon::CbufBinding {
+        if (cbuf >= cbufs.size() || ((qmd.const_buffer_enable_mask >> cbuf) & 1U) == 0) {
+            return {};
+        }
+        return {cbufs[cbuf].Address(), static_cast<u32>(cbufs[cbuf].size)};
+    }};
     const auto read_handle{[&](const auto& desc, u32 index) {
+        if (desc.handle_program != ~0U) {
+            // Handle computed from the live constant and storage buffer words.
+            return TexturePair(VideoCommon::EvaluateTextureHandle(
+                                   info, desc.handle_program, *gpu_memory, cbuf_binding, 1, index),
+                               via_header_index);
+        }
         if (desc.cbuf_index == Shader::IMMEDIATE_HANDLE_CBUF_INDEX) {
             ASSERT(desc.count == 1);
             return TexturePair(desc.cbuf_offset, via_header_index);
