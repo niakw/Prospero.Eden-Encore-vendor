@@ -1,0 +1,24 @@
+name: diag4-apply
+on:
+  push:
+    paths:
+      - .github/diag4_trigger.txt
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply patch and push
+        run: |
+          set -euo pipefail
+          curl -fsSL https://raw.githubusercontent.com/niakw/ProsperoEden-Encore/main/tools/diag/diag4.diff -o /tmp/diag4.diff
+          git apply --whitespace=nowarn /tmp/diag4.diff
+          git config user.name "Freebuff"
+          git config user.email "noreply@freebuff.com"
+          git add encore-active/eden/src
+          git commit -m "NS2: reserve shim syncpoint 0 for guests; FS: clamp IStorage reads crossing EOF"
+          git rm -q .github/diag4_trigger.txt .github/workflows/diag4-apply.yml
+          git commit -m "chore: remove temporary diag4 workflow"
+          git push
