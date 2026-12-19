@@ -1,0 +1,23 @@
+name: fc27-fault-regs-apply
+on:
+  push:
+    paths:
+      - .github/fc27_fault_regs.diff
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply patch and push
+        run: |
+          set -euo pipefail
+          git apply --whitespace=nowarn .github/fc27_fault_regs.diff
+          git config user.name "Freebuff"
+          git config user.email "noreply@freebuff.com"
+          git add encore-active/eden/src/core/hle/kernel/physical_core_dev.cpp encore-active/eden/src/core/hle/kernel/physical_core_standard.cpp
+          git commit -m "diag(guest-fault): dump x8-x28, fp, lr, sp at fatal prefetch abort"
+          git rm -q .github/fc27_fault_regs.diff .github/workflows/fc27-fault-regs-apply.yml
+          git commit -m "chore: remove temporary fault-regs workflow"
+          git push
