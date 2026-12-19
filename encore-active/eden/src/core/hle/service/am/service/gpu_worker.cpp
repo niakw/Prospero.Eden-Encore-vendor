@@ -839,7 +839,11 @@ void IGpuWorker::NormalModifyGpuMemory4K(HLERequestContext& ctx) {
                         BlockingBoundaryTrace trace{"212_identity_wait_idle", request->address_space,
                                                     request->address, request->size};
 #ifdef PS5_NATIVE
-                        native_retired = system.GPU().TryRetireNativeMappings();
+                        for (unsigned attempt = 0; attempt < 20; ++attempt) {
+                            native_retired = system.GPU().TryRetireNativeMappings();
+                            if (native_retired) break;
+                            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                        }
 #else
                         system.GPU().WaitForIdle();
 #endif
@@ -868,7 +872,11 @@ void IGpuWorker::NormalModifyGpuMemory4K(HLERequestContext& ctx) {
                     BlockingBoundaryTrace trace{"212_wait_idle", request->address_space,
                                                 request->address, request->size};
 #ifdef PS5_NATIVE
-                    native_retired = system.GPU().TryRetireNativeMappings();
+                    for (unsigned attempt = 0; attempt < 20; ++attempt) {
+                        native_retired = system.GPU().TryRetireNativeMappings();
+                        if (native_retired) break;
+                        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    }
 #else
                     system.GPU().WaitForIdle();
 #endif
@@ -936,7 +944,11 @@ void IGpuWorker::NormalUnmapGpuMemory4K(HLERequestContext& ctx) {
                         BlockingBoundaryTrace trace{"213_identity_wait_idle", request->address_space,
                                                     request->address, request->size};
 #ifdef PS5_NATIVE
-                        native_retired = system.GPU().TryRetireNativeMappings();
+                        for (unsigned attempt = 0; attempt < 20; ++attempt) {
+                            native_retired = system.GPU().TryRetireNativeMappings();
+                            if (native_retired) break;
+                            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                        }
 #else
                         system.GPU().WaitForIdle();
 #endif
@@ -966,7 +978,11 @@ void IGpuWorker::NormalUnmapGpuMemory4K(HLERequestContext& ctx) {
                     BlockingBoundaryTrace trace{"213_wait_idle", request->address_space,
                                                 request->address, request->size};
 #ifdef PS5_NATIVE
-                    native_retired = system.GPU().TryRetireNativeMappings();
+                    for (unsigned attempt = 0; attempt < 20; ++attempt) {
+                        native_retired = system.GPU().TryRetireNativeMappings();
+                        if (native_retired) break;
+                        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    }
 #else
                     system.GPU().WaitForIdle();
 #endif
