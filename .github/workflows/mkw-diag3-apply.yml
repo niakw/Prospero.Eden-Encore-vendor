@@ -1,0 +1,24 @@
+name: mkw-diag3-apply
+on:
+  push:
+    paths:
+      - .github/mkw_diag3_trigger.txt
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply patch and push
+        run: |
+          set -euo pipefail
+          curl -fsSL https://raw.githubusercontent.com/niakw/ProsperoEden-Encore/main/tools/diag/mkw_diag3.diff -o /tmp/mkw_diag3.diff
+          git apply --whitespace=nowarn /tmp/mkw_diag3.diff
+          git config user.name "Freebuff"
+          git config user.email "noreply@freebuff.com"
+          git add encore-active/eden/src
+          git commit -m "diag(mkw): dump guest objects at fatal fault, wider ioctl words, device/TSG close + claim traces"
+          git rm -q .github/mkw_diag3_trigger.txt .github/workflows/mkw-diag3-apply.yml
+          git commit -m "chore: remove temporary mkw-diag3 workflow"
+          git push
