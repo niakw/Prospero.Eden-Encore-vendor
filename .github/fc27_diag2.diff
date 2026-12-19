@@ -1,0 +1,160 @@
+--- a/encore-active/eden/src/video_core/engines/puller.cpp
++++ b/encore-active/eden/src/video_core/engines/puller.cpp
+@@ -739,8 +739,19 @@
+             dma_pusher.FailNativeSubmission("Ampere SEM_EXECUTE: shim channel epoch retired");
+         auto& counters = dma_pusher.system.Host1x().GetSyncpointManager();
+         const auto epoch = counters.GetNativeShimEpoch(*id);
+-        if (!(epoch & 1U))
+-            dma_pusher.FailNativeSubmission("Ampere SEM_EXECUTE: shim counter not reserved");
++        if (!(epoch & 1U)) {
++            char detail[256];
++            std::snprintf(detail, sizeof(detail),
++                          "Ampere SEM_EXECUTE: shim counter not reserved "
++                          "address=0x%llx id=0x%x epoch=0x%llx operation=0x%x control=0x%x "
++                          "shim=0x%llx stride=0x%x",
++                          static_cast<unsigned long long>(address), *id,
++                          static_cast<unsigned long long>(epoch), operation, control,
++                          static_cast<unsigned long long>(
++                              dma_pusher.memory_manager.GetNativeSyncpointShim()),
++                          static_cast<unsigned>(dma_pusher.memory_manager.GetNativeSyncpointShimStride()));
++            dma_pusher.FailNativeSubmission(detail);
++        }
+         const u32 observed = counters.GetNativeRetiredShimValue(*id);
+         if (counters.GetNativeShimEpoch(*id) != epoch)
+             dma_pusher.FailNativeSubmission("Ampere SEM_EXECUTE: shim reservation changed during read");
+--- a/encore-active/eden/src/core/hle/service/nvdrv/core/syncpoint_manager.cpp
++++ b/encore-active/eden/src/core/hle/service/nvdrv/core/syncpoint_manager.cpp
+@@ -1,6 +1,8 @@
+ // SPDX-FileCopyrightText: 2022 yuzu Emulator Project
+ // SPDX-FileCopyrightText: 2022 Skyline Team and Contributors
+ // SPDX-License-Identifier: GPL-3.0-or-later
++
++#include <cstdio>
+ 
+ #include "common/assert.h"
+ #include "common/logging.h"
+@@ -48,6 +50,10 @@
+     syncpoint.reserved = true;
+     syncpoint.interface_managed = client_managed;
+     host1x.GetSyncpointManager().SetNativeShimReservation(id, true);
++#ifdef PS5_NATIVE
++    std::fprintf(stderr, "EDEN_NS2_SYNCPT_RESERVE id=%u managed=%u\n", id,
++                 client_managed ? 1U : 0U);
++#endif
+ 
+     return id;
+ }
+@@ -92,6 +98,9 @@
+         syncpoint.native_wait_lease->store(false, std::memory_order_release);
+         syncpoint.native_wait_lease.reset();
+     }
++#ifdef PS5_NATIVE
++    std::fprintf(stderr, "EDEN_NS2_SYNCPT_FREE id=%u\n", id);
++#endif
+     host1x.GetSyncpointManager().SetNativeShimReservation(id, false);
+     syncpoint.reserved = false;
+ }
+--- a/encore-active/eden/src/video_core/host1x/syncpoint_manager.cpp
++++ b/encore-active/eden/src/video_core/host1x/syncpoint_manager.cpp
+@@ -1,6 +1,7 @@
+ // SPDX-FileCopyrightText: Copyright 2025 Eden Emulator Project
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ #include <algorithm>
++#include <cstdio>
+ #include "common/logging.h"
+ #include "common/scope_exit.h"
+ #include "video_core/host1x/syncpoint_manager.h"
+@@ -140,6 +141,9 @@
+             native_guest_counts[id].load(std::memory_order_relaxed) < (~u64{0} - 1)) {
+             used = true;
+             SetNativeShimReservation(id, true);
++#ifdef PS5_NATIVE
++            std::fprintf(stderr, "EDEN_NS2_SHIM_RESERVE id=0x%x source=display live=1\n", id);
++#endif
+             return id;
+         }
+     }
+@@ -152,6 +156,9 @@
+     // Keep an ID quarantined if any unresolved wait remains. Completed
+     // thresholds are never reset, including across clean client reuse.
+     if (native_guest_actions[id].empty()) {
++#ifdef PS5_NATIVE
++        std::fprintf(stderr, "EDEN_NS2_SHIM_RESERVE id=0x%x source=display live=0\n", id);
++#endif
+         SetNativeShimReservation(id, false);
+         display_release_used[id - NativeDisplayReleaseBegin] = false;
+     }
+--- a/encore-active/eden/src/core/hle/kernel/kernel_dev.cpp
++++ b/encore-active/eden/src/core/hle/kernel/kernel_dev.cpp
+@@ -235,6 +235,7 @@
+ 
+     void CloseServices() {
+         // Ensures all servers gracefully shutdown.
++        std::fprintf(stderr, "EDEN_SHUTDOWN_CLOSE_SERVICES phase=enter\n");
+         using EdenClock = std::chrono::steady_clock;
+         const auto eden_ms = [](EdenClock::time_point from) {
+             return std::chrono::duration<double, std::milli>(EdenClock::now() - from).count();
+@@ -254,38 +255,60 @@
+         }
+         const double eden_lock_ms = eden_ms(eden_start);
+         const size_t eden_count = closing_managers.size();
++        std::fprintf(stderr, "EDEN_SHUTDOWN_CLOSE_SERVICES phase=stop managers=%zu threads=%zu lock_ms=%.1f\n",
++                     eden_count, service_threads.size(), eden_lock_ms);
+         auto eden_phase = EdenClock::now();
+         double eden_stop_worst = 0;
++        size_t eden_manager_index = 0;
+         for (auto& manager : closing_managers) {
+             const auto eden_one = EdenClock::now();
++            std::fprintf(stderr, "EDEN_SHUTDOWN_STEP stop index=%zu name=%s\n", eden_manager_index,
++                         eden_manager_index < closing_names.size() ? closing_names[eden_manager_index].c_str() : "?");
+             manager->RequestStop();
+-            eden_stop_worst = std::max(eden_stop_worst, eden_ms(eden_one));
++            const double ms = eden_ms(eden_one);
++            if (ms >= 20.0) {
++                std::fprintf(stderr, "EDEN_SHUTDOWN_STEP stop_done index=%zu ms=%.1f\n",
++                             eden_manager_index, ms);
++            }
++            eden_stop_worst = std::max(eden_stop_worst, ms);
++            ++eden_manager_index;
+         }
+         const double eden_stop_ms = eden_ms(eden_phase);
+         eden_phase = EdenClock::now();
+         double eden_worst = 0;
+         for (size_t i = 0; i < closing_managers.size(); ++i) {
+             const auto eden_one = EdenClock::now();
++            std::fprintf(stderr, "EDEN_SHUTDOWN_STEP destroy index=%zu name=%s\n", i,
++                         i < closing_names.size() ? closing_names[i].c_str() : "?");
+             closing_managers[i].reset();
+             const double ms = eden_ms(eden_one);
+-            eden_worst = std::max(eden_worst, ms);
+             if (ms >= 20.0) {
+                 std::fprintf(stderr, "EDEN_SHUTDOWN_MANAGER index=%zu name=%s ms=%.1f\n", i,
+                              i < closing_names.size() ? closing_names[i].c_str() : "?", ms);
+             }
++            eden_worst = std::max(eden_worst, ms);
+         }
+         closing_managers.clear();
+         const double eden_destroy_ms = eden_ms(eden_phase);
+         eden_phase = EdenClock::now();
+         double eden_wait_worst = 0;
+         const size_t eden_threads = service_threads.size();
++        size_t eden_thread_index = 0;
+         for (auto* thread : service_threads) {
+             const auto eden_one = EdenClock::now();
+             s32 index;
+             KSynchronizationObject* objects[] = {thread};
++            std::fprintf(stderr, "EDEN_SHUTDOWN_STEP wait_thread index=%zu ptr=%p\n",
++                         eden_thread_index, static_cast<void*>(thread));
+             ASSERT(KSynchronizationObject::Wait(system.Kernel(), &index, objects, 1, -1).IsSuccess());
++            const double ms = eden_ms(eden_one);
++            if (ms >= 20.0) {
++                std::fprintf(stderr, "EDEN_SHUTDOWN_STEP wait_thread_done index=%zu ms=%.1f\n",
++                             eden_thread_index, ms);
++            }
+             thread->Close(system.Kernel());
+-            eden_wait_worst = std::max(eden_wait_worst, eden_ms(eden_one));
++            eden_wait_worst = std::max(eden_wait_worst, ms);
++            ++eden_thread_index;
+         }
+         service_threads.clear();
+         std::fprintf(stderr, "EDEN_SHUTDOWN_SERVICES managers=%zu threads=%zu lock_ms=%.1f stop_ms=%.1f "
