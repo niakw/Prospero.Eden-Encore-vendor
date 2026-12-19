@@ -374,8 +374,9 @@ Result ServiceFrameworkBase::HandleSyncRequest(Kernel::KServerSession& session,
                 const unsigned offset = ctx.GetDataPayloadOffset();
                 const u32 reply = offset < IPC::COMMAND_BUFFER_LENGTH ? ctx.CommandBuffer()[offset] : 0;
                 RecordNs2HleOutcome(service_name, ctx.GetCommand(), reply, ns2_in_words);
-                ::Eden::Performance::RecordHle(service_name, ctx.GetCommand(), ::Eden::Performance::NowNs() - hle_start);
             }
+            if (profile_hle)
+                ::Eden::Performance::RecordHle(service_name, ctx.GetCommand(), ::Eden::Performance::NowNs() - hle_start);
 #endif
             if (::Eden::Performance::trace_fs_callers.load(std::memory_order_relaxed) && std::string_view{service_name} == "IFileSystem") {
                 std::string frames;
@@ -405,8 +406,9 @@ Result ServiceFrameworkBase::HandleSyncRequest(Kernel::KServerSession& session,
                 const unsigned offset = ctx.GetDataPayloadOffset();
                 const u32 reply = offset < IPC::COMMAND_BUFFER_LENGTH ? ctx.CommandBuffer()[offset] : 0;
                 RecordNs2HleOutcome(service_name, ctx.GetCommand(), reply, ns2_in_words);
-                ::Eden::Performance::RecordHle(service_name, ctx.GetCommand(), ::Eden::Performance::NowNs() - hle_start);
             }
+            if (profile_hle)
+                ::Eden::Performance::RecordHle(service_name, ctx.GetCommand(), ::Eden::Performance::NowNs() - hle_start);
 #endif
             if (::Eden::Performance::trace_fs_callers.load(std::memory_order_relaxed) && std::string_view{service_name} == "IFileSystem") {
                 std::string frames;
