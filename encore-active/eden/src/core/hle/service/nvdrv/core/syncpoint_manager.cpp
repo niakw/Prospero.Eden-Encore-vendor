@@ -21,6 +21,13 @@ SyncpointManager::SyncpointManager(Tegra::Host1x::Host1x& host1x_) : host1x{host
     ReserveSyncpoint(VBlank0SyncpointId, true);
     ReserveSyncpoint(VBlank1SyncpointId, true);
 
+    // The legacy allocator keeps syncpoint 0 as its "none" sentinel, so it
+    // never reserves ID 0. NS2 guests can still post a host SEM_EXECUTE
+    // acquire on the shim counter 0 (aperture base + 0 * stride, seen in
+    // Pokopia). Mark its shim epoch live without making ID 0 allocatable:
+    // the retired value stays 0 and readers no longer fail the channel.
+    host1x.GetSyncpointManager().SetNativeShimReservation(0, true);
+
     for (u32 syncpoint_id : channel_syncpoints) {
         if (syncpoint_id) {
             ReserveSyncpoint(syncpoint_id, false);
@@ -29,6 +36,7 @@ SyncpointManager::SyncpointManager(Tegra::Host1x::Host1x& host1x_) : host1x{host
 }
 
 SyncpointManager::~SyncpointManager() {
+    host1x.GetSyncpointManager().SetNativeShimReservation(0, false);
     // Queued command lists may retain the token, not this manager.
     for (u32 id = 0; id < syncpoints.size(); ++id) {
         auto& syncpoint = syncpoints[id];

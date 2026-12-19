@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstring>
 #include <limits>
 #include <thread>
 
@@ -65,10 +66,17 @@ Result IStorage::Read(
             static_cast<unsigned long long>(fs_read), std::memory_order_relaxed);
     }
 
-    // The storage IPC contract has no partial-read byte count. Do not report
-    // success when the backing file supplied fewer bytes than the guest asked for:
-    // the untouched portion of the mapped output buffer is not valid content.
-    R_UNLESS(fs_read == static_cast<std::size_t>(length), FileSys::ResultOutOfRange);
+    // A read that starts inside the storage but crosses the end of the backing
+    // file is clamped, the rest of the mapped output buffer is zero filled and
+    // the command succeeds (Donkey Kong Bananza aborts on OutOfRange here).
+    // A read that starts at or past the end keeps ResultOutOfRange.
+    if (fs_read != static_cast<std::size_t>(length)) {
+        const u64 storage_size = backend->GetSize();
+        const u64 read_offset = static_cast<u64>(offset);
+        R_UNLESS(read_offset < storage_size || length == 0, FileSys::ResultOutOfRange);
+        std::memset(out_bytes.data() + fs_read, 0,
+                    static_cast<std::size_t>(length) - fs_read);
+    }
     R_SUCCEED();
 }
 
