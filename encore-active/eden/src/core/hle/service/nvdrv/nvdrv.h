@@ -112,6 +112,11 @@ private:
     /// Mapping of file descriptors to the devices they reference.
     FilesContainerType open_files;
 
+#ifdef PS5_NATIVE
+    /// Switch 2 session device names for the bounded ioctl trace.
+    ::Common::unordered_map<DeviceFD, std::string> trace_names;
+#endif
+
     KernelHelpers::ServiceContext service_context;
 
     EventInterface events_interface;

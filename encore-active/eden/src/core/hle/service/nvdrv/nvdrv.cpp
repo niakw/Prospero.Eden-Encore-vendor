@@ -37,6 +37,33 @@
 
 namespace Service::Nvidia {
 
+#ifdef PS5_NATIVE
+namespace {
+std::uint32_t TraceWord(std::span<const u8> bytes, std::size_t index) {
+    if (index + 4 > bytes.size()) return 0;
+    return static_cast<std::uint32_t>(bytes[index]) |
+           (static_cast<std::uint32_t>(bytes[index + 1]) << 8) |
+           (static_cast<std::uint32_t>(bytes[index + 2]) << 16) |
+           (static_cast<std::uint32_t>(bytes[index + 3]) << 24);
+}
+void TraceNs2Ioctl(const char* dev, unsigned op, DeviceFD fd, Ioctl command,
+                   std::span<const u8> input, std::size_t inline_size,
+                   std::span<const u8> output, NvResult result) {
+    static std::atomic<unsigned> trace_count[4]{};
+    const unsigned n = trace_count[op & 3].fetch_add(1, std::memory_order_relaxed) + 1;
+    const bool failure = result != NvResult::Success;
+    if (n > 384 && !failure && (n & (n - 1)) != 0) return;
+    std::fprintf(stderr,
+                 "EDEN_NS2_NVD_IOCTL op=%u fd=%d dev=%s ioctl=%08X in=%zu inl=%zu out=%zu "
+                 "result=%u in0=%08X,%08X,%08X,%08X out0=%08X,%08X,%08X,%08X count=%u\n",
+                 op, fd, dev, command.raw, input.size(), inline_size, output.size(),
+                 static_cast<unsigned>(result), TraceWord(input, 0), TraceWord(input, 4),
+                 TraceWord(input, 8), TraceWord(input, 12), TraceWord(output, 0),
+                 TraceWord(output, 4), TraceWord(output, 8), TraceWord(output, 12), n);
+}
+} // namespace
+#endif
+
 EventInterface::EventInterface(Module& module_) : module{module_}, guard{}, on_signal{} {}
 
 EventInterface::~EventInterface() = default;
@@ -264,6 +291,7 @@ DeviceFD Module::Open(const std::string& device_name, NvCore::SessionId session_
             throw;
         }
 #ifdef PS5_NATIVE
+        if (is_switch2_session) trace_names.insert_or_assign(fd, device_name);
         trace_open(fd);
 #endif
         return fd;
@@ -290,6 +318,7 @@ DeviceFD Module::Open(const std::string& device_name, NvCore::SessionId session_
     }
 
 #ifdef PS5_NATIVE
+    if (is_switch2_session) trace_names.insert_or_assign(fd, device_name);
     trace_open(fd);
 #endif
     return fd;
@@ -311,6 +340,8 @@ NvResult Module::Ioctl1(DeviceFD fd, Ioctl command, std::span<const u8> input,
 
     const NvResult result = itr->second->Ioctl1(fd, command, input, output);
 #ifdef PS5_NATIVE
+    if (const auto trace = trace_names.find(fd); trace != trace_names.end())
+        TraceNs2Ioctl(trace->second.c_str(), 1, fd, command, input, 0, output, result);
     if (result != NvResult::Success) {
         static std::atomic<unsigned> failure_count{};
         const auto n = failure_count.fetch_add(1, std::memory_order_relaxed) + 1;
@@ -342,6 +373,9 @@ NvResult Module::Ioctl2(DeviceFD fd, Ioctl command, std::span<const u8> input,
 
     const NvResult result = itr->second->Ioctl2(fd, command, input, inline_input, output);
 #ifdef PS5_NATIVE
+    if (const auto trace = trace_names.find(fd); trace != trace_names.end())
+        TraceNs2Ioctl(trace->second.c_str(), 2, fd, command, input, inline_input.size(), output,
+                      result);
     if (result != NvResult::Success) {
         static std::atomic<unsigned> failure_count{};
         const auto n = failure_count.fetch_add(1, std::memory_order_relaxed) + 1;
@@ -373,6 +407,9 @@ NvResult Module::Ioctl3(DeviceFD fd, Ioctl command, std::span<const u8> input, s
 
     const NvResult result = itr->second->Ioctl3(fd, command, input, output, inline_output);
 #ifdef PS5_NATIVE
+    if (const auto trace = trace_names.find(fd); trace != trace_names.end())
+        TraceNs2Ioctl(trace->second.c_str(), 3, fd, command, input, inline_output.size(), output,
+                      result);
     if (result != NvResult::Success) {
         static std::atomic<unsigned> failure_count{};
         const auto n = failure_count.fetch_add(1, std::memory_order_relaxed) + 1;
@@ -408,10 +445,16 @@ NvResult Module::Close(DeviceFD fd) {
         // reports a fatal host error. The exception still propagates, but the
         // shared module no longer retains the failed device into a relaunch.
         open_files.erase(itr);
+#ifdef PS5_NATIVE
+        trace_names.erase(fd);
+#endif
         throw;
     }
 
     open_files.erase(itr);
+#ifdef PS5_NATIVE
+    trace_names.erase(fd);
+#endif
 
     return NvResult::Success;
 }
