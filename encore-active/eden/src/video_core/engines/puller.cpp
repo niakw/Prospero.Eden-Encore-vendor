@@ -739,8 +739,19 @@ void Puller::ProcessNativeSemaphoreExecute(DmaPusher& dma_pusher, u32 control,
             dma_pusher.FailNativeSubmission("Ampere SEM_EXECUTE: shim channel epoch retired");
         auto& counters = dma_pusher.system.Host1x().GetSyncpointManager();
         const auto epoch = counters.GetNativeShimEpoch(*id);
-        if (!(epoch & 1U))
-            dma_pusher.FailNativeSubmission("Ampere SEM_EXECUTE: shim counter not reserved");
+        if (!(epoch & 1U)) {
+            char detail[256];
+            std::snprintf(detail, sizeof(detail),
+                          "Ampere SEM_EXECUTE: shim counter not reserved "
+                          "address=0x%llx id=0x%x epoch=0x%llx operation=0x%x control=0x%x "
+                          "shim=0x%llx stride=0x%x",
+                          static_cast<unsigned long long>(address), *id,
+                          static_cast<unsigned long long>(epoch), operation, control,
+                          static_cast<unsigned long long>(
+                              dma_pusher.memory_manager.GetNativeSyncpointShim()),
+                          static_cast<unsigned>(dma_pusher.memory_manager.GetNativeSyncpointShimStride()));
+            dma_pusher.FailNativeSubmission(detail);
+        }
         const u32 observed = counters.GetNativeRetiredShimValue(*id);
         if (counters.GetNativeShimEpoch(*id) != epoch)
             dma_pusher.FailNativeSubmission("Ampere SEM_EXECUTE: shim reservation changed during read");

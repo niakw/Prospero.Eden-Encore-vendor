@@ -2,6 +2,8 @@
 // SPDX-FileCopyrightText: 2022 Skyline Team and Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <cstdio>
+
 #include "common/assert.h"
 #include "common/logging.h"
 #include "core/hle/service/nvdrv/core/syncpoint_manager.h"
@@ -48,6 +50,10 @@ u32 SyncpointManager::ReserveSyncpoint(u32 id, bool client_managed) {
     syncpoint.reserved = true;
     syncpoint.interface_managed = client_managed;
     host1x.GetSyncpointManager().SetNativeShimReservation(id, true);
+#ifdef PS5_NATIVE
+    std::fprintf(stderr, "EDEN_NS2_SYNCPT_RESERVE id=%u managed=%u\n", id,
+                 client_managed ? 1U : 0U);
+#endif
 
     return id;
 }
@@ -92,6 +98,9 @@ void SyncpointManager::FreeSyncpoint(u32 id) {
         syncpoint.native_wait_lease->store(false, std::memory_order_release);
         syncpoint.native_wait_lease.reset();
     }
+#ifdef PS5_NATIVE
+    std::fprintf(stderr, "EDEN_NS2_SYNCPT_FREE id=%u\n", id);
+#endif
     host1x.GetSyncpointManager().SetNativeShimReservation(id, false);
     syncpoint.reserved = false;
 }

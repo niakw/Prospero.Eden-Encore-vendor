@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2025 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <algorithm>
+#include <cstdio>
 #include "common/logging.h"
 #include "common/scope_exit.h"
 #include "video_core/host1x/syncpoint_manager.h"
@@ -140,6 +141,9 @@ std::optional<u32> SyncpointManager::TryAllocateNativeDisplayRelease() {
             native_guest_counts[id].load(std::memory_order_relaxed) < (~u64{0} - 1)) {
             used = true;
             SetNativeShimReservation(id, true);
+#ifdef PS5_NATIVE
+            std::fprintf(stderr, "EDEN_NS2_SHIM_RESERVE id=0x%x source=display live=1\n", id);
+#endif
             return id;
         }
     }
@@ -152,6 +156,9 @@ void SyncpointManager::FreeNativeDisplayRelease(u32 id) {
     // Keep an ID quarantined if any unresolved wait remains. Completed
     // thresholds are never reset, including across clean client reuse.
     if (native_guest_actions[id].empty()) {
+#ifdef PS5_NATIVE
+        std::fprintf(stderr, "EDEN_NS2_SHIM_RESERVE id=0x%x source=display live=0\n", id);
+#endif
         SetNativeShimReservation(id, false);
         display_release_used[id - NativeDisplayReleaseBegin] = false;
     }

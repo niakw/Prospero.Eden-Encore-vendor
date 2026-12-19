@@ -235,6 +235,7 @@ struct KernelCore::Impl {
 
     void CloseServices() {
         // Ensures all servers gracefully shutdown.
+        std::fprintf(stderr, "EDEN_SHUTDOWN_CLOSE_SERVICES phase=enter\n");
         using EdenClock = std::chrono::steady_clock;
         const auto eden_ms = [](EdenClock::time_point from) {
             return std::chrono::duration<double, std::milli>(EdenClock::now() - from).count();
@@ -254,38 +255,60 @@ struct KernelCore::Impl {
         }
         const double eden_lock_ms = eden_ms(eden_start);
         const size_t eden_count = closing_managers.size();
+        std::fprintf(stderr, "EDEN_SHUTDOWN_CLOSE_SERVICES phase=stop managers=%zu threads=%zu lock_ms=%.1f\n",
+                     eden_count, service_threads.size(), eden_lock_ms);
         auto eden_phase = EdenClock::now();
         double eden_stop_worst = 0;
+        size_t eden_manager_index = 0;
         for (auto& manager : closing_managers) {
             const auto eden_one = EdenClock::now();
+            std::fprintf(stderr, "EDEN_SHUTDOWN_STEP stop index=%zu name=%s\n", eden_manager_index,
+                         eden_manager_index < closing_names.size() ? closing_names[eden_manager_index].c_str() : "?");
             manager->RequestStop();
-            eden_stop_worst = std::max(eden_stop_worst, eden_ms(eden_one));
+            const double ms = eden_ms(eden_one);
+            if (ms >= 20.0) {
+                std::fprintf(stderr, "EDEN_SHUTDOWN_STEP stop_done index=%zu ms=%.1f\n",
+                             eden_manager_index, ms);
+            }
+            eden_stop_worst = std::max(eden_stop_worst, ms);
+            ++eden_manager_index;
         }
         const double eden_stop_ms = eden_ms(eden_phase);
         eden_phase = EdenClock::now();
         double eden_worst = 0;
         for (size_t i = 0; i < closing_managers.size(); ++i) {
             const auto eden_one = EdenClock::now();
+            std::fprintf(stderr, "EDEN_SHUTDOWN_STEP destroy index=%zu name=%s\n", i,
+                         i < closing_names.size() ? closing_names[i].c_str() : "?");
             closing_managers[i].reset();
             const double ms = eden_ms(eden_one);
-            eden_worst = std::max(eden_worst, ms);
             if (ms >= 20.0) {
                 std::fprintf(stderr, "EDEN_SHUTDOWN_MANAGER index=%zu name=%s ms=%.1f\n", i,
                              i < closing_names.size() ? closing_names[i].c_str() : "?", ms);
             }
+            eden_worst = std::max(eden_worst, ms);
         }
         closing_managers.clear();
         const double eden_destroy_ms = eden_ms(eden_phase);
         eden_phase = EdenClock::now();
         double eden_wait_worst = 0;
         const size_t eden_threads = service_threads.size();
+        size_t eden_thread_index = 0;
         for (auto* thread : service_threads) {
             const auto eden_one = EdenClock::now();
             s32 index;
             KSynchronizationObject* objects[] = {thread};
+            std::fprintf(stderr, "EDEN_SHUTDOWN_STEP wait_thread index=%zu ptr=%p\n",
+                         eden_thread_index, static_cast<void*>(thread));
             ASSERT(KSynchronizationObject::Wait(system.Kernel(), &index, objects, 1, -1).IsSuccess());
+            const double ms = eden_ms(eden_one);
+            if (ms >= 20.0) {
+                std::fprintf(stderr, "EDEN_SHUTDOWN_STEP wait_thread_done index=%zu ms=%.1f\n",
+                             eden_thread_index, ms);
+            }
             thread->Close(system.Kernel());
-            eden_wait_worst = std::max(eden_wait_worst, eden_ms(eden_one));
+            eden_wait_worst = std::max(eden_wait_worst, ms);
+            ++eden_thread_index;
         }
         service_threads.clear();
         std::fprintf(stderr, "EDEN_SHUTDOWN_SERVICES managers=%zu threads=%zu lock_ms=%.1f stop_ms=%.1f "
