@@ -8,6 +8,8 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdio>
+#include <cstring>
 #include <fmt/ranges.h>
 #include <string_view>
 #include <thread>
@@ -32,6 +34,91 @@
 #include "core/reporter.h"
 
 namespace Service {
+
+#ifdef PS5_NATIVE
+namespace {
+// Bounded, allocation-free outcome/hotness trace for shipping NS2 sessions.
+// Enabled only while detailed GPU profiling is on; never changes IPC results.
+struct Ns2HleOutcomeEntry {
+    char name[24];
+    unsigned command;
+    unsigned long long calls;
+    unsigned long long fails;
+    unsigned last_result;
+    unsigned last_words[4];
+};
+constexpr std::size_t Ns2HleOutcomeSlots = 128;
+Ns2HleOutcomeEntry ns2_hle_outcomes[Ns2HleOutcomeSlots]{};
+std::size_t ns2_hle_outcome_count{};
+std::mutex ns2_hle_outcomes_mutex;
+
+void RecordNs2HleOutcome(const char* service, unsigned command, unsigned result,
+                         const u32* in_words) {
+    if (!service) return;
+    std::lock_guard lk{ns2_hle_outcomes_mutex};
+    Ns2HleOutcomeEntry* entry = nullptr;
+    for (std::size_t i = 0; i < ns2_hle_outcome_count; ++i) {
+        if (ns2_hle_outcomes[i].command == command &&
+            std::strncmp(ns2_hle_outcomes[i].name, service,
+                         sizeof(ns2_hle_outcomes[i].name) - 1) == 0) {
+            entry = &ns2_hle_outcomes[i];
+            break;
+        }
+    }
+    if (entry == nullptr) {
+        if (ns2_hle_outcome_count >= Ns2HleOutcomeSlots) return;
+        entry = &ns2_hle_outcomes[ns2_hle_outcome_count++];
+        std::memset(entry, 0, sizeof(*entry));
+        std::strncpy(entry->name, service, sizeof(entry->name) - 1);
+        entry->command = command;
+    }
+    ++entry->calls;
+    if (result != 0) {
+        ++entry->fails;
+        entry->last_result = result;
+        for (unsigned i = 0; i < 4; ++i)
+            entry->last_words[i] = in_words ? in_words[i] : 0;
+        if (entry->fails <= 8 || (entry->fails & (entry->fails - 1)) == 0) {
+            std::fprintf(stderr,
+                         "EDEN_HLE_FAIL service=%s cmd=%u result=%08X fails=%llu calls=%llu "
+                         "in=%08X,%08X,%08X,%08X\n",
+                         entry->name, entry->command, entry->last_result, entry->fails,
+                         entry->calls, entry->last_words[0], entry->last_words[1],
+                         entry->last_words[2], entry->last_words[3]);
+        }
+    }
+}
+} // namespace
+
+void ReportNs2HleTrace(const char* phase) {
+    std::lock_guard lk{ns2_hle_outcomes_mutex};
+    std::fprintf(stderr, "EDEN_HLE_TRACE phase=%s keys=%zu\n", phase, ns2_hle_outcome_count);
+    unsigned long long total_calls = 0;
+    for (std::size_t i = 0; i < ns2_hle_outcome_count; ++i)
+        total_calls += ns2_hle_outcomes[i].calls;
+    std::fprintf(stderr, "EDEN_HLE_TRACE_TOTAL phase=%s calls=%llu\n", phase, total_calls);
+    unsigned long long shown_calls[12]{};
+    for (unsigned rank = 0; rank < 12; ++rank) {
+        std::size_t best = Ns2HleOutcomeSlots;
+        for (std::size_t i = 0; i < ns2_hle_outcome_count; ++i) {
+            if (ns2_hle_outcomes[i].calls == 0) continue;
+            if (rank != 0 && ns2_hle_outcomes[i].calls >= shown_calls[rank - 1]) continue;
+            if (best == Ns2HleOutcomeSlots ||
+                ns2_hle_outcomes[i].calls > ns2_hle_outcomes[best].calls)
+                best = i;
+        }
+        if (best == Ns2HleOutcomeSlots) break;
+        const auto& row = ns2_hle_outcomes[best];
+        shown_calls[rank] = row.calls;
+        std::fprintf(stderr,
+                     "EDEN_HLE_HOT phase=%s rank=%u service=%s cmd=%u calls=%llu fails=%llu "
+                     "last=%08X in=%08X,%08X,%08X,%08X\n",
+                     phase, rank, row.name, row.command, row.calls, row.fails,
+                     row.last_result, row.last_words[0], row.last_words[1],
+                     row.last_words[2], row.last_words[3]);
+    }
+}
+#endif
 
 [[nodiscard]] static bool IsSafeOptionalNoOp(std::string_view service_name,
                                              std::string_view function_name) {
@@ -275,11 +362,20 @@ Result ServiceFrameworkBase::HandleSyncRequest(Kernel::KServerSession& session,
 #ifdef PS5_NATIVE
             const bool profile_hle = ::Eden::Performance::detailed_gpu_profile.load(std::memory_order_relaxed);
             const auto hle_start = profile_hle ? ::Eden::Performance::NowNs() : 0;
+            u32 ns2_in_words[4]{};
+            if (profile_hle) {
+                const u32* const cb = ctx.CommandBuffer();
+                for (unsigned i = 0; i < 4; ++i) ns2_in_words[i] = cb[i];
+            }
 #endif
         InvokeRequest(ctx);
 #ifdef PS5_NATIVE
-            if (profile_hle)
+            if (profile_hle) {
+                const unsigned offset = ctx.GetDataPayloadOffset();
+                const u32 reply = offset < IPC::COMMAND_BUFFER_LENGTH ? ctx.CommandBuffer()[offset] : 0;
+                RecordNs2HleOutcome(service_name, ctx.GetCommand(), reply, ns2_in_words);
                 ::Eden::Performance::RecordHle(service_name, ctx.GetCommand(), ::Eden::Performance::NowNs() - hle_start);
+            }
 #endif
             if (::Eden::Performance::trace_fs_callers.load(std::memory_order_relaxed) && std::string_view{service_name} == "IFileSystem") {
                 std::string frames;
@@ -297,11 +393,20 @@ Result ServiceFrameworkBase::HandleSyncRequest(Kernel::KServerSession& session,
 #ifdef PS5_NATIVE
             const bool profile_hle = ::Eden::Performance::detailed_gpu_profile.load(std::memory_order_relaxed);
             const auto hle_start = profile_hle ? ::Eden::Performance::NowNs() : 0;
+            u32 ns2_in_words[4]{};
+            if (profile_hle) {
+                const u32* const cb = ctx.CommandBuffer();
+                for (unsigned i = 0; i < 4; ++i) ns2_in_words[i] = cb[i];
+            }
 #endif
             InvokeRequestTipc(ctx);
 #ifdef PS5_NATIVE
-            if (profile_hle)
+            if (profile_hle) {
+                const unsigned offset = ctx.GetDataPayloadOffset();
+                const u32 reply = offset < IPC::COMMAND_BUFFER_LENGTH ? ctx.CommandBuffer()[offset] : 0;
+                RecordNs2HleOutcome(service_name, ctx.GetCommand(), reply, ns2_in_words);
                 ::Eden::Performance::RecordHle(service_name, ctx.GetCommand(), ::Eden::Performance::NowNs() - hle_start);
+            }
 #endif
             if (::Eden::Performance::trace_fs_callers.load(std::memory_order_relaxed) && std::string_view{service_name} == "IFileSystem") {
                 std::string frames;

@@ -7,6 +7,7 @@
 #include <array>
 #include <atomic>
 #include <bitset>
+#include <cstdio>
 #include <functional>
 #include <memory>
 #include <thread>
@@ -48,6 +49,12 @@
 #include "core/hle/service/server_manager.h"
 #include "core/hle/service/sm/sm.h"
 #include "core/memory.h"
+
+#ifdef PS5_NATIVE
+namespace Service {
+void ReportNs2HleTrace(const char* phase);
+} // namespace Service
+#endif
 
 namespace Kernel {
 
@@ -210,6 +217,10 @@ struct KernelCore::Impl {
     void CloseServices() {
         // Ensures all servers gracefully shutdown.
         decltype(server_managers) closing_managers;
+#ifdef PS5_NATIVE
+        std::fprintf(stderr, "EDEN_SHUTDOWN_CLOSE_SERVICES phase=collect\n");
+        Service::ReportNs2HleTrace("shutdown");
+#endif
         {
             std::scoped_lock lk{server_lock};
             services_closing = true;
@@ -219,15 +230,42 @@ struct KernelCore::Impl {
             }
             refused_servers.clear();
         }
+#ifdef PS5_NATIVE
+        std::fprintf(stderr, "EDEN_SHUTDOWN_CLOSE_SERVICES phase=stop managers=%zu service_threads=%zu\n",
+                     closing_managers.size(), service_threads.size());
+        for (unsigned i = 0; i < closing_managers.size(); ++i) {
+            std::fprintf(stderr, "EDEN_SHUTDOWN_STOP_MANAGER index=%u ptr=%p\n", i,
+                         static_cast<void*>(closing_managers[i].get()));
+            closing_managers[i]->RequestStop();
+        }
+        for (unsigned i = 0; !closing_managers.empty(); ++i) {
+            std::fprintf(stderr, "EDEN_SHUTDOWN_DESTROY_MANAGER index=%u ptr=%p\n", i,
+                         static_cast<void*>(closing_managers.front().get()));
+            closing_managers.erase(closing_managers.begin());
+            std::fprintf(stderr, "EDEN_SHUTDOWN_DESTROY_MANAGER_DONE index=%u\n", i);
+        }
+#else
         for (auto& manager : closing_managers) manager->RequestStop();
         closing_managers.clear();
-        for (auto* thread : service_threads) {
+#endif
+        for (std::size_t i = 0; i < service_threads.size(); ++i) {
+            auto* thread = service_threads[i];
             s32 index;
             KSynchronizationObject* objects[] = {thread};
+#ifdef PS5_NATIVE
+            std::fprintf(stderr, "EDEN_SHUTDOWN_SERVICE_THREAD index=%zu ptr=%p\n", i,
+                         static_cast<void*>(thread));
+#endif
             ASSERT(KSynchronizationObject::Wait(system.Kernel(), &index, objects, 1, -1).IsSuccess());
+#ifdef PS5_NATIVE
+            std::fprintf(stderr, "EDEN_SHUTDOWN_SERVICE_THREAD_DONE index=%zu\n", i);
+#endif
             thread->Close(system.Kernel());
         }
         service_threads.clear();
+#ifdef PS5_NATIVE
+        std::fprintf(stderr, "EDEN_SHUTDOWN_CLOSE_SERVICES phase=done\n");
+#endif
     }
 
     void InitializePhysicalCores() {
