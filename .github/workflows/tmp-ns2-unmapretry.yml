@@ -1,0 +1,23 @@
+name: tmp-ns2-unmapretry
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Apply engine patch
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/niakw/ProsperoEden-Encore/freebuff/7a2bc7308ece49d1ae9e644d/.github/ns2_vendor_patch.diff -o /tmp/ns2.diff
+          git apply --check /tmp/ns2.diff
+          git apply /tmp/ns2.diff
+          git -c user.name='Eden Encore Agent' -c user.email='agent@users.noreply.github.com' commit -am 'NS2: bounded wait for native GPU mapping retirement on guest 212/213'
+          git push
+      - name: Remove temporary workflow
+        run: |
+          git rm .github/workflows/tmp-ns2-unmapretry.yml
+          git -c user.name='Eden Encore Agent' -c user.email='agent@users.noreply.github.com' commit -m 'tmp: remove GPU retire retry workflow'
+          git push
