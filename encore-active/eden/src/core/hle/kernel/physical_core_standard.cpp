@@ -188,6 +188,42 @@ void PhysicalCore::RunThread(KernelCore& kernel, Kernel::KThread* thread) {
                         static_cast<unsigned long long>(fault_context.r[5]),
                         static_cast<unsigned long long>(fault_context.r[6]),
                         static_cast<unsigned long long>(fault_context.r[7]));
+                    // Fatal path only: the remaining general registers include
+                    // the branch register of an unmapped indirect jump (for
+                    // example a PLT stub that loads x17 from a GOT slot).
+                    std::fprintf(stderr,
+                        "EDEN_GUEST_FAULT_REGS_HI x8=0x%llx x9=0x%llx x10=0x%llx x11=0x%llx "
+                        "x12=0x%llx x13=0x%llx x14=0x%llx x15=0x%llx\n",
+                        static_cast<unsigned long long>(fault_context.r[8]),
+                        static_cast<unsigned long long>(fault_context.r[9]),
+                        static_cast<unsigned long long>(fault_context.r[10]),
+                        static_cast<unsigned long long>(fault_context.r[11]),
+                        static_cast<unsigned long long>(fault_context.r[12]),
+                        static_cast<unsigned long long>(fault_context.r[13]),
+                        static_cast<unsigned long long>(fault_context.r[14]),
+                        static_cast<unsigned long long>(fault_context.r[15]));
+                    std::fprintf(stderr,
+                        "EDEN_GUEST_FAULT_REGS_HI2 x16=0x%llx x17=0x%llx x18=0x%llx x19=0x%llx "
+                        "x20=0x%llx x21=0x%llx x22=0x%llx x23=0x%llx\n",
+                        static_cast<unsigned long long>(fault_context.r[16]),
+                        static_cast<unsigned long long>(fault_context.r[17]),
+                        static_cast<unsigned long long>(fault_context.r[18]),
+                        static_cast<unsigned long long>(fault_context.r[19]),
+                        static_cast<unsigned long long>(fault_context.r[20]),
+                        static_cast<unsigned long long>(fault_context.r[21]),
+                        static_cast<unsigned long long>(fault_context.r[22]),
+                        static_cast<unsigned long long>(fault_context.r[23]));
+                    std::fprintf(stderr,
+                        "EDEN_GUEST_FAULT_REGS_HI3 x24=0x%llx x25=0x%llx x26=0x%llx x27=0x%llx "
+                        "x28=0x%llx fp=0x%llx lr=0x%llx sp=0x%llx\n",
+                        static_cast<unsigned long long>(fault_context.r[24]),
+                        static_cast<unsigned long long>(fault_context.r[25]),
+                        static_cast<unsigned long long>(fault_context.r[26]),
+                        static_cast<unsigned long long>(fault_context.r[27]),
+                        static_cast<unsigned long long>(fault_context.r[28]),
+                        static_cast<unsigned long long>(fault_context.fp),
+                        static_cast<unsigned long long>(fault_context.lr),
+                        static_cast<unsigned long long>(fault_context.sp));
 #if defined(__PROSPERO__)
                     if (process && eden_ns2_dump_recent_svc) {
                         eden_ns2_dump_recent_svc(process->GetProcessId(),
