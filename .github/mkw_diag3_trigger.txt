@@ -1,1 +1,0 @@
-apply mkw diag3
