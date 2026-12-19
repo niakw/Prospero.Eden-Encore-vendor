@@ -3,6 +3,7 @@
 #pragma once
 #include <algorithm>
 #include <array>
+#include <cstdio>
 #include <functional>
 #include <cstring>
 #include <mutex>
@@ -47,9 +48,25 @@ public:
     }
     void OnOpen(NvCore::SessionId session, DeviceFD fd) override {
         tsg_owner = session;
+#ifdef PS5_NATIVE
+        std::fprintf(stderr, "EDEN_NS2_TSG_OPEN name=%s fd=%d\n", name.c_str(),
+                     static_cast<int>(fd));
+#endif
         LOG_WARNING(Service_NVDRV, "(STUBBED) {} opened as fd {}", name, fd);
     }
-    void OnClose(DeviceFD) override {
+    void OnClose(DeviceFD fd) override {
+        (void)fd;
+#ifdef PS5_NATIVE
+        {
+            const std::scoped_lock trace_lock{tsg_mutex};
+            unsigned bound = 0;
+            for (const auto& member : tsg_bindings)
+                bound += member ? 1U : 0U;
+            std::fprintf(stderr,
+                         "EDEN_NS2_TSG_CLOSE name=%s fd=%d bound=%u enabled=%u\n",
+                         name.c_str(), static_cast<int>(fd), bound, tsg_enabled ? 1U : 0U);
+        }
+#endif
         (void)SetTsgEnabled(false);
         const std::scoped_lock lock{tsg_mutex};
         if (tsg_owner && release_channel) {

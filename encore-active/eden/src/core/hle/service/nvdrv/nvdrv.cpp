@@ -55,11 +55,15 @@ void TraceNs2Ioctl(const char* dev, unsigned op, DeviceFD fd, Ioctl command,
     if (n > 384 && !failure && (n & (n - 1)) != 0) return;
     std::fprintf(stderr,
                  "EDEN_NS2_NVD_IOCTL op=%u fd=%d dev=%s ioctl=%08X in=%zu inl=%zu out=%zu "
-                 "result=%u in0=%08X,%08X,%08X,%08X out0=%08X,%08X,%08X,%08X count=%u\n",
+                 "result=%u in0=%08X,%08X,%08X,%08X in4=%08X,%08X,%08X,%08X "
+                 "out0=%08X,%08X,%08X,%08X out4=%08X,%08X,%08X,%08X count=%u\n",
                  op, fd, dev, command.raw, input.size(), inline_size, output.size(),
                  static_cast<unsigned>(result), TraceWord(input, 0), TraceWord(input, 4),
-                 TraceWord(input, 8), TraceWord(input, 12), TraceWord(output, 0),
-                 TraceWord(output, 4), TraceWord(output, 8), TraceWord(output, 12), n);
+                 TraceWord(input, 8), TraceWord(input, 12), TraceWord(input, 16),
+                 TraceWord(input, 20), TraceWord(input, 24), TraceWord(input, 28),
+                 TraceWord(output, 0), TraceWord(output, 4), TraceWord(output, 8),
+                 TraceWord(output, 12), TraceWord(output, 16), TraceWord(output, 20),
+                 TraceWord(output, 24), TraceWord(output, 28), n);
 }
 } // namespace
 #endif
@@ -437,6 +441,19 @@ NvResult Module::Close(DeviceFD fd) {
         LOG_ERROR(Service_NVDRV, "Could not find DeviceFD={}!", fd);
         return NvResult::NotImplemented;
     }
+
+#ifdef PS5_NATIVE
+    {
+        static std::atomic<unsigned> close_count{};
+        const unsigned n = close_count.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (n <= 96 || (n & (n - 1)) == 0) {
+            const auto name = trace_names.find(fd);
+            std::fprintf(stderr, "EDEN_NS2_NVD_CLOSE device=%s fd=%d count=%u\n",
+                         name != trace_names.end() ? name->second.c_str() : "?",
+                         static_cast<int>(fd), n);
+        }
+    }
+#endif
 
     try {
         itr->second->OnClose(fd);

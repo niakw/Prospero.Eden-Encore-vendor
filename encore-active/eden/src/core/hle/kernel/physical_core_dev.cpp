@@ -4,6 +4,7 @@
 #include "performance.h"
 #include "core/hle/kernel/k_process.h"
 #include "core/hle/kernel/guest_a64_callsite.h"
+#include "core/hle/kernel/guest_fault_dump.h"
 #include "core/arm/debug.h"
 #if defined(__PROSPERO__)
 extern "C" void eden_ns2_dump_recent_svc(
@@ -224,6 +225,12 @@ void PhysicalCore::RunThread(KernelCore& kernel, Kernel::KThread* thread) {
                         static_cast<unsigned long long>(fault_context.fp),
                         static_cast<unsigned long long>(fault_context.lr),
                         static_cast<unsigned long long>(fault_context.sp));
+#if defined(__PROSPERO__)
+                    Eden::GuestFaultDump::DumpObjects(process, fault_context.r[19],
+                                                      fault_context.r[21], fault_context.r[22],
+                                                      fault_context.r[24], fault_context.r[25],
+                                                      fault_context.sp);
+#endif
 #if defined(__PROSPERO__)
                     if (process && eden_ns2_dump_recent_svc) {
                         eden_ns2_dump_recent_svc(process->GetProcessId(),

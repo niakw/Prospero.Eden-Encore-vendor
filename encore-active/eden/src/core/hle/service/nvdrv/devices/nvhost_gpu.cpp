@@ -395,6 +395,12 @@ void nvhost_gpu::OnOpen(NvCore::SessionId session_id, DeviceFD fd) {
 
 void nvhost_gpu::OnClose(DeviceFD fd) {
     const std::scoped_lock lock{channel_mutex};
+#ifdef PS5_NATIVE
+    std::fprintf(stderr,
+                 "EDEN_NS2_GPU_CLOSE fd=%d sessions_before=%zu enabled=%u gpfifo=%u tsg_claim=%d\n",
+                 static_cast<int>(fd), sessions.size(), native_channel_enabled ? 1U : 0U,
+                 native_gpfifo_configured ? 1U : 0U, native_tsg_binding ? 1 : 0);
+#endif
     {
         const std::scoped_lock identity_lock{native_identity_mutex};
         native_generations.erase(fd);
@@ -448,8 +454,13 @@ bool nvhost_gpu::CanBindNativeTsgChannel(DeviceFD fd, NvCore::SessionId owner, D
 bool nvhost_gpu::TryClaimNativeTsgChannel(DeviceFD fd, NvCore::SessionId owner, DeviceFD tsg_fd) {
     const std::scoped_lock lock{channel_mutex};
     const auto it = sessions.find(fd);
-    if (it == sessions.end() || !channel_state)
+    if (it == sessions.end() || !channel_state) {
+#ifdef PS5_NATIVE
+        std::fprintf(stderr, "EDEN_NS2_TSG_CLAIM fd=%d tsg_fd=%d ok=0 reason=no_channel\n",
+                     static_cast<int>(fd), static_cast<int>(tsg_fd));
+#endif
         return false;
+    }
     const auto* channel = core.GetSession(it->second);
     const auto* tsg = core.GetSession(owner);
     if (!channel || !tsg || !channel->process ||
@@ -458,9 +469,24 @@ bool nvhost_gpu::TryClaimNativeTsgChannel(DeviceFD fd, NvCore::SessionId owner, 
         (native_tsg_binding &&
          (native_tsg_binding->channel_fd != fd ||
           native_tsg_binding->session.id != owner.id ||
-          native_tsg_binding->tsg_fd != tsg_fd)))
+          native_tsg_binding->tsg_fd != tsg_fd))) {
+#ifdef PS5_NATIVE
+        std::fprintf(stderr,
+                     "EDEN_NS2_TSG_CLAIM fd=%d tsg_fd=%d ok=0 reason=denied chan=%d tsg=%d "
+                     "same_proc=%d native=%d epoch=%d held=%d\n",
+                     static_cast<int>(fd), static_cast<int>(tsg_fd), channel ? 1 : 0,
+                     tsg ? 1 : 0, (channel && tsg && channel->process &&
+                                   channel->process == tsg->process) ? 1 : 0,
+                     UsesNativeAbi(fd) ? 1 : 0, NativeEpochCurrent(fd) ? 1 : 0,
+                     native_tsg_binding ? 1 : 0);
+#endif
         return false;
+    }
     native_tsg_binding = NativeTsgClaim{fd, owner, tsg_fd};
+#ifdef PS5_NATIVE
+    std::fprintf(stderr, "EDEN_NS2_TSG_CLAIM fd=%d tsg_fd=%d ok=1\n",
+                 static_cast<int>(fd), static_cast<int>(tsg_fd));
+#endif
     return true;
 }
 
@@ -474,6 +500,10 @@ void nvhost_gpu::ReleaseNativeTsgChannel(DeviceFD fd, NvCore::SessionId owner, D
         // Match the exact TSG claim before touching shared GPU channel state.
         native_channel_enabled = false;
         native_tsg_binding.reset();
+#ifdef PS5_NATIVE
+        std::fprintf(stderr, "EDEN_NS2_TSG_RELEASE fd=%d tsg_fd=%d matched=1\n",
+                     static_cast<int>(fd), static_cast<int>(tsg_fd));
+#endif
     }
 }
 
