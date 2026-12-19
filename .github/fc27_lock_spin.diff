@@ -1,0 +1,60 @@
+diff --git a/encore-active/eden/src/video_core/renderer_vulkan/vulkan_rasterizer.cpp b/encore-active/eden/src/video_core/renderer_vulkan/vulkan_rasterizer.cpp
+index d32aff63c..71994e9bf 100644
+--- a/encore-active/eden/src/video_core/renderer_vulkan/vulkan_rasterizer.cpp
++++ b/encore-active/eden/src/video_core/renderer_vulkan/vulkan_rasterizer.cpp
+@@ -2781,6 +2781,33 @@ bool RasterizerVulkan::MustFlushRegion(DAddr addr, u64 size, VideoCommon::CacheT
+     return false;
+ }
+ 
++namespace {
++// FC27 buffer-cache lock hand-off. The paired guest cache locks are held for
++// about 6 us per draw (sampled pair_held), while a guest thread that blocks on
++// buffer_cache.mutex pays a sleep/wake round trip (about 30 us mean wait in
++// the 5 s windows of the 19/12 session). Spin for a short, bounded time so a
++// short hold completes without that round trip; the original blocking lock
++// stays the fallback. Detailed profiling returns false here so GuestCacheLock
++// keeps its own try_lock spin and contention accounting unchanged.
++bool TryLockGuestBufferCacheBriefly(std::recursive_mutex& mutex) {
++    if (::Eden::Performance::detailed_gpu_profile.load(std::memory_order_relaxed)) {
++        return false;
++    }
++#if defined(__x86_64__) || defined(__i386__)
++    constexpr unsigned kMaxPause = 256;
++    for (unsigned i = 0; i < kMaxPause; ++i) {
++        if (mutex.try_lock()) {
++            return true;
++        }
++        __builtin_ia32_pause();
++    }
++#else
++    (void)mutex;
++#endif
++    return false;
++}
++} // namespace
++
+ VideoCore::RasterizerDownloadArea RasterizerVulkan::GetFlushArea(DAddr addr, u64 size) {
+     ::Eden::Performance::DiagnosticTimer guest_read_timer(::Eden::Performance::guest_cpu_read);
+     const VideoCore::RasterizerDownloadArea clean_area{
+@@ -2809,7 +2836,9 @@ VideoCore::RasterizerDownloadArea RasterizerVulkan::GetFlushArea(DAddr addr, u64
+     const DAddr buffer_start = area.start_address;
+     const u64 buffer_size = area.end_address - buffer_start;
+     if (!::Eden::BufferPages::NeverRegistered(buffer_start, buffer_size)) {
+-        ::Eden::Performance::GuestCacheLock(buffer_cache.mutex, false);
++        if (!TryLockGuestBufferCacheBriefly(buffer_cache.mutex)) {
++            ::Eden::Performance::GuestCacheLock(buffer_cache.mutex, false);
++        }
+         std::lock_guard lock{buffer_cache.mutex, std::adopt_lock};
+         if (buffer_cache.IsRegionGpuModified(buffer_start, buffer_size)) {
+             // Preserve the real GPU ownership and the existing ordered
+@@ -2917,7 +2946,9 @@ bool RasterizerVulkan::OnCPUWrite(DAddr addr, u64 size) {
+             ::Eden::Performance::CachePhaseTimer buffer_wait{
+                 ::Eden::Performance::CachePhase::GuestWriteBufferWait,
+                 sample_guest_write};
+-            ::Eden::Performance::GuestCacheLock(buffer_cache.mutex, false);
++            if (!TryLockGuestBufferCacheBriefly(buffer_cache.mutex)) {
++                ::Eden::Performance::GuestCacheLock(buffer_cache.mutex, false);
++            }
+             buffer_wait.Stop();
+             std::lock_guard lock{buffer_cache.mutex, std::adopt_lock};
+             ::Eden::Performance::CachePhaseTimer buffer_work{

@@ -1,0 +1,29 @@
+name: tmp-apply-fc27-lock-spin
+on:
+  push:
+    paths:
+      - '.github/fc27_lock_spin.diff'
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Apply patch, commit and remove temporary files
+        run: |
+          set -eu
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git apply --check .github/fc27_lock_spin.diff
+          git apply .github/fc27_lock_spin.diff
+          git add encore-active/eden/src/video_core/renderer_vulkan/vulkan_rasterizer.cpp
+          git commit -m "FC27: brief spin before blocking guest buffer-cache lock (NS1)"
+          git rev-parse HEAD
+          git rm -q .github/fc27_lock_spin.diff .github/workflows/tmp-apply-fc27-lock-spin.yml
+          git commit -m "chore: remove temporary FC27 lock spin patch workflow [skip ci]"
+          git push origin HEAD:main
+          git log -2 --format='%H %s'
