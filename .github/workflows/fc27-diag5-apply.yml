@@ -1,0 +1,24 @@
+name: fc27-diag5-apply
+on:
+  push:
+    paths:
+      - .github/fc27_diag5_trigger.txt
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply patch and push
+        run: |
+          set -euo pipefail
+          curl -fsSL https://raw.githubusercontent.com/niakw/ProsperoEden-Encore/main/tools/diag/fc27_diag5.diff -o /tmp/fc27_diag5.diff
+          git apply --whitespace=nowarn /tmp/fc27_diag5.diff
+          git config user.name "Freebuff"
+          git config user.email "noreply@freebuff.com"
+          git add encore-active/eden/src
+          git commit -m "diag(fc27): stack scan + thread stack top + x0 dump at fatal fault, LR-4 decode for NS1"
+          git rm -q .github/fc27_diag5_trigger.txt .github/workflows/fc27-diag5-apply.yml
+          git commit -m "chore: remove temporary fc27-diag5 workflow"
+          git push
