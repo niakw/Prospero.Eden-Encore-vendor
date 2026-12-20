@@ -1,0 +1,24 @@
+name: mkw-tsg-reply-apply
+on:
+  push:
+    paths:
+      - .github/mkw_tsg_reply_trigger.txt
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply patch and push
+        run: |
+          set -euo pipefail
+          curl -fsSL https://raw.githubusercontent.com/niakw/ProsperoEden-Encore/main/tools/diag/mkw_tsg_reply_fix.diff -o /tmp/mkw_tsg_reply_fix.diff
+          git apply --whitespace=nowarn /tmp/mkw_tsg_reply_fix.diff
+          git config user.name "Freebuff"
+          git config user.email "noreply@freebuff.com"
+          git add encore-active/eden/src/core/hle/service/nvdrv/devices/native_gpu_characteristics.h
+          git commit -m "fix(mkw): raise native GPU reply levels for SDK channel TSG bind"
+          git rm -q .github/mkw_tsg_reply_trigger.txt .github/workflows/mkw-tsg-reply-apply.yml
+          git commit -m "chore: remove temporary mkw-tsg-reply workflow"
+          git push
