@@ -263,7 +263,7 @@ void PhysicalCore::RunThread(KernelCore& kernel, Kernel::KThread* thread) {
                     // BLR/BR/RET or a stale JIT return. Decode ONLY LR - 4
                     // on this existing fatal path: one checked 4-byte read,
                     // no continuous tracing and no modification of guest PC.
-                    if (process &&
+                    if (process && process->IsSwitch2() &&
                         fault_context.pc < 0x1000 && fault_context.lr >= sizeof(u32) &&
                         (fault_context.lr & 3U) == 0) {
                         const u64 candidate = fault_context.lr - sizeof(u32);
