@@ -1,0 +1,38 @@
+name: fc27-u16-stack-apply
+on:
+  push:
+    paths:
+      - .github/fc27_u16_stack_trigger.txt
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply patches and push
+        run: |
+          set -euo pipefail
+          curl -fsSL https://raw.githubusercontent.com/niakw/ProsperoEden-Encore/ca1ca2f5fec2840e7a102da7547e5e0b7427893b/tools/diag/fc27_ampere_i2f_sured.diff -o /tmp/fc27_ampere_i2f_sured.diff
+          curl -fsSL https://raw.githubusercontent.com/niakw/ProsperoEden-Encore/ca1ca2f5fec2840e7a102da7547e5e0b7427893b/tools/diag/fc27_u16_present_sm_dns_stack.diff -o /tmp/fc27_u16_present_sm_dns_stack.diff
+          git apply --whitespace=nowarn /tmp/fc27_ampere_i2f_sured.diff /tmp/fc27_u16_present_sm_dns_stack.diff
+          git config user.name "Freebuff"
+          git config user.email "noreply@freebuff.com"
+          git add \
+            encore-active/eden/src/core/arm/dynarmic/arm_dynarmic_64.cpp \
+            encore-active/eden/src/core/arm/dynarmic/arm_dynarmic_64.h \
+            encore-active/eden/src/core/arm/dynarmic/guest_stack_guard.h \
+            encore-active/eden/src/core/hle/service/sm/sm.cpp \
+            encore-active/eden/src/core/hle/service/sockets/sfdnsres.cpp \
+            encore-active/eden/src/shader_recompiler/backend/spirv/emit_spirv_instructions.h \
+            encore-active/eden/src/shader_recompiler/backend/spirv/emit_spirv_memory.cpp \
+            encore-active/eden/src/shader_recompiler/backend/spirv/spirv_emit_context.cpp \
+            encore-active/eden/src/shader_recompiler/backend/spirv/spirv_emit_context.h \
+            encore-active/eden/src/shader_recompiler/frontend/ampere/lower_to_maxwell.h \
+            encore-active/eden/src/shader_recompiler/frontend/ampere/register_pressure.h \
+            encore-active/eden/src/shader_recompiler/ir_opt/collect_shader_info_pass.cpp \
+            encore-active/eden/src/video_core/host_shaders/vulkan_present.vert
+          git commit -m "fix(fc27): stack guard, U16 globals, present and network diagnostics"
+          git rm -q .github/fc27_u16_stack_trigger.txt .github/workflows/fc27-u16-stack-apply.yml
+          git commit -m "chore: remove temporary fc27-u16-stack workflow"
+          git push
