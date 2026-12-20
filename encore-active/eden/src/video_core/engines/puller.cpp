@@ -2075,14 +2075,27 @@ void Puller::ProcessNativeComputeQmdAt(DmaPusher& pusher, GPUVAddr address,
     };
     auto release = [&](u64 addr, u32 payload, u32 flags) {
         constexpr u64 native_limit = u64{1} << 49;
+        // QMD V03_00 size 0 releases four words: payload plus a GPU timestamp.
+        const bool four_words = (flags >> 30) == 0;
+        const u64 span = four_words ? 16 : sizeof(u32);
         if (!addr || (addr & 3U) || addr >= native_limit ||
-            sizeof(u32) > native_limit - addr ||
-            !pusher.memory_manager.IsFullyMappedRange(addr, sizeof(u32)))
+            span > native_limit - addr ||
+            !pusher.memory_manager.IsFullyMappedRange(addr, span))
             return false;
         // A GMMU VA may be unmapped and reused for a different backing while
         // this dispatch is in flight. Pin its identity, not just VA residency.
         const auto* const backing = pusher.memory_manager.GetPointer(addr);
         if (!backing) return false;
+        if (four_words) {
+            if (!registry.IsCurrent(&pusher.channel_state, *ticket) || !pusher.rasterizer)
+                return false;
+            pusher.rasterizer->Query(
+                addr, VideoCommon::QueryType::Payload,
+                VideoCommon::QueryPropertiesFlags::IsAFence |
+                    VideoCommon::QueryPropertiesFlags::HasTimeout,
+                payload, 0);
+            return true;
+        }
         const auto* channel = &pusher.channel_state;
         auto* memory = &pusher.memory_manager;
         const auto process_ticket = ProcessTicket(*ticket);
@@ -2243,6 +2256,21 @@ void Puller::ProcessNativeComputeQmdAt(DmaPusher& pusher, GPUVAddr address,
             });
     }
     if (!error.empty()) {
+        if (error == "unsupported QMD release format") {
+            // Upstream Eglantine skips only this release slot: the shader was
+            // dispatched, the other slots and the dependent QMD ran. Do not
+            // retire the whole native worker for a skipped slot (Orbitals #400).
+            LOG_WARNING(HW_GPU, "Native QMD3 release slot skipped: {}", error);
+#ifdef PS5_NATIVE
+            static std::atomic<unsigned> skipped{0};
+            const auto n = skipped.fetch_add(1, std::memory_order_relaxed) + 1;
+            if (n <= 16 || (n & (n - 1)) == 0)
+                std::fprintf(stderr,
+                             "EDEN_NS2_COMPUTE_QMD_RELEASE_SKIPPED count=%u address=%llx\n",
+                             n, static_cast<unsigned long long>(address));
+#endif
+            return;
+        }
 #ifdef PS5_NATIVE
         static std::atomic<unsigned> refused{0};
         const auto n = refused.fetch_add(1, std::memory_order_relaxed) + 1;

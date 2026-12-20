@@ -14,6 +14,7 @@
 #include <mutex>
 #include <new>
 #include <optional>
+#include <span>
 
 namespace Tegra {
 
@@ -40,6 +41,18 @@ public:
     struct RejectShaderDispatch { bool operator()(const Descriptor&) const { return false; } };
     // Optional diagnostics: called with "load"/"count"/"defer"/"run" events.
     std::function<void(std::string_view, Address, std::int32_t)> trace;
+    // Optional diagnostics: called with the QMD, slot and raw words of a release it skips.
+    std::function<void(Address, std::size_t, std::span<const Word, 4>)> skipped_release;
+    // QMD V03_00 release flags: 7:0 address high, 19 membar, 22:20 reduction op, 23 enable,
+    // 25:24 reduction format (0 unsigned, 1 signed), 26 reduction enable, 28:27 non-blocking
+    // interrupt, 29 64-bit payload, 31:30 structure size (0 four words with timestamp, 1 one word,
+    // 2 two words, 3 reserved).
+    static bool IsDecodableRelease(Word flags) {
+        const Word size = flags >> 30;
+        if (flags & (1U << 29)) return false;
+        if (flags & (1U << 26)) return size == 1 && ((flags >> 24) & 3) < 2;
+        return size <= 1;
+    }
     template <typename Read, typename Release>
     std::string_view Signal(Address address, Word argument, Read read, Release release) {
         return Signal(address, argument, read, release, RejectShaderDispatch{});
@@ -211,24 +224,16 @@ public:
                 return "QMD chain limit";
             }
             // Validate the release slots before making any visible.
-            // QMD V03_00 one-word reductions support all eight integer
-            // operations and either unsigned-32 or signed-32 MIN/MAX.
-            // Keep the still-unimplemented 64-bit/timestamp/interrupt
-            // formats fail-closed rather than silently publishing a
-            // different semaphore layout.
+            // QMD V03_00 reductions support all eight integer operations
+            // and either unsigned-32 or signed-32 MIN/MAX. An undecodable
+            // slot (64-bit payload, two-word/reserved size, timestamped
+            // reduction) is skipped at release time like upstream Eglantine:
+            // the other slots and the dependent QMD still run so guest queues
+            // waiting on them do not stall (Orbitals #400).
             for (const Word base : ReleaseSlots) {
                 const Word flags = qmd[base + 1];
-                if (!(flags & (1U << 23))) continue;
-                const bool reduction = (flags & (1U << 26)) != 0;
-                const Word format = (flags >> 24) & 3U;
-                constexpr Word Unsupported =
-                    (1U << 25) | (3U << 27) | (1U << 29);
-                if ((flags & Unsupported) || (flags >> 30) != 1 ||
-                    (reduction ? format >= 2 : format != 0)) {
-                    if (newly_inserted) states.erase(state_it);
-                    return "unsupported QMD release format";
-                }
-                if (reduction) {
+                if (!(flags & (1U << 23)) || !IsDecodableRelease(flags)) continue;
+                if ((flags & (1U << 26)) != 0) {
                     if constexpr (!std::is_invocable_r_v<bool, Release, Address, Word, Word>) {
                         if (newly_inserted) states.erase(state_it);
                         return "unsupported QMD reduction callback";
@@ -293,6 +298,16 @@ public:
                 const Word flags = qmd[base + 1];
                 if (!(flags & (1U << 23)) || (state.released_slots & (Word{1} << slot)))
                     continue;
+                if (!IsDecodableRelease(flags)) {
+                    try {
+                        if (skipped_release)
+                            skipped_release(request.address, slot,
+                                            std::span<const Word, 4>{&qmd[base], 4});
+                    } catch (...) {
+                    }
+                    if (error.empty()) error = "unsupported QMD release format";
+                    continue;
+                }
                 const Address destination = (Address{flags & 0xff} << 32) | qmd[base];
                 bool released{};
                 try {
@@ -352,12 +367,15 @@ template <typename IsMapped>
     try {
         for (const std::uint32_t base : {24U, 28U, 52U}) {
             const std::uint32_t flags = qmd[base + 1];
-            if (!(flags & (1U << 23))) continue;
+            if (!(flags & (1U << 23)) || !NativeQmdScheduler::IsDecodableRelease(flags))
+                continue;
             const std::uint64_t addr =
                 (std::uint64_t{flags & 0xffU} << 32) | qmd[base];
+            const std::size_t bytes = (flags >> 30) == 0
+                                          ? 4 * sizeof(std::uint32_t)
+                                          : sizeof(std::uint32_t);
             if (!addr || (addr & 3U) || addr >= gpu_limit ||
-                sizeof(std::uint32_t) > gpu_limit - addr ||
-                !is_mapped(addr, sizeof(std::uint32_t)))
+                bytes > gpu_limit - addr || !is_mapped(addr, bytes))
                 return false;
         }
         return true;

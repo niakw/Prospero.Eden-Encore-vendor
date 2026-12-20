@@ -2598,19 +2598,28 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
             // It requires F16 extraction before Maxwell's F2I, unlike
             // the similarly encoded F32 U16 form.
             const bool half_short_trunc = opcode == 0x305 && control == 0x0010e800;
-            const bool half = (opcode == 0x305 && control == 0x0010f000) ||
-                              half_short_trunc;
-            const bool small = control == 0x00212800;
+            // EglantinePS5 current main: two signed F16 source modes use a
+            // dedicated saturation sequence; the other half modes extract the
+            // selected half (bit 28 selects .H1) before conversion.
+            const bool signed_half = opcode == 0x305 &&
+                (control == 0x00103100 || control == 0x00107100);
+            const bool half = signed_half ||
+                (opcode == 0x305 && (control & ~0x100U) == 0x0010f000) ||
+                half_short_trunc;
+            // 16-bit result; bits 78-79 are the rounding mode.
+            const bool small = (control & ~0xc000U) == 0x00212800;
             // 32-bit result: bits 78-79 round (RN/RM/RP/RZ, Maxwell's order), bit 80 FTZ.
             const bool word = (control & ~0x1c100U) == 0x00203000;
-            // Truncating conversion to an 8- or 16-bit integer (destination size field, bits 75-76,
-            // = 0 or 1).
-            const bool byte = (control & ~0x100U) == 0x0021e000;
-            const bool short_word = (control & ~0x100U) == 0x0021e800 ||
+            // Truncating conversion to an 8- or 16-bit integer (destination
+            // size field, bits 75-76 = 0 or 1); bits 8 (signed) and 16 (FTZ)
+            // are independent modifiers (EglantinePS5 0004).
+            const bool byte = (control & ~0x10100U) == 0x0020e000;
+            const bool short_word = (control & ~0x10100U) == 0x0020e800 ||
                                     half_short_trunc;
             if ((!half && !small && !word && !byte && !short_word) ||
+                (signed_half && (insn.Bits(24, 8) || (insn.words[3] & 0xc00001ffU))) ||
                 (opcode != 0xb05 && opcode != 0x905 &&
-                 (insn.words[1] & ~(half_short_trunc ? 0x100000ffU : 0xffU)))) {
+                 (insn.words[1] & ~(half ? 0x100000ffU : 0xffU)))) {
                 return fail(index, "native float-to-integer conversion mode");
             }
             const bool is_signed = insn.Bits(72, 1);
@@ -2625,10 +2634,36 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
             if (half) {
                 // word1 bit 28 selects .H1 for F16 truncation; the
                 // default .H0 stays unchanged for legacy half modes.
-                const u32 swizzle = half_short_trunc && insn.Bits(60, 1)
-                                        ? 3U : 2U;
+                const u32 swizzle = insn.Bits(60, 1) ? 3U : 2U;
                 extract_half({source, swizzle, false, false}, 0, 252);
                 source = 252;
+            }
+            if (signed_half) {
+                // EglantinePS5 current main: signed F16 source conversion with
+                // saturation to the signed 32-bit range.
+                mov_imm(253, 0x47800000);
+                emit(0x5800000000000000ULL | predicate | 250 | (u64{252} << 8) |
+                     (u64{253} << 20) | (u64{7} << 39) | (u64{1} << 48) | (u64{1} << 54));
+                emit(0x5800000000000000ULL | predicate | 251 | (u64{252} << 8) |
+                     (u64{253} << 20) | (u64{7} << 39) | (u64{4} << 48));
+                mov_imm(253, 0xc7800000);
+                emit(0x5800000000000000ULL | predicate | 253 | (u64{252} << 8) |
+                     (u64{253} << 20) | (u64{7} << 39) | (u64{1} << 48));
+                emit(0x5c40000000000000ULL | predicate | 252 | (u64{252} << 8) |
+                     (u64{250} << 20) | (u64{7} << 48));
+                emit(base(0x5cb0000000000000ULL) | (u64{2} << 8) | (u64{2} << 10) |
+                     (u64{1} << 12) | (u64{252} << 20) | (u64{insn.Bits(78, 2)} << 39));
+                mov_imm(250, 0x7fffffff);
+                emit(0x5c40000000000000ULL | predicate | 251 | (u64{251} << 8) |
+                     (u64{250} << 20) | (u64{7} << 48));
+                mov_imm(250, 0x80000000);
+                emit(0x5c40000000000000ULL | predicate | 253 | (u64{253} << 8) |
+                     (u64{250} << 20) | (u64{7} << 48));
+                emit(base(0x5c40000000000000ULL) | (dest << 8) | (u64{251} << 20) |
+                     (u64{1} << 41) | (u64{7} << 48));
+                emit(base(0x5c40000000000000ULL) | (dest << 8) | (u64{253} << 20) |
+                     (u64{1} << 41) | (u64{7} << 48));
+                break;
             }
             if (!is_signed) {
                 // Clear NaNs without consuming a guest predicate. Clamp the
