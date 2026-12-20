@@ -34,6 +34,19 @@ bool ReadFromUser(KernelCore& kernel, s32* out, KProcessAddress address) {
     return true;
 }
 
+bool ReadFromUser(KernelCore& kernel, s64* out, KProcessAddress address) {
+    auto& memory = GetCurrentMemory(kernel);
+    const u64 addr = GetInteger(address);
+
+    // Reject ranges that wrap past the end of the address space; the range check accepts them.
+    if (addr + sizeof(s64) < addr || !memory.IsValidVirtualAddressRange(addr, sizeof(s64))) {
+        return false;
+    }
+
+    *out = static_cast<s64>(memory.Read64(addr));
+    return true;
+}
+
 bool DecrementIfLessThan(KernelCore& kernel, s32* out, KProcessAddress address, s32 value) {
     if (!GetCurrentMemory(kernel).IsValidVirtualAddressRange(address, sizeof(s32))) {
         return false;
@@ -335,9 +348,7 @@ Result KAddressArbiter::WaitIfEqual(uint64_t addr, s64 value, s64 timeout, bool 
             // A Switch 2 wait checks the complete 64-bit atomic word.
             // Never read past the process mapping or silently truncate its
             // high 32 bits, even when the low word happens to match.
-            auto& memory = GetCurrentMemory(system.Kernel());
-            readable = memory.IsValidVirtualAddressRange(addr, sizeof(s64));
-            if (readable) user_value = static_cast<s64>(memory.Read64(addr));
+            readable = ReadFromUser(system.Kernel(), std::addressof(user_value), addr);
         } else {
             s32 low_word{};
             readable = ReadFromUser(system.Kernel(), std::addressof(low_word), addr);
