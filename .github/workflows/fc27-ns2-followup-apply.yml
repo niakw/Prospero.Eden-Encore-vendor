@@ -1,0 +1,29 @@
+name: fc27-ns2-followup-apply
+on:
+  push:
+    paths:
+      - .github/fc27_ns2_followup_trigger.txt
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply patches and push
+        run: |
+          set -euo pipefail
+          echo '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' | base64 -d | gzip -dc > /tmp/fc27_ns2_generic_followup_fixes.diff
+          git apply --whitespace=nowarn /tmp/fc27_ns2_generic_followup_fixes.diff
+          git config user.name "Freebuff"
+          git config user.email "noreply@freebuff.com"
+          git add \
+            encore-active/eden/src/core/core_timing.cpp \
+            encore-active/eden/src/shader_recompiler/backend/spirv/emit_spirv_warp.cpp \
+            encore-active/eden/src/shader_recompiler/backend/spirv/spirv_emit_context.cpp \
+            encore-active/eden/src/shader_recompiler/object_pool.h \
+            encore-active/eden/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+          git commit -m "fix(fc27/ns2): port mesh lane, compute IR release and one-shot timer wake"
+          git rm -q .github/fc27_ns2_followup_trigger.txt .github/workflows/fc27-ns2-followup-apply.yml
+          git commit -m "chore: remove temporary fc27-ns2-followup workflow"
+          git push
