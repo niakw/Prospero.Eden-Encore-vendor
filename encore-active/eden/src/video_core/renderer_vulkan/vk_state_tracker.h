@@ -8,6 +8,7 @@
 
 #include <cstddef>
 #include <limits>
+#include <optional>
 
 #include "common/common_types.h"
 #include "video_core/dirty_flags.h"
@@ -87,6 +88,8 @@ public:
         (*flags) |= invalidation_flags;
         current_topology = INVALID_TOPOLOGY;
         stencil_reset = true;
+        alpha_to_coverage.reset();
+        alpha_to_one.reset();
     }
 
     void InvalidateViewports() {
@@ -240,6 +243,29 @@ public:
         return Exchange(Dirty::AlphaToOneEnable, false);
     }
 
+    /// Alpha-to-coverage and alpha-to-one depend on the bound pipeline (whether its fragment shader
+    /// writes colour 0) as well as on their register. The value last recorded in the command
+    /// buffer is kept: Change* records a new one and returns whether it differs, and
+    /// MarkChangedAlphaStates raises their flags ahead of the draw's alpha-state update.
+    bool ChangeAlphaToCoverage(bool enable) {
+        return ChangeRecorded(alpha_to_coverage, enable);
+    }
+
+    bool ChangeAlphaToOne(bool enable) {
+        return ChangeRecorded(alpha_to_one, enable);
+    }
+
+    /// Raises the flag of each alpha state whose value for this draw (`coverage`, `one`) differs
+    /// from the one last recorded, for the states the device records as dynamic state.
+    void MarkChangedAlphaStates(bool dynamic_coverage, bool coverage, bool dynamic_one, bool one) {
+        if (dynamic_coverage && alpha_to_coverage != coverage) {
+            (*flags)[Dirty::AlphaToCoverageEnable] = true;
+        }
+        if (dynamic_one && alpha_to_one != one) {
+            (*flags)[Dirty::AlphaToOneEnable] = true;
+        }
+    }
+
     bool TouchDepthCompareOp() {
         return Exchange(Dirty::DepthCompareOp, false);
     }
@@ -295,6 +321,14 @@ public:
 private:
     static constexpr auto INVALID_TOPOLOGY = static_cast<Maxwell::PrimitiveTopology>(~0u);
 
+    static bool ChangeRecorded(std::optional<bool>& recorded, bool value) {
+        if (recorded == value) {
+            return false;
+        }
+        recorded = value;
+        return true;
+    }
+
     bool Exchange(std::size_t id, bool new_value) const noexcept {
         const bool is_dirty = (*flags)[id];
         (*flags)[id] = new_value;
@@ -315,6 +349,9 @@ private:
     StencilProperties front{};
     StencilProperties back{};
     bool stencil_reset = false;
+    /// The values last recorded in this command buffer, none after it began
+    std::optional<bool> alpha_to_coverage;
+    std::optional<bool> alpha_to_one;
 };
 
 } // namespace Vulkan

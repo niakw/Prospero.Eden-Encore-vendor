@@ -336,6 +336,7 @@ video_core/renderer_vulkan/vk_rasterizer.cpp
 video_core/renderer_vulkan/vk_render_pass_cache.cpp
 video_core/renderer_vulkan/vk_scheduler.cpp
 video_core/renderer_vulkan/vk_staging_buffer_pool.cpp
+video_core/renderer_vulkan/vk_state_tracker.cpp
 video_core/renderer_vulkan/vk_swapchain.cpp
 video_core/renderer_vulkan/vk_texture_cache.cpp
 video_core/shader_environment.cpp
