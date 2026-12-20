@@ -226,10 +226,10 @@ void PhysicalCore::RunThread(KernelCore& kernel, Kernel::KThread* thread) {
                         static_cast<unsigned long long>(fault_context.lr),
                         static_cast<unsigned long long>(fault_context.sp));
 #if defined(__PROSPERO__)
-                    Eden::GuestFaultDump::DumpObjects(process, fault_context.r[19],
-                                                      fault_context.r[21], fault_context.r[22],
-                                                      fault_context.r[24], fault_context.r[25],
-                                                      fault_context.sp);
+                    Eden::GuestFaultDump::DumpObjects(process, fault_context.r[0],
+                                                      fault_context.r[19], fault_context.r[21],
+                                                      fault_context.r[22], fault_context.r[24],
+                                                      fault_context.r[25], fault_context.sp);
 #endif
 #if defined(__PROSPERO__)
                     if (process && eden_ns2_dump_recent_svc) {
@@ -253,11 +253,17 @@ void PhysicalCore::RunThread(KernelCore& kernel, Kernel::KThread* thread) {
                         static_cast<unsigned long long>(lr_info.m_size),
                         static_cast<unsigned>(lr_info.m_state));
 #if defined(__PROSPERO__)
+                    Eden::GuestFaultDump::DumpStackScan(
+                        process, GetInteger(thread->GetUserStackTop()), fault_context.sp,
+                        sp_query ? static_cast<u64>(sp_info.m_address) : 0,
+                        sp_query ? static_cast<u64>(sp_info.m_size) : 0);
+#endif
+#if defined(__PROSPERO__)
                     // A PC on the unmapped first guest page can result from
                     // BLR/BR/RET or a stale JIT return. Decode ONLY LR - 4
                     // on this existing fatal path: one checked 4-byte read,
                     // no continuous tracing and no modification of guest PC.
-                    if (process && process->IsSwitch2() &&
+                    if (process &&
                         fault_context.pc < 0x1000 && fault_context.lr >= sizeof(u32) &&
                         (fault_context.lr & 3U) == 0) {
                         const u64 candidate = fault_context.lr - sizeof(u32);
