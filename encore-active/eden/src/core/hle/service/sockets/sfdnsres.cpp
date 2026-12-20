@@ -14,6 +14,7 @@
 #include "common/swap.h"
 #include "core/core.h"
 #include "core/hle/service/ipc_helpers.h"
+#include "core/hle/kernel/k_thread.h"
 #include "core/hle/service/sockets/sfdnsres.h"
 #include "core/hle/service/sockets/encore_guest_network_policy.h"
 #include "network_domain_rules.h"
@@ -23,6 +24,26 @@
 #include "core/memory.h"
 
 namespace Service::Sockets {
+
+namespace {
+std::atomic<u64> guest_dns_sequence{0};
+
+void LogGuestDnsEvent(std::string_view kind, const std::string& host, HLERequestContext& ctx) {
+    const u64 sequence = guest_dns_sequence.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (sequence > 64 && (sequence & (sequence - 1)) != 0) {
+        return;
+    }
+    auto& thread = ctx.GetThread();
+    const auto& context = thread.GetContext();
+    const u64 stack_top = thread.GetUserStackTop().GetValue();
+    const u64 sp_from_top = stack_top >= context.sp ? stack_top - context.sp : 0;
+    LOG_WARNING(Service,
+                "EDEN_GUEST_DNS seq={} kind={} host={} tid={} pc={:#x} lr={:#x} sp={:#x} "
+                "fp={:#x} stack_top={:#x} sp_from_top={:#x}",
+                sequence, kind, host.substr(0, 96), thread.GetThreadId(), context.pc, context.lr,
+                context.sp, context.fp, stack_top, sp_from_top);
+}
+} // namespace
 
 SFDNSRES::SFDNSRES(Core::System& system_) : ServiceFramework{system_, "sfdnsres"} {
     static const FunctionInfo functions[] = {
@@ -166,10 +187,12 @@ static std::pair<u32, GetAddrInfoError> GetHostByNameRequestImpl(HLERequestConte
 
     // No host DNS for emulated titles, regardless of destination. The
     // launcher artwork uses Common::Net::MakeRequest, not this guest IPC.
+    if (Eden::Encore::kGuestNetworkOffline) LogGuestDnsEvent("offline", host, ctx);
     if (Eden::Encore::kGuestNetworkOffline) return {0, GetAddrInfoError::NODATA};
     const bool encore_denied = eden_network_host_blocked(host.c_str()) != 0;
     eden_network_audit_event("guest", encore_denied ? "dns-denied" : "dns-allowed", host.c_str(), 0, encore_denied ? 1 : 0);
-    if (encore_denied) return {0, GetAddrInfoError::NODATA};
+    if (encore_denied) LogGuestDnsEvent("blocked", host, ctx);
+    if (encore_denied) return {0, GetAddrInfoError::AGAIN};
 
     auto res_v = Network::GetAddressInfo(host, /*service*/ std::nullopt);
     if (eden_network_audit_active()) {
@@ -180,9 +203,11 @@ static std::pair<u32, GetAddrInfoError> GetHostByNameRequestImpl(HLERequestConte
         const std::vector<u8> data = SerializeAddrInfoAsHostEnt(*res, host);
         const u32 data_size = u32(data.size());
         ctx.WriteBuffer(data, 0);
+        LogGuestDnsEvent("resolved", host, ctx);
         return {data_size, GetAddrInfoError::SUCCESS};
     }
     auto* err = std::get_if<Network::GetAddrInfoError>(&res_v);
+    LogGuestDnsEvent("error", host, ctx);
     return {0, Translate(*err)};
 }
 
@@ -287,10 +312,12 @@ static std::pair<u32, GetAddrInfoError> GetAddrInfoRequestImpl(HLERequestContext
 
     // No host DNS for emulated titles, regardless of destination. The
     // launcher artwork uses Common::Net::MakeRequest, not this guest IPC.
+    if (Eden::Encore::kGuestNetworkOffline) LogGuestDnsEvent("offline", host, ctx);
     if (Eden::Encore::kGuestNetworkOffline) return {0, GetAddrInfoError::NODATA};
     const bool encore_denied = eden_network_host_blocked(host.c_str()) != 0;
     eden_network_audit_event("guest", encore_denied ? "dns-denied" : "dns-allowed", host.c_str(), 0, encore_denied ? 1 : 0);
-    if (encore_denied) return {0, GetAddrInfoError::NODATA};
+    if (encore_denied) LogGuestDnsEvent("blocked", host, ctx);
+    if (encore_denied) return {0, GetAddrInfoError::AGAIN};
 
     std::optional<std::string> service = std::nullopt;
     if (ctx.CanReadBuffer(1)) {
@@ -309,9 +336,11 @@ static std::pair<u32, GetAddrInfoError> GetAddrInfoRequestImpl(HLERequestContext
         const std::vector<u8> data = SerializeAddrInfo(*res, host);
         const u32 data_size = u32(data.size());
         ctx.WriteBuffer(data, 0);
+        LogGuestDnsEvent("resolved", host, ctx);
         return {data_size, GetAddrInfoError::SUCCESS};
     }
     auto* err = std::get_if<Network::GetAddrInfoError>(&res_v);
+    LogGuestDnsEvent("error", host, ctx);
     return {0, Translate(*err)};
 }
 

@@ -623,6 +623,7 @@ void VisitUsages(Info& info, IR::Inst& inst) {
     case IR::Opcode::WriteStorageS8:
         info.used_storage_buffer_types |= IR::Type::U8;
         break;
+    case IR::Opcode::WriteGlobalU16:
     case IR::Opcode::LoadStorageU16:
     case IR::Opcode::LoadStorageS16:
     case IR::Opcode::WriteStorageU16:

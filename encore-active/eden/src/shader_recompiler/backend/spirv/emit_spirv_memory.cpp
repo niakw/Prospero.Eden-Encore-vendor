@@ -126,8 +126,15 @@ void EmitWriteGlobalS8(EmitContext&) {
     throw NotImplementedException("SPIR-V Instruction");
 }
 
-void EmitWriteGlobalU16(EmitContext&) {
-    throw NotImplementedException("SPIR-V Instruction");
+void EmitWriteGlobalU16(EmitContext& ctx, Id address, Id value) {
+    if (!ctx.profile.support_int64) {
+        throw NotImplementedException("16-bit global store requires 64-bit addresses");
+    }
+    if (!Sirit::ValidId(ctx.write_global_func_u16)) {
+        throw NotImplementedException("No 16-bit storage buffer view for global store");
+    }
+    ctx.OpFunctionCall(ctx.void_id, ctx.write_global_func_u16, address,
+                       ctx.OpUConvert(ctx.U16, value));
 }
 
 void EmitWriteGlobalS16(EmitContext&) {

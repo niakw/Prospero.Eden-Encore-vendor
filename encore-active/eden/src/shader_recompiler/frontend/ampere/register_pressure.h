@@ -44,6 +44,8 @@ inline bool NativeVectorCrossesScratch(const Instruction& input, u32 reserved) {
     case 0x381: return crosses(16, count) || crosses(24, 2);
     case 0x386: return crosses(32, count) || crosses(24, 2);
     case 0x3a8: return crosses(24, 2); // Global ATOMG uses an implicit 64-bit address pair.
+    case 0x59f: return crosses(24, input.Bits(61, 3) == 1 ? 1 :
+                                       input.Bits(61, 3) >= 4 ? 3 : 2);
     case 0x98e: return crosses(32, input.Bits(73, 3) == 2 ||
                                                   input.Bits(73, 3) == 5 ? 2 : 1) ||
                        (input.Bits(24, 8) != 255 && crosses(24, 2));
@@ -107,6 +109,9 @@ inline RegisterPressure PrepareRegisterPressure(const Instruction& input, u32 re
         operand(24); break;
     case 0x3a8: // ATOMG with a genuine GPR address pair + GPR data.
         operand(16); operand(24, 2); operand(32); break;
+    case 0x59f: // SURED: data GPR plus two or three contiguous coordinate GPRs.
+        operand(24, input.Bits(61, 3) == 1 ? 1 : input.Bits(61, 3) >= 4 ? 3 : 2);
+        operand(32); break;
     case 0x3c4: // REDUX consumes a real GPR and writes the separate U bank.
         operand(24); break;
     case 0x9a8: // ATOMG with a uniform pointer but GPR destination/data.

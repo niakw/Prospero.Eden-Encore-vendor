@@ -1944,20 +1944,20 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
             break;
         }
 
-        case 0x59f: { // SURED.D.ADD.STRONG.GPU.IGN U32: buffer or 2D.
+        case 0x59f: { // SURED.D.ADD.STRONG.GPU.IGN U32: buffer, 2D, 2D array or 3D.
             // Preserve the actual target dimension instead of forcing 2D.
-            // The same texture-buffer descriptor owner backs both forms.
+            // The same texture-buffer descriptor owner backs every form.
             const u32 binding = insn.Bits(54, 5), offset = insn.Bits(40, 14);
             const u32 data = insn.Bits(32, 8), coordinate = insn.Bits(24, 8);
             const u32 dimension = insn.Bits(61, 3);
+            const u32 coordinates = dimension == 1 ? 1U : dimension >= 4 ? 3U : 2U;
             // Native GPU register operands must not overlap synthetic
             // Maxwell lowering scratch or the emulated uniform bank.
             const u32 reserved = std::min<u32>(reserved_register, 246U);
             if (insn.words[2] != 0x0010e000U ||
-                (dimension != 1 && dimension != 3) ||
+                (dimension != 1 && dimension != 3 && dimension != 4 && dimension != 5) ||
                 binding >= 18 || offset > 0x1fffU || insn.Bits(59, 2) ||
-                data >= reserved ||
-                coordinate + (dimension == 3 ? 2U : 1U) > reserved)
+                data >= reserved || coordinate + coordinates > reserved)
                 return fail(index, "native surface reduction mode");
             if (result.required_texture_buffer != ~0U &&
                 result.required_texture_buffer != binding)
@@ -4003,21 +4003,46 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
                  (u64{insn.Bits(78, 2)} << 39));
             break;
         }
-        case 0x306: case 0xd06: { // I2F.F32 from the low 8/16/32 bits of a register, sign at bit 74
-            // Source size (bits 84-85), signedness (74) and rounding (78-79) use the same value
-            // order as the Maxwell I2F fields; only the F32 destination (75-76 == 2) is accepted.
-            // Bits 60-61 select the source byte or half-word (Maxwell I2F bits 41-42); 0xd06 reads
-            // a uniform register.
-            const u32 size = insn.Bits(84, 2), selector = insn.Bits(60, 2);
-            const u32 i2f_source = opcode == 0xd06 ? uniform_register(insn.Bits(32, 8)) : insn.Bits(32, 8);
-            if ((insn.words[2] & ~(0x0030c400U | (opcode == 0xd06 ? 0x08000000U : 0U))) != 0x1000 ||
-                (insn.words[1] & ~0x300000ffU) || i2f_source == ~0U ||
-                size == 3 || (size == 1 && selector > 1) || (size == 2 && selector != 0) ||
-                ((insn.words[2] & ~0x08000000U) != 0x1000 && LowerGroupDisabled("byte_sel306")))
+        case 0x306: case 0xd06: { // I2F.{F16,F32}.{U,S}{8,16,32} (0xd06: uniform source)
+            // Bit 74 is a signed source (Maxwell's bit 13), bits 75-76 the destination size (1:
+            // F16, 2: F32), 84-85 the source size (0: 8, 1: 16, 2: 32 bits), 78-79 the rounding
+            // and bits 60-61 the byte or half selector. A 32-bit source carries no selector.
+            const u32 source =
+                opcode == 0xd06 ? uniform_register(insn.Bits(32, 8)) : insn.Bits(32, 8);
+            const u64 is_signed = insn.Bits(74, 1);
+            const u32 float_format = insn.Bits(75, 2);
+            const u32 int_format = insn.Bits(84, 2);
+            const u32 rounding = insn.Bits(78, 2);
+            const u32 selector = insn.Bits(60, 2);
+            const u32 mode = insn.words[2] & ~(opcode == 0xd06 ? 0x08000000U : 0U);
+            // The uniform bit marks 0xd06 and nothing else; SPIR-V converts integers to floats at
+            // round-to-nearest, so only the round-up case the translator emits natively passes.
+            if ((float_format != 1 && float_format != 2) || int_format == 3 ||
+                insn.Bits(91, 1) != static_cast<u32>(opcode == 0xd06) ||
+                (mode & ~(0x400U | 0x1800U | 0xc000U | 0x300000U)) != 0)
+                return fail(index, "native integer-to-float conversion mode");
+            if (mode != 0x1000 && LowerGroupDisabled("byte_sel306"))
                 return fail(index, "native byte-to-float conversion mode");
-            emit(base(0x5cb8000000000000ULL) | (u64{2} << 8) | (u64{size} << 10) |
-                 (u64{insn.Bits(74, 1)} << 13) | (u64{insn.Bits(78, 2)} << 39) |
-                 (u64{selector} << 41) | (u64{i2f_source} << 20));
+            if (int_format == 2) {
+                // I2F.{F16,F32}.{U,S}32 Rd, Rs: round to nearest, or up for a signed F32 result.
+                if (insn.Bits(24, 8) || (insn.words[1] & ~0xffU) ||
+                    (insn.words[3] & 0xc00001ffU) || (opcode == 0xd06 && source == ~0U) ||
+                    (rounding != 0 && !(float_format == 2 && is_signed && rounding == 2)))
+                    return fail(index, "native integer-to-float conversion mode");
+                emit(base(0x5cb8000000000000ULL) | (u64{float_format} << 8) | (u64{2} << 10) |
+                     (is_signed << 13) | (u64{source} << 20) | (u64{rounding} << 39));
+                break;
+            }
+            // I2F.{F16,F32}.{U,S}8 and {U,S}16 Rd, Rs.B0-B3/.H0-H1: round to nearest, as Maxwell
+            // converts 8- and 16-bit sources, and select the byte (bits 60-61) or the half (bit
+            // 60) through Maxwell's selector (41-42).
+            if (rounding != 0 || (int_format == 1 && selector > 1) ||
+                (insn.words[1] & ~0x300000ffU) || source == ~0U ||
+                (opcode == 0xd06 && (insn.Bits(24, 8) || (insn.words[3] & 0xc00001ffU))))
+                return fail(index, "native integer-to-float conversion mode");
+            emit(base(0x5cb8000000000000ULL) | (u64{float_format} << 8) | (u64{int_format} << 10) |
+                 (is_signed << 13) | (u64{source} << 20) |
+                 (u64{int_format == 0 ? selector : selector * 2} << 41));
             break;
         }
         case 0x245: case 0xa45: case 0xc45: { // I2FP.F32.U32

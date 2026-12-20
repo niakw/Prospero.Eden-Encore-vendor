@@ -13,6 +13,7 @@
 #include "core/arm/dynarmic/arm_dynarmic.h"
 #include "core/arm/dynarmic/arm_dynarmic_64.h"
 #include "core/arm/dynarmic/dynarmic_exclusive_monitor.h"
+#include "core/arm/dynarmic/guest_stack_guard.h"
 #include "core/core_timing.h"
 #ifdef EDEN_NS2_GUEST_COUNTER
 #include "encore/guest_counter_policy.h"
@@ -26,6 +27,7 @@ using namespace Common::Literals;
 
 namespace {
 std::atomic<u64> low_guest_write_sequence{0};
+std::atomic<u64> guest_stack_guard_sequence{0};
 
 inline void ReportLowGuestWrite(u64 address, std::size_t bytes, u64 value,
                                 u64 pc, u64 thread_id, std::size_t core) {
@@ -235,7 +237,44 @@ u64 DynarmicCallbacks64::GetCNTPCT() {
     return m_parent.m_system.CoreTiming().GetClockTicks();
 }
 
+bool DynarmicCallbacks64::HandleGuestStackGuard(u64 addr, u64 size,
+                                                Kernel::DebugWatchpointType type) {
+    const u64 sp = m_parent.m_jit->GetSP();
+    if (!Core::GuestStackGuard::MayTouchGuard(addr, size, sp) ||
+        m_memory.IsValidVirtualAddressRange(addr, size)) {
+        return false;
+    }
+    const bool is_read = type == Kernel::DebugWatchpointType::Read;
+    const u64 sequence =
+        guest_stack_guard_sequence.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (sequence <= 64 || (sequence & (sequence - 1)) == 0) {
+        const auto& thread = Kernel::GetCurrentThread(m_parent.m_system.Kernel());
+        const u64 stack_top = thread.GetUserStackTop().GetValue();
+        const u64 pc = m_parent.m_jit->GetPC();
+        const u64 lr = m_parent.m_jit->GetRegister(30);
+        const u64 fp = m_parent.m_jit->GetRegister(29);
+        const u64 sp_from_top = stack_top >= sp ? stack_top - sp : 0;
+        const u64 addr_from_top = stack_top >= addr ? stack_top - addr : 0;
+        LOG_CRITICAL(Core_ARM,
+                     "EDEN_GUEST_STACK_GUARD seq={} access={} addr={:#x} bytes={} "
+                     "pc={:#x} lr={:#x} sp={:#x} fp={:#x} tid={} core={} switch2={} "
+                     "stack_top={:#x} sp_from_top={:#x} addr_from_top={:#x}",
+                     sequence, is_read ? "read" : "write", addr, size, pc, lr, sp, fp,
+                     thread.GetThreadId(), m_parent.m_core_index,
+                     m_process != nullptr && m_process->IsSwitch2() ? 1 : 0, stack_top,
+                     sp_from_top, addr_from_top);
+    }
+    if (m_process != nullptr && m_process->IsSwitch2()) {
+        m_parent.m_jit->HaltExecution(PrefetchAbort);
+        return true;
+    }
+    return false;
+}
+
 bool DynarmicCallbacks64::CheckMemoryAccess(u64 addr, u64 size, Kernel::DebugWatchpointType type) {
+    if (HandleGuestStackGuard(addr, size, type)) {
+        return false;
+    }
     if (!m_check_memory_access) {
         return true;
     }

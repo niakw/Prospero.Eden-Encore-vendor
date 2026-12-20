@@ -1257,6 +1257,16 @@ void EmitContext::DefineGlobalMemoryFunctions(const IR::Program& program) {
         define(&StorageDefinitions::U32x2, storage_types.U32x2, U32[2], sizeof(u32[2]));
     std::tie(load_global_func_u32x4, write_global_func_u32x4) =
         define(&StorageDefinitions::U32x4, storage_types.U32x4, U32[4], sizeof(u32[4]));
+    const bool uses_global_u16 = std::ranges::any_of(program.blocks, [](const IR::Block* block) {
+        return std::ranges::any_of(block->Instructions(), [](const IR::Inst& inst) {
+            return inst.GetOpcode() == IR::Opcode::WriteGlobalU16;
+        });
+    });
+    if (uses_global_u16 && profile.support_int16 && profile.support_storage_buffer_16bit &&
+        profile.support_descriptor_aliasing) {
+        write_global_func_u16 =
+            define_write(&StorageDefinitions::U16, storage_types.U16.element, U16, sizeof(u16));
+    }
     if (std::ranges::any_of(program.blocks, [](const IR::Block* block) {
             return std::ranges::any_of(block->Instructions(), [](const IR::Inst& inst) {
                 return inst.GetOpcode() == IR::Opcode::GlobalAtomicCompareExchange32;
