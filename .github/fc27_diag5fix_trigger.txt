@@ -1,1 +1,0 @@
-apply fc27 diag5 fix
