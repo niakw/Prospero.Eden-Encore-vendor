@@ -43,6 +43,20 @@ private:
     static thread_local const AdvancingClockScope* current;
 };
 thread_local const AdvancingClockScope* AdvancingClockScope::current = nullptr;
+
+// Only the host timer thread may skip a wake. It rechecks the queue after the callback.
+thread_local const CoreTiming* host_timer{};
+thread_local const EventType* firing_one_shot{};
+struct FiringOneShotScope {
+    explicit FiringOneShotScope(const EventType* event_type_) noexcept
+        : previous{firing_one_shot} {
+        firing_one_shot = event_type_;
+    }
+    ~FiringOneShotScope() {
+        firing_one_shot = previous;
+    }
+    const EventType* previous;
+};
 } // namespace
 
 constexpr s64 MAX_SLICE_LENGTH = 10000;
@@ -99,6 +113,7 @@ void CoreTiming::Initialize(std::function<void()>&& on_thread_init_) {
             Common::SetCurrentThreadName("HostTiming");
             Common::SetCurrentThreadPriority(Common::ThreadPriority::VeryHigh);
             Common::SetCurrentThreadToPerformanceCores();
+            host_timer = this;
             on_thread_init();
             has_started = true;
 
@@ -181,7 +196,9 @@ void CoreTiming::ScheduleEvent(std::chrono::nanoseconds ns_into_future,
         (*h).handle = h;
     }
 
-    event.Set();
+    if (host_timer != this || !event_type || firing_one_shot != event_type.get()) {
+        event.Set();
+    }
 }
 
 void CoreTiming::ScheduleLoopingEvent(std::chrono::nanoseconds start_time,
@@ -286,8 +303,11 @@ std::optional<s64> CoreTiming::Advance() {
 
                 basic_lock.unlock();
 
-                event_type->callback(
-                    evt_time, std::chrono::nanoseconds{GetGlobalTimeNs().count() - evt_time});
+                {
+                    const FiringOneShotScope firing{event_type.get()};
+                    event_type->callback(
+                        evt_time, std::chrono::nanoseconds{GetGlobalTimeNs().count() - evt_time});
+                }
 
                 basic_lock.lock();
             } else {
