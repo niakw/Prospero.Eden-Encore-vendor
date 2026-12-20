@@ -253,6 +253,13 @@ void PhysicalCore::RunThread(KernelCore& kernel, Kernel::KThread* thread) {
                         static_cast<unsigned long long>(lr_info.m_size),
                         static_cast<unsigned>(lr_info.m_state));
 #if defined(__PROSPERO__)
+                    Eden::GuestFaultDump::DumpStackMargin(
+                        process, GetInteger(thread->GetUserStackTop()), fault_context.sp,
+                        sp_query, sp_query ? static_cast<u64>(sp_info.m_address) : 0,
+                        sp_query ? static_cast<u64>(sp_info.m_size) : 0,
+                        sp_query ? static_cast<u32>(sp_info.m_state) : 0);
+#endif
+#if defined(__PROSPERO__)
                     Eden::GuestFaultDump::DumpStackScan(
                         process, GetInteger(thread->GetUserStackTop()), fault_context.sp,
                         sp_query ? static_cast<u64>(sp_info.m_address) : 0,

@@ -98,6 +98,56 @@ inline bool IsCallReturn(Kernel::KProcess* process, u64 lr) {
     return (opcode & 0xFC000000U) == 0x94000000U;
 }
 
+// Stack margin at the fatal fault only: SP against the bottom of the thread's
+// Stack region. SP alone is not enough once it reaches the region bottom: it
+// can point at the neighbouring mapping or an unmapped page. The declared
+// thread stack top then locates the Stack region with one bounded page-table
+// query. Read-only, fatal path only.
+inline void DumpStackMargin(Kernel::KProcess* process, u64 stack_top, u64 sp,
+                            bool sp_query, u64 sp_start, u64 sp_size, u32 sp_state) {
+    if (!process) {
+        return;
+    }
+    constexpr u32 kStackState = static_cast<u32>(Kernel::KMemoryState::Stack);
+    bool found = sp_query && sp_state == kStackState;
+    const char* source = found ? "sp" : "none";
+    u64 region_start = found ? sp_start : 0;
+    u64 region_size = found ? sp_size : 0;
+    u32 region_state = found ? sp_state : 0;
+    if (!found && stack_top > sizeof(u64)) {
+        Kernel::KMemoryInfo top_info{};
+        Kernel::Svc::PageInfo top_page{};
+        const bool top_query =
+            !process->GetPageTable().QueryInfo(&top_info, &top_page, stack_top - sizeof(u64))
+                 .IsError();
+        if (top_query && static_cast<u32>(top_info.m_state) == kStackState) {
+            found = true;
+            source = "top";
+            region_start = static_cast<u64>(top_info.m_address);
+            region_size = static_cast<u64>(top_info.m_size);
+            region_state = static_cast<u32>(top_info.m_state);
+        }
+    }
+    const u64 region_end = region_start + region_size;
+    const bool valid = found && region_size != 0 && region_end > region_start;
+    long long margin = 0;
+    if (valid) {
+        margin = sp >= region_start ? static_cast<long long>(sp - region_start)
+                                    : -static_cast<long long>(region_start - sp);
+    }
+    const int exhausted = valid && sp <= region_start ? 1 : 0;
+    std::fprintf(stderr,
+                 "EDEN_GUEST_FAULT_STACK_MARGIN sp=0x%llx top=0x%llx source=%s "
+                 "region_start=0x%llx region_end=0x%llx region_size=0x%llx "
+                 "state=0x%x margin_bytes=%lld exhausted=%d found=%d\n",
+                 static_cast<unsigned long long>(sp),
+                 static_cast<unsigned long long>(stack_top), source,
+                 static_cast<unsigned long long>(region_start),
+                 static_cast<unsigned long long>(region_end),
+                 static_cast<unsigned long long>(region_size),
+                 static_cast<unsigned>(region_state), margin, exhausted, found ? 1 : 0);
+}
+
 // One bounded stack scan at the fatal fault only. Prints the thread's own
 // user stack top, the x29 frame chain from SP, and the most frequent code-like
 // words of the mapped stack region. A repeated return address shows a deep
