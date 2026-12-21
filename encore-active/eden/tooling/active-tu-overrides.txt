@@ -239,6 +239,7 @@ hid_core/resource_manager.cpp
 hid_core/resources/applet_resource.cpp
 hid_core/resources/npad/npad.cpp
 shader_recompiler/backend/glasm/emit_glasm.cpp
+shader_recompiler/backend/glasm/emit_glasm_barriers.cpp
 shader_recompiler/backend/glasm/emit_glasm_context_get_set.cpp
 shader_recompiler/backend/glasm/emit_glasm_floating_point.cpp
 shader_recompiler/backend/glasm/emit_glasm_image.cpp
@@ -246,8 +247,10 @@ shader_recompiler/backend/glasm/emit_glasm_memory.cpp
 shader_recompiler/backend/glasm/emit_glasm_not_implemented.cpp
 shader_recompiler/backend/glasm/glasm_emit_context.cpp
 shader_recompiler/backend/glsl/emit_glsl_atomic.cpp
+shader_recompiler/backend/glsl/emit_glsl_barriers.cpp
 shader_recompiler/backend/glsl/emit_glsl_context_get_set.cpp
 shader_recompiler/backend/glsl/emit_glsl_floating_point.cpp
+shader_recompiler/backend/glsl/emit_glsl_image.cpp
 shader_recompiler/backend/glsl/emit_glsl_integer.cpp
 shader_recompiler/backend/glsl/emit_glsl_not_implemented.cpp
 shader_recompiler/backend/glsl/glsl_emit_context.cpp
