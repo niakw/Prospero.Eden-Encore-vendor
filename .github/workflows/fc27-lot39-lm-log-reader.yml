@@ -1,0 +1,27 @@
+name: fc27-lot39-lm-log-reader
+on:
+  push:
+    paths:
+      - .github/fc27_lot39_lm_log_reader_trigger.txt
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply patches and push
+        run: |
+          set -euo pipefail
+          cat .github/fc27_lot39_lm_log_reader.part* | base64 -d | gunzip > /tmp/fc27_lot39_lm_log_reader.diff
+          git apply --whitespace=nowarn /tmp/fc27_lot39_lm_log_reader.diff
+          git config user.name "Freebuff"
+          git config user.email "noreply@freebuff.com"
+          git add \
+            encore-active/eden/src/core/CMakeLists.txt \
+            encore-active/eden/src/core/hle/service/lm/lm.cpp \
+            encore-active/eden/src/core/hle/service/lm/lm_log_reader.h
+          git commit -m "fix(fc27/ns2): bound pending LM log entries and reads (#3072)"
+          git rm -q .github/fc27_lot39_lm_log_reader_trigger.txt .github/fc27_lot39_lm_log_reader.part* .github/workflows/fc27-lot39-lm-log-reader.yml
+          git commit -m "chore: remove temporary fc27-lot39-lm-log-reader workflow"
+          git push
