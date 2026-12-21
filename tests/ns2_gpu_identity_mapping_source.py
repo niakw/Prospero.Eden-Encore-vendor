@@ -2627,8 +2627,9 @@ import subprocess
 import tempfile
 
 nvmap_owner = (R / "encore-active/eden/src/core/hle/service/nvdrv/core/nvmap.cpp").read_text()
-nvmap_cleanup = "void NvMap::UnmapAllHandles(" + nvmap_owner.split(
-    "void NvMap::UnmapAllHandles(", 1)[1].split(
+nvmap_cleanup_prefix = "std::vector<std::shared_ptr<NvMap::Handle>> NvMap::UnmapAllHandles("
+nvmap_cleanup = nvmap_cleanup_prefix + nvmap_owner.split(
+    nvmap_cleanup_prefix, 1)[1].split(
     "\n\n} // namespace Service::Nvidia::NvCore", 1)[0]
 assert "guest_references = handle->dupes;" in nvmap_cleanup
 assert "if (!FreeHandle(id, false))" in nvmap_cleanup
@@ -2644,6 +2645,7 @@ close_harness = r"""
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <vector>
 using s32 = std::int32_t;
 using u64 = std::uint64_t;
 namespace Service::Nvidia::NvCore {
@@ -2688,7 +2690,7 @@ struct NvMap {
         }
         return 1;
     }
-    void UnmapAllHandles(SessionId session_id);
+    std::vector<std::shared_ptr<Handle>> UnmapAllHandles(SessionId session_id);
 };
 /* SELECTED_NVMAP_CLEANUP */
 } // namespace Service::Nvidia::NvCore
@@ -2712,7 +2714,8 @@ int main() {
     add(16, 1, 4, 1, false, true); // compositor duplicate retains lock
     add(20, 1, 1, 0, true); // native-retired handle is not released again
     add(24, 1, 1); // native GPU-only alias was NEVER device-locked
-    nvmap.UnmapAllHandles({1});
+    const auto released = nvmap.UnmapAllHandles({1});
+    assert(released.size() == 4);
     assert(!nvmap.handles.contains(4) && !nvmap.handles.contains(8));
     assert(nvmap.handles.contains(12));
     assert(nvmap.handles.contains(16));
@@ -2722,7 +2725,8 @@ int main() {
     assert(nvmap.releases[8] == 3 && nvmap.releases[16] == 4);
     assert(nvmap.handles.at(16)->device_locked);
     assert(!nvmap.handles.contains(24) && nvmap.unlocks[1] == 0);
-    nvmap.UnmapAllHandles({2});
+    const auto released_foreign = nvmap.UnmapAllHandles({2});
+    assert(released_foreign.size() == 1);
     assert(!nvmap.handles.contains(12));
     assert(nvmap.releases[12] == 2);
     assert(nvmap.unlocks[2] == 0 && nvmap.unlocks[1] == 0);
