@@ -2052,8 +2052,56 @@ bool BuildHandleNode(const IR::Value& value, std::vector<u32>& code, int& budget
     }
 }
 
+// The place of each instruction of g_program in the order the backend emits them (program.blocks,
+// which follows the syntax list), built when a texture index first needs it.
+class EmissionOrder {
+public:
+    explicit EmissionOrder(const IR::Program& program) {
+        size_t count{};
+        for (const IR::Block* const block : program.blocks) {
+            count += block->Instructions().size();
+        }
+        places.reserve(count);
+        size_t place{};
+        for (const IR::Block* const block : program.blocks) {
+            for (const IR::Inst& inst : block->Instructions()) {
+                places.emplace(&inst, place++);
+            }
+        }
+    }
+
+    /// Whether def is emitted before use.
+    [[nodiscard]] bool Before(const IR::Inst* def, const IR::Inst* use) const {
+        const auto def_place{places.find(def)};
+        const auto use_place{places.find(use)};
+        return def_place != places.end() && use_place != places.end() &&
+               def_place->second < use_place->second;
+    }
+
+private:
+    std::unordered_map<const IR::Inst*, size_t> places;
+};
+
 // Programs built while making the texture instructions of the pass running on this thread.
 thread_local std::vector<std::vector<u32>>* g_handle_programs{};
+thread_local const IR::Program* g_program{};
+thread_local std::optional<EmissionOrder> g_emission_order;
+
+// Whether the index word of a tracked address is emitted before the texture instruction. A search
+// through a loop's Phi can reach a constant buffer read the loop makes after the instruction, and
+// the backend has no value for that index where the instruction uses it. An index emitted earlier
+// stays, also where it doesn't dominate the instruction (a read under the same condition as the
+// texture, in an earlier block). An address of one element uses no index.
+bool DynamicOffsetEmittedBefore(const ConstBufferAddr& addr, const IR::Inst& inst) {
+    if (addr.count <= 1 || addr.dynamic_offset.IsEmpty() || addr.dynamic_offset.IsImmediate() ||
+        g_program == nullptr) {
+        return true;
+    }
+    if (!g_emission_order) {
+        g_emission_order.emplace(*g_program);
+    }
+    return g_emission_order->Before(addr.dynamic_offset.InstRecursive(), &inst);
+}
 
 bool IsMemoryLoad(IR::Opcode opcode) {
     switch (opcode) {
@@ -2132,7 +2180,7 @@ TextureInst MakeInst(Environment& env, IR::Block* block, IR::Inst& inst, const H
         const auto attribute_source = host_info.support_attribute_texture_handle
                                           ? IsAttributeSourcedHandle(handle)
                                           : std::nullopt;
-        if (track_addr) {
+        if (track_addr && DynamicOffsetEmittedBefore(*track_addr, inst)) {
             addr = PruneDeadHandlePair(*track_addr);
         } else if (attribute_source) {
             addr = ConstBufferAddr{
@@ -2184,7 +2232,14 @@ TextureInst MakeInst(Environment& env, IR::Block* block, IR::Inst& inst, const H
                 // first-word search instead of rejecting the shader.
                 const auto legacy = LegacyTrackHandle(inst.Arg(0), env, host_info, block);
                 if (legacy) {
-                    addr = *legacy;
+                    ConstBufferAddr cbuf{*legacy};
+                    const bool index_dropped{!DynamicOffsetEmittedBefore(cbuf, inst)};
+                    if (index_dropped) {
+                        // Its index comes after the texture instruction: the first element.
+                        cbuf.dynamic_offset = {};
+                        cbuf.count = 1;
+                    }
+                    addr = cbuf;
                 } else if (track_error) {
                     std::rethrow_exception(track_error);
                 } else {
@@ -2426,7 +2481,13 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
     env.track_cache.clear();
     env.track_misses.clear();
     g_handle_programs = &program.info.handle_programs;
-    SCOPE_EXIT { g_handle_programs = nullptr; };
+    g_program = &program;
+    g_emission_order.reset();
+    SCOPE_EXIT {
+        g_handle_programs = nullptr;
+        g_program = nullptr;
+        g_emission_order.reset();
+    };
     TextureInstVector to_replace;
     for (IR::Block* const block : program.post_order_blocks) {
         env.track_cache.clear();
