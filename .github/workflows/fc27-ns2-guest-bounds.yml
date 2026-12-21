@@ -1,0 +1,32 @@
+name: fc27-ns2-guest-bounds
+on:
+  push:
+    paths:
+      - .github/fc27_ns2_guest_bounds_trigger.txt
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply patches and push
+        run: |
+          set -euo pipefail
+          cat .github/fc27_ns2_guest_bounds.part0 .github/fc27_ns2_guest_bounds.part1 | base64 -d | gunzip > /tmp/fc27_ns2_guest_bounds.diff
+          git apply --whitespace=nowarn /tmp/fc27_ns2_guest_bounds.diff
+          git config user.name "Freebuff"
+          git config user.email "noreply@freebuff.com"
+          git add \
+            encore-active/eden/src/core/hle/service/ldn/lan_discovery.cpp \
+            encore-active/eden/src/qt_common/util/content.cpp \
+            encore-active/eden/src/qt_common/util/mod.cpp \
+            encore-active/eden/src/shader_recompiler/ir_opt/texture_pass.cpp \
+            encore-active/eden/src/video_core/engines/fermi_2d.cpp \
+            encore-active/eden/src/video_core/engines/kepler_memory.cpp \
+            encore-active/eden/src/video_core/textures/decoders.cpp \
+            encore-active/eden/tooling/active-tu-overrides.txt
+          git commit -m "fix(fc27/ns2): bound guest extraction, scan, DMA sinks and subrect copies (#3110/#3112/#3114/#3115/#3149)"
+          git rm -q .github/fc27_ns2_guest_bounds_trigger.txt .github/fc27_ns2_guest_bounds.part0 .github/fc27_ns2_guest_bounds.part1 .github/workflows/fc27-ns2-guest-bounds.yml
+          git commit -m "chore: remove temporary fc27-ns2-guest-bounds workflow"
+          git push
