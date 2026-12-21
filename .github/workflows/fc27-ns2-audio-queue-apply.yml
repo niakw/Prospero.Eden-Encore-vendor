@@ -22,6 +22,6 @@ jobs:
             encore-active/eden/src/audio_core/sink/sink_stream.cpp \
             encore-active/eden/src/audio_core/sink/sink_stream.h
           git commit -m "fix(fc27/ns2): size render playback queue to host callback demand"
-          git rm -q .github/fc27_ns2_audio_queue_trigger.txt .github/fc27-ns2-audio-queue-apply.yml 2>/dev/null || git rm -q .github/fc27_ns2_audio_queue_trigger.txt .github/workflows/fc27-ns2-audio-queue-apply.yml
+          git rm -q .github/fc27_ns2_audio_queue_trigger.txt .github/workflows/fc27-ns2-audio-queue-apply.yml
           git commit -m "chore: remove temporary fc27-ns2-audio-queue workflow"
           git push
