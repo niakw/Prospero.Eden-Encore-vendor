@@ -14,6 +14,7 @@
 #include <thread>
 #include "common/common_types.h"
 #include "common/intrusive_list.h"
+#include "common/logging.h"
 
 namespace Tegra::Host1x {
 class SyncpointManager {
@@ -118,13 +119,23 @@ public:
     using ActionHandle = u64;
     template <typename Func>
     ActionHandle RegisterGuestAction(u32 syncpoint_id, u32 expected_value, Func&& action) {
-        if (syncpoint_id >= NUM_MAX_SYNCPOINTS) return {};
+        if (syncpoint_id >= NUM_MAX_SYNCPOINTS) {
+            // An id outside the table can never be reached: run the action at once, as when the
+            // value was already met, so a caller waiting on it is not left hanging.
+            LOG_ERROR(HW_GPU, "Ignoring guest action on invalid syncpoint {:#x}", syncpoint_id);
+            action();
+            return {};
+        }
         return RegisterAction(syncpoints_guest[syncpoint_id], guest_action_storage[syncpoint_id],
                               expected_value, std::move(action));
     }
     template <typename Func>
     ActionHandle RegisterHostAction(u32 syncpoint_id, u32 expected_value, Func&& action) {
-        if (syncpoint_id >= NUM_MAX_SYNCPOINTS) return {};
+        if (syncpoint_id >= NUM_MAX_SYNCPOINTS) {
+            LOG_ERROR(HW_GPU, "Ignoring host action on invalid syncpoint {:#x}", syncpoint_id);
+            action();
+            return {};
+        }
         return RegisterAction(syncpoints_host[syncpoint_id], host_action_storage[syncpoint_id],
                               expected_value, std::move(action));
     }
@@ -162,12 +173,17 @@ public:
     // The original two-argument API retains its normal waiting behavior.
     void WaitHost(u32 syncpoint_id, u32 expected_value, std::stop_token stop);
     bool IsReadyGuest(u32 syncpoint_id, u32 expected_value) const {
-        return syncpoint_id < NUM_MAX_SYNCPOINTS &&
-               syncpoints_guest[syncpoint_id].load(std::memory_order_acquire) >= expected_value;
+        if (syncpoint_id >= NUM_MAX_SYNCPOINTS) {
+            // Matches the callers that guard with `id < NUM_MAX_SYNCPOINTS` and proceed.
+            return true;
+        }
+        return syncpoints_guest[syncpoint_id].load(std::memory_order_acquire) >= expected_value;
     }
     bool IsReadyHost(u32 syncpoint_id, u32 expected_value) const {
-        return syncpoint_id < NUM_MAX_SYNCPOINTS &&
-               syncpoints_host[syncpoint_id].load(std::memory_order_acquire) >= expected_value;
+        if (syncpoint_id >= NUM_MAX_SYNCPOINTS) {
+            return true;
+        }
+        return syncpoints_host[syncpoint_id].load(std::memory_order_acquire) >= expected_value;
     }
 private:
     void Increment(std::atomic<u32>& syncpoint, std::condition_variable& wait_cv,

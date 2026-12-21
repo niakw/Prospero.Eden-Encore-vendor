@@ -442,7 +442,9 @@ std::optional<NvMap::FreeInfo> NvMap::FreeHandleImpl(Handle::Id handle, bool int
             .size = handle_description->size,
             .was_uncached = handle_description->flags.map_uncached.Value() != 0,
             .was_device_locked = handle_description->device_locked,
-            .can_unlock = true,
+            // Only an allocated handle was ever locked into the device address space
+            // (IocAlloc now fails instead of falling through), so only it is unlocked.
+            .can_unlock = handle_description->allocated,
         };
     } else {
         return std::nullopt;

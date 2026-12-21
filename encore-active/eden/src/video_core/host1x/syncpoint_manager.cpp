@@ -53,7 +53,11 @@ void SyncpointManager::DeregisterAction(std::list<RegisteredAction>& action_stor
 
 SyncpointManager::ActionHandle SyncpointManager::RegisterWrappingGuestAction(
     u32 id, u32 target, std::function<void()>&& action) {
-    if (id >= NUM_MAX_SYNCPOINTS) return {};
+    if (id >= NUM_MAX_SYNCPOINTS) {
+        LOG_ERROR(HW_GPU, "Ignoring wrapping guest action on invalid syncpoint {:#x}", id);
+        action();
+        return {};
+    }
     {
         std::scoped_lock lk(guard);
         const u32 current = syncpoints_guest[id].load(std::memory_order_relaxed);
@@ -75,7 +79,11 @@ void SyncpointManager::DeregisterWrappingGuestAction(
 
 SyncpointManager::ActionHandle SyncpointManager::RegisterNativeGuestAction(
     u32 id, u64 target, bool wide, std::function<void()>&& action) {
-    if (id >= NativeSyncpointCount) return {};
+    if (id >= NativeSyncpointCount) {
+        LOG_ERROR(HW_GPU, "Ignoring native guest action on invalid syncpoint {:#x}", id);
+        action();
+        return {};
+    }
     {
         std::scoped_lock lk(guard);
         if (!IsNativeGuestActionReady(native_guest_counts[id].load(std::memory_order_relaxed),
