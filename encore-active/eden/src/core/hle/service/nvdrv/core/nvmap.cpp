@@ -459,12 +459,14 @@ std::optional<NvMap::FreeInfo> NvMap::FreeHandleImpl(Handle::Id handle, bool int
     return freeInfo;
 }
 
-void NvMap::UnmapAllHandles(NvCore::SessionId session_id) {
+std::vector<std::shared_ptr<NvMap::Handle>> NvMap::UnmapAllHandles(
+    NvCore::SessionId session_id) {
     auto handles_copy = [&] {
         std::scoped_lock lk{handles_lock};
         return handles;
     }();
 
+    std::vector<std::shared_ptr<Handle>> released;
     for (auto& [id, handle] : handles_copy) {
         s32 guest_references{};
         {
@@ -484,10 +486,13 @@ void NvMap::UnmapAllHandles(NvCore::SessionId session_id) {
                 break;
             }
         }
-        // The snapshot retains shared_ptrs during cleanup. Their destructor
-        // releases any true IocAlloc device share when the LAST owner exits,
-        // never speculatively during session close.
+        // The snapshot retains shared_ptrs during cleanup. Return them so the
+        // caller destroys the last owners after unlocking the session: Handle
+        // destruction can close its device_share_owner process and re-enter
+        // other services.
+        released.push_back(std::move(handle));
     }
+    return released;
 }
 
 } // namespace Service::Nvidia::NvCore

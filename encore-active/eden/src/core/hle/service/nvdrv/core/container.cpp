@@ -6,8 +6,10 @@
 
 #include <atomic>
 #include <deque>
+#include <memory>
 #include <mutex>
 #include <limits>
+#include <vector>
 
 #include "core/hle/kernel/k_process.h"
 #include "core/hle/service/nvdrv/core/container.h"
@@ -151,6 +153,8 @@ std::optional<SessionId> Container::RetainSessionForHandle(u32 handle_id) {
 }
 
 void Container::CloseSession(SessionId session_id) {
+    // Destroyed after the session is closed and unlocked: the last handle can end its process.
+    std::vector<std::shared_ptr<NvMap::Handle>> released;
     std::unique_lock lk(impl->session_guard);
     // SessionId originates in the NVDRV FD table; stale and malformed FDs
     // must not index outside the stable deque or close a reused ASID twice.
@@ -166,7 +170,7 @@ void Container::CloseSession(SessionId session_id) {
     if (--session.ref_count > 0) {
         return;
     }
-    impl->file.UnmapAllHandles(session_id);
+    released = impl->file.UnmapAllHandles(session_id);
     auto& smmu = impl->host1x.MemoryManager();
     if (session.has_preallocated_area) {
         const DAddr region_start = session.mapper->GetRegionStart();

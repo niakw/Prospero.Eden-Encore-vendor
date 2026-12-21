@@ -13,6 +13,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <vector>
 #include "common/container/unordered_map.h"
 #include <assert.h>
 
@@ -199,7 +200,13 @@ public:
     // pins/duplicates, rather than letting the legacy final free force-unmap.
     std::optional<FreeInfo> FreeHandleIfUnpinned(Handle::Id handle);
 
-    void UnmapAllHandles(NvCore::SessionId session_id);
+    /**
+     * @brief Unmaps the session's handles and drops every guest reference to them
+     * @return The handles released: each may be the last owner of its process, so the caller
+     * destroys them once it is done with the session.
+     */
+    [[nodiscard]] std::vector<std::shared_ptr<Handle>> UnmapAllHandles(
+        NvCore::SessionId session_id);
 
 private:
     std::optional<FreeInfo> FreeHandleImpl(Handle::Id handle, bool internal_session,
