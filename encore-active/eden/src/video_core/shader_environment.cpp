@@ -649,6 +649,7 @@ ComputeEnvironment::ComputeEnvironment(Tegra::Engines::KeplerCompute& kepler_com
 }
 
 u32 ComputeEnvironment::ReadCbufValue(u32 cbuf_index, u32 cbuf_offset) {
+    static_assert(Shader::Info::MAX_COMPUTE_CBUFS == Tegra::Engines::KeplerCompute::NumConstBuffers);
     const auto& qmd{kepler_compute->launch_description};
     if (cbuf_index >= qmd.const_buffer_config.size()) {
         throw Shader::LogicError("Compute CBUF index out of bounds");
