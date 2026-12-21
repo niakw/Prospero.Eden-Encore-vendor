@@ -1,0 +1,30 @@
+name: fc27-lot33-cbuf-banks-memory-lock
+on:
+  push:
+    paths:
+      - .github/fc27_lot33_cbuf_banks_memory_lock_trigger.txt
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply patches and push
+        run: |
+          set -euo pipefail
+          cat .github/fc27_lot33_cbuf_banks_memory_lock.part* | base64 -d | gunzip > /tmp/fc27_lot33_cbuf_banks_memory_lock.diff
+          git apply --whitespace=nowarn /tmp/fc27_lot33_cbuf_banks_memory_lock.diff
+          git config user.name "Freebuff"
+          git config user.email "noreply@freebuff.com"
+          git add \
+            encore-active/eden/src/core/device_memory_manager.inc \
+            encore-active/eden/src/shader_recompiler/frontend/maxwell/translate_program.cpp \
+            encore-active/eden/src/shader_recompiler/ir_opt/collect_shader_info_pass.cpp \
+            encore-active/eden/src/shader_recompiler/ir_opt/passes.h \
+            encore-active/eden/src/shader_recompiler/shader_info.h \
+            encore-active/eden/src/video_core/shader_environment.cpp
+          git commit -m "fix(fc27/ns2): validate constant buffer banks and lock device reads (#3558/#2387)"
+          git rm -q .github/fc27_lot33_cbuf_banks_memory_lock_trigger.txt .github/fc27_lot33_cbuf_banks_memory_lock.part* .github/workflows/fc27-lot33-cbuf-banks-memory-lock.yml
+          git commit -m "chore: remove temporary fc27-lot33-cbuf-banks-memory-lock workflow"
+          git push
