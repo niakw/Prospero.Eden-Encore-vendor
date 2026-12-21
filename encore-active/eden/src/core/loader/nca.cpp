@@ -17,6 +17,7 @@
 #include "core/file_sys/patch_manager.h"
 #include "core/file_sys/registered_cache.h"
 #include "core/file_sys/romfs_factory.h"
+#include "core/file_sys/vfs/vfs.h"
 #include "core/hle/kernel/k_process.h"
 #include "core/hle/service/filesystem/filesystem.h"
 #include "core/loader/deconstructed_rom_directory.h"
@@ -98,7 +99,7 @@ AppLoader_NCA::LoadResult AppLoader_NCA::Load(Kernel::KProcess& process, Core::S
     if (exefs) {
         const auto npdm_file = exefs->GetFile("main.npdm");
         if (npdm_file) {
-            auto npdm_data = npdm_file->ReadAllBytes();
+            const auto npdm_data = FileSys::ReadDeliveredBytes(*npdm_file, 0x30);
             if (npdm_data.size() >= 0x30) {
                 heap_size = *reinterpret_cast<const u64*>(&npdm_data[0x28]);
                 LOG_INFO(Loader, "Read heap size {:#x} bytes from main.npdm", heap_size);
@@ -278,7 +279,7 @@ ResultStatus AppLoader_NCA::ReadBanner(std::vector<u8>& buffer) {
     if (!asset) {
         return ResultStatus::ErrorNoIcon;
     }
-    buffer = asset->ReadAllBytes();
+    buffer = FileSys::ReadDeliveredBytes(*asset, asset->GetSize());
     return ResultStatus::Success;
 }
 
@@ -296,7 +297,7 @@ ResultStatus AppLoader_NCA::ReadLogo(std::vector<u8>& buffer) {
     if (!asset) {
         return ResultStatus::ErrorNoIcon;
     }
-    buffer = asset->ReadAllBytes();
+    buffer = FileSys::ReadDeliveredBytes(*asset, asset->GetSize());
     return ResultStatus::Success;
 }
 

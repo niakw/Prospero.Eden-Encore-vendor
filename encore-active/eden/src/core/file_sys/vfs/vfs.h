@@ -190,6 +190,9 @@ public:
     virtual std::string GetFullPath() const;
 };
 
+std::vector<u8> ReadDeliveredBytes(const VfsFile& file, std::size_t size,
+                                   std::size_t offset = 0);
+
 // A class representing a directory in an abstract filesystem.
 class VfsDirectory {
 public:
