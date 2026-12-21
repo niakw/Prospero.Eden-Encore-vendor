@@ -248,6 +248,8 @@ hid_core/resources/applet_resource.cpp
 hid_core/resources/npad/npad.cpp
 input_common/drivers/virtual_amiibo.cpp
 qt_common/util/compress.cpp
+qt_common/util/content.cpp
+qt_common/util/mod.cpp
 shader_recompiler/backend/glasm/emit_glasm.cpp
 shader_recompiler/backend/glasm/emit_glasm_barriers.cpp
 shader_recompiler/backend/glasm/emit_glasm_context_get_set.cpp
@@ -328,6 +330,7 @@ video_core/engines/draw_manager.cpp
 video_core/engines/engine_upload.cpp
 video_core/engines/fermi_2d.cpp
 video_core/engines/kepler_compute.cpp
+video_core/engines/kepler_memory.cpp
 video_core/engines/maxwell_3d.cpp
 video_core/engines/maxwell_dma.cpp
 video_core/engines/puller.cpp
