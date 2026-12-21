@@ -24,6 +24,11 @@ OpusPacketHeader ReverseHeader(OpusPacketHeader header) {
     out.final_range = Common::swap32(header.final_range);
     return out;
 }
+
+bool IsValidSampleRate(u32 sample_rate) {
+    return sample_rate == 8'000 || sample_rate == 12'000 || sample_rate == 16'000 ||
+           sample_rate == 24'000 || sample_rate == 48'000;
+}
 } // namespace
 
 OpusDecoder::OpusDecoder(Core::System& system_, HardwareOpus& hardware_opus_)
@@ -43,6 +48,12 @@ Result OpusDecoder::Initialize(const OpusParametersEx& params, Kernel::KTransfer
             hardware_opus.UnregisterDecoder(this);
         }
     };
+
+    // These come straight from the guest. A zero or too-large sample rate divides by zero
+    // below, and a bad channel count would index work buffer size arrays.
+    R_UNLESS(params.channel_count == 1 || params.channel_count == 2,
+             ResultInvalidOpusChannelCount);
+    R_UNLESS(IsValidSampleRate(params.sample_rate), ResultInvalidOpusSampleRate);
 
     const u64 frame_size = params.use_large_frame_size ? 5760 : 1920;
     const u64 in_data_size = 0x600u;
@@ -92,6 +103,17 @@ Result OpusDecoder::Initialize(const OpusMultiStreamParametersEx& params, Kernel
             hardware_opus.UnregisterDecoder(this);
         }
     };
+
+    // Same as above. The mapping copy in InitializeMultiStreamDecodeObject also trusts
+    // channel_count, so it has to be in range here.
+    R_UNLESS(params.channel_count > 0 && params.channel_count <= OpusStreamCountMax,
+             ResultInvalidOpusChannelCount);
+    R_UNLESS(IsValidSampleRate(params.sample_rate), ResultInvalidOpusSampleRate);
+    R_UNLESS(params.total_stream_count > 0 &&
+                 params.stereo_stream_count <= params.total_stream_count &&
+                 u64{params.total_stream_count} + params.stereo_stream_count <=
+                     params.channel_count,
+             ResultInvalidOpusSampleRate);
 
     const u64 frame_size = params.use_large_frame_size ? 5760 : 1920;
     const u64 in_data_size =
