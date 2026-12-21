@@ -313,6 +313,9 @@ public:
     explicit RoContext() = default;
 
     Result RegisterProcess(Kernel::KernelCore& kernel, size_t* out_context_id, Kernel::KProcess* process, u64 process_id) {
+        // The handle can be one the guest made up, which arrives as a null process.
+        R_UNLESS(process != nullptr, RO::ResultInvalidProcess);
+
         // Validate process id.
         R_UNLESS(process->GetProcessId() == process_id, RO::ResultInvalidProcess);
 

@@ -164,6 +164,7 @@ core/hle/service/grc/grc.cpp
 core/hle/service/hid/hid.cpp
 core/hle/service/hid/hid_server.cpp
 core/hle/service/hid/hid_system_server.cpp
+core/hle/service/hid/hidbus.cpp
 core/hle/service/hid/irs.cpp
 core/hle/service/hle_ipc.cpp
 core/hle/service/jit/jit_context.cpp
@@ -216,6 +217,7 @@ core/hle/service/psc/ovln/receiver_service.cpp
 core/hle/service/psc/ovln/sender.cpp
 core/hle/service/psc/ovln/sender_service.cpp
 core/hle/service/psc/psc.cpp
+core/hle/service/psc/time/time_zone.cpp
 core/hle/service/ptm/psm.cpp
 core/hle/service/ro/ro.cpp
 core/hle/service/server_manager.cpp
