@@ -1091,6 +1091,13 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
 
         Shader::IR::Program& program{programs[index]};
         const size_t stage_index{index - 1};
+        if (!VideoCommon::FitsGraphicsTextureBufferLimit(program.info)) {
+            LOG_WARNING(Render_Vulkan,
+                        "Skipping graphics pipeline {:016x}: stage {} exceeds {} texture and "
+                        "image buffer bindings",
+                        hash, stage_index, VideoCommon::NUM_TEXTURE_BUFFERS);
+            return nullptr;
+        }
         infos[stage_index] = &program.info;
 
         const auto runtime_info{MakeRuntimeInfo(programs, key, program, previous_stage, device)};
