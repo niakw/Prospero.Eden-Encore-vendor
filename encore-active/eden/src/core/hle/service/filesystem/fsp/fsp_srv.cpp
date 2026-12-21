@@ -592,6 +592,7 @@ Result FSP_SRV::OpenSdCardFileSystem(OutInterface<IFileSystem> out_interface) {
 
 Result FSP_SRV::CreateSaveDataFileSystem(FileSys::SaveDataCreationInfo save_create_struct,
                                          FileSys::SaveDataAttribute save_struct, u128 uid) {
+    R_UNLESS(save_data_controller != nullptr, FileSys::ResultTargetNotFound);
     LOG_DEBUG(Service_FS, "called save_struct = {}, uid = {:016X}{:016X}", save_struct.DebugInfo(),
               uid[1], uid[0]);
 
@@ -604,6 +605,7 @@ Result FSP_SRV::CreateSaveDataFileSystem(FileSys::SaveDataCreationInfo save_crea
 
 Result FSP_SRV::CreateSaveDataFileSystemBySystemSaveDataId(
     FileSys::SaveDataAttribute save_struct, FileSys::SaveDataCreationInfo save_create_struct) {
+    R_UNLESS(save_data_controller != nullptr, FileSys::ResultTargetNotFound);
     LOG_DEBUG(Service_FS, "called save_struct = {}", save_struct.DebugInfo());
 
     FileSys::VirtualDir save_data_dir{};
@@ -615,6 +617,7 @@ Result FSP_SRV::CreateSaveDataFileSystemBySystemSaveDataId(
 
 Result FSP_SRV::CreateSaveDataFileSystemWithHashSalt(
     const SaveDataWithHashSaltRequest& request) {
+    R_UNLESS(save_data_controller != nullptr, FileSys::ResultTargetNotFound);
     const auto& attribute = request.attribute;
     const auto& creation_info = request.creation_info;
     const auto& meta_info = request.meta_info;
@@ -633,6 +636,7 @@ Result FSP_SRV::CreateSaveDataFileSystemWithHashSalt(
 
 Result FSP_SRV::CreateSaveDataFileSystemWithCreationInfo2(
     FileSys::SaveDataCreationInfo2 save_data_creation_info) {
+    R_UNLESS(save_data_controller != nullptr, FileSys::ResultTargetNotFound);
     FileSys::VirtualDir save_data_dir{};
     R_TRY(save_data_controller->CreateSaveData(&save_data_dir, save_data_creation_info.space_id,
                                                save_data_creation_info.attribute));
@@ -653,6 +657,7 @@ Result FSP_SRV::IsExFatSupported(Out<bool> out_is_supported) {
 Result FSP_SRV::OpenSaveDataFileSystem(OutInterface<IFileSystem> out_interface,
                                        FileSys::SaveDataSpaceId space_id,
                                        FileSys::SaveDataAttribute attribute) {
+    R_UNLESS(save_data_controller != nullptr, FileSys::ResultTargetNotFound);
     LOG_INFO(Service_FS, "called.");
 
     FileSys::VirtualDir dir{};
@@ -693,6 +698,7 @@ Result FSP_SRV::OpenSaveDataFileSystem(OutInterface<IFileSystem> out_interface,
 Result FSP_SRV::OpenSaveDataFileSystemBySystemSaveDataId(OutInterface<IFileSystem> out_interface,
                                                          FileSys::SaveDataSpaceId space_id,
                                                          FileSys::SaveDataAttribute attribute) {
+    R_UNLESS(save_data_controller != nullptr, FileSys::ResultTargetNotFound);
     LOG_INFO(Service_FS, "called, space_id={}, {}",
              space_id, attribute.DebugInfo());
 
@@ -739,6 +745,7 @@ Result FSP_SRV::OpenSaveDataFileSystemBySystemSaveDataId(OutInterface<IFileSyste
 Result FSP_SRV::OpenReadOnlySaveDataFileSystem(OutInterface<IFileSystem> out_interface,
                                                FileSys::SaveDataSpaceId space_id,
                                                FileSys::SaveDataAttribute attribute) {
+    R_UNLESS(save_data_controller != nullptr, FileSys::ResultTargetNotFound);
     LOG_INFO(Service_FS, "called, read-only, space_id={}, {}", space_id, attribute.DebugInfo());
 
     FileSys::VirtualDir dir{};
@@ -769,6 +776,7 @@ Result FSP_SRV::OpenReadOnlySaveDataFileSystem(OutInterface<IFileSystem> out_int
 }
 
 Result FSP_SRV::OpenSaveDataInfoReader(OutInterface<ISaveDataInfoReader> out_interface) {
+    R_UNLESS(save_data_controller != nullptr, FileSys::ResultTargetNotFound);
     LOG_DEBUG(Service_FS, "called; enumerating all save-data spaces represented by Encore");
     *out_interface = std::make_shared<ISaveDataInfoReader>(system, save_data_controller);
     R_SUCCEED();
@@ -776,6 +784,7 @@ Result FSP_SRV::OpenSaveDataInfoReader(OutInterface<ISaveDataInfoReader> out_int
 
 Result FSP_SRV::OpenSaveDataInfoReaderBySaveDataSpaceId(
     OutInterface<ISaveDataInfoReader> out_interface, FileSys::SaveDataSpaceId space) {
+    R_UNLESS(save_data_controller != nullptr, FileSys::ResultTargetNotFound);
     LOG_INFO(Service_FS, "called, space={}", space);
 
     *out_interface = std::make_shared<ISaveDataInfoReader>(system, save_data_controller, space);
@@ -785,6 +794,7 @@ Result FSP_SRV::OpenSaveDataInfoReaderBySaveDataSpaceId(
 
 Result FSP_SRV::OpenSaveDataInfoReaderOnlyCacheStorage(
     OutInterface<ISaveDataInfoReader> out_interface) {
+    R_UNLESS(save_data_controller != nullptr, FileSys::ResultTargetNotFound);
     LOG_DEBUG(Service_FS, "called, program_id={:016X}", program_id);
 
     *out_interface = std::make_shared<ISaveDataInfoReader>(
@@ -796,6 +806,7 @@ Result FSP_SRV::OpenSaveDataInfoReaderOnlyCacheStorage(
 Result FSP_SRV::WriteSaveDataFileSystemExtraDataWithMask(
     InBuffer<BufferAttr_HipcMapAlias> buffer, InBuffer<BufferAttr_HipcMapAlias> mask_buffer,
     FileSys::SaveDataSpaceId space_id, u64 save_data_id) {
+    R_UNLESS(save_data_controller != nullptr, FileSys::ResultTargetNotFound);
     LOG_DEBUG(Service_FS, "called, space_id={}, save_data_id={:016X}", space_id, save_data_id);
     R_UNLESS(buffer.size() == sizeof(FileSys::SaveDataExtraData) &&
                  mask_buffer.size() == sizeof(FileSys::SaveDataExtraData),
@@ -818,6 +829,7 @@ Result FSP_SRV::FindSaveDataWithFilter(Out<s64> out_count,
                                        OutBuffer<BufferAttr_HipcMapAlias> out_buffer,
                                        FileSys::SaveDataSpaceId space_id,
                                        FileSys::SaveDataFilter filter) {
+    R_UNLESS(save_data_controller != nullptr, FileSys::ResultTargetNotFound);
     LOG_DEBUG(Service_FS, "called, space_id={}, {}", space_id, filter.attribute.DebugInfo());
     R_UNLESS(out_buffer.size() == sizeof(ISaveDataInfoReader::SaveDataInfo),
              FileSys::ResultInvalidArgument);
@@ -835,6 +847,7 @@ Result FSP_SRV::FindSaveDataWithFilter(Out<s64> out_count,
 Result FSP_SRV::OpenSaveDataInfoReaderWithFilter(
     OutInterface<ISaveDataInfoReader> out_interface, FileSys::SaveDataSpaceId space_id,
     FileSys::SaveDataFilter filter) {
+    R_UNLESS(save_data_controller != nullptr, FileSys::ResultTargetNotFound);
     LOG_DEBUG(Service_FS, "called, space_id={}, {}", space_id, filter.attribute.DebugInfo());
 
     *out_interface = std::make_shared<ISaveDataInfoReader>(
@@ -846,6 +859,7 @@ Result FSP_SRV::OpenSaveDataInfoReaderWithFilter(
 Result FSP_SRV::WriteSaveDataFileSystemExtraData(InBuffer<BufferAttr_HipcMapAlias> buffer,
                                                  FileSys::SaveDataSpaceId space_id,
                                                  u64 save_data_id) {
+    R_UNLESS(save_data_controller != nullptr, FileSys::ResultTargetNotFound);
     LOG_DEBUG(Service_FS, "called, space_id={}, save_data_id={:016X}", space_id, save_data_id);
     R_UNLESS(buffer.size() == sizeof(FileSys::SaveDataExtraData), FileSys::ResultInvalidArgument);
 
@@ -865,6 +879,7 @@ Result FSP_SRV::WriteSaveDataFileSystemExtraData(InBuffer<BufferAttr_HipcMapAlia
 Result FSP_SRV::WriteSaveDataFileSystemExtraDataWithMaskBySaveDataAttribute(
     InBuffer<BufferAttr_HipcMapAlias> buffer, InBuffer<BufferAttr_HipcMapAlias> mask_buffer,
     FileSys::SaveDataSpaceId space_id, FileSys::SaveDataAttribute attribute) {
+    R_UNLESS(save_data_controller != nullptr, FileSys::ResultTargetNotFound);
     LOG_DEBUG(Service_FS, "called, space_id={}, {}", space_id, attribute.DebugInfo());
     R_UNLESS(buffer.size() == sizeof(FileSys::SaveDataExtraData) &&
                  mask_buffer.size() == sizeof(FileSys::SaveDataExtraData),
@@ -887,6 +902,7 @@ Result FSP_SRV::WriteSaveDataFileSystemExtraDataWithMaskBySaveDataAttribute(
 Result FSP_SRV::ReadSaveDataFileSystemExtraDataWithMaskBySaveDataAttribute(
     FileSys::SaveDataSpaceId space_id, FileSys::SaveDataAttribute attribute,
     InBuffer<BufferAttr_HipcMapAlias> mask_buffer, OutBuffer<BufferAttr_HipcMapAlias> out_buffer) {
+    R_UNLESS(save_data_controller != nullptr, FileSys::ResultTargetNotFound);
     LOG_DEBUG(Service_FS, "called, space_id={}, {}", space_id, attribute.DebugInfo());
     R_UNLESS(mask_buffer.size() == sizeof(FileSys::SaveDataExtraData) &&
                  out_buffer.size() == sizeof(FileSys::SaveDataExtraData),
@@ -907,6 +923,7 @@ Result FSP_SRV::ReadSaveDataFileSystemExtraDataWithMaskBySaveDataAttribute(
 
 Result FSP_SRV::ReadSaveDataFileSystemExtraData(OutBuffer<BufferAttr_HipcMapAlias> out_buffer,
                                                 u64 save_data_id) {
+    R_UNLESS(save_data_controller != nullptr, FileSys::ResultTargetNotFound);
     LOG_DEBUG(Service_FS, "called, save_data_id={:016X}", save_data_id);
     R_UNLESS(out_buffer.size() == sizeof(FileSys::SaveDataExtraData), FileSys::ResultInvalidArgument);
 
@@ -930,6 +947,7 @@ Result FSP_SRV::ReadSaveDataFileSystemExtraData(OutBuffer<BufferAttr_HipcMapAlia
 Result FSP_SRV::ReadSaveDataFileSystemExtraDataBySaveDataAttribute(
     OutBuffer<BufferAttr_HipcMapAlias> out_buffer, FileSys::SaveDataSpaceId space_id,
     FileSys::SaveDataAttribute attribute) {
+    R_UNLESS(save_data_controller != nullptr, FileSys::ResultTargetNotFound);
     LOG_DEBUG(Service_FS, "called, space_id={}, {}", space_id, attribute.DebugInfo());
     R_UNLESS(out_buffer.size() == sizeof(FileSys::SaveDataExtraData), FileSys::ResultInvalidArgument);
 
@@ -946,6 +964,7 @@ Result FSP_SRV::ReadSaveDataFileSystemExtraDataBySaveDataAttribute(
 Result FSP_SRV::ReadSaveDataFileSystemExtraDataBySaveDataSpaceId(
     OutBuffer<BufferAttr_HipcMapAlias> out_buffer, FileSys::SaveDataSpaceId space_id,
     u64 save_data_id) {
+    R_UNLESS(save_data_controller != nullptr, FileSys::ResultTargetNotFound);
     LOG_DEBUG(Service_FS, "called, space_id={}, save_data_id={:016X}", space_id, save_data_id);
     R_UNLESS(out_buffer.size() == sizeof(FileSys::SaveDataExtraData), FileSys::ResultInvalidArgument);
 
@@ -988,6 +1007,7 @@ Result FSP_SRV::OpenFileSystemWithIdImpl(OutInterface<IFileSystem> out_interface
                                          ContentAttributes attributes,
                                          FileSystemProxyType type, u64 open_program_id,
                                          const FileSys::Sf::Path& path) {
+    R_UNLESS(romfs_controller != nullptr, FileSys::ResultTargetNotFound);
     R_UNLESS(attributes == ContentAttributes::None || attributes == ContentAttributes::All,
              FileSys::ResultInvalidArgument);
 
@@ -1069,6 +1089,7 @@ Result FSP_SRV::OpenFileSystemWithIdImpl(OutInterface<IFileSystem> out_interface
 
 Result FSP_SRV::OpenDataFileSystemByProgramId(OutInterface<IFileSystem> out_interface,
                                                    u64 open_program_id) {
+    R_UNLESS(romfs_controller != nullptr, FileSys::ResultTargetNotFound);
     LOG_DEBUG(Service_FS, "called, program_id={:016X}", open_program_id);
 
     auto patched_romfs =
@@ -1086,6 +1107,7 @@ Result FSP_SRV::OpenDataFileSystemByProgramId(OutInterface<IFileSystem> out_inte
 
 Result FSP_SRV::OpenDataFileSystemWithProgramIndex(OutInterface<IFileSystem> out_interface,
                                                     u8 program_index) {
+    R_UNLESS(romfs_controller != nullptr, FileSys::ResultTargetNotFound);
     LOG_DEBUG(Service_FS, "called, program_id={:016X}, program_index={}", program_id,
               program_index);
 
@@ -1103,6 +1125,7 @@ Result FSP_SRV::OpenDataFileSystemWithProgramIndex(OutInterface<IFileSystem> out
 }
 
 Result FSP_SRV::OpenDataFileSystemByCurrentProcess(OutInterface<IFileSystem> out_interface) {
+    R_UNLESS(romfs_controller != nullptr, FileSys::ResultTargetNotFound);
     LOG_DEBUG(Service_FS, "called");
 
     if (!romfs) {
@@ -1167,6 +1190,7 @@ Result FSP_SRV::OpenContentStorageFileSystem(OutInterface<IFileSystem> out_inter
 }
 
 Result FSP_SRV::OpenDataStorageByCurrentProcess(OutInterface<IStorage> out_interface) {
+    R_UNLESS(romfs_controller != nullptr, FileSys::ResultTargetNotFound);
     LOG_DEBUG(Service_FS, "called");
 
     if (!romfs) {
@@ -1187,6 +1211,7 @@ Result FSP_SRV::OpenDataStorageByCurrentProcess(OutInterface<IStorage> out_inter
 
 Result FSP_SRV::OpenDataStorageByProgramId(OutInterface<IStorage> out_interface,
                                              u64 program_id_) {
+    R_UNLESS(romfs_controller != nullptr, FileSys::ResultTargetNotFound);
     LOG_DEBUG(Service_FS, "called with program_id={:016X}", program_id_);
 
     const u64 base_id = FileSys::GetBaseTitleID(program_id_);
@@ -1203,6 +1228,7 @@ Result FSP_SRV::OpenDataStorageByProgramId(OutInterface<IStorage> out_interface,
 
 Result FSP_SRV::OpenDataStorageByDataId(OutInterface<IStorage> out_interface,
                                         FileSys::StorageId storage_id, u32 unknown, u64 title_id) {
+    R_UNLESS(romfs_controller != nullptr, FileSys::ResultTargetNotFound);
     LOG_DEBUG(Service_FS, "called with storage_id={:02X}, unknown={:08X}, title_id={:016X}",
               storage_id, unknown, title_id);
 
@@ -1237,6 +1263,7 @@ Result FSP_SRV::OpenDataStorageByDataId(OutInterface<IStorage> out_interface,
 Result FSP_SRV::OpenDataFileSystemByDataId(
     OutInterface<IFileSystem> out_interface, FileSys::StorageId storage_id, u32 padding,
     u64 data_id) {
+    R_UNLESS(romfs_controller != nullptr, FileSys::ResultTargetNotFound);
     LOG_DEBUG(Service_FS,
               "called with storage_id={:02X}, padding={:08X}, data_id={:016X}",
               storage_id, padding, data_id);
@@ -1262,6 +1289,7 @@ Result FSP_SRV::OpenDataFileSystemByDataId(
 }
 
 Result FSP_SRV::OpenPatchDataStorageByCurrentProcess(OutInterface<IStorage> out_interface) {
+    R_UNLESS(romfs_controller != nullptr, FileSys::ResultTargetNotFound);
     LOG_DEBUG(Service_FS, "called");
 
     auto patched_romfs = romfs_controller->OpenRomFSCurrentProcess();
@@ -1273,6 +1301,7 @@ Result FSP_SRV::OpenPatchDataStorageByCurrentProcess(OutInterface<IStorage> out_
 
 Result FSP_SRV::OpenDataStorageWithProgramIndex(OutInterface<IStorage> out_interface,
                                                 u8 program_index) {
+    R_UNLESS(romfs_controller != nullptr, FileSys::ResultTargetNotFound);
     LOG_DEBUG(Service_FS, "called, program_index={}", program_index);
 
     auto patched_romfs = romfs_controller->OpenPatchedRomFSWithProgramIndex(
@@ -1293,6 +1322,7 @@ Result FSP_SRV::OpenDataStorageByPath(
     OutInterface<IStorage> out_interface, ContentAttributes attributes,
     FileSystemProxyType type,
     InLargeData<FileSys::Sf::Path, BufferAttr_HipcPointer> path) {
+    R_UNLESS(romfs_controller != nullptr, FileSys::ResultTargetNotFound);
     R_UNLESS(attributes == ContentAttributes::None || attributes == ContentAttributes::All,
              FileSys::ResultInvalidArgument);
 
@@ -1339,6 +1369,7 @@ Result FSP_SRV::OpenDataStorageByPath(
 
 Result FSP_SRV::OpenDataStorageByCurrentProcessForBatchRead(
     OutInterface<IStorageForBatchRead> out_interface) {
+    R_UNLESS(romfs_controller != nullptr, FileSys::ResultTargetNotFound);
     auto current_romfs = romfs_controller->OpenRomFSCurrentProcess();
     R_UNLESS(current_romfs != nullptr, FileSys::ResultTargetNotFound);
     *out_interface = std::make_shared<IStorageForBatchRead>(system, std::move(current_romfs));
@@ -1347,6 +1378,7 @@ Result FSP_SRV::OpenDataStorageByCurrentProcessForBatchRead(
 
 Result FSP_SRV::OpenDataStorageByProgramIdForBatchRead(
     OutInterface<IStorageForBatchRead> out_interface, u64 program_id_) {
+    R_UNLESS(romfs_controller != nullptr, FileSys::ResultTargetNotFound);
     const u64 base_id = FileSys::GetBaseTitleID(program_id_);
     const u64 index = program_id_ - base_id;
     R_UNLESS(index <= std::numeric_limits<u8>::max(), FileSys::ResultInvalidArgument);
@@ -1362,6 +1394,7 @@ Result FSP_SRV::OpenDataStorageByProgramIdForBatchRead(
 
 Result FSP_SRV::OpenDataStorageWithProgramIndexForBatchRead(
     OutInterface<IStorageForBatchRead> out_interface, u8 program_index) {
+    R_UNLESS(romfs_controller != nullptr, FileSys::ResultTargetNotFound);
     auto patched_romfs = romfs_controller->OpenPatchedRomFSWithProgramIndex(
         program_id, program_index, FileSys::ContentRecordType::Program);
     R_UNLESS(patched_romfs != nullptr, FileSys::ResultTargetNotFound);
@@ -1375,6 +1408,7 @@ Result FSP_SRV::OpenDataStorageByPathForBatchRead(
     OutInterface<IStorageForBatchRead> out_interface, ContentAttributes attributes,
     FileSystemProxyType type,
     InLargeData<FileSys::Sf::Path, BufferAttr_HipcPointer> path) {
+    R_UNLESS(romfs_controller != nullptr, FileSys::ResultTargetNotFound);
     R_UNLESS(attributes == ContentAttributes::None || attributes == ContentAttributes::All,
              FileSys::ResultInvalidArgument);
 
@@ -1460,6 +1494,7 @@ Result FSP_SRV::GetProgramIdByPath(
 
 Result FSP_SRV::GetRightsId(Out<FspRightsId> out_rights_id,
                                FileSys::StorageId storage_id, u64 program_id_) {
+    R_UNLESS(romfs_controller != nullptr, FileSys::ResultTargetNotFound);
     LOG_DEBUG(Service_FS, "called, storage_id={:02X}, program_id={:016X}", storage_id, program_id_);
 
     const auto nca =
@@ -1511,6 +1546,7 @@ Result FSP_SRV::IsSdCardAccessible(Out<bool> out_is_accessible) {
 }
 
 Result FSP_SRV::DisableAutoSaveDataCreation() {
+    R_UNLESS(save_data_controller != nullptr, FileSys::ResultTargetNotFound);
     LOG_DEBUG(Service_FS, "called");
 
     save_data_controller->SetAutoCreate(false);
@@ -1662,6 +1698,7 @@ Result FSP_SRV::ExtendSaveDataFileSystem(FileSys::SaveDataSpaceId space_id, u64 
 }
 
 Result FSP_SRV::DeleteCacheStorage(u16 index) {
+    R_UNLESS(save_data_controller != nullptr, FileSys::ResultTargetNotFound);
     LOG_DEBUG(Service_FS, "called with index={}, program_id={:016X}", index, program_id);
 
     FileSys::VirtualDir save_root{};
@@ -1679,6 +1716,7 @@ Result FSP_SRV::DeleteCacheStorage(u16 index) {
 
 Result FSP_SRV::GetCacheStorageSize(s32 index, Out<s64> out_data_size,
                                     Out<s64> out_journal_size) {
+    R_UNLESS(save_data_controller != nullptr, FileSys::ResultTargetNotFound);
     LOG_DEBUG(Service_FS, "called with index={}, program_id={:016X}", index, program_id);
 
     R_UNLESS(index >= 0 && static_cast<u64>(index) <= (std::numeric_limits<u16>::max)(),
