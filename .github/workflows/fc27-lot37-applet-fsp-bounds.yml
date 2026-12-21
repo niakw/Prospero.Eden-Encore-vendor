@@ -22,9 +22,13 @@ jobs:
             encore-active/eden/src/core/hle/service/am/frontend/applet_error.cpp \
             encore-active/eden/src/core/hle/service/am/frontend/applet_profile_select.cpp \
             encore-active/eden/src/core/hle/service/am/frontend/applet_web_browser.cpp \
+            encore-active/eden/src/core/hle/service/am/frontend/applet_controller.cpp \
+            encore-active/eden/src/core/hle/service/am/frontend/applet_error.cpp \
+            encore-active/eden/src/core/hle/service/am/frontend/applet_profile_select.cpp \
+            encore-active/eden/src/core/hle/service/am/frontend/applet_web_browser.cpp \
             encore-active/eden/src/core/hle/service/am/frontend/applets.cpp \
             encore-active/eden/src/core/hle/service/filesystem/fsp/fsp_srv.cpp \
-            encore-active/eden/tooling/active-tu-overrides.txt \
+            encore-active/eden/tooling/active-tu-overrides.txt
           git commit -m "fix(fc27/ns2): bound applet argument copies and guard FSP controllers (#2690/#3071)"
           git rm -q .github/fc27_lot37_applet_fsp_bounds_trigger.txt .github/fc27_lot37_applet_fsp_bounds.part* .github/workflows/fc27-lot37-applet-fsp-bounds.yml
           git commit -m "chore: remove temporary fc27-lot37-applet-fsp-bounds workflow"
