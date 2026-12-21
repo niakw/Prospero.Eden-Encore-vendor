@@ -1,0 +1,26 @@
+name: fc27-ns2-structured-inlining-bounds
+on:
+  push:
+    paths:
+      - .github/fc27_ns2_structured_inlining_trigger.txt
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply patches and push
+        run: |
+          set -euo pipefail
+          base64 -d .github/fc27_ns2_structured_inlining.patch.b64 | gunzip > /tmp/structured_inlining.diff
+          git apply --whitespace=nowarn /tmp/structured_inlining.diff
+          git config user.name "Freebuff"
+          git config user.email "noreply@freebuff.com"
+          git add \
+            encore-active/eden/src/shader_recompiler/frontend/maxwell/structured_control_flow.cpp \
+            encore-active/eden/src/shader_recompiler/frontend/maxwell/structured_control_flow.h
+          git commit -m "fix(fc27/ns2): bound structured shader call inlining (#3542)"
+          git rm -q .github/fc27_ns2_structured_inlining_trigger.txt .github/fc27_ns2_structured_inlining.patch.b64 .github/workflows/fc27-ns2-structured-inlining-bounds.yml
+          git commit -m "chore: remove temporary fc27-ns2-structured-inlining-bounds workflow"
+          git push
