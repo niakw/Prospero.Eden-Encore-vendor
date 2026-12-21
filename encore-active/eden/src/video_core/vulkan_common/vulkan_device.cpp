@@ -29,6 +29,7 @@
 #include <ranges>
 #include "common/settings.h"
 #include "common/settings_enums.h"
+#include "video_core/vulkan_common/amd_legacy_gcn.h"
 #include "video_core/vulkan_common/nsight_aftermath_tracker.h"
 #include "video_core/vulkan_common/vma.h"
 #include "video_core/vulkan_common/vulkan_device.h"
@@ -528,6 +529,12 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR 
         LOG_WARNING(Render_Vulkan, "Qualcomm drivers require scaled vertex format emulation.");
         has_broken_descriptor_aliasing = true;
         LOG_WARNING(Render_Vulkan, "Qualcomm drivers have broken descriptor aliasing.");
+        if (extensions.push_descriptor &&
+            properties.properties.driverVersion == VK_MAKE_VERSION(512, 676, 53)) {
+            LOG_WARNING(Render_Vulkan,
+                        "Disabling push descriptors on Qualcomm 512.676.53 to avoid heap corruption");
+            RemoveExtension(extensions.push_descriptor, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME);
+        }
         LOG_WARNING(Render_Vulkan, "Qualcomm drivers have broken color write enable.");
         RemoveExtensionFeature(extensions.color_write_enable, features.color_write_enable,
                                VK_EXT_COLOR_WRITE_ENABLE_EXTENSION_NAME);
@@ -614,6 +621,9 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR 
     sets_per_pool = 64;
     // Classify the hardware before driver-specific shader FP16 workarounds.
     // EglantinePS5 preserves sampler min/max on newer AMD GPUs this way.
+    is_amd_legacy_gcn =
+        IsAmdLegacyGcnDevice(is_amd_driver, is_amd, properties.properties.vendorID,
+                             properties.properties.deviceID, features.shader_float16_int8.shaderFloat16);
     const bool amd_gcn4_or_older = is_amd && !features.shader_float16_int8.shaderFloat16;
     if (is_amd_driver) {
         // AMD drivers need a higher amount of Sets per Pool in certain circumstances like in XC2.

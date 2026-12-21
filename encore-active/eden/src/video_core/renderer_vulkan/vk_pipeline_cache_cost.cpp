@@ -78,6 +78,7 @@
 #include "video_core/shader_environment.h"
 #include "video_core/shader_notify.h"
 #include "video_core/surface.h"
+#include "video_core/vulkan_common/amd_legacy_gcn.h"
 #include "video_core/vulkan_common/vulkan_device.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
 #ifdef PS5_NATIVE
@@ -638,7 +639,8 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
 #ifdef PS5_NATIVE
       shader_translation_workers(2, "VkShaderTranslate"),
 #endif
-      workers(device.HasBrokenParallelShaderCompiling() ? 1ULL : GetTotalPipelineWorkers(),
+      workers(DriverPipelineWorkerCount(device.HasBrokenParallelShaderCompiling(),
+                                        device.IsAmdLegacyGcn(), GetTotalPipelineWorkers()),
               "VkPipelineBuilder", {}, Common::ThreadPlacement::Background),
       serialization_thread(1, "VkPipelineSerialization", {},
                            Common::ThreadPlacement::Background) {
