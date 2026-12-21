@@ -5,10 +5,14 @@ audio_core/opus/decoder.cpp
 audio_core/opus/hardware_opus.cpp
 audio_core/renderer/behavior/info_updater.cpp
 audio_core/renderer/command/command_buffer.cpp
+audio_core/renderer/command/command_generator.cpp
 audio_core/renderer/command/mix/depop_prepare.cpp
 audio_core/renderer/command/resample/resample.cpp
+audio_core/renderer/mix/mix_info.cpp
 audio_core/renderer/performance/performance_manager.cpp
+audio_core/renderer/splitter/splitter_context.cpp
 audio_core/renderer/system.cpp
+audio_core/renderer/voice/voice_context.cpp
 audio_core/renderer/voice/voice_info.cpp
 audio_core/sink/sink_details.cpp
 audio_core/sink/sink_stream.cpp

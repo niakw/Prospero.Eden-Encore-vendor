@@ -178,9 +178,24 @@ Result InfoUpdater::UpdateVoices(VoiceContext& voice_context,
             continue;
         }
 
+        // The guest supplies the voice id, the channel count and the channel resource ids,
+        // and each one indexes a renderer array: the context holds its own voices and states,
+        // and voice_states above holds only MaxChannels entries. Reject an update that steps
+        // outside them instead of reading or writing out of bounds.
+        if (in_param.id >= voice_count || in_param.channel_count > MaxChannels) {
+            LOG_ERROR(Service_Audio, "Invalid voice update: voice id={}, channel count={}",
+                      in_param.id, in_param.channel_count);
+            return Service::Audio::ResultInvalidUpdateInfo;
+        }
+
         auto& voice_info{voice_context.GetInfo(in_param.id)};
 
         for (u32 channel = 0; channel < in_param.channel_count; channel++) {
+            if (in_param.channel_resource_ids[channel] >= voice_context.GetStateCount()) {
+                LOG_ERROR(Service_Audio, "Invalid voice update: channel resource id={}",
+                          in_param.channel_resource_ids[channel]);
+                return Service::Audio::ResultInvalidUpdateInfo;
+            }
             voice_states[channel] = &voice_context.GetState(in_param.channel_resource_ids[channel]);
         }
 
@@ -395,10 +410,49 @@ Result InfoUpdater::UpdateMixes(MixContext& mix_context, const u32 mix_buffer_co
     for (s32 i = 0; i < mix_count; i++) {
         const auto& params{in_params[i]};
 
+        // A dirty record's mix_id comes from the guest and is used to index the mix
+        // context below; keep it inside the context's array.
+        if (behaviour.IsMixInParameterDirtyOnlyUpdateSupported() &&
+            (params.mix_id < 0 || params.mix_id >= mix_context.GetCount())) {
+            LOG_ERROR(Service_Audio, "Invalid mix id in dirty mix update: id={}, count={}",
+                      params.mix_id, mix_context.GetCount());
+            return Service::Audio::ResultInvalidUpdateInfo;
+        }
+
         if (params.in_use) {
             total_buffer_count += params.buffer_count;
-            if (params.dest_mix_id > static_cast<s32>(mix_context.GetCount()) &&
-                params.dest_mix_id != UnusedMixId && params.mix_id != FinalMixId) {
+
+            // A non-dirty record's mix_id is stored on the mix and later indexes the mix
+            // array (UpdateDistancesFromFinalMix) and the edge matrix, so keep it in range.
+            if (!behaviour.IsMixInParameterDirtyOnlyUpdateSupported() &&
+                (params.mix_id < 0 ||
+                 params.mix_id >= static_cast<s32>(mix_context.GetCount()))) {
+                LOG_ERROR(Service_Audio, "Invalid mix id in mix update: id={}, count={}",
+                          params.mix_id, mix_context.GetCount());
+                return Service::Audio::ResultInvalidUpdateInfo;
+            }
+
+            // dest_mix_id is stored on the mix and later indexes the mix array and the
+            // edge matrix; UnusedMixId is the only out-of-range value allowed. This must
+            // hold for the final mix too.
+            if (params.dest_mix_id != UnusedMixId &&
+                (params.dest_mix_id < 0 ||
+                 params.dest_mix_id >= static_cast<s32>(mix_context.GetCount()))) {
+                LOG_ERROR(Service_Audio,
+                          "Invalid destination mix id in mix update: id={}, count={}",
+                          params.dest_mix_id, mix_context.GetCount());
+                return Service::Audio::ResultInvalidUpdateInfo;
+            }
+
+            // dest_splitter_id indexes the splitter context in UpdateConnection; keep it
+            // in range where splitters are supported.
+            if (behaviour.IsSplitterSupported() &&
+                params.dest_splitter_id != UnusedSplitterId &&
+                (params.dest_splitter_id < 0 ||
+                 params.dest_splitter_id >= static_cast<s32>(splitter_context.GetInfoCount()))) {
+                LOG_ERROR(Service_Audio,
+                          "Invalid destination splitter id in mix update: id={}, count={}",
+                          params.dest_splitter_id, splitter_context.GetInfoCount());
                 return Service::Audio::ResultInvalidUpdateInfo;
             }
         }
@@ -621,7 +675,16 @@ Result InfoUpdater::UpdateErrorInfo(const BehaviorInfo& behaviour_) {
 }
 
 Result InfoUpdater::UpdateSplitterInfo(SplitterContext& splitter_context) {
-    if (!splitter_context.Update(input)) {
+    if (!splitter_context.Update(input, in_header->splitter_size)) {
+        return Service::Audio::ResultInvalidUpdateInfo;
+    }
+
+    // The splitter section advances the input cursor by the guest-supplied header
+    // size rather than a computed one; reject a size past the end of the buffer
+    // instead of parsing the remaining sections out of bounds.
+    const auto consumed{static_cast<u64>(input - input_origin.data())};
+    if (in_header->splitter_size > expected_input_size - consumed) {
+        LOG_ERROR(Service_Audio, "Invalid splitter size {:X}", in_header->splitter_size);
         return Service::Audio::ResultInvalidUpdateInfo;
     }
 
