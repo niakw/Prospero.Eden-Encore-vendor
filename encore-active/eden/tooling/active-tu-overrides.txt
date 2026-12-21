@@ -45,6 +45,7 @@ audio_core/renderer/voice/voice_context.cpp
 audio_core/renderer/voice/voice_info.cpp
 audio_core/sink/sink_details.cpp
 audio_core/sink/sink_stream.cpp
+common/android/applets/software_keyboard.cpp
 common/cpu_features.cpp
 common/fiber.cpp
 common/fs/file.cpp
