@@ -1827,7 +1827,9 @@ void EmitContext::DefineInputs(const IR::Program& program) {
         ((stage == Stage::Task || stage == Stage::Mesh) && info.uses_subgroup_invocation_id)) {
         local_invocation_id = DefineInput(*this, U32[3], false, spv::BuiltIn::LocalInvocationId);
     }
-    if (info.uses_invocation_id) {
+    // A tessellation control program indexes its outputs by the invocation ID, also when it
+    // never reads the ID itself.
+    if (info.uses_invocation_id || stage == Stage::TessellationControl) {
         invocation_id = DefineInput(*this, U32[1], false, spv::BuiltIn::InvocationId);
     }
     if (info.uses_invocation_info &&

@@ -271,6 +271,7 @@ shader_recompiler/frontend/maxwell/translate/impl/double_add.cpp
 shader_recompiler/frontend/maxwell/translate/impl/double_fused_multiply_add.cpp
 shader_recompiler/frontend/maxwell/translate/impl/double_multiply.cpp
 shader_recompiler/frontend/maxwell/translate/impl/floating_point_add.cpp
+shader_recompiler/frontend/maxwell/translate/impl/floating_point_conversion_integer.cpp
 shader_recompiler/frontend/maxwell/translate/impl/floating_point_fused_multiply_add.cpp
 shader_recompiler/frontend/maxwell/translate/impl/floating_point_min_max.cpp
 shader_recompiler/frontend/maxwell/translate/impl/floating_point_multi_function.cpp
@@ -280,6 +281,7 @@ shader_recompiler/frontend/maxwell/translate/impl/integer_funnel_shift.cpp
 shader_recompiler/frontend/maxwell/translate/impl/integer_shift_left.cpp
 shader_recompiler/frontend/maxwell/translate/impl/integer_shift_right.cpp
 shader_recompiler/frontend/maxwell/translate/impl/internal_stage_buffer_entry_read.cpp
+shader_recompiler/frontend/maxwell/translate/impl/load_constant.cpp
 shader_recompiler/frontend/maxwell/translate/impl/load_store_attribute.cpp
 shader_recompiler/frontend/maxwell/translate/impl/load_store_local_shared.cpp
 shader_recompiler/frontend/maxwell/translate/impl/load_store_memory.cpp
@@ -290,6 +292,7 @@ shader_recompiler/frontend/maxwell/translate_program.cpp
 shader_recompiler/ir_opt/collect_shader_info_pass.cpp
 shader_recompiler/ir_opt/constant_propagation_pass.cpp
 shader_recompiler/ir_opt/global_memory_to_storage_buffer_pass.cpp
+shader_recompiler/ir_opt/lower_fp64_to_fp32.cpp
 shader_recompiler/ir_opt/position_pass.cpp
 shader_recompiler/ir_opt/ssa_rewrite_pass.cpp
 shader_recompiler/ir_opt/texture_pass.cpp
