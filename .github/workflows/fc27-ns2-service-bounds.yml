@@ -1,0 +1,41 @@
+name: fc27-ns2-service-bounds
+on:
+  push:
+    paths:
+      - .github/fc27_ns2_service_bounds_trigger.txt
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply patches and push
+        run: |
+          set -euo pipefail
+          cat .github/fc27_ns2_service_bounds.part0 .github/fc27_ns2_service_bounds.part1 .github/fc27_ns2_service_bounds.part2 .github/fc27_ns2_service_bounds.part3 .github/fc27_ns2_service_bounds.part4 | base64 -d | gunzip > /tmp/fc27_ns2_service_bounds.diff
+          git apply --whitespace=nowarn /tmp/fc27_ns2_service_bounds.diff
+          git config user.name "Freebuff"
+          git config user.email "noreply@freebuff.com"
+          git add \
+            encore-active/eden/src/audio_core/renderer/command/sink/device.cpp \
+            encore-active/eden/src/audio_core/renderer/system.cpp \
+            encore-active/eden/src/core/file_sys/fssystem/fssystem_compressed_storage.h \
+            encore-active/eden/src/core/file_sys/registered_cache.cpp \
+            encore-active/eden/src/core/hle/service/acc/acc.cpp \
+            encore-active/eden/src/core/hle/service/am/service/library_applet_creator.cpp \
+            encore-active/eden/src/core/hle/service/hid/hid_server.cpp \
+            encore-active/eden/src/core/hle/service/mii/mii.cpp \
+            encore-active/eden/src/core/hle/service/mii/types/raw_data.cpp \
+            encore-active/eden/src/core/hle/service/ns/read_only_application_control_data_interface.cpp \
+            encore-active/eden/src/core/hle/service/nvnflinger/parcel.h \
+            encore-active/eden/src/core/hle/service/set/system_settings_server.cpp \
+            encore-active/eden/src/hid_core/hidbus/ringcon.cpp \
+            encore-active/eden/src/input_common/CMakeLists.txt \
+            encore-active/eden/src/input_common/drivers/tas_input.cpp \
+            encore-active/eden/src/input_common/drivers/tas_limits.h \
+            encore-active/eden/tooling/active-tu-overrides.txt
+          git commit -m "fix(fc27/ns2): bound guest service, placeholder, TAS and audio requests (#3055/#3056/#3068/#3069/#3074/#3075/#3077/#3078/#3080/#3082/#3089/#3092/#3094/#3095/#3099/#3100)"
+          git rm -q .github/fc27_ns2_service_bounds_trigger.txt .github/fc27_ns2_service_bounds.part0 .github/fc27_ns2_service_bounds.part1 .github/fc27_ns2_service_bounds.part2 .github/fc27_ns2_service_bounds.part3 .github/fc27_ns2_service_bounds.part4 .github/workflows/fc27-ns2-service-bounds.yml
+          git commit -m "chore: remove temporary fc27-ns2-service-bounds workflow"
+          git push
