@@ -83,12 +83,20 @@ std::optional<std::pair<EntryType, std::string>> GetEntry(const std::vector<u8>&
     EntryType entry{};
     std::memcpy(&entry, meta.data() + offset, sizeof(EntryType));
     const size_t name_offset = offset + sizeof(EntryType);
-    const size_t name_length = entry.name_length;
-    if (name_length > meta.size() - name_offset) {
+    const size_t available = meta.size() - name_offset;
+    // Some writers encode an unnamed (root) entry with a 0xFFFFFFFF name
+    // length; the bytes that follow are zero padding, not a name.
+    const size_t name_length =
+        entry.name_length == 0xFFFFFFFFU ? available : entry.name_length;
+    if (name_length > available) {
         return std::nullopt;
     }
-    return std::pair{entry, std::string(reinterpret_cast<const char*>(meta.data() + name_offset),
-                                        name_length)};
+    std::string name(reinterpret_cast<const char*>(meta.data() + name_offset), name_length);
+    // Names are NUL-padded to a 4-byte boundary; padding is not part of the name.
+    while (!name.empty() && name.back() == '\0') {
+        name.pop_back();
+    }
+    return std::pair{entry, std::move(name)};
 }
 
 bool ProcessFiles(RomFSTraversalContext& ctx, u32 offset, VectorVfsDirectory& parent) {
@@ -99,7 +107,7 @@ bool ProcessFiles(RomFSTraversalContext& ctx, u32 offset, VectorVfsDirectory& pa
     }
     while (offset != ROMFS_ENTRY_EMPTY) {
         auto entry = GetEntry<FileEntry>(ctx.file_meta, ctx.file_seen, offset);
-        if (!entry) {
+        if (!entry || !IsArchivePathComponent(entry->second)) {
             return false;
         }
         const u64 relative = entry->first.offset;
@@ -130,7 +138,8 @@ bool ProcessDirectories(RomFSTraversalContext& ctx, VectorVfsDirectory& root) {
         }
         while (offset != ROMFS_ENTRY_EMPTY) {
             auto entry = GetEntry<DirectoryEntry>(ctx.directory_meta, ctx.directory_seen, offset);
-            if (!entry) {
+            if (!entry || (offset == 0 ? !entry->second.empty()
+                                       : !IsArchivePathComponent(entry->second))) {
                 return false;
             }
             auto current = std::make_shared<VectorVfsDirectory>(

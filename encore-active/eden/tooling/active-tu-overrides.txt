@@ -113,6 +113,7 @@ core/hle/kernel/svc/svc_thread.cpp
 core/hle/service/acc/acc.cpp
 core/hle/service/am/applet_data_broker.cpp
 core/hle/service/am/display_layer_manager.cpp
+core/hle/service/am/frontend/applet_software_keyboard.cpp
 core/hle/service/am/frontend/applet_web_browser.cpp
 core/hle/service/am/frontend/applets.cpp
 core/hle/service/am/service/all_system_applet_proxies_service.cpp

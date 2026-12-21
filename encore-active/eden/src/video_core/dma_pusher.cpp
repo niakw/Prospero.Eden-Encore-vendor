@@ -12,6 +12,7 @@
 #include "common/settings.h"
 #include "core/core.h"
 #include "video_core/dma_pusher.h"
+#include "video_core/engines/fermi_2d.h"
 #include "video_core/engines/kepler_compute.h"
 #include "video_core/engines/kepler_memory.h"
 #include "video_core/engines/maxwell_3d.h"
@@ -37,6 +38,8 @@ constexpr u32 ComputeInline = 0x6D;
         return method < Engines::KeplerCompute::Regs::NUM_REGS;
     case Engines::EngineTypes::KeplerMemory:
         return method < Engines::KeplerMemory::Regs::NUM_REGS;
+    case Engines::EngineTypes::Fermi2D:
+        return method < Engines::Fermi2D::Regs::NUM_REGS;
     default:
         return true;
     }

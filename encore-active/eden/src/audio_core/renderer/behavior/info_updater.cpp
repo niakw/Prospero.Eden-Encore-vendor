@@ -192,7 +192,8 @@ Result InfoUpdater::UpdateVoices(VoiceContext& voice_context,
         // and each one indexes a renderer array: the context holds its own voices and states,
         // and voice_states above holds only MaxChannels entries. Reject an update that steps
         // outside them instead of reading or writing out of bounds.
-        if (in_param.id >= voice_count || in_param.channel_count > MaxChannels ||
+        if (in_param.id >= voice_count || in_param.channel_count == 0 ||
+            in_param.channel_count > MaxChannels ||
             in_param.wave_buffer_index >= MaxWaveBuffers ||
             in_param.wave_buffer_count > MaxWaveBuffers) {
             LOG_ERROR(Service_Audio,
