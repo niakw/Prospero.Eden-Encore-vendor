@@ -1,0 +1,31 @@
+name: fc27-lot35-audio-time-service-bounds
+on:
+  push:
+    paths:
+      - .github/fc27_lot35_audio_time_service_bounds_trigger.txt
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply patches and push
+        run: |
+          set -euo pipefail
+          cat .github/fc27_lot35_audio_time_service_bounds.part* | base64 -d | gunzip > /tmp/fc27_lot35_audio_time_service_bounds.diff
+          git apply --whitespace=nowarn /tmp/fc27_lot35_audio_time_service_bounds.diff
+          git config user.name "Freebuff"
+          git config user.email "noreply@freebuff.com"
+          git add \
+            encore-active/eden/src/audio_core/opus/decoder.cpp \
+            encore-active/eden/src/core/hle/service/hid/hidbus.cpp \
+            encore-active/eden/src/core/hle/service/hid/irs.cpp \
+            encore-active/eden/src/core/hle/service/psc/time/time_zone.cpp \
+            encore-active/eden/src/core/hle/service/ro/ro.cpp \
+            encore-active/eden/src/core/hle/service/ssl/ssl.cpp \
+            encore-active/eden/tooling/active-tu-overrides.txt
+          git commit -m "fix(fc27/ns2): bound Opus decode, time and service handles (#3052/#3054/#3073/#3076/#3079)"
+          git rm -q .github/fc27_lot35_audio_time_service_bounds_trigger.txt .github/fc27_lot35_audio_time_service_bounds.part* .github/workflows/fc27-lot35-audio-time-service-bounds.yml
+          git commit -m "chore: remove temporary fc27-lot35-audio-time-service-bounds workflow"
+          git push
