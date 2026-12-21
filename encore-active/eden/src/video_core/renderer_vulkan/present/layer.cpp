@@ -443,6 +443,10 @@ void Layer::UpdateRawImage(RasterizerVulkan& rasterizer,
     constexpr u32 block_height_log2 = 4;
     const u32 bytes_per_pixel = GetBytesPerPixel(framebuffer);
     const u64 linear_size{GetSizeInBytes(framebuffer)};
+    // Guest buffer fields size the copy. Never write outside the staging buffer.
+    if (image_offset > mapped_span.size() || linear_size > mapped_span.size() - image_offset) {
+        return;
+    }
     const u64 tiled_size{Tegra::Texture::CalculateSize(
         true, bytes_per_pixel, framebuffer.stride, framebuffer.height, 1, block_height_log2, 0)};
     const auto linear_span = mapped_span.subspan(image_offset, linear_size);

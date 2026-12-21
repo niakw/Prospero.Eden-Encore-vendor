@@ -2030,9 +2030,15 @@ NvResult nvhost_as_gpu::Remap(std::span<IoctlRemapEntry> entries) {
                 return NvResult::BadValue;
             }
 
+            const u64 handle_offset =
+                static_cast<u64>(entry.handle_offset_big_pages) << vm.big_page_size_bits;
+            if (handle_offset > handle->size || size > handle->size - handle_offset) {
+                LOG_WARNING(Service_NVDRV, "Remap range is outside handle {}", entry.handle);
+                return NvResult::BadValue;
+            }
+
             const DAddr base = nvmap.PinHandle(entry.handle, false);
-            const u64 source = static_cast<u64>(entry.handle_offset_big_pages)
-                               << vm.big_page_size_bits;
+            const u64 source = handle_offset;
             if (!NativePinnedPhysicalSpan(base, source, size)) {
                 if (base) nvmap.UnpinHandle(entry.handle);
                 return NvResult::InsufficientMemory;

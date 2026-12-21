@@ -411,10 +411,10 @@ void HLE_BindShader::Execute(Core::System& system, Engines::Maxwell3D& maxwell3d
     auto& regs = maxwell3d.regs;
     const u32 index = parameters[0];
     const size_t bind_group_id = parameters[3] & 0x7F;
-    // The guest index also selects scratch keys; the low nibble addresses
-    // only six pipeline programs. CBUF bind groups have five stages.
-    if ((index & 0xF) >= regs.pipelines.size() ||
-        index >= regs.shadow_scratch.size() - 34 ||
+    // The guest index selects both a pipeline program and scratch keys.
+    // CBUF bind groups have five stages.
+    if (index >= regs.pipelines.size() ||
+        34 + size_t{index} >= regs.shadow_scratch.size() ||
         bind_group_id >= Maxwell3D::Regs::MaxShaderStage) {
         return;
     }
@@ -423,7 +423,7 @@ void HLE_BindShader::Execute(Core::System& system, Engines::Maxwell3D& maxwell3d
         return;
     }
 
-    regs.pipelines[index & 0xF].offset = parameters[2];
+    regs.pipelines[index].offset = parameters[2];
     maxwell3d.dirty.flags[VideoCommon::Dirty::Shaders] = true;
     regs.shadow_scratch[28 + index] = parameters[1];
     regs.shadow_scratch[34 + index] = parameters[2];
