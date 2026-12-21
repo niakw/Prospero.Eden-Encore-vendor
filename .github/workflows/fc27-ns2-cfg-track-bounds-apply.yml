@@ -1,0 +1,30 @@
+name: fc27-ns2-cfg-track-bounds-apply
+on:
+  push:
+    paths:
+      - .github/cfg_track_bounds_trigger.txt
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply patches and push
+        run: |
+          set -euo pipefail
+          echo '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' | base64 -d | gunzip > /tmp/cfg_track_bounds.diff
+          git apply --whitespace=nowarn /tmp/cfg_track_bounds.diff
+          git config user.name "Freebuff"
+          git config user.email "noreply@freebuff.com"
+          git add \
+            encore-active/eden/src/shader_recompiler/environment.h \
+            encore-active/eden/src/shader_recompiler/frontend/maxwell/control_flow.cpp \
+            encore-active/eden/src/shader_recompiler/frontend/maxwell/control_flow.h \
+            encore-active/eden/src/shader_recompiler/ir_opt/texture_pass.cpp \
+            encore-active/eden/src/video_core/shader_environment.cpp \
+            encore-active/eden/src/video_core/shader_environment.h
+          git commit -m "fix(fc27/ns2): bound shader control flow and cache failed handle searches"
+          git rm -q .github/cfg_track_bounds_trigger.txt .github/workflows/fc27-ns2-cfg-track-bounds-apply.yml
+          git commit -m "chore: remove temporary fc27-ns2-cfg-track-bounds workflow"
+          git push
