@@ -235,6 +235,7 @@ hid_core/resources/npad/npad.cpp
 shader_recompiler/backend/glasm/emit_glasm.cpp
 shader_recompiler/backend/glasm/emit_glasm_context_get_set.cpp
 shader_recompiler/backend/glasm/emit_glasm_floating_point.cpp
+shader_recompiler/backend/glasm/emit_glasm_image.cpp
 shader_recompiler/backend/glasm/emit_glasm_memory.cpp
 shader_recompiler/backend/glasm/emit_glasm_not_implemented.cpp
 shader_recompiler/backend/glasm/glasm_emit_context.cpp
@@ -288,6 +289,7 @@ shader_recompiler/frontend/maxwell/translate/impl/load_store_memory.cpp
 shader_recompiler/frontend/maxwell/translate/impl/not_implemented.cpp
 shader_recompiler/frontend/maxwell/translate/impl/pixel_load.cpp
 shader_recompiler/frontend/maxwell/translate/impl/surface_load_store.cpp
+shader_recompiler/frontend/maxwell/translate/impl/texture_gradient.cpp
 shader_recompiler/frontend/maxwell/translate_program.cpp
 shader_recompiler/ir_opt/collect_shader_info_pass.cpp
 shader_recompiler/ir_opt/constant_propagation_pass.cpp
