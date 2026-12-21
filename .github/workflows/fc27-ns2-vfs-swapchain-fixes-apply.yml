@@ -1,0 +1,33 @@
+name: fc27-ns2-vfs-swapchain-fixes-apply
+on:
+  push:
+    paths:
+      - .github/fc27_ns2_vfs_swapchain_trigger.txt
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply patches and push
+        run: |
+          set -euo pipefail
+          curl -fsSL https://raw.githubusercontent.com/niakw/ProsperoEden-Encore/2551ae82b27e6e9bc978599c1999f20f70658045/tools/diag/fc27_ns2_generic_vfs_swapchain_fixes.diff -o /tmp/fc27_ns2_generic_vfs_swapchain_fixes.diff
+          git apply --whitespace=nowarn /tmp/fc27_ns2_generic_vfs_swapchain_fixes.diff
+          git config user.name "Freebuff"
+          git config user.email "noreply@freebuff.com"
+          git add \
+            encore-active/eden/src/common/fs/file.cpp \
+            encore-active/eden/src/common/fs/file.h \
+            encore-active/eden/src/core/file_sys/vfs/vfs_real.cpp \
+            encore-active/eden/src/core/file_sys/vfs/vfs_real.h \
+            encore-active/eden/src/core/hle/service/hle_ipc.cpp \
+            encore-active/eden/src/core/hle/service/hle_ipc.h \
+            encore-active/eden/src/video_core/renderer_vulkan/vk_swapchain.cpp \
+            encore-active/eden/src/video_core/renderer_vulkan/vulkan_swapchain.cpp \
+            encore-active/eden/tooling/active-tu-overrides.txt
+          git commit -m "fix(fc27/ns2): keep swapchain views in one channel order, zero IPC cmd_buf and allow concurrent VFS reads"
+          git rm -q .github/fc27_ns2_vfs_swapchain_trigger.txt .github/workflows/fc27-ns2-vfs-swapchain-fixes-apply.yml
+          git commit -m "chore: remove temporary fc27-ns2-vfs-swapchain workflow"
+          git push
