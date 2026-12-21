@@ -1883,7 +1883,7 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
                     const u64 bytes = VideoCommon::CalculateGuestSizeInBytes(info);
                     if (!bytes || bytes < minimum_bytes) return false;
                     return Shader::Ampere::NativeQmdContiguousGpuSpan(
-                        image_base, bytes, [this](u64 address) {
+                        image_base, static_cast<u32>(bytes), [this](u64 address) {
                             return gpu_memory->GpuToCpuAddress(address);
                         });
                 });

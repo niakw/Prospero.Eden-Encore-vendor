@@ -289,7 +289,7 @@ public:
     }
 
     [[nodiscard]] u32 BufferSize() const noexcept {
-        return buffer_size;
+        return static_cast<u32>(buffer_size);
     }
 
 private:
@@ -307,7 +307,7 @@ private:
     std::optional<StorageViews> storage_views;
     GLenum internal_format = GL_NONE;
     GLuint default_handle = 0;
-    u32 buffer_size = 0;
+    u64 buffer_size = 0;
     GLuint original_texture = 0;
     int num_samples = 0;
     VideoCommon::SubresourceRange flat_range;
