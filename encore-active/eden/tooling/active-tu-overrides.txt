@@ -220,6 +220,8 @@ dynarmic/src/dynarmic/backend/x64/emit_x64_sm4.cpp
 dynarmic/src/dynarmic/backend/x64/emit_x64_vector.cpp
 dynarmic/src/dynarmic/backend/x64/emit_x64_vector_floating_point.cpp
 dynarmic/src/dynarmic/backend/x64/reg_alloc.cpp
+dynarmic/src/dynarmic/common/fp/op/FPRSqrtEstimate.cpp
+dynarmic/src/dynarmic/common/fp/op/FPRecipEstimate.cpp
 dynarmic/src/dynarmic/common/fp/op/FPToFixed.cpp
 dynarmic/src/dynarmic/common/spin_lock_x64.cpp
 dynarmic/src/dynarmic/frontend/A32/translate/impl/asimd_three_regs.cpp
