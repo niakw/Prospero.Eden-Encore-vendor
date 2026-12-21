@@ -377,7 +377,9 @@ video_core/engines/puller.cpp
 video_core/engines/sw_blitter/blitter.cpp
 video_core/gpu.cpp
 video_core/gpu_thread.cpp
+video_core/host1x/codecs/decoder.cpp
 video_core/host1x/codecs/h264.cpp
+video_core/host1x/codecs/vp8.cpp
 video_core/host1x/codecs/vp9.cpp
 video_core/host1x/control.cpp
 video_core/host1x/ffmpeg.cpp
