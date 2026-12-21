@@ -112,6 +112,29 @@ struct LevelInfo {
     };
 }
 
+/// Guest-controlled texture dimensions reach 65536x65536x16384 with thousands of layers, so
+/// byte extents derived from them overflow not just u32 but, in multiplicative chains, u64.
+/// The size calculators saturate instead of wrapping: a saturated extent is larger than any
+/// real allocation and is rejected by IsImageSizeSupported, never under-reported.
+[[nodiscard]] constexpr u64 SatAdd(u64 a, u64 b) {
+    const u64 sum = a + b;
+    return sum < a ? UINT64_MAX : sum;
+}
+
+[[nodiscard]] constexpr u64 SatMul(u64 a, u64 b) {
+    if (a != 0 && b > UINT64_MAX / a) {
+        return UINT64_MAX;
+    }
+    return a * b;
+}
+
+[[nodiscard]] constexpr u64 SatShl(u64 value, u32 shift) {
+    if (shift >= 64 || value > (UINT64_MAX >> shift)) {
+        return UINT64_MAX;
+    }
+    return value << shift;
+}
+
 template <u32 GOB_EXTENT>
 [[nodiscard]] constexpr u32 AdjustMipBlockSize(u32 num_tiles, u32 block_size, u32 level) {
     do {
@@ -149,9 +172,9 @@ template <u32 GOB_EXTENT>
     return BytesPerBlockLog2(BytesPerBlock(format));
 }
 
-[[nodiscard]] constexpr u32 NumBlocks(Extent3D size, Extent2D tile_size) {
+[[nodiscard]] constexpr u64 NumBlocks(Extent3D size, Extent2D tile_size) {
     const Extent3D num_blocks = AdjustTileSize(size, tile_size);
-    return num_blocks.width * num_blocks.height * num_blocks.depth;
+    return SatMul(SatMul(num_blocks.width, num_blocks.height), num_blocks.depth);
 }
 
 [[nodiscard]] constexpr u32 AdjustSize(u32 size, u32 level, u32 block_size) {
@@ -240,12 +263,12 @@ template <u32 GOB_EXTENT>
     };
 }
 
-[[nodiscard]] constexpr u32 CalculateLevelSize(const LevelInfo& info, u32 level) {
+[[nodiscard]] constexpr u64 CalculateLevelSize(const LevelInfo& info, u32 level) {
     const Extent3D tile_shift = TileShift(info, level);
     const Extent3D tiles = LevelTiles(info, level);
-    const u32 num_tiles = tiles.width * tiles.height * tiles.depth;
+    const u64 num_tiles = SatMul(SatMul(tiles.width, tiles.height), tiles.depth);
     const u32 shift = GOB_SIZE_SHIFT + tile_shift.width + tile_shift.height + tile_shift.depth;
-    return num_tiles << shift;
+    return SatShl(num_tiles, shift);
 }
 
 [[nodiscard]] constexpr LevelArray CalculateLevelSizes(const LevelInfo& info, u32 num_levels) {
@@ -257,8 +280,12 @@ template <u32 GOB_EXTENT>
     return sizes;
 }
 
-[[nodiscard]] u32 CalculateLevelBytes(const LevelArray& sizes, u32 num_levels) {
-    return std::reduce(sizes.begin(), sizes.begin() + num_levels, 0U);
+[[nodiscard]] u64 CalculateLevelBytes(const LevelArray& sizes, u32 num_levels) {
+    u64 bytes = 0;
+    for (u32 level = 0; level < num_levels; ++level) {
+        bytes = SatAdd(bytes, sizes[level]);
+    }
+    return bytes;
 }
 
 [[nodiscard]] constexpr LevelInfo MakeLevelInfo(PixelFormat format, Extent3D size, Extent3D block,
@@ -284,17 +311,17 @@ template <u32 GOB_EXTENT>
                          info.resources.levels);
 }
 
-[[nodiscard]] constexpr u32 CalculateLevelOffset(PixelFormat format, Extent3D size, Extent3D block,
+[[nodiscard]] constexpr u64 CalculateLevelOffset(PixelFormat format, Extent3D size, Extent3D block,
                                                  u32 tile_width_spacing, u32 level) {
     const LevelInfo info = MakeLevelInfo(format, size, block, tile_width_spacing, level);
-    u32 offset = 0;
+    u64 offset = 0;
     for (u32 current_level = 0; current_level < level; ++current_level) {
-        offset += CalculateLevelSize(info, current_level);
+        offset = SatAdd(offset, CalculateLevelSize(info, current_level));
     }
     return offset;
 }
 
-[[nodiscard]] constexpr u32 AlignLayerSize(u32 size_bytes, Extent3D size, Extent3D block,
+[[nodiscard]] constexpr u64 AlignLayerSize(u64 size_bytes, Extent3D size, Extent3D block,
                                            u32 tile_size_y, u32 tile_width_spacing) {
     // https://github.com/Ryujinx/Ryujinx/blob/1c9aba6de1520aea5480c032e0ff5664ac1bb36f/Ryujinx.Graphics.Texture/SizeCalculator.cs#L134
     if (tile_width_spacing > 0) {
@@ -309,9 +336,9 @@ template <u32 GOB_EXTENT>
         --block.depth;
     }
     const u32 block_shift = GOB_SIZE_SHIFT + block.height + block.depth;
-    const u32 num_blocks = size_bytes >> block_shift;
+    const u64 num_blocks = size_bytes >> block_shift;
     if (size_bytes != num_blocks << block_shift) {
-        return (num_blocks + 1) << block_shift;
+        return SatShl(SatAdd(num_blocks, 1), block_shift);
     }
     return size_bytes;
 }
@@ -528,11 +555,11 @@ static_assert(!MergedLayerCount(8, (std::numeric_limits<s32>::max)(), 1));
     };
 }
 
-[[nodiscard]] constexpr u32 NumBlocksPerLayer(const ImageInfo& info, Extent2D tile_size) noexcept {
-    u32 num_blocks = 0;
+[[nodiscard]] constexpr u64 NumBlocksPerLayer(const ImageInfo& info, Extent2D tile_size) noexcept {
+    u64 num_blocks = 0;
     for (s32 level = 0; level < info.resources.levels; ++level) {
         const Extent3D mip_size = AdjustMipSize(info.size, level);
-        num_blocks += NumBlocks(mip_size, tile_size);
+        num_blocks = SatAdd(num_blocks, NumBlocks(mip_size, tile_size));
     }
     return num_blocks;
 }
@@ -557,12 +584,12 @@ void SwizzlePitchLinearImage(Tegra::MemoryManager& gpu_memory, GPUVAddr gpu_addr
 
     const u32 bytes_per_block = BytesPerBlock(info.format);
     const u32 row_length = copy.image_extent.width * bytes_per_block;
-    const u32 guest_offset_x = copy.image_offset.x * bytes_per_block;
+    const u64 guest_offset_x = u64{copy.image_offset.x} * bytes_per_block;
 
     for (u32 line = 0; line < copy.image_extent.height; ++line) {
-        const u32 host_offset_y = line * info.pitch;
-        const u32 guest_offset_y = (copy.image_offset.y + line) * info.pitch;
-        const u32 guest_offset = guest_offset_x + guest_offset_y;
+        const u64 host_offset_y = u64{line} * info.pitch;
+        const u64 guest_offset_y = (u64{copy.image_offset.y} + line) * info.pitch;
+        const u64 guest_offset = guest_offset_x + guest_offset_y;
         gpu_memory.WriteBlockUnsafe(gpu_addr + guest_offset, memory.data() + host_offset_y,
                                     row_length);
     }
@@ -578,8 +605,8 @@ void SwizzleBlockLinearImage(Tegra::MemoryManager& gpu_memory, GPUVAddr gpu_addr
 
     const s32 level = copy.image_subresource.base_level;
     const Extent3D level_size = AdjustMipSize(size, level);
-    const u32 num_blocks_per_layer = NumBlocks(level_size, tile_size);
-    const u32 host_bytes_per_layer = num_blocks_per_layer * bytes_per_block;
+    const u64 num_blocks_per_layer = NumBlocks(level_size, tile_size);
+    const u64 host_bytes_per_layer = num_blocks_per_layer * bytes_per_block;
 
     UNIMPLEMENTED_IF(copy.image_offset.x != 0);
     UNIMPLEMENTED_IF(copy.image_offset.y != 0);
@@ -625,35 +652,58 @@ void SwizzleBlockLinearImage(Tegra::MemoryManager& gpu_memory, GPUVAddr gpu_addr
 
 } // Anonymous namespace
 
-u32 CalculateGuestSizeInBytes(const ImageInfo& info) noexcept {
+u64 CalculateGuestSizeInBytes(const ImageInfo& info) noexcept {
     if (info.type == ImageType::Buffer) {
-        return info.size.width * BytesPerBlock(info.format);
+        return u64{info.size.width} * BytesPerBlock(info.format);
     }
     if (info.type == ImageType::Linear) {
-        return info.pitch * Common::DivCeil(info.size.height, DefaultBlockHeight(info.format));
+        return u64{info.pitch} * Common::DivCeil(info.size.height, DefaultBlockHeight(info.format));
     }
     if (info.resources.layers > 1) {
         ASSERT(info.layer_stride != 0);
-        return info.layer_stride * info.resources.layers;
+        return SatMul(u64{info.layer_stride}, u64(info.resources.layers));
     } else {
         return CalculateLayerSize(info);
     }
 }
 
-u32 CalculateUnswizzledSizeBytes(const ImageInfo& info) noexcept {
-    if (info.type == ImageType::Buffer) {
-        return info.size.width * BytesPerBlock(info.format);
+bool IsImageSizeSupported(const ImageInfo& info) noexcept {
+    constexpr u64 MaxImageBytes = std::numeric_limits<u32>::max();
+    if (CalculateUnswizzledSizeBytes(info) > MaxImageBytes ||
+        CalculateConvertedSizeBytes(info) > MaxImageBytes) {
+        return false;
     }
-    if (info.type == ImageType::Linear) {
-        return info.pitch * Common::DivCeil(info.size.height, DefaultBlockHeight(info.format));
+    if (info.type == ImageType::Buffer || info.type == ImageType::Linear) {
+        // Their whole footprint is the unswizzled size checked above.
+        return true;
     }
-    const Extent2D tile_size = DefaultBlockSize(info.format);
-    return NumBlocksPerLayer(info, tile_size) * info.resources.layers * BytesPerBlock(info.format);
+    // The unswizzle/swizzle loops address one layer's bytes in u32.
+    if (CalculateLayerSize(info) > MaxImageBytes ||
+        CalculateLayerStride(info) > MaxImageBytes) {
+        return false;
+    }
+    // The per-layer extents fit u32, so info.layer_stride was stored without truncation.
+    const u64 guest_bytes = info.resources.layers > 1
+                                ? u64{info.layer_stride} * u64(info.resources.layers)
+                                : CalculateLayerSize(info);
+    return guest_bytes <= MaxImageBytes;
 }
 
-u32 CalculateConvertedSizeBytes(const ImageInfo& info) noexcept {
+u64 CalculateUnswizzledSizeBytes(const ImageInfo& info) noexcept {
     if (info.type == ImageType::Buffer) {
-        return info.size.width * BytesPerBlock(info.format);
+        return u64{info.size.width} * BytesPerBlock(info.format);
+    }
+    if (info.type == ImageType::Linear) {
+        return u64{info.pitch} * Common::DivCeil(info.size.height, DefaultBlockHeight(info.format));
+    }
+    const Extent2D tile_size = DefaultBlockSize(info.format);
+    return SatMul(SatMul(NumBlocksPerLayer(info, tile_size), u64(info.resources.layers)),
+                  u64(BytesPerBlock(info.format)));
+}
+
+u64 CalculateConvertedSizeBytes(const ImageInfo& info) noexcept {
+    if (info.type == ImageType::Buffer) {
+        return u64{info.size.width} * BytesPerBlock(info.format);
     }
     static constexpr Extent2D TILE_SIZE{1, 1};
     if (IsPixelFormatASTC(info.format) && Settings::values.astc_recompression.GetValue() !=
@@ -662,29 +712,32 @@ u32 CalculateConvertedSizeBytes(const ImageInfo& info) noexcept {
             Settings::values.astc_recompression.GetValue() == Settings::AstcRecompression::Bc1 ? 2
                                                                                                : 1;
         // NumBlocksPerLayer doesn't account for this correctly, so we have to do it manually.
-        u32 output_size = 0;
+        u64 output_size = 0;
         for (s32 i = 0; i < info.resources.levels; i++) {
             const auto mip_size = AdjustMipSize(info.size, i);
-            const u32 plane_dim =
-                Common::AlignUp(mip_size.width, 4U) * Common::AlignUp(mip_size.height, 4U);
-            output_size += (plane_dim / bpp_div) * mip_size.depth * info.resources.layers;
+            const u64 plane_dim =
+                u64{Common::AlignUp(mip_size.width, 4U)} * Common::AlignUp(mip_size.height, 4U);
+            output_size = SatAdd(
+                output_size, SatMul(SatMul(plane_dim, u64{mip_size.depth}),
+                                    u64(info.resources.layers)) /
+                                    bpp_div);
         }
         return output_size;
     }
-    return NumBlocksPerLayer(info, TILE_SIZE) * info.resources.layers *
-           ConvertedBytesPerBlock(info.format);
+    return SatMul(SatMul(NumBlocksPerLayer(info, TILE_SIZE), u64(info.resources.layers)),
+                  u64(ConvertedBytesPerBlock(info.format)));
 }
 
-u32 CalculateLayerStride(const ImageInfo& info) noexcept {
+u64 CalculateLayerStride(const ImageInfo& info) noexcept {
     ASSERT(info.type != ImageType::Linear);
-    const u32 layer_size = CalculateLayerSize(info);
+    const u64 layer_size = CalculateLayerSize(info);
     const Extent3D size = info.size;
     const Extent3D block = info.block;
     const u32 tile_size_y = DefaultBlockHeight(info.format);
     return AlignLayerSize(layer_size, size, block, tile_size_y, info.tile_width_spacing);
 }
 
-u32 CalculateLayerSize(const ImageInfo& info) noexcept {
+u64 CalculateLayerSize(const ImageInfo& info) noexcept {
     ASSERT(info.type != ImageType::Linear);
     return CalculateLevelOffset(info.format, info.size, info.block, info.tile_width_spacing,
                                 info.resources.levels);
@@ -700,10 +753,10 @@ LevelArray CalculateMipLevelOffsets(const ImageInfo& info) noexcept {
     }
     const LevelInfo level_info = MakeLevelInfo(info);
     LevelArray offsets{};
-    u32 offset = 0;
+    u64 offset = 0;
     for (s32 level = 0; level < info.resources.levels; ++level) {
         offsets[level] = offset;
-        offset += CalculateLevelSize(level_info, level);
+        offset = SatAdd(offset, CalculateLevelSize(level_info, level));
     }
     return offsets;
 }
@@ -722,26 +775,27 @@ LevelArray CalculateMipLevelSizes(const ImageInfo& info) noexcept {
     return sizes;
 }
 
-boost::container::small_vector<u32, 16> CalculateSliceOffsets(const ImageInfo& info) {
+boost::container::small_vector<u64, 16> CalculateSliceOffsets(const ImageInfo& info) {
     ASSERT(info.type == ImageType::e3D);
-    boost::container::small_vector<u32, 16> offsets;
+    boost::container::small_vector<u64, 16> offsets;
     offsets.reserve(NumSlices(info));
 
     const LevelInfo level_info = MakeLevelInfo(info);
-    u32 mip_offset = 0;
+    u64 mip_offset = 0;
     for (s32 level = 0; level < info.resources.levels; ++level) {
         const Extent3D tile_shift = TileShift(level_info, level);
         const Extent3D tiles = LevelTiles(level_info, level);
         const u32 gob_size_shift = tile_shift.height + GOB_SIZE_SHIFT;
-        const u32 slice_size = (tiles.width * tiles.height) << gob_size_shift;
+        const u64 slice_size = SatShl(SatMul(tiles.width, tiles.height), gob_size_shift);
         const u32 z_mask = (1U << tile_shift.depth) - 1;
         const u32 depth = AdjustMipSize(info.size.depth, level);
         for (u32 slice = 0; slice < depth; ++slice) {
-            const u32 z_low = slice & z_mask;
-            const u32 z_high = slice & ~z_mask;
-            offsets.push_back(mip_offset + (z_low << gob_size_shift) + (z_high * slice_size));
+            const u64 z_low = slice & z_mask;
+            const u64 z_high = slice & ~z_mask;
+            offsets.push_back(SatAdd(SatAdd(mip_offset, SatShl(z_low, gob_size_shift)),
+                                     SatMul(z_high, slice_size)));
         }
-        mip_offset += CalculateLevelSize(level_info, level);
+        mip_offset = SatAdd(mip_offset, CalculateLevelSize(level_info, level));
     }
     return offsets;
 }
@@ -944,17 +998,17 @@ boost::container::small_vector<BufferImageCopy, 16> UnswizzleImage(Tegra::Memory
     const s32 num_levels = info.resources.levels;
     const std::array level_sizes = CalculateLevelSizes(level_info, num_levels);
     const Extent2D gob = GobSize(bpp_log2, info.block.height, info.tile_width_spacing);
-    const u32 layer_size = CalculateLevelBytes(level_sizes, num_levels);
-    const u32 layer_stride = AlignLayerSize(layer_size, size, level_info.block, tile_size.height,
+    const u64 layer_size = CalculateLevelBytes(level_sizes, num_levels);
+    const u64 layer_stride = AlignLayerSize(layer_size, size, level_info.block, tile_size.height,
                                             info.tile_width_spacing);
     size_t guest_offset = 0;
-    u32 host_offset = 0;
+    size_t host_offset = 0;
     boost::container::small_vector<BufferImageCopy, 16> copies(num_levels);
 
     for (s32 level = 0; level < num_levels; ++level) {
         const Extent3D level_size = AdjustMipSize(size, level);
-        const u32 num_blocks_per_layer = NumBlocks(level_size, tile_size);
-        const u32 host_bytes_per_layer = num_blocks_per_layer << bpp_log2;
+        const u64 num_blocks_per_layer = NumBlocks(level_size, tile_size);
+        const u64 host_bytes_per_layer = num_blocks_per_layer << bpp_log2;
         copies[level] = BufferImageCopy{
             .buffer_offset = host_offset,
             .buffer_size = static_cast<size_t>(host_bytes_per_layer) * num_layers,
@@ -1094,13 +1148,13 @@ boost::container::small_vector<BufferImageCopy, 16> FullDownloadCopies(const Ima
     const s32 num_levels = info.resources.levels;
     const Extent2D tile_size = DefaultBlockSize(info.format);
 
-    u32 host_offset = 0;
+    size_t host_offset = 0;
 
     boost::container::small_vector<BufferImageCopy, 16> copies(num_levels);
     for (s32 level = 0; level < num_levels; ++level) {
         const Extent3D level_size = AdjustMipSize(size, level);
-        const u32 num_blocks_per_layer = NumBlocks(level_size, tile_size);
-        const u32 host_bytes_per_level = num_blocks_per_layer * bytes_per_block * num_layers;
+        const u64 num_blocks_per_layer = NumBlocks(level_size, tile_size);
+        const u64 host_bytes_per_level = num_blocks_per_layer * bytes_per_block * num_layers;
         copies[level] = BufferImageCopy{
             .buffer_offset = host_offset,
             .buffer_size = host_bytes_per_level,
@@ -1146,7 +1200,7 @@ boost::container::small_vector<SwizzleParameters, 16> FullUploadSwizzles(const I
     const Extent3D size = info.size;
     const s32 num_levels = info.resources.levels;
 
-    u32 guest_offset = 0;
+    size_t guest_offset = 0;
     boost::container::small_vector<SwizzleParameters, 16> params(num_levels);
     for (s32 level = 0; level < num_levels; ++level) {
         const Extent3D level_size = AdjustMipSize(size, level);
@@ -1371,7 +1425,7 @@ void DeduceBlitImages(ImageInfo& dst_info, ImageInfo& src_info, const ImageBase*
     }
 }
 
-u32 MapSizeBytes(const ImageBase& image) {
+u64 MapSizeBytes(const ImageBase& image) {
     if (True(image.flags & ImageFlagBits::AcceleratedUpload)) {
         return image.guest_size_bytes;
     } else if (True(image.flags & ImageFlagBits::Converted)) {
@@ -1413,11 +1467,11 @@ static_assert(CalculateLevelOffset(PixelFormat::A8B8G8R8_UNORM, {1024, 1024, 1},
 static_assert(CalculateLevelOffset(PixelFormat::A8B8G8R8_UNORM, {1024, 1024, 1}, {0, 4, 0}, 0, 9) ==
               0x555800);
 
-constexpr u32 ValidateLayerSize(PixelFormat format, u32 width, u32 height, u32 block_height,
+constexpr u64 ValidateLayerSize(PixelFormat format, u32 width, u32 height, u32 block_height,
                                 u32 tile_width_spacing, u32 level) {
     const Extent3D size{width, height, 1};
     const Extent3D block{0, block_height, 0};
-    const u32 offset = CalculateLevelOffset(format, size, block, tile_width_spacing, level);
+    const u64 offset = CalculateLevelOffset(format, size, block, tile_width_spacing, level);
     return AlignLayerSize(offset, size, block, DefaultBlockHeight(format), tile_width_spacing);
 }
 

@@ -93,13 +93,13 @@ struct ImageBase {
 
     ImageInfo info;
 
-    u32 guest_size_bytes = 0;
+    u64 guest_size_bytes = 0;
 #ifdef EDEN_NS2_ASTC_CACHE_BRIDGE
     // A real cached image tracks guest dirty layers, not a per-title override.
     std::optional<Eden::NS2::Eglantine::AstcDirtyLayerPlanner> ns2_astc_dirty;
 #endif
-    u32 unswizzled_size_bytes = 0;
-    u32 converted_size_bytes = 0;
+    u64 unswizzled_size_bytes = 0;
+    u64 converted_size_bytes = 0;
     u32 scale_rating = 0;
     u64 scale_tick = 0;
     bool has_scaled = false;
@@ -115,12 +115,12 @@ struct ImageBase {
     u64 modification_tick = 0;
     size_t lru_index = SIZE_MAX;
 
-    std::array<u32, MAX_MIP_LEVELS> mip_level_offsets{};
+    std::array<u64, MAX_MIP_LEVELS> mip_level_offsets{};
 
     std::vector<ImageViewInfo> image_view_infos;
     std::vector<ImageViewId> image_view_ids;
 
-    boost::container::small_vector<u32, 16> slice_offsets;
+    boost::container::small_vector<u64, 16> slice_offsets;
     boost::container::small_vector<SubresourceBase, 16> slice_subresources;
 
     std::vector<AliasedImage> aliased_images;

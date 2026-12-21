@@ -56,7 +56,7 @@ struct NativeComputeBufferBinding {
 struct NativeComputeTexelBinding {
     u64 guest_gpu_address{};
     u64 guest_cpu_address{};
-    u32 guest_bytes{};
+    u64 guest_bytes{};
     VideoCore::Surface::PixelFormat format{VideoCore::Surface::PixelFormat::Invalid};
     bool storage{};
     bool is_written{};
@@ -71,7 +71,7 @@ struct NativeComputeImageBinding {
     // Metadata is revalidated after Vulkan descriptor staging.
     u64 guest_gpu_address{};
     u64 guest_cpu_address{};
-    u32 guest_bytes{};
+    u64 guest_bytes{};
     std::shared_ptr<u8> image_pin;
     std::shared_ptr<u8> view_pin;
     std::shared_ptr<u8> sampler_pin;

@@ -628,7 +628,7 @@ public:
     }
 
     [[nodiscard]] u32 BufferSize() const noexcept {
-        return buffer_size;
+        return static_cast<u32>(buffer_size);
     }
 
 private:
@@ -660,7 +660,7 @@ private:
     VkImage image_handle = VK_NULL_HANDLE;
     VkImageView render_target = VK_NULL_HANDLE;
     VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
-    u32 buffer_size = 0;
+    u64 buffer_size = 0;
 
     VkComponentMapping swizzle_mapping{};
 

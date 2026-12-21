@@ -26,6 +26,7 @@
 #include <boost/container/small_vector.hpp>
 
 #include "common/alignment.h"
+#include "common/logging/log.h"
 #include "common/scope_exit.h"
 #include "common/settings.h"
 #include "common/slot_vector.h"
@@ -1720,7 +1721,7 @@ bool TextureCache<P>::BlitImage(const Tegra::Engines::Fermi2D::Surface& dst,
                     image.slice_offsets.size() != image.slice_subresources.size()) {
                     return false;
                 }
-                const auto it = std::ranges::find(image.slice_offsets, static_cast<u32>(relative));
+                const auto it = std::ranges::find(image.slice_offsets, relative);
                 if (it == image.slice_offsets.end()) {
                     return false;
                 }
@@ -1906,8 +1907,7 @@ bool TextureCache<P>::BlitImage(const Tegra::Engines::Fermi2D::Surface& dst,
                         image.slice_offsets.size() != image.slice_subresources.size()) {
                         return false;
                     }
-                    const auto it =
-                        std::ranges::find(image.slice_offsets, static_cast<u32>(relative));
+                    const auto it = std::ranges::find(image.slice_offsets, relative);
                     if (it == image.slice_offsets.end()) {
                         return false;
                     }
@@ -3606,6 +3606,17 @@ bool TextureCache<P>::ScaleDown(Image& image) {
 template <class P>
 ImageId TextureCache<P>::InsertImage(const ImageInfo& info, GPUVAddr gpu_addr,
                                      RelaxedOptions options) {
+    if (!IsImageSizeSupported(info)) {
+        // The image's true footprint exceeds the u32 domain staging, upload copies and the
+        // conversion passes address bytes in. Track nothing rather than process it wrapped.
+        LOG_ERROR(HW_GPU,
+                  "Dropping image at {:#x}: type={} format={} {}x{}x{} levels={} layers={} "
+                  "exceeds the processable size domain",
+                  gpu_addr, static_cast<u32>(info.type), static_cast<u32>(info.format),
+                  info.size.width, info.size.height, info.size.depth, info.resources.levels,
+                  info.resources.layers);
+        return ImageId{};
+    }
     std::optional<DAddr> cpu_addr = gpu_memory->GpuToCpuAddress(gpu_addr);
     if (!cpu_addr) {
         const auto size = CalculateGuestSizeInBytes(info);

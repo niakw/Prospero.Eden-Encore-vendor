@@ -1159,8 +1159,8 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
                     if (info.format == VideoCore::Surface::PixelFormat::Invalid ||
                         !info.resources.levels || !info.resources.layers)
                         return false;
-                    // CalculateGuestSizeInBytes returns u32, but multiplies
-                    // width/pitch/stride by layers before checking overflow.
+                    // A descriptor can still exceed the u32 processable byte
+                    // domain even with saturated size helpers.
                     // First establish an exact (linear/buffer/layered) or
                     // conservative minimum (single-layer tiled) byte bound
                     // in u64, before any 32-bit size arithmetic.
@@ -1213,7 +1213,7 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
                          u64{info.layer_stride} * info.resources.layers > u32_limit))
                         return false;
                     const u64 image_base = tic.Address() - layer_offset;
-                    const u32 bytes = VideoCommon::CalculateGuestSizeInBytes(info);
+                    const u64 bytes = VideoCommon::CalculateGuestSizeInBytes(info);
                     if (!bytes || bytes < minimum_bytes) return false;
                     return Shader::Ampere::NativeQmdContiguousGpuSpan(
                         image_base, bytes, [this](u64 address) {
@@ -1359,7 +1359,7 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
                             u64{item.tic.BaseLayer()} * pinned_info.layer_stride;
                         if (item.tic.Address() < layer_offset) return false;
                         const u64 guest_base = item.tic.Address() - layer_offset;
-                        const u32 guest_bytes =
+                        const u64 guest_bytes =
                             VideoCommon::CalculateGuestSizeInBytes(pinned_info);
                         const auto guest_cpu_base =
                             gpu_memory->GpuToCpuAddress(guest_base);
