@@ -1,1 +1,26 @@
-PLACEHOLDER
+name: fc27-ns2-dynarmic-fp-getq-fixes
+on:
+  push:
+    paths:
+      - .github/fc27_ns2_dynarmic_fp_getq_trigger.txt
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply patches and push
+        run: |
+          set -euo pipefail
+          base64 -d .github/fc27_ns2_dynarmic_fp_getq.patch.b64 | gunzip > /tmp/dynarmic_fp_getq.diff
+          git apply --whitespace=nowarn /tmp/dynarmic_fp_getq.diff
+          git config user.name "Freebuff"
+          git config user.email "noreply@freebuff.com"
+          git add \
+            encore-active/eden/src/dynarmic/src/dynarmic/backend/x64/emit_x64_vector_floating_point.cpp \
+            encore-active/eden/src/dynarmic/src/dynarmic/ir/opt_passes.cpp
+          git commit -m "fix(fc27/ns2): add dynarmic AVX vector min/max and GetQ zero-upper reuse (#3688, #3696)"
+          git rm -q .github/fc27_ns2_dynarmic_fp_getq_trigger.txt .github/fc27_ns2_dynarmic_fp_getq.patch.b64 .github/workflows/fc27-ns2-dynarmic-fp-getq-fixes.yml
+          git commit -m "chore: remove temporary fc27-ns2-dynarmic-fp-getq-fixes workflow"
+          git push
