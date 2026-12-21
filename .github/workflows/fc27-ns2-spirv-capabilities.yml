@@ -1,0 +1,25 @@
+name: fc27-ns2-spirv-capabilities
+on:
+  push:
+    paths:
+      - .github/fc27_ns2_spirv_capabilities_trigger.txt
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply patches and push
+        run: |
+          set -euo pipefail
+          base64 -d .github/fc27_ns2_spirv_capabilities.patch.b64 | gunzip > /tmp/spirv_capabilities.diff
+          git apply --whitespace=nowarn /tmp/spirv_capabilities.diff
+          git config user.name "Freebuff"
+          git config user.email "noreply@freebuff.com"
+          git add \
+            encore-active/eden/src/shader_recompiler/backend/spirv/spirv_emit_context.cpp
+          git commit -m "fix(fc27/ns2): declare SPIR-V image capabilities from declared types (#3461)"
+          git rm -q .github/fc27_ns2_spirv_capabilities_trigger.txt .github/fc27_ns2_spirv_capabilities.patch.b64 .github/workflows/fc27-ns2-spirv-capabilities.yml
+          git commit -m "chore: remove temporary fc27-ns2-spirv-capabilities workflow"
+          git push
