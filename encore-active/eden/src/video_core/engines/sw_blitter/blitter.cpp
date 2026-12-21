@@ -266,6 +266,17 @@ bool SoftwareBlitEngine::Blit(Fermi2D::Surface& src, Fermi2D::Surface& dst,
 
     const u32 dst_extent_x = config.dst_x1 - config.dst_x0;
     const u32 dst_extent_y = config.dst_y1 - config.dst_y0;
+    if (src_extent_x == 0 || src_extent_y == 0 || dst_extent_x == 0 || dst_extent_y == 0) {
+        // Nothing to blit; the resamplers below would also divide by a zero extent.
+        return true;
+    }
+    // The extents come from guest registers; a wrapped subtraction (x1 < x0) yields a huge
+    // unsigned extent whose staging allocation would not fit in memory. Real blits clip to the
+    // surfaces, so refuse one that exceeds them.
+    if (src_extent_x > src.width || src_extent_y > src.height || dst_extent_x > dst.width ||
+        dst_extent_y > dst.height) {
+        return false;
+    }
     const auto src_bytes_per_pixel = BytesPerBlock(PixelFormatFromRenderTargetFormat(src.format));
     const auto dst_bytes_per_pixel = BytesPerBlock(PixelFormatFromRenderTargetFormat(dst.format));
     const auto src_size = checked_surface_size(src, src_bytes_per_pixel);
