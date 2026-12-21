@@ -238,6 +238,7 @@ hid_core/hid_core.cpp
 hid_core/resource_manager.cpp
 hid_core/resources/applet_resource.cpp
 hid_core/resources/npad/npad.cpp
+qt_common/util/compress.cpp
 shader_recompiler/backend/glasm/emit_glasm.cpp
 shader_recompiler/backend/glasm/emit_glasm_barriers.cpp
 shader_recompiler/backend/glasm/emit_glasm_context_get_set.cpp
