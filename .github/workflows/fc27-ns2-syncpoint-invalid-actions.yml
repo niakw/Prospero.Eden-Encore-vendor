@@ -1,0 +1,27 @@
+name: fc27-ns2-syncpoint-invalid-actions
+on:
+  push:
+    paths:
+      - .github/fc27_ns2_syncpoint_invalid_actions_trigger.txt
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply patches and push
+        run: |
+          set -euo pipefail
+          cat .github/fc27_ns2_syncpoint_invalid_actions.part* | base64 -d | gunzip > /tmp/fc27_ns2_syncpoint_invalid_actions.diff
+          git apply --whitespace=nowarn /tmp/fc27_ns2_syncpoint_invalid_actions.diff
+          git config user.name "Freebuff"
+          git config user.email "noreply@freebuff.com"
+          git add \
+            encore-active/eden/src/core/hle/service/nvdrv/core/nvmap.cpp \
+            encore-active/eden/src/video_core/host1x/syncpoint_manager.cpp \
+            encore-active/eden/src/video_core/host1x/syncpoint_manager.h
+          git commit -m "fix(fc27/ns2): guard nvmap unlock ownership and invalid syncpoint actions (#3277/#3258)"
+          git rm -q .github/fc27_ns2_syncpoint_invalid_actions_trigger.txt .github/fc27_ns2_syncpoint_invalid_actions.part* .github/workflows/fc27-ns2-syncpoint-invalid-actions.yml
+          git commit -m "chore: remove temporary fc27-ns2-syncpoint-invalid-actions workflow"
+          git push
