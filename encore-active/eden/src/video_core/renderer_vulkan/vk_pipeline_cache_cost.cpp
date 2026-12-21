@@ -2959,7 +2959,7 @@ std::unique_ptr<ComputePipeline> PipelineCache::CreateComputePipeline(
         program.shared_memory_size = max_shared_memory;
     }
     Shader::Optimization::LimitSampledTextureArrays(program, host_info);
-    const std::vector<u32> code{([&] { auto cost = Eden::Performance::VulkanTimer(22); ::Eden::Performance::CachePhaseTimer stage_cost{::Eden::Performance::CachePhase::ShaderSpirv, ::Eden::Performance::detailed_gpu_profile.load(std::memory_order_relaxed)}; return EmitSPIRV(profile, program); }())};
+    std::vector<u32> code{([&] { auto cost = Eden::Performance::VulkanTimer(22); ::Eden::Performance::CachePhaseTimer stage_cost{::Eden::Performance::CachePhase::ShaderSpirv, ::Eden::Performance::detailed_gpu_profile.load(std::memory_order_relaxed)}; return EmitSPIRV(profile, program); }())};
     device.SaveShader(code);
     vk::ShaderModule spv_module{([&] { auto cost = Eden::Performance::VulkanTimer(23); ::Eden::Performance::CachePhaseTimer stage_cost{::Eden::Performance::CachePhase::ShaderModule, ::Eden::Performance::detailed_gpu_profile.load(std::memory_order_relaxed)}; return BuildShader(device, code); }())};
 
@@ -2984,11 +2984,19 @@ std::unique_ptr<ComputePipeline> PipelineCache::CreateComputePipeline(
         spv_module.SetObjectNameEXT(name.c_str());
     }
     Common::ThreadWorker* const thread_worker{build_in_parallel ? &workers : nullptr};
+    const Shader::Info info{std::move(program.info)};
+    if (!thread_worker) {
+        program = {};
+        code = std::vector<u32>{};
+        pools.flow_block.Free();
+        pools.block.Free();
+        pools.inst.Free();
+    }
 #ifdef PS5_NATIVE
     auto result = std::make_unique<ComputePipeline>(device, scheduler, vulkan_pipeline_cache, descriptor_pool,
                                                     guest_descriptor_queue, descriptor_buffer_ring,
                                                     thread_worker, statistics,
-                                                    &shader_notify, program.info, std::move(spv_module),
+                                                    &shader_notify, info, std::move(spv_module),
                                                     key.unique_hash);
     // The shader stage hash is not the compute CACHE key: include workgroup
     // sizes and shared memory for correlation with S01's exact key.Hash().
@@ -2998,7 +3006,7 @@ std::unique_ptr<ComputePipeline> PipelineCache::CreateComputePipeline(
     return std::make_unique<ComputePipeline>(device, scheduler, vulkan_pipeline_cache, descriptor_pool,
                                              guest_descriptor_queue, descriptor_buffer_ring,
                                              thread_worker, statistics,
-                                             &shader_notify, program.info, std::move(spv_module),
+                                             &shader_notify, info, std::move(spv_module),
                                              key.unique_hash);
 #endif
 
