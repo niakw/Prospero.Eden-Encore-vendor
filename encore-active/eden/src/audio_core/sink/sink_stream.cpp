@@ -192,6 +192,10 @@ void SinkStream::ProcessAudioOutAndRender(std::span<s16> output_buffer, std::siz
         return;
     }
 
+    if (type == StreamType::Render) {
+        render_callback_demand.Observe(num_frames);
+    }
+
     while (frames_written < num_frames) {
         if (playing_buffer.consumed || playing_buffer.frames == 0) {
             std::unique_lock lk{release_mutex};
@@ -232,6 +236,16 @@ void SinkStream::ProcessAudioOutAndRender(std::span<s16> output_buffer, std::siz
     }
 }
 
+u32 SinkStream::GetQueueLimit() const {
+    return PlaybackQueueLimit(max_queue_size, QueueWaitExtraBlocks);
+}
+
+u32 SinkStream::PlaybackQueueLimit(u32 minimum_blocks, u32 extra_blocks) const {
+    return ComputePlaybackQueueLimit(render_callback_demand.RequestFrames(), TargetSampleCount,
+                                     device_channels, SampleBufferCapacity, minimum_blocks,
+                                     extra_blocks);
+}
+
 u64 SinkStream::GetExpectedPlayedSampleCount() {
     std::scoped_lock lk{sample_count_lock};
     auto cur_time{system.CoreTiming().GetGlobalTimeNs()};
@@ -243,15 +257,16 @@ u64 SinkStream::GetExpectedPlayedSampleCount() {
 }
 
 void SinkStream::WaitFreeSpace(std::stop_token stop_token) {
+    const u32 limit = PlaybackQueueLimit(max_queue_size, QueueWaitExtraBlocks);
     std::unique_lock lk{release_mutex};
 
-    auto can_continue = [this]() {
-        return paused || queued_buffers < max_queue_size;
+    auto can_continue = [this, limit]() {
+        return paused || queued_buffers < limit;
     };
 
     release_cv.wait_for(lk, std::chrono::milliseconds(7), can_continue);
 
-    if (queued_buffers > max_queue_size + 3) {
+    if (queued_buffers >= limit + QueueWaitExtraBlocks) {
         release_cv.wait(lk, stop_token, can_continue);
     }
 }

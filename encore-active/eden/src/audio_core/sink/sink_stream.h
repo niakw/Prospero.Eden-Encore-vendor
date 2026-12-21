@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "audio_core/common/common.h"
+#include "audio_core/sink/playback_queue_limit.h"
 #include "common/bounded_threadsafe_queue.h"
 #include "common/common_types.h"
 #include "common/polyfill_thread.h"
@@ -160,6 +161,8 @@ public:
         return queued_buffers.load();
     }
 
+    [[nodiscard]] u32 GetQueueLimit() const;
+
     /**
      * Set the maximum buffer queue size.
      */
@@ -237,8 +240,14 @@ protected:
     std::string name{};
 
 private:
+    static constexpr u32 BufferQueueCapacity = 0x10000;
+    static constexpr std::size_t SampleBufferCapacity = 0x10000;
+    static constexpr u32 QueueWaitExtraBlocks = 4;
+
+    [[nodiscard]] u32 PlaybackQueueLimit(u32 minimum_blocks, u32 extra_blocks) const;
+
     /// Ring buffer of the samples waiting to be played or consumed
-    Common::RingBuffer<s16, 0x10000> samples_buffer;
+    Common::RingBuffer<s16, SampleBufferCapacity> samples_buffer;
     /// Audio buffers queued and waiting to play
     Common::SPSCQueue<SinkBuffer, 0x10000> queue;
     /// The currently-playing audio buffer
@@ -247,6 +256,7 @@ private:
     std::array<s16, MaxChannels> last_frame{};
     /// Number of buffers waiting to be played
     std::atomic<u32> queued_buffers{};
+    RenderCallbackDemand render_callback_demand;
     /// The ring size for audio out buffers (usually 4, rarely 2 or 8)
     u32 max_queue_size{};
     /// Locks access to sample count tracking info
