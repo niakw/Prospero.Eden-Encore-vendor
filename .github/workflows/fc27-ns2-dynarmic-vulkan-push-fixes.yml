@@ -1,0 +1,32 @@
+name: fc27-ns2-dynarmic-vulkan-push-fixes
+on:
+  push:
+    paths:
+      - .github/dynarmic_push_trigger.txt
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply patches and push
+        run: |
+          set -euo pipefail
+          echo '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' | base64 -d | gunzip > /tmp/dynarmic_push.diff
+          git apply --whitespace=nowarn /tmp/dynarmic_push.diff
+          git config user.name "Freebuff"
+          git config user.email "noreply@freebuff.com"
+          git add \
+            encore-active/eden/src/dynarmic/src/dynarmic/backend/x64/emit_x64_data_processing.cpp \
+            encore-active/eden/src/dynarmic/src/dynarmic/backend/x64/emit_x64_vector.cpp \
+            encore-active/eden/src/dynarmic/src/dynarmic/backend/x64/emit_x64_vector_floating_point.cpp \
+            encore-active/eden/src/dynarmic/src/dynarmic/common/fp/op/FPRSqrtEstimate.cpp \
+            encore-active/eden/src/dynarmic/src/dynarmic/common/fp/op/FPRecipEstimate.cpp \
+            encore-active/eden/src/video_core/vulkan_common/push_descriptor_policy.h \
+            encore-active/eden/src/video_core/vulkan_common/vulkan_device.cpp \
+            encore-active/eden/tooling/active-tu-overrides.txt
+          git commit -m "fix(fc27/ns2): add dynarmic x64 and FP fixes and Vulkan push descriptor policy"
+          git rm -q .github/dynarmic_push_trigger.txt .github/workflows/fc27-ns2-dynarmic-vulkan-push-fixes.yml
+          git commit -m "chore: remove temporary fc27-ns2-dynarmic-vulkan-push-fixes workflow"
+          git push
