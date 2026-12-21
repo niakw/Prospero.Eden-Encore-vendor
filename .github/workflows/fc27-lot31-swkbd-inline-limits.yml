@@ -1,0 +1,29 @@
+name: fc27-lot31-swkbd-inline-limits
+on:
+  push:
+    paths:
+      - .github/fc27_lot31_swkbd_inline_limits_trigger.txt
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply patches and push
+        run: |
+          set -euo pipefail
+          cat .github/fc27_lot31_swkbd_inline_limits.part* | base64 -d | gunzip > /tmp/fc27_lot31_swkbd_inline_limits.diff
+          git apply --whitespace=nowarn /tmp/fc27_lot31_swkbd_inline_limits.diff
+          git config user.name "Freebuff"
+          git config user.email "noreply@freebuff.com"
+          git add \
+            encore-active/eden/src/common/android/applets/software_keyboard.cpp \
+            encore-active/eden/src/common/android/applets/software_keyboard.h \
+            encore-active/eden/src/core/frontend/applets/software_keyboard.h \
+            encore-active/eden/src/core/hle/service/am/frontend/applet_software_keyboard.cpp \
+            encore-active/eden/tooling/active-tu-overrides.txt
+          git commit -m "fix(fc27/ns2): bound and lock inline software keyboard text (#3564)"
+          git rm -q .github/fc27_lot31_swkbd_inline_limits_trigger.txt .github/fc27_lot31_swkbd_inline_limits.part* .github/workflows/fc27-lot31-swkbd-inline-limits.yml
+          git commit -m "chore: remove temporary fc27-lot31-swkbd-inline-limits workflow"
+          git push
