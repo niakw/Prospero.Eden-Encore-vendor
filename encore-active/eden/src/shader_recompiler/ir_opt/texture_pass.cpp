@@ -538,6 +538,9 @@ static inline std::optional<ConstBufferAddr> TrackCached(const IR::Value& v, Env
                 throw NotImplementedException("Cyclic bindless handle expression");
             return it->second;
         }
+        if (env.track_misses.find(key) != env.track_misses.end()) {
+            return std::nullopt;
+        }
         // Each BFS has its own visited set, but the mask/OR/shift visitors
         // recursively start new searches. A shared active-path marker is
         // necessary for loop-carried Phi values. Limit acyclic nesting too.
@@ -548,14 +551,22 @@ static inline std::optional<ConstBufferAddr> TrackCached(const IR::Value& v, Env
         ++env.track_depth;
         SCOPE_EXIT {
             --env.track_depth;
-            // Do not cache failures or keep in-progress markers after an
-            // exception. A recursive insertion can rehash the map.
+            // Remove only an unfinished marker left by an exception. A
+            // completed answer, found or not, stays cached for the block so
+            // repeated searches do not redo the work below this value.
             const auto it = env.track_cache.find(key);
             if (it != env.track_cache.end() && !it->second)
                 env.track_cache.erase(key);
         };
         auto found = Track(resolved, env, host_info, block);
-        if (found) env.track_cache.find(key)->second = *found;
+        if (found) {
+            env.track_cache.find(key)->second = *found;
+        } else {
+            const auto it = env.track_cache.find(key);
+            if (it != env.track_cache.end() && !it->second)
+                env.track_cache.erase(it);
+            env.track_misses.insert(key);
+        }
         return found;
     }
     return Track(resolved, env, host_info, block);
@@ -2413,11 +2424,13 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
     env.cbuf_word_cache.clear();
     env.handle_cache.clear();
     env.track_cache.clear();
+    env.track_misses.clear();
     g_handle_programs = &program.info.handle_programs;
     SCOPE_EXIT { g_handle_programs = nullptr; };
     TextureInstVector to_replace;
     for (IR::Block* const block : program.post_order_blocks) {
         env.track_cache.clear();
+        env.track_misses.clear();
         for (IR::Inst& inst : block->Instructions()) {
             if (!IsTextureInstruction(inst)) {
                 continue;

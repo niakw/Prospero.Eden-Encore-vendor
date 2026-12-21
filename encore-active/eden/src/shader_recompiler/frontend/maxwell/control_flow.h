@@ -161,6 +161,7 @@ private:
     ObjectPool<Block>& block_pool;
     boost::container::small_vector<Function, 1> functions;
     Location program_start;
+    u32 program_size_limit{};
     bool exits_to_dispatcher{};
     Block* dispatch_block{};
 };
