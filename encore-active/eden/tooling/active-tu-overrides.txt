@@ -10,6 +10,7 @@ audio_core/sink/sink_details.cpp
 audio_core/sink/sink_stream.cpp
 common/cpu_features.cpp
 common/fiber.cpp
+common/fs/file.cpp
 common/fs/fs.cpp
 common/fs/path_util.cpp
 common/logging.cpp

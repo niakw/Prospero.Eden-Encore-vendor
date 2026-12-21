@@ -146,7 +146,6 @@ HLERequestContext::HLERequestContext(Kernel::KernelCore& kernel_, Core::Memory::
     , kernel{kernel_}
     , memory{memory_}
 {
-    cmd_buf[0] = 0;
 }
 
 HLERequestContext::~HLERequestContext() {

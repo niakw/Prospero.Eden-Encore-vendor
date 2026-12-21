@@ -211,6 +211,17 @@ public:
     [[nodiscard]] bool IsOpen() const;
 
     /**
+     * Reads into data at an absolute offset without changing the file pointer.
+     * Safe for concurrent reads from multiple threads.
+     *
+     * @param offset Absolute byte offset
+     * @param data Output buffer
+     *
+     * @returns Number of bytes read.
+     */
+    [[nodiscard]] size_t ReadAt(u64 offset, std::span<u8> data) const;
+
+    /**
      * Helper function which deduces the value type of a contiguous STL container used in ReadSpan.
      * If T is not a contiguous container as defined by the concept IsContiguousContainer, this
      * calls ReadObject and T must be a trivially copyable object.
@@ -455,6 +466,9 @@ private:
     FileType file_type{};
 
     std::FILE* file = nullptr;
+#ifdef _WIN32
+    void* overlapped_handle = nullptr;
+#endif
 };
 
 } // namespace Common::FS
