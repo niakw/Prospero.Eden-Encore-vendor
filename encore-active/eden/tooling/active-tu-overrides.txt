@@ -235,6 +235,7 @@ shader_recompiler/backend/glasm/glasm_emit_context.cpp
 shader_recompiler/backend/glsl/emit_glsl_atomic.cpp
 shader_recompiler/backend/glsl/emit_glsl_context_get_set.cpp
 shader_recompiler/backend/glsl/emit_glsl_floating_point.cpp
+shader_recompiler/backend/glsl/emit_glsl_integer.cpp
 shader_recompiler/backend/glsl/emit_glsl_not_implemented.cpp
 shader_recompiler/backend/glsl/glsl_emit_context.cpp
 shader_recompiler/backend/spirv/emit_spirv.cpp
@@ -244,6 +245,7 @@ shader_recompiler/backend/spirv/emit_spirv_context_get_set.cpp
 shader_recompiler/backend/spirv/emit_spirv_floating_point.cpp
 shader_recompiler/backend/spirv/emit_spirv_image.cpp
 shader_recompiler/backend/spirv/emit_spirv_image_atomic.cpp
+shader_recompiler/backend/spirv/emit_spirv_integer.cpp
 shader_recompiler/backend/spirv/emit_spirv_memory.cpp
 shader_recompiler/backend/spirv/emit_spirv_special.cpp
 shader_recompiler/backend/spirv/emit_spirv_warp.cpp
