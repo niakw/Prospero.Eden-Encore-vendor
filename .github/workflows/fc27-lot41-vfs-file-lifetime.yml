@@ -1,0 +1,26 @@
+name: fc27-lot41-vfs-file-lifetime
+on:
+  push:
+    paths:
+      - .github/fc27_lot41_vfs_file_lifetime_trigger.txt
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply patches and push
+        run: |
+          set -euo pipefail
+          cat .github/fc27_lot41_vfs_file_lifetime.part* | base64 -d | gunzip > /tmp/fc27_lot41_vfs_file_lifetime.diff
+          git apply --whitespace=nowarn /tmp/fc27_lot41_vfs_file_lifetime.diff
+          git config user.name "Freebuff"
+          git config user.email "noreply@freebuff.com"
+          git add \
+            encore-active/eden/src/core/file_sys/vfs/vfs_real.cpp \
+            encore-active/eden/src/core/file_sys/vfs/vfs_real.h
+          git commit -m "fix(fc27/ns2): keep real VFS files valid past filesystem teardown (#3044)"
+          git rm -q .github/fc27_lot41_vfs_file_lifetime_trigger.txt .github/fc27_lot41_vfs_file_lifetime.part* .github/workflows/fc27-lot41-vfs-file-lifetime.yml
+          git commit -m "chore: remove temporary fc27-lot41-vfs-file-lifetime workflow"
+          git push
