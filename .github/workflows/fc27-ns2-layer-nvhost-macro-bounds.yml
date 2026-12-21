@@ -1,0 +1,28 @@
+name: fc27-ns2-layer-nvhost-macro-bounds
+on:
+  push:
+    paths:
+      - .github/fc27_ns2_layer_nvhost_macro_bounds_trigger.txt
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply patches and push
+        run: |
+          set -euo pipefail
+          cat .github/fc27_ns2_layer_nvhost_macro_bounds.part0 .github/fc27_ns2_layer_nvhost_macro_bounds.part1 | base64 -d | gunzip > /tmp/fc27_ns2_layer_nvhost_macro_bounds.diff
+          git apply --whitespace=nowarn /tmp/fc27_ns2_layer_nvhost_macro_bounds.diff
+          git config user.name "Freebuff"
+          git config user.email "noreply@freebuff.com"
+          git add \
+            encore-active/eden/src/core/hle/service/nvdrv/devices/nvhost_as_gpu.cpp \
+            encore-active/eden/src/video_core/engines/maxwell_3d.cpp \
+            encore-active/eden/src/video_core/macro.cpp \
+            encore-active/eden/src/video_core/renderer_vulkan/present/layer.cpp
+          git commit -m "fix(fc27/ns2): bound layer raw copies, nvhost remaps and MME macro arguments (#3093/#3104/#3108)"
+          git rm -q .github/fc27_ns2_layer_nvhost_macro_bounds_trigger.txt .github/fc27_ns2_layer_nvhost_macro_bounds.part0 .github/fc27_ns2_layer_nvhost_macro_bounds.part1 .github/workflows/fc27-ns2-layer-nvhost-macro-bounds.yml
+          git commit -m "chore: remove temporary fc27-ns2-layer-nvhost-macro-bounds workflow"
+          git push
