@@ -225,6 +225,7 @@ core/hle/service/sm/sm_controller.cpp
 core/hle/service/sockets/bsd.cpp
 core/hle/service/sockets/sfdnsres.cpp
 core/hle/service/sockets/sockets.cpp
+core/hle/service/ssl/cert_store.cpp
 core/hle/service/ssl/ssl.cpp
 core/hle/service/ssl/ssl_backend_openssl.cpp
 core/hle/service/usb/usb.cpp
