@@ -1,3 +1,4 @@
+audio_core/adsp/apps/audio_renderer/audio_renderer.cpp
 audio_core/audio_core.cpp
 audio_core/audio_render_manager.cpp
 audio_core/device/device_session.cpp
@@ -41,6 +42,7 @@ audio_core/renderer/sink/circular_buffer_sink_info.cpp
 audio_core/renderer/sink/device_sink_info.cpp
 audio_core/renderer/splitter/splitter_context.cpp
 audio_core/renderer/system.cpp
+audio_core/renderer/system_manager.cpp
 audio_core/renderer/voice/voice_context.cpp
 audio_core/renderer/voice/voice_info.cpp
 audio_core/sink/sink_details.cpp
