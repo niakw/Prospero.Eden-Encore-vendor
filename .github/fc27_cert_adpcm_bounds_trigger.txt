@@ -1,0 +1,1 @@
+run 28 cert_store + adpcm
