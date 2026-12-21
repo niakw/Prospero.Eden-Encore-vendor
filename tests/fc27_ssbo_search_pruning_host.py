@@ -52,8 +52,8 @@ for needle in (
     assert bfs.count(needle)==1, needle
 for needle in (
     "biased_tracks", "unbiased_tracks", "biased_exhausted", "unbiased_exhausted",
-    "BreadthFirstSearchPruned(value, pred, exhausted, stop_at_memory)",
-    "if (!operand.IsImmediate() && IsGlobalMemory(*operand.InstRecursive())) {",
+    "BreadthFirstSearchPruned(value, pred, exhausted, stop_at_memory_or_bool)",
+    "if (!operand.IsImmediate() &&\n            (IsGlobalMemory(*operand.InstRecursive()) || operand.Type() == IR::Type::U1)) {",
     "cached_track(&nvn_bias, info.biased_tracks, info.biased_exhausted)",
     "cached_track(nullptr, info.unbiased_tracks, info.unbiased_exhausted)",
 ):

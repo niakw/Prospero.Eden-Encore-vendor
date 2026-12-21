@@ -6397,6 +6397,38 @@ def restore_dual_vertex_storage_budget(name, source):
     return source
 
 def restore_stage_storage_budget(name, source):
+    if name.split('/')[-1] == "global_memory_to_storage_buffer_pass.cpp":
+        newer = (
+            "    // A value returned by a global memory operation can name a different\n"
+            "    // storage buffer. Do not select the descriptor used to read that value.\n"
+            "    // Nor follow a 1-bit value (a comparison, a select's condition): it decides\n"
+            "    // which value the address takes, and a word it compares is no part of the\n"
+            "    // address. The resolver is applied to the root and every operand, before the\n"
+            "    // shared exhausted-subgraph cache, in both bias domains.\n"
+            "    const auto stop_at_memory_or_bool = [](IR::Value operand) {\n"
+            "        if (!operand.IsImmediate() &&\n"
+            "            (IsGlobalMemory(*operand.InstRecursive()) || operand.Type() == IR::Type::U1)) {\n"
+            "            return IR::Value{};\n"
+            "        }\n"
+            "        return operand;\n"
+            "    };\n"
+            "    return BreadthFirstSearchPruned(value, pred, exhausted, stop_at_memory_or_bool);"
+        )
+        older = (
+            "    // A value returned by a global memory operation can name a different\n"
+            "    // storage buffer. Do not select the descriptor used to read that value.\n"
+            "    // The resolver is applied to the root and every operand, before the\n"
+            "    // shared exhausted-subgraph cache, in both bias domains.\n"
+            "    const auto stop_at_memory = [](IR::Value operand) {\n"
+            "        if (!operand.IsImmediate() && IsGlobalMemory(*operand.InstRecursive())) {\n"
+            "            return IR::Value{};\n"
+            "        }\n"
+            "        return operand;\n"
+            "    };\n"
+            "    return BreadthFirstSearchPruned(value, pred, exhausted, stop_at_memory);"
+        )
+        if source.count(newer) == 1:
+            source = source.replace(newer, older, 1)
     source = restore_dual_vertex_storage_budget(name, source)
     receipt = STAGE_STORAGE_BUDGET_RECEIPTS.get(name.split('/')[-1])
     if receipt is None:
