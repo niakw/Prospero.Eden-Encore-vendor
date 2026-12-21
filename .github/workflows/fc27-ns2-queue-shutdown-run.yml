@@ -1,0 +1,39 @@
+name: fc27-ns2-queue-shutdown-run
+on:
+  push:
+    paths:
+      - .github/queue_shutdown_run_trigger.txt
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply patches and push
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          s = Path('.github/workflows/fc27-ns2-queue-shutdown-apply.yml').read_text()
+          i = s.index("echo '") + 6
+          j = s.index("' | base64", i)
+          Path('/tmp/queue_shutdown.b64').write_text(s[i:j].replace('\n', ''))
+          PY
+          base64 -d /tmp/queue_shutdown.b64 | gunzip > /tmp/queue_shutdown.diff
+          git apply --whitespace=nowarn /tmp/queue_shutdown.diff
+          git config user.name "Freebuff"
+          git config user.email "noreply@freebuff.com"
+          git add \
+            encore-active/eden/src/core/core.cpp \
+            encore-active/eden/src/core/core.h \
+            encore-active/eden/src/core/hle/service/nvdrv/devices/nvhost_ctrl.cpp \
+            encore-active/eden/src/core/hle/service/nvdrv/devices/nvhost_ctrl.h \
+            encore-active/eden/src/video_core/host1x/host1x.cpp \
+            encore-active/eden/src/video_core/host1x/host1x.h \
+            encore-active/eden/src/video_core/vulkan_common/vulkan_device.cpp \
+            encore-active/eden/src/video_core/vulkan_common/vulkan_device.h
+          git commit -m "fix(fc27/ns2): select graphics compute queue family and stop Host1x and nvhost waits on shutdown"
+          git rm -q .github/queue_shutdown_run_trigger.txt .github/queue_shutdown_trigger.txt .github/workflows/fc27-ns2-queue-shutdown-apply.yml .github/workflows/fc27-ns2-queue-shutdown-run.yml
+          git commit -m "chore: remove temporary fc27-ns2-queue-shutdown workflows"
+          git push
