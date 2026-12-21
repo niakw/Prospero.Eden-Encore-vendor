@@ -61,6 +61,7 @@ core/hle/kernel/k_server_session.cpp
 core/hle/kernel/k_shared_memory.cpp
 core/hle/kernel/k_spin_lock.cpp
 core/hle/kernel/k_thread.cpp
+core/hle/kernel/kernel.cpp
 core/hle/kernel/svc.cpp
 core/hle/kernel/svc/svc_address_arbiter.cpp
 core/hle/kernel/svc/svc_cache.cpp
@@ -214,6 +215,7 @@ dynarmic/src/dynarmic/backend/x64/emit_x64_sm4.cpp
 dynarmic/src/dynarmic/backend/x64/emit_x64_vector.cpp
 dynarmic/src/dynarmic/backend/x64/emit_x64_vector_floating_point.cpp
 dynarmic/src/dynarmic/backend/x64/reg_alloc.cpp
+dynarmic/src/dynarmic/common/fp/op/FPToFixed.cpp
 dynarmic/src/dynarmic/common/spin_lock_x64.cpp
 dynarmic/src/dynarmic/frontend/A32/translate/impl/asimd_three_regs.cpp
 dynarmic/src/dynarmic/frontend/A32/translate/impl/asimd_two_regs_misc.cpp
