@@ -6,6 +6,8 @@
 
 #pragma once
 
+#include <mutex>
+
 #include "common/container/unordered_map.h"
 #include <unordered_map>
 #include <variant>
@@ -172,6 +174,14 @@ public:
     void StartDevice(s32 fd, ChannelType type, u32 syncpt);
     void StopDevice(s32 fd, ChannelType type);
 
+    /// Destroys every device, which stops and joins its thread: a list in progress ends at its
+    /// next word and queued ones are dropped. For shutdown, while what the lists use (the
+    /// services' sessions, syncpoint actions and memory mappings, and the GPU's rasterizer that
+    /// Host1x's memory managers are bound to) still exists. From then on StartDevice starts
+    /// nothing, and PushEntries, StopDevice and StopDevices do nothing. The services' threads can
+    /// still run when it is called, so the devices are changed under a lock.
+    void StopDevices();
+
     // Submission and FD close/reopen can originate from different NVDRV
     // service threads. Dispatch must not race with device variant teardown.
     void PushEntries(s32 fd, ChCommandHeaderList&& entries);
@@ -187,6 +197,10 @@ public:
         Tegra::Host1x::Nvdec,
         Tegra::Host1x::Vic
     >, 1024> devices;
+    /// Guards `devices` and `devices_stopped`: nvdrv's service threads start, feed and stop the
+    /// devices, and the shutdown stops them all.
+    std::mutex devices_mutex;
+    bool devices_stopped{};
 #ifdef YUZU_LEGACY
     std::once_flag nvdec_first_init;
     std::once_flag vic_first_init;

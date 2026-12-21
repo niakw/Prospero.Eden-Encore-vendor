@@ -171,40 +171,50 @@ NvResult nvhost_ctrl::IocCtrlEventWait(IocCtrlEventWaitParams& params, bool is_a
 
     must_unmark_fail = false;
 
+    // After more than two cleared waits on a slot, the wait is made here, with the application
+    // stalled, until the value is reached. That can be never: a fence whose increments were
+    // dropped (a closed channel's bank left by CompleteSyncpoint), or a GPU hang. It gives up
+    // when emulation shuts down, so the services' close no longer waits for it; the guest stays
+    // suspended as shutdown left it, and the reply is not written.
+    enum class Escalated { No, Reached, Stopped };
     const auto check_failing = [&]() {
-        if (events[slot].fails > 2) {
-            const bool detailed =
-                ::Eden::Performance::detailed_gpu_profile.load(std::memory_order_relaxed);
-            const long long begin_ns = detailed ? ::Eden::Performance::NowNs() : 0;
-            const u32 before = detailed
-                ? host1x_syncpoint_manager.GetHostSyncpointValue(fence_id) : 0;
-            long long suspended_ns = 0;
-            long long wait_ns = 0;
-            {
-                auto lk = system.StallApplication();
-                const long long suspended_at =
-                    detailed ? ::Eden::Performance::NowNs() : 0;
-                host1x_syncpoint_manager.WaitHost(fence_id, target_value);
-                const long long waited_at =
-                    detailed ? ::Eden::Performance::NowNs() : 0;
-                system.UnstallApplication();
-                if (detailed) {
-                    suspended_ns = suspended_at - begin_ns;
-                    wait_ns = waited_at - suspended_at;
-                }
-            }
-            if (detailed) {
-                const u32 after = host1x_syncpoint_manager.GetHostSyncpointValue(fence_id);
-                std::fprintf(stderr,
-                    "EDEN_NVHOST_STALL slot=%u fence=%u target=%u before=%u after=%u "
-                    "suspend_ns=%lld wait_ns=%lld fails=%u\n",
-                    slot, fence_id, target_value, before, after,
-                    suspended_ns, wait_ns, events[slot].fails);
-            }
-            params.value.raw = target_value;
-            return true;
+        if (events[slot].fails <= 2) {
+            return Escalated::No;
         }
-        return false;
+        const bool detailed =
+            ::Eden::Performance::detailed_gpu_profile.load(std::memory_order_relaxed);
+        const long long begin_ns = detailed ? ::Eden::Performance::NowNs() : 0;
+        const u32 before = detailed
+            ? host1x_syncpoint_manager.GetHostSyncpointValue(fence_id) : 0;
+        long long suspended_at = 0;
+        long long waited_at = 0;
+        const bool reached = WaitHostStalled(
+            host1x_syncpoint_manager, fence_id, target_value, system.StopToken(),
+            [&] {
+                auto lk = system.StallApplication();
+                suspended_at = detailed ? ::Eden::Performance::NowNs() : 0;
+                return lk;
+            },
+            [&] {
+                waited_at = detailed ? ::Eden::Performance::NowNs() : 0;
+                system.UnstallApplication();
+            });
+        if (!reached) {
+            LOG_WARNING(Service_NVDRV,
+                        "Escalated wait for syncpt_id={} threshold={} stopped before the value",
+                        fence_id, target_value);
+            return Escalated::Stopped;
+        }
+        if (detailed) {
+            const u32 after = host1x_syncpoint_manager.GetHostSyncpointValue(fence_id);
+            std::fprintf(stderr,
+                "EDEN_NVHOST_STALL slot=%u fence=%u target=%u before=%u after=%u "
+                "suspend_ns=%lld wait_ns=%lld fails=%u\n",
+                slot, fence_id, target_value, before, after,
+                suspended_at - begin_ns, waited_at - suspended_at, events[slot].fails);
+        }
+        params.value.raw = target_value;
+        return Escalated::Reached;
     };
 
     if (slot >= MaxNvEvents) {
@@ -212,7 +222,7 @@ NvResult nvhost_ctrl::IocCtrlEventWait(IocCtrlEventWaitParams& params, bool is_a
     }
 
     if (params.timeout == 0) {
-        if (check_failing()) {
+        if (check_failing() == Escalated::Reached) {
             events[slot].fails = 0;
             return NvResult::Success;
         }
@@ -229,9 +239,15 @@ NvResult nvhost_ctrl::IocCtrlEventWait(IocCtrlEventWaitParams& params, bool is_a
         return NvResult::BadParameter;
     }
 
-    if (check_failing()) {
+    switch (check_failing()) {
+    case Escalated::Reached:
         event.fails = 0;
         return NvResult::Success;
+    case Escalated::Stopped:
+        // Shutting down: no new wait is registered.
+        return NvResult::Timeout;
+    case Escalated::No:
+        break;
     }
 
     params.value.raw = 0;
