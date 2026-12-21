@@ -5,6 +5,9 @@ audio_core/opus/decoder.cpp
 audio_core/opus/hardware_opus.cpp
 audio_core/renderer/behavior/info_updater.cpp
 audio_core/renderer/command/command_buffer.cpp
+audio_core/renderer/command/mix/depop_prepare.cpp
+audio_core/renderer/command/resample/resample.cpp
+audio_core/renderer/performance/performance_manager.cpp
 audio_core/renderer/voice/voice_info.cpp
 audio_core/sink/sink_details.cpp
 audio_core/sink/sink_stream.cpp
@@ -128,6 +131,7 @@ core/hle/service/ldn/system_local_communication_service.cpp
 core/hle/service/ldr/ldr.cpp
 core/hle/service/lm/lm.cpp
 core/hle/service/mii/mii.cpp
+core/hle/service/nfc/common/amiibo_crypto.cpp
 core/hle/service/nfp/nfp.cpp
 core/hle/service/ngc/ngc.cpp
 core/hle/service/nifm/nifm.cpp
