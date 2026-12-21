@@ -493,7 +493,15 @@ Id TextureImage(EmitContext& ctx, IR::TextureInstInfo info, const IR::Value& ind
     }
 }
 
-std::pair<Id, bool> Image(EmitContext& ctx, const IR::Value& index, IR::TextureInstInfo info) {
+// A storage image or texel buffer loaded for an access, with its sampled type: a float, or a 32-bit
+// integer, unsigned or signed
+struct StorageImage {
+    Id image;
+    bool is_integer;
+    bool is_signed;
+};
+
+StorageImage Image(EmitContext& ctx, const IR::Value& index, IR::TextureInstInfo info) {
     if (info.type == TextureType::Buffer) {
         const ImageBufferDefinition def{CheckedImageDescriptor(ctx.image_buffers, info.descriptor_index)};
         if (def.count > 1) {
@@ -506,10 +514,10 @@ std::pair<Id, bool> Image(EmitContext& ctx, const IR::Value& index, IR::TextureI
                 DecorateNonUniform(ctx, ptr);
                 DecorateNonUniform(ctx, image);
             }
-            return {image, def.is_integer};
+            return {image, def.is_integer, def.is_signed};
         }
         CheckSingletonTextureIndex(index, def.count);
-        return {ctx.OpLoad(def.image_type, def.id), def.is_integer};
+        return {ctx.OpLoad(def.image_type, def.id), def.is_integer, def.is_signed};
     } else {
         const ImageDefinition def{CheckedImageDescriptor(ctx.images, info.descriptor_index)};
         if (def.count > 1) {
@@ -521,10 +529,10 @@ std::pair<Id, bool> Image(EmitContext& ctx, const IR::Value& index, IR::TextureI
                 DecorateNonUniform(ctx, ptr);
                 DecorateNonUniform(ctx, image);
             }
-            return {image, def.is_integer};
+            return {image, def.is_integer, def.is_signed};
         }
         CheckSingletonTextureIndex(index, def.count);
-        return {ctx.OpLoad(def.image_type, def.id), def.is_integer};
+        return {ctx.OpLoad(def.image_type, def.id), def.is_integer, def.is_signed};
     }
 }
 
@@ -1021,11 +1029,11 @@ Id EmitImageRead(EmitContext& ctx, IR::Inst* inst, const IR::Value& index, Id co
         LOG_WARNING(Shader_SPIRV, "Typeless image read not supported by host");
         return ctx.ConstantNull(ctx.U32[4]);
     }
-    const auto [image, is_integer] = Image(ctx, index, info);
-    const Id result_type{is_integer ? ctx.U32[4] : ctx.F32[4]};
+    const auto [image, is_integer, is_signed] = Image(ctx, index, info);
+    const Id result_type{is_signed ? ctx.S32[4] : is_integer ? ctx.U32[4] : ctx.F32[4]};
     Id color{Emit(&EmitContext::OpImageSparseRead, &EmitContext::OpImageRead, ctx, inst,
                   result_type, image, coords, std::nullopt, std::span<const Id>{})};
-    if (!is_integer) {
+    if (!is_integer || is_signed) {
         color = ctx.OpBitcast(ctx.U32[4], color);
     }
     return color;
@@ -1033,8 +1041,10 @@ Id EmitImageRead(EmitContext& ctx, IR::Inst* inst, const IR::Value& index, Id co
 
 void EmitImageWrite(EmitContext& ctx, IR::Inst* inst, const IR::Value& index, Id coords, Id color) {
     const auto info{inst->Flags<IR::TextureInstInfo>()};
-    const auto [image, is_integer] = Image(ctx, index, info);
-    if (!is_integer) {
+    const auto [image, is_integer, is_signed] = Image(ctx, index, info);
+    if (is_signed) {
+        color = ctx.OpBitcast(ctx.S32[4], color);
+    } else if (!is_integer) {
         color = ctx.OpBitcast(ctx.F32[4], color);
     }
     ctx.OpImageWrite(image, coords, color);

@@ -122,6 +122,36 @@ bool Is1D(TextureType type) {
     return type == TextureType::Color1D || type == TextureType::ColorArray1D;
 }
 
+enum class StorageSampled { Float, Unsigned, Signed };
+
+// The sampled type of a storage image or texel buffer, which Vulkan requires to have the numeric
+// type of a declared format. A format with a signed/unsigned numeric type takes that type;
+// otherwise it takes the bound view's: float, or unsigned for an integer view.
+StorageSampled StorageSampledOf(ImageFormat format, bool view_is_integer) {
+    switch (format) {
+    case ImageFormat::Typeless:
+        break;
+    case ImageFormat::R8_SINT:
+    case ImageFormat::R16_SINT:
+        return StorageSampled::Signed;
+    default:
+        return StorageSampled::Unsigned;
+    }
+    return view_is_integer ? StorageSampled::Unsigned : StorageSampled::Float;
+}
+
+Id StorageSampledType(const EmitContext& ctx, StorageSampled sampled) {
+    switch (sampled) {
+    case StorageSampled::Float:
+        return ctx.F32[1];
+    case StorageSampled::Unsigned:
+        return ctx.U32[1];
+    case StorageSampled::Signed:
+        return ctx.S32[1];
+    }
+    throw InvalidArgument("Invalid storage sampled type {}", sampled);
+}
+
 Id ImageType(EmitContext& ctx, const ImageDescriptor& desc, Id sampled_type) {
     const spv::ImageFormat format{GetImageFormat(desc.format)};
     switch (desc.type) {
@@ -1771,7 +1801,8 @@ void EmitContext::DefineImageBuffers(const Info& info, u32& binding) {
     image_buffers.reserve(info.image_buffer_descriptors.size());
     for (const ImageBufferDescriptor& desc : info.image_buffer_descriptors) {
         const spv::ImageFormat format{GetImageFormat(desc.format)};
-        const Id sampled_type{desc.is_integer ? U32[1] : F32[1]};
+        const StorageSampled sampled{StorageSampledOf(desc.format, desc.is_integer)};
+        const Id sampled_type{StorageSampledType(*this, sampled)};
         const Id image_type{
             TypeImage(sampled_type, spv::Dim::Buffer, false, false, false, 2, format)};
         // The declared type needs these whether or not an instruction still uses it.
@@ -1796,7 +1827,8 @@ void EmitContext::DefineImageBuffers(const Info& info, u32& binding) {
             .image_type = image_type,
             .pointer_type = pointer_type,
             .count = desc.count,
-            .is_integer = desc.is_integer,
+            .is_integer = sampled != StorageSampled::Float,
+            .is_signed = sampled == StorageSampled::Signed,
         });
         if (profile.supported_spirv >= 0x00010400) {
             interfaces.push_back(id);
@@ -1844,7 +1876,8 @@ void EmitContext::DefineTextures(const Info& info, u32& binding, u32& scaling_in
 void EmitContext::DefineImages(const Info& info, u32& binding, u32& scaling_index) {
     images.reserve(info.image_descriptors.size());
     for (const ImageDescriptor& desc : info.image_descriptors) {
-        const Id sampled_type{desc.is_integer ? U32[1] : F32[1]};
+        const StorageSampled sampled{StorageSampledOf(desc.format, desc.is_integer)};
+        const Id sampled_type{StorageSampledType(*this, sampled)};
         const Id image_type{ImageType(*this, desc, sampled_type)};
         // From the declared type, used by an instruction or not.
         if (NeedsExtendedFormats(GetImageFormat(desc.format))) {
@@ -1870,7 +1903,8 @@ void EmitContext::DefineImages(const Info& info, u32& binding, u32& scaling_inde
             .image_type = image_type,
             .pointer_type = pointer_type,
             .count = desc.count,
-            .is_integer = desc.is_integer,
+            .is_integer = sampled != StorageSampled::Float,
+            .is_signed = sampled == StorageSampled::Signed,
         });
         if (profile.supported_spirv >= 0x00010400) {
             interfaces.push_back(id);
