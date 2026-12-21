@@ -1,0 +1,24 @@
+name: fc27-lot38b-profile-header-mirror
+on:
+  push:
+    paths:
+      - .github/fc27_lot38b_profile_header_mirror_trigger.txt
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply patches and push
+        run: |
+          set -euo pipefail
+          cat .github/fc27_lot38b_profile_header_mirror.part* | base64 -d | gunzip > /tmp/fc27_lot38b_profile_header_mirror.diff
+          git apply --whitespace=nowarn /tmp/fc27_lot38b_profile_header_mirror.diff
+          git config user.name "Freebuff"
+          git config user.email "noreply@freebuff.com"
+          git add encore-active/eden/include/core/hle/service/acc/profile_manager.h
+          git commit -m "fix(fc27/ns2): mirror profile_manager header for source closure (#2680)"
+          git rm -q .github/fc27_lot38b_profile_header_mirror_trigger.txt .github/fc27_lot38b_profile_header_mirror.part* .github/workflows/fc27-lot38b-profile-header-mirror.yml
+          git commit -m "chore: remove temporary fc27-lot38b-profile-header-mirror workflow"
+          git push
