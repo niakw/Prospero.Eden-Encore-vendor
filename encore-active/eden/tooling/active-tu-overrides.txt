@@ -114,6 +114,7 @@ core/hle/kernel/svc/svc_process.cpp
 core/hle/kernel/svc/svc_synchronization.cpp
 core/hle/kernel/svc/svc_thread.cpp
 core/hle/service/acc/acc.cpp
+core/hle/service/acc/profile_manager.cpp
 core/hle/service/am/applet_data_broker.cpp
 core/hle/service/am/display_layer_manager.cpp
 core/hle/service/am/frontend/applet_controller.cpp
