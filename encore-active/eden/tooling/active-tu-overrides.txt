@@ -8,6 +8,7 @@ audio_core/renderer/command/command_buffer.cpp
 audio_core/renderer/command/mix/depop_prepare.cpp
 audio_core/renderer/command/resample/resample.cpp
 audio_core/renderer/performance/performance_manager.cpp
+audio_core/renderer/system.cpp
 audio_core/renderer/voice/voice_info.cpp
 audio_core/sink/sink_details.cpp
 audio_core/sink/sink_stream.cpp
@@ -103,6 +104,7 @@ core/hle/service/audio/audio_device.cpp
 core/hle/service/audio/audio_renderer_manager.cpp
 core/hle/service/bcat/bcat.cpp
 core/hle/service/bcat/delivery_cache_storage_service.cpp
+core/hle/service/bcat/news/msgpack.cpp
 core/hle/service/bcat/service_creator.cpp
 core/hle/service/bpc/bpc.cpp
 core/hle/service/btm/btm_system_core.cpp
@@ -126,6 +128,7 @@ core/hle/service/hid/hid_server.cpp
 core/hle/service/hid/hid_system_server.cpp
 core/hle/service/hid/irs.cpp
 core/hle/service/hle_ipc.cpp
+core/hle/service/jit/jit_context.cpp
 core/hle/service/kernel_helpers.cpp
 core/hle/service/ldn/lan_discovery.cpp
 core/hle/service/ldn/system_local_communication_service.cpp
@@ -165,6 +168,7 @@ core/hle/service/nvnflinger/hardware_composer.cpp
 core/hle/service/nvnflinger/surface_flinger.cpp
 core/hle/service/nvnflinger/ui/graphic_buffer.cpp
 core/hle/service/olsc/transfer_task_list_controller.cpp
+core/hle/service/os/multi_wait.cpp
 core/hle/service/os/process.cpp
 core/hle/service/pctl/parental_control_service.cpp
 core/hle/service/pm/pm.cpp
