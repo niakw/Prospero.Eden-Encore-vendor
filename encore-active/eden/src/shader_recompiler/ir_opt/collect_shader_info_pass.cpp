@@ -921,6 +921,44 @@ void GatherInfoFromHeader(Environment& env, Info& info, const VaryingState& dire
         return;
     }
     if (info.loads_indexed_attributes) {
+        // The header lists what an indexed load can reach, and the indexed loads read only
+        // position and generics. A system input it lists is only declared, so it is taken only in
+        // a stage that can have it: elsewhere Vulkan doesn't allow it. A direct read of a system
+        // input is kept whether the header lists it or not, as a program without an indexed load
+        // keeps it: the SPIR-V backend has no fallback for these, and an instruction that reads
+        // one needs it declared. Generics are left to the header: the backends read an undeclared
+        // generic as a constant.
+        const auto stage_has_input{[stage](IR::Attribute attribute) {
+            if (stage == Stage::Task || stage == Stage::Mesh) {
+                return true;
+            }
+            const bool vertex{stage == Stage::VertexA || stage == Stage::VertexB};
+            switch (attribute) {
+            case IR::Attribute::PrimitiveId:
+            case IR::Attribute::PositionX:
+            case IR::Attribute::PositionY:
+            case IR::Attribute::PositionZ:
+            case IR::Attribute::PositionW:
+                return !vertex;
+            case IR::Attribute::Layer:
+            case IR::Attribute::PointSpriteS:
+            case IR::Attribute::PointSpriteT:
+                return false; // fragment inputs, and fragment programs returned above
+            case IR::Attribute::TessellationEvaluationPointU:
+            case IR::Attribute::TessellationEvaluationPointV:
+                return stage == Stage::TessellationEval;
+            case IR::Attribute::InstanceId:
+            case IR::Attribute::VertexId:
+                return vertex;
+            default:
+                return true;
+            }
+        }};
+        const auto set_system_input{
+            [&info, &stage_has_input](IR::Attribute attribute, bool listed) {
+                info.loads.Set(attribute,
+                               (listed && stage_has_input(attribute)) || info.loads[attribute]);
+            }};
         for (size_t index = 0; index < IR::NUM_GENERICS; ++index) {
             const IR::Attribute attribute{IR::Attribute::Generic0X + index * 4};
             const auto mask = header.vtg.InputGeneric(index);
@@ -932,23 +970,24 @@ void GatherInfoFromHeader(Environment& env, Info& info, const VaryingState& dire
             const u16 mask{header.vtg.clip_distances};
             info.loads.Set(IR::Attribute::ClipDistance0 + index, ((mask >> index) & 1) != 0);
         }
-        info.loads.Set(IR::Attribute::PrimitiveId, header.vtg.imap_systemb.primitive_array_id != 0);
-        info.loads.Set(IR::Attribute::Layer, header.vtg.imap_systemb.rt_array_index != 0);
-        info.loads.Set(IR::Attribute::ViewportIndex, header.vtg.imap_systemb.viewport_index != 0);
-        info.loads.Set(IR::Attribute::PointSize, header.vtg.imap_systemb.point_size != 0);
-        info.loads.Set(IR::Attribute::PositionX, header.vtg.imap_systemb.position_x != 0);
-        info.loads.Set(IR::Attribute::PositionY, header.vtg.imap_systemb.position_y != 0);
-        info.loads.Set(IR::Attribute::PositionZ, header.vtg.imap_systemb.position_z != 0);
-        info.loads.Set(IR::Attribute::PositionW, header.vtg.imap_systemb.position_w != 0);
-        info.loads.Set(IR::Attribute::PointSpriteS, header.vtg.point_sprite_s != 0);
-        info.loads.Set(IR::Attribute::PointSpriteT, header.vtg.point_sprite_t != 0);
-        info.loads.Set(IR::Attribute::FogCoordinate, header.vtg.fog_coordinate != 0);
-        info.loads.Set(IR::Attribute::TessellationEvaluationPointU,
-                       header.vtg.tessellation_eval_point_u != 0);
-        info.loads.Set(IR::Attribute::TessellationEvaluationPointV,
-                       header.vtg.tessellation_eval_point_v != 0);
-        info.loads.Set(IR::Attribute::InstanceId, header.vtg.instance_id != 0);
-        info.loads.Set(IR::Attribute::VertexId, header.vtg.vertex_id != 0);
+        set_system_input(IR::Attribute::PrimitiveId,
+                         header.vtg.imap_systemb.primitive_array_id != 0);
+        set_system_input(IR::Attribute::Layer, header.vtg.imap_systemb.rt_array_index != 0);
+        set_system_input(IR::Attribute::ViewportIndex, header.vtg.imap_systemb.viewport_index != 0);
+        set_system_input(IR::Attribute::PointSize, header.vtg.imap_systemb.point_size != 0);
+        set_system_input(IR::Attribute::PositionX, header.vtg.imap_systemb.position_x != 0);
+        set_system_input(IR::Attribute::PositionY, header.vtg.imap_systemb.position_y != 0);
+        set_system_input(IR::Attribute::PositionZ, header.vtg.imap_systemb.position_z != 0);
+        set_system_input(IR::Attribute::PositionW, header.vtg.imap_systemb.position_w != 0);
+        set_system_input(IR::Attribute::PointSpriteS, header.vtg.point_sprite_s != 0);
+        set_system_input(IR::Attribute::PointSpriteT, header.vtg.point_sprite_t != 0);
+        set_system_input(IR::Attribute::FogCoordinate, header.vtg.fog_coordinate != 0);
+        set_system_input(IR::Attribute::TessellationEvaluationPointU,
+                         header.vtg.tessellation_eval_point_u != 0);
+        set_system_input(IR::Attribute::TessellationEvaluationPointV,
+                         header.vtg.tessellation_eval_point_v != 0);
+        set_system_input(IR::Attribute::InstanceId, header.vtg.instance_id != 0);
+        set_system_input(IR::Attribute::VertexId, header.vtg.vertex_id != 0);
         // TODO: Legacy varyings
     }
     if (info.stores_indexed_attributes) {
