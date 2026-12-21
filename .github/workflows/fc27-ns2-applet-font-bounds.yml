@@ -1,0 +1,26 @@
+name: fc27-ns2-applet-font-bounds
+on:
+  push:
+    paths:
+      - .github/fc27_ns2_applet_font_bounds_trigger.txt
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply patches and push
+        run: |
+          set -euo pipefail
+          cat .github/fc27_ns2_applet_font_bounds.part0 | base64 -d | gunzip > /tmp/fc27_ns2_applet_font_bounds.diff
+          git apply --whitespace=nowarn /tmp/fc27_ns2_applet_font_bounds.diff
+          git config user.name "Freebuff"
+          git config user.email "noreply@freebuff.com"
+          git add \
+            encore-active/eden/src/core/hle/service/am/frontend/applet_web_browser.cpp \
+            encore-active/eden/tooling/active-tu-overrides.txt
+          git commit -m "fix(fc27/ns2): reject undersized shared font files (#3271)"
+          git rm -q .github/fc27_ns2_applet_font_bounds_trigger.txt .github/fc27_ns2_applet_font_bounds.part0 .github/workflows/fc27-ns2-applet-font-bounds.yml
+          git commit -m "chore: remove temporary fc27-ns2-applet-font-bounds workflow"
+          git push
