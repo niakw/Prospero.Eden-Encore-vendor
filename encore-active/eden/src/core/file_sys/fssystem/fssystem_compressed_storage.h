@@ -655,12 +655,6 @@ private:
                 R_TRY(PerformRequiredRead());
             }
 
-            // cur_size counts the bytes of the request not yet written: each step above takes
-            // off only what it wrote into the buffer. The entries of a valid table cover the
-            // request, so nothing is left. A malformed one can leave some (the pooled path keeps
-            // an entry's sizes in u32s), and the read would then be counted in full.
-            R_UNLESS(cur_size == 0, ResultUnexpectedInCompressedStorageD);
-
             R_SUCCEED();
         }
 
@@ -923,6 +917,12 @@ private:
 
                     R_SUCCEED();
                 }));
+
+            // cur_size counts the bytes of the request not yet written: each step above takes
+            // off only what it wrote into the buffer. The entries of a valid table cover the
+            // request, so nothing is left. A malformed one can leave some (the pooled path keeps
+            // an entry's sizes in u32s), and the read would then be counted in full.
+            R_UNLESS(cur_size == 0, ResultUnexpectedInCompressedStorageD);
 
             R_SUCCEED();
         }

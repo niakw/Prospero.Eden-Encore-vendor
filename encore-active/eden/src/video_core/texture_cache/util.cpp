@@ -584,11 +584,11 @@ void SwizzlePitchLinearImage(Tegra::MemoryManager& gpu_memory, GPUVAddr gpu_addr
 
     const u32 bytes_per_block = BytesPerBlock(info.format);
     const u32 row_length = copy.image_extent.width * bytes_per_block;
-    const u64 guest_offset_x = u64{copy.image_offset.x} * bytes_per_block;
+    const u64 guest_offset_x = static_cast<u64>(copy.image_offset.x) * bytes_per_block;
 
     for (u32 line = 0; line < copy.image_extent.height; ++line) {
         const u64 host_offset_y = u64{line} * info.pitch;
-        const u64 guest_offset_y = (u64{copy.image_offset.y} + line) * info.pitch;
+        const u64 guest_offset_y = (static_cast<u64>(copy.image_offset.y) + line) * info.pitch;
         const u64 guest_offset = guest_offset_x + guest_offset_y;
         gpu_memory.WriteBlockUnsafe(gpu_addr + guest_offset, memory.data() + host_offset_y,
                                     row_length);
