@@ -2406,6 +2406,9 @@ void TextureCacheRuntime::ReleaseMsaaScratchImage(VkImage image) {
 }
 
 void TextureCacheRuntime::TickFrame() {
+    if (astc_decoder_pass) {
+        astc_decoder_pass->FlushPending();
+    }
     static constexpr u32 MAX_UNUSED_SCRATCH_FRAMES = 60;
 #ifdef PS5_NATIVE
     ++gpu_retire_frame;

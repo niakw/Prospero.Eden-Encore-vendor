@@ -214,7 +214,8 @@ public:
     ~ASTCDecoderPass();
 
     // Explicit layer ranges record commands only; the staging owner must Finish
-    // before releasing or reusing their input. A zero count retains legacy submission.
+    // before releasing or reusing their input. A zero count queues whole-image
+    // decodes for one host submit; TickFrame flushes the remaining batch.
     void Assemble(Image& image, const StagingBufferRef& map,
                   std::span<const VideoCommon::SwizzleParameters> swizzles, bool native_tiling,
                   u32 first_layer = 0, u32 layer_count = 0);
@@ -223,12 +224,19 @@ public:
                         std::span<const VideoCommon::SwizzleParameters> swizzles,
                         std::span<const u32> layers, bool native_tiling);
 #endif
+    /// Submits decodes still sitting in the current command buffer. The present path already
+    /// submits that buffer, so this is a no-op once the frame has been flushed.
+    void FlushPending();
 
 private:
+    void SubmitQueuedDecodes();
+
     Scheduler& scheduler;
     StagingBufferPool& staging_buffer_pool;
     ComputePassDescriptorQueue& compute_pass_descriptor_queue;
     MemoryAllocator& memory_allocator;
+    u32 queued_decodes{};
+    size_t queued_bytes{};
 };
 
 class BlockLinearUnswizzle3DPass final : public ComputePass {
