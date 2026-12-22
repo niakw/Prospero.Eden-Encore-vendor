@@ -1,0 +1,29 @@
+name: fc27-lot45-vulkan-msaa-samples
+on:
+  push:
+    paths:
+      - .github/fc27_lot45_vulkan_msaa_samples_trigger.txt
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply patches and push
+        run: |
+          set -euo pipefail
+          cat .github/fc27_lot45_vulkan_msaa_samples.part* | base64 -d | gunzip > /tmp/fc27_lot45_vulkan_msaa_samples.diff
+          git apply --whitespace=nowarn /tmp/fc27_lot45_vulkan_msaa_samples.diff
+          git config user.name "Freebuff"
+          git config user.email "noreply@freebuff.com"
+          git add \
+            encore-active/eden/src/video_core/renderer_vulkan/vk_graphics_pipeline_cost.cpp \
+            encore-active/eden/src/video_core/renderer_vulkan/vk_rasterizer.h \
+            encore-active/eden/src/video_core/renderer_vulkan/vk_texture_cache.h \
+            encore-active/eden/src/video_core/renderer_vulkan/vk_texture_cache_cost.cpp \
+            encore-active/eden/src/video_core/renderer_vulkan/vulkan_rasterizer.cpp
+          git commit -m "fix(fc27/ns2): skip mismatched MSAA draws and align Vulkan framebuffer extents (#3715)"
+          git rm -q .github/fc27_lot45_vulkan_msaa_samples_trigger.txt .github/fc27_lot45_vulkan_msaa_samples.part* .github/workflows/fc27-lot45-vulkan-msaa-samples.yml
+          git commit -m "chore: remove temporary fc27-lot45-vulkan-msaa-samples workflow"
+          git push
