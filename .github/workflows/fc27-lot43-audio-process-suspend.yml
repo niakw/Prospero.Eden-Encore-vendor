@@ -1,0 +1,29 @@
+name: fc27-lot43-audio-process-suspend
+on:
+  push:
+    paths:
+      - .github/fc27_lot43_audio_process_suspend_trigger.txt
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply patches and push
+        run: |
+          set -euo pipefail
+          cat .github/fc27_lot43_audio_process_suspend.part* | base64 -d | gunzip > /tmp/fc27_lot43_audio_process_suspend.diff
+          git apply --whitespace=nowarn /tmp/fc27_lot43_audio_process_suspend.diff
+          git config user.name "Freebuff"
+          git config user.email "noreply@freebuff.com"
+          git add \
+            encore-active/eden/src/audio_core/adsp/apps/audio_renderer/audio_renderer.cpp \
+            encore-active/eden/src/audio_core/adsp/apps/audio_renderer/audio_renderer.h \
+            encore-active/eden/src/audio_core/adsp/apps/audio_renderer/command_buffer.h \
+            encore-active/eden/src/audio_core/renderer/system.cpp \
+            encore-active/eden/src/core/hle/kernel/k_process.h
+          git commit -m "fix(fc27/ns2): hold audio renderer voices while process is suspended (#3713)"
+          git rm -q .github/fc27_lot43_audio_process_suspend_trigger.txt .github/fc27_lot43_audio_process_suspend.part* .github/workflows/fc27-lot43-audio-process-suspend.yml
+          git commit -m "chore: remove temporary fc27-lot43-audio-process-suspend workflow"
+          git push
