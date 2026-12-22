@@ -501,12 +501,31 @@ Result FSP_SRV::OpenFileSystemWithPatch(OutInterface<IFileSystem> out_interface,
     R_UNLESS(type == FileSystemProxyType::Manual, FileSys::ResultNotImplemented);
     R_UNLESS(romfs_controller != nullptr, FileSys::ResultTargetNotFound);
 
-    const auto manual_romfs = romfs_controller->OpenPatchedRomFS(
-        open_program_id, FileSys::ContentRecordType::HtmlDocument);
-    R_UNLESS(manual_romfs != nullptr, FileSys::ResultTargetNotFound);
+    constexpr auto manual_type = FileSys::ContentRecordType::HtmlDocument;
+    auto manual_romfs = romfs_controller->OpenPatchedRomFS(open_program_id, manual_type);
+    if (manual_romfs == nullptr &&
+        FileSys::GetBaseTitleID(open_program_id) ==
+            FileSys::GetBaseTitleID(system.GetApplicationProcessProgramID())) {
+        // The application's own container, when the content provider does not list it.
+        system.GetAppLoader().ReadManualRomFS(manual_romfs);
+    }
+    if (const u64 switch1_id = FileSys::GetSwitch1ApplicationID(open_program_id);
+        manual_romfs == nullptr && switch1_id != open_program_id) {
+        // A NUP carries no manual. A Switch 2 Edition's is the Switch 1 application's, if the
+        // user has that one too.
+        manual_romfs = romfs_controller->OpenPatchedRomFS(switch1_id, manual_type);
+        if (manual_romfs != nullptr) {
+            LOG_INFO(Service_FS, "Using the manual of the Switch 1 application {:016X}",
+                     switch1_id);
+        }
+    }
 
-    const auto extracted_romfs = FileSys::ExtractRomFS(manual_romfs);
-    R_UNLESS(extracted_romfs != nullptr, FileSys::ResultTargetNotFound);
+    const auto extracted_romfs =
+        manual_romfs != nullptr ? FileSys::ExtractRomFS(manual_romfs) : nullptr;
+    if (extracted_romfs == nullptr) {
+        LOG_ERROR(Service_FS, "No manual found for {:016X}", open_program_id);
+        R_RETURN(FileSys::ResultTargetNotFound);
+    }
 
     *out_interface = std::make_shared<IFileSystem>(
         system, extracted_romfs, SizeGetter::FromStorageId(fsc, FileSys::StorageId::NandUser));
