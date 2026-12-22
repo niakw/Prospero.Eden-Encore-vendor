@@ -1430,20 +1430,40 @@ void MaxwellDMA::CopyBlockLinearToBlockLinear() {
 
     intermediate_buffer.resize_destructive(mid_buffer_size);
 
-    Tegra::Memory::GpuGuestMemory<u8, Tegra::Memory::GuestMemoryFlags::SafeRead> tmp_read_buffer(
-        memory_manager, regs.offset_in, src_size, &read_buffer);
-    Tegra::Memory::GpuGuestMemoryScoped<u8, Tegra::Memory::GuestMemoryFlags::SafeReadCachedWrite>
-        tmp_write_buffer(memory_manager, regs.offset_out, dst_size, &write_buffer);
+    // A copy over the whole destination surface writes every byte of it: as in
+    // CopyPitchToBlockLinear, the destination is not read first, so a GPU-written image there is
+    // not downloaded (with a wait for the host GPU) only to be overwritten. Monster Hunter Stories
+    // 3 copies a 2048x2048 depth surface over its shadow map so every frame.
+    const bool covers_full_surface = dst_x_offset == 0 && dst.origin.y.Value() == 0 &&
+                                     x_elements >= dst_width && regs.line_count >= dst.height &&
+                                     dst.depth == 1 && dst.layer == 0;
+    {
+        Tegra::Memory::GpuGuestMemory<u8, Tegra::Memory::GuestMemoryFlags::SafeRead>
+            tmp_read_buffer(memory_manager, regs.offset_in, src_size, &read_buffer);
 
-    UnswizzleSubrect(intermediate_buffer, tmp_read_buffer, bytes_per_pixel, src_width, src.height,
-                     src.depth, src_x_offset, src.origin.y, x_elements, regs.line_count,
-                     src.block_size.height, src.block_size.depth, pitch,
-                     memory_manager.UsesNativeTiling(), src.layer);
+        UnswizzleSubrect(intermediate_buffer, tmp_read_buffer, bytes_per_pixel, src_width,
+                         src.height, src.depth, src_x_offset, src.origin.y, x_elements,
+                         regs.line_count, src.block_size.height, src.block_size.depth, pitch,
+                         memory_manager.UsesNativeTiling(), src.layer);
 
-    SwizzleSubrect(tmp_write_buffer, intermediate_buffer, bytes_per_pixel, dst_width, dst.height,
-                   dst.depth, dst_x_offset, dst.origin.y, x_elements, regs.line_count,
-                   dst.block_size.height, dst.block_size.depth, pitch,
-                   memory_manager.UsesNativeTiling(), dst.layer);
+        const auto swizzle = [&](auto& tmp_write_buffer) {
+            SwizzleSubrect(tmp_write_buffer, intermediate_buffer, bytes_per_pixel, dst_width,
+                           dst.height, dst.depth, dst_x_offset, dst.origin.y, x_elements,
+                           regs.line_count, dst.block_size.height, dst.block_size.depth, pitch,
+                           memory_manager.UsesNativeTiling(), dst.layer);
+        };
+        if (covers_full_surface) {
+            Tegra::Memory::GpuGuestMemoryScoped<
+                u8, Tegra::Memory::GuestMemoryFlags::UnsafeReadCachedWrite>
+                tmp_write_buffer(memory_manager, regs.offset_out, dst_size, &write_buffer);
+            swizzle(tmp_write_buffer);
+        } else {
+            Tegra::Memory::GpuGuestMemoryScoped<
+                u8, Tegra::Memory::GuestMemoryFlags::SafeReadCachedWrite>
+                tmp_write_buffer(memory_manager, regs.offset_out, dst_size, &write_buffer);
+            swizzle(tmp_write_buffer);
+        }
+    }
 }
 
 void MaxwellDMA::ReleaseSemaphore() {

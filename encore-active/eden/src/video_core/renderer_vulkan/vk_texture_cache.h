@@ -669,6 +669,7 @@ private:
     VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
     u64 buffer_size = 0;
 
+    [[nodiscard]] VkFormat SwapRedBlueStorageFormat(VkFormat vk_format) const;
     VkComponentMapping swizzle_mapping{};
 
     bool supports_depth_comparison = false;
