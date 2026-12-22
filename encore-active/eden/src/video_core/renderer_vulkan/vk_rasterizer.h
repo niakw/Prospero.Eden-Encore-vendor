@@ -193,6 +193,11 @@ private:
 
     void FlushWork();
 
+    /// Records the parts of a clear asked for on `framebuffer`, one of the bound render targets'.
+    void ClearFramebuffer(Tegra::Engines::Maxwell3D::Regs& regs, u32 layer_count,
+                          const Framebuffer* framebuffer, bool use_color, bool use_depth,
+                          bool use_stencil);
+
     void UpdateDynamicStates(const GraphicsPipeline* prepared_pipeline = nullptr);
 
     void HandleTransformFeedback();
