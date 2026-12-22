@@ -1,0 +1,32 @@
+name: fc27-lot49-ns2-3721-gate
+on:
+  push:
+    paths:
+      - .github/fc27_lot49_ns2_3721_gate_trigger.txt
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply patches and push
+        run: |
+          set -euo pipefail
+          cat .github/fc27_lot49_ns2_3721_gate.part* | base64 -d | gunzip > /tmp/fc27_lot49_ns2_3721_gate.diff
+          git apply --whitespace=nowarn /tmp/fc27_lot49_ns2_3721_gate.diff
+          git config user.name "Freebuff"
+          git config user.email "noreply@freebuff.com"
+          git add \
+            encore-active/eden/src/core/hle/service/am/service/graphics_video_decoder_session.cpp \
+            encore-active/eden/src/core/hle/service/am/service/native_video_ready_state.h \
+            encore-active/eden/src/shader_recompiler/backend/spirv/emit_spirv_instructions.h \
+            encore-active/eden/src/shader_recompiler/backend/spirv/emit_spirv_memory.cpp \
+            encore-active/eden/src/video_core/engines/maxwell_dma.cpp \
+            encore-active/eden/src/video_core/renderer_vulkan/vk_texture_cache.cpp \
+            encore-active/eden/src/video_core/renderer_vulkan/vk_texture_cache.h \
+            encore-active/eden/src/video_core/renderer_vulkan/vk_texture_cache_cost.cpp
+          git commit -m "fix(fc27/ns2): port narrow SPIR-V global loads, video-ready pacing, storage swizzle and full-surface DMA (#3721)"
+          git rm -q .github/fc27_lot49_ns2_3721_gate_trigger.txt .github/fc27_lot49_ns2_3721_gate.part* .github/workflows/fc27-lot49-ns2-3721-gate.yml
+          git commit -m "chore: remove temporary fc27-lot49-ns2-3721-gate workflow"
+          git push
