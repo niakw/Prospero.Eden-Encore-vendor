@@ -40,7 +40,8 @@ bool WaitHostStalled(Tegra::Host1x::SyncpointManager& manager, u32 id, u32 value
             unstall();
         }
     } unstaller{unstall};
-    return manager.WaitHost(id, value, stop);
+    manager.WaitHost(id, value, stop);
+    return manager.IsReadyHost(id, value);
 }
 
 class nvhost_ctrl final : public nvdevice {

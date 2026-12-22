@@ -26,7 +26,7 @@
 #include <boost/container/small_vector.hpp>
 
 #include "common/alignment.h"
-#include "common/logging/log.h"
+#include "common/logging.h"
 #include "common/scope_exit.h"
 #include "common/settings.h"
 #include "common/slot_vector.h"
