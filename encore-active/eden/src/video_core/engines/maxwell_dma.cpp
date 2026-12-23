@@ -413,14 +413,77 @@ void MaxwellDMA::BindRasterizer(VideoCore::RasterizerInterface* rasterizer_) {
     rasterizer = rasterizer_;
 }
 
+void MaxwellDMA::WriteRegister(std::span<u32> registers, u32 method, u32 value) noexcept {
+    if (method >= registers.size()) {
+        return;
+    }
+    registers[method] = value;
+    constexpr u32 dst_origin_packed =
+        (offsetof(Regs, dst_params) + offsetof(DMA::Parameters, origin)) / sizeof(u32);
+    constexpr u32 src_origin_packed =
+        (offsetof(Regs, src_params) + offsetof(DMA::Parameters, origin)) / sizeof(u32);
+    constexpr u32 src_x_method = offsetof(Regs, src_origin_x) / sizeof(u32);
+    constexpr u32 src_y_method = offsetof(Regs, src_origin_y) / sizeof(u32);
+    constexpr u32 dst_x_method = offsetof(Regs, dst_origin_x) / sizeof(u32);
+    constexpr u32 dst_y_method = offsetof(Regs, dst_origin_y) / sizeof(u32);
+    switch (method) {
+    case dst_origin_packed:
+        registers[dst_x_method] = value & 0xFFFFU;
+        registers[dst_y_method] = value >> 16;
+        break;
+    case src_origin_packed:
+        registers[src_x_method] = value & 0xFFFFU;
+        registers[src_y_method] = value >> 16;
+        break;
+    case src_x_method:
+        registers[src_origin_packed] =
+            (registers[src_origin_packed] & 0xFFFF0000U) | (value & 0xFFFFU);
+        break;
+    case src_y_method:
+        registers[src_origin_packed] = (registers[src_origin_packed] & 0x0000FFFFU) | (value << 16);
+        break;
+    case dst_x_method:
+        registers[dst_origin_packed] =
+            (registers[dst_origin_packed] & 0xFFFF0000U) | (value & 0xFFFFU);
+        break;
+    case dst_y_method:
+        registers[dst_origin_packed] = (registers[dst_origin_packed] & 0x0000FFFFU) | (value << 16);
+        break;
+    default:
+        break;
+    }
+}
+
+void MaxwellDMA::SyncLegacyOrigins(std::span<u32> registers) noexcept {
+    constexpr u32 dst_origin_packed =
+        (offsetof(Regs, dst_params) + offsetof(DMA::Parameters, origin)) / sizeof(u32);
+    constexpr u32 src_origin_packed =
+        (offsetof(Regs, src_params) + offsetof(DMA::Parameters, origin)) / sizeof(u32);
+    constexpr u32 src_x_method = offsetof(Regs, src_origin_x) / sizeof(u32);
+    constexpr u32 src_y_method = offsetof(Regs, src_origin_y) / sizeof(u32);
+    constexpr u32 dst_x_method = offsetof(Regs, dst_origin_x) / sizeof(u32);
+    constexpr u32 dst_y_method = offsetof(Regs, dst_origin_y) / sizeof(u32);
+    if (registers[dst_x_method] == 0 && registers[dst_y_method] == 0 &&
+        registers[dst_origin_packed] != 0) {
+        registers[dst_x_method] = registers[dst_origin_packed] & 0xFFFFU;
+        registers[dst_y_method] = registers[dst_origin_packed] >> 16;
+    }
+    if (registers[src_x_method] == 0 && registers[src_y_method] == 0 &&
+        registers[src_origin_packed] != 0) {
+        registers[src_x_method] = registers[src_origin_packed] & 0xFFFFU;
+        registers[src_y_method] = registers[src_origin_packed] >> 16;
+    }
+}
+
 void MaxwellDMA::ConsumeSinkImpl(Core::System& system) {
     for (auto [method, value] : method_sink) {
         if (method >= NUM_REGS) {
             ASSERT_MSG(false, "Invalid deferred MaxwellDMA register");
             continue;
         }
-        regs.reg_array[method] = value;
+        WriteRegister(regs.reg_array, method, value);
     }
+    SyncLegacyOrigins(regs.reg_array);
     method_sink.clear();
 }
 
@@ -430,7 +493,7 @@ void MaxwellDMA::CallMethod(Core::System& system, u32 method, u32 method_argumen
         return;
     }
 
-    regs.reg_array[method] = method_argument;
+    WriteRegister(regs.reg_array, method, method_argument);
 
     if (method == offsetof(Regs, launch_dma) / sizeof(u32)) {
         Launch();
@@ -1034,6 +1097,8 @@ void MaxwellDMA::CopyBlockLinearToPitch() {
     src_operand.bytes_per_pixel = bytes_per_pixel;
     src_operand.params = regs.src_params;
     src_operand.address = regs.offset_in;
+    src_operand.origin_x = regs.src_origin_x;
+    src_operand.origin_y = regs.src_origin_y;
 
     DMA::BufferOperand dst_operand;
     // Widen before absolute value: s32 minimum cannot be negated in s32.
@@ -1067,6 +1132,7 @@ void MaxwellDMA::CopyBlockLinearToPitch() {
 
     // Deswizzle the input and copy it over.
     const DMA::Parameters& src_params = regs.src_params;
+    const u32 src_origin_y = regs.src_origin_y;
 
     const bool is_remapping = regs.launch_dma.remap_enable != 0;
 
@@ -1077,7 +1143,7 @@ void MaxwellDMA::CopyBlockLinearToPitch() {
 
     u32 width = src_params.width;
     u32 x_elements = regs.line_length_in;
-    u32 x_offset = src_params.origin.x;
+    u32 x_offset = regs.src_origin_x;
     u32 bpp_shift = 0U;
     if (!is_remapping) {
         bpp_shift = Common::FoldRight(
@@ -1101,7 +1167,7 @@ void MaxwellDMA::CopyBlockLinearToPitch() {
         x_elements == 0 || regs.line_count == 0 ||
         x_offset > width || x_elements > width - x_offset ||
         !DmaVolumeLinearRows(height, depth, src_params.layer,
-                             src_params.origin.y.Value(), regs.line_count,
+                             src_origin_y, regs.line_count,
                              destination_rows) ||
         static_cast<u64>(x_elements) * bytes_per_pixel > dst_operand.pitch) {
         LOG_WARNING(Render_OpenGL, "Invalid tiled-to-pitch DMA rectangle");
@@ -1153,7 +1219,7 @@ void MaxwellDMA::CopyBlockLinearToPitch() {
             u8, Tegra::Memory::GuestMemoryFlags::UnsafeReadCachedWrite>
             tmp_write_buffer(memory_manager, dst_operand.address, dst_size, &write_buffer);
         UnswizzleSubrect(tmp_write_buffer, source_snapshot, bytes_per_pixel, width,
-                         height, depth, x_offset, src_params.origin.y, x_elements,
+                         height, depth, x_offset, src_origin_y, x_elements,
                          regs.line_count, block_height, block_depth, dst_operand.pitch,
                          memory_manager.UsesNativeTiling(), src_params.layer);
         return;
@@ -1165,7 +1231,7 @@ void MaxwellDMA::CopyBlockLinearToPitch() {
         tmp_write_buffer(memory_manager, dst_operand.address, dst_size, &write_buffer);
 
     UnswizzleSubrect(tmp_write_buffer, tmp_read_buffer, bytes_per_pixel, width, height, depth,
-                     x_offset, src_params.origin.y, x_elements, regs.line_count, block_height,
+                     x_offset, src_origin_y, x_elements, regs.line_count, block_height,
                      block_depth, dst_operand.pitch,
                      memory_manager.UsesNativeTiling(), src_params.layer);
 }
@@ -1180,6 +1246,8 @@ void MaxwellDMA::CopyPitchToBlockLinear() {
     dst_operand.bytes_per_pixel = bytes_per_pixel;
     dst_operand.params = regs.dst_params;
     dst_operand.address = regs.offset_out;
+    dst_operand.origin_x = regs.dst_origin_x;
+    dst_operand.origin_y = regs.dst_origin_y;
     DMA::BufferOperand src_operand;
     src_operand.pitch = regs.pitch_in;
     src_operand.width = regs.line_length_in;
@@ -1208,12 +1276,13 @@ void MaxwellDMA::CopyPitchToBlockLinear() {
     }
 
     const auto& dst_params = regs.dst_params;
+    const u32 dst_origin_y = regs.dst_origin_y;
 
     const u32 base_bpp = !is_remapping ? 1U : num_remap_components * remap_components_size;
 
     u32 width = dst_params.width;
     u32 x_elements = regs.line_length_in;
-    u32 x_offset = dst_params.origin.x;
+    u32 x_offset = regs.dst_origin_x;
     u32 bpp_shift = 0U;
     if (!is_remapping) {
         bpp_shift = Common::FoldRight(
@@ -1234,7 +1303,7 @@ void MaxwellDMA::CopyPitchToBlockLinear() {
     // CalculateSize/SwizzleSubrect. Their Z-slice strides are full-height,
     // even when only a subrectangle of each slice is copied.
     constexpr u64 MAX_SOFTWARE_TILED_DMA_BYTES = u64{64} << 20;
-    const u64 origin_y = dst_params.origin.y.Value();
+    const u64 origin_y = dst_origin_y;
     const u64 lines_per_slice = origin_y < height ? height - origin_y : 0;
     if (bytes_per_pixel == 0 || width == 0 || height == 0 || depth == 0 ||
         x_elements == 0 || regs.line_count == 0 || regs.pitch_in <= 0 ||
@@ -1297,7 +1366,7 @@ void MaxwellDMA::CopyPitchToBlockLinear() {
             u8, Tegra::Memory::GuestMemoryFlags::UnsafeReadCachedWrite>
             tmp_write_buffer(memory_manager, dst_addr, dst_size, &write_buffer);
         SwizzleSubrect(tmp_write_buffer, source_snapshot, bytes_per_pixel, width,
-                       height, depth, x_offset, dst_params.origin.y, x_elements,
+                       height, depth, x_offset, dst_origin_y, x_elements,
                        regs.line_count, block_height, block_depth, regs.pitch_in,
                        memory_manager.UsesNativeTiling(), dst_params.layer);
         return;
@@ -1309,7 +1378,7 @@ void MaxwellDMA::CopyPitchToBlockLinear() {
 
     //  If the input is linear and the output is tiled, swizzle the input and copy it over.
     SwizzleSubrect(tmp_write_buffer, tmp_read_buffer, bytes_per_pixel, width, height, depth,
-                   x_offset, dst_params.origin.y, x_elements, regs.line_count, block_height,
+                   x_offset, dst_origin_y, x_elements, regs.line_count, block_height,
                    block_depth, regs.pitch_in,
                    memory_manager.UsesNativeTiling(), dst_params.layer);
 }

@@ -2547,8 +2547,8 @@ std::pair<typename TextureCache<P>::Image*, BufferImageCopy> TextureCache<P>::Dm
     const auto convert = [old_bpp = image_operand.bytes_per_pixel, bpp](u32 value) {
         return (old_bpp * value) / bpp;
     };
-    const u32 base_x = convert(image_operand.params.origin.x.Value());
-    const u32 base_y = image_operand.params.origin.y.Value();
+    const u32 base_x = convert(image_operand.OriginX());
+    const u32 base_y = image_operand.OriginY();
     const u32 length_x = convert(copy_info.length_x);
     const u32 length_y = copy_info.length_y;
 
