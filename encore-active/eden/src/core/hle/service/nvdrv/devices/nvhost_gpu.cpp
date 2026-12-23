@@ -1393,7 +1393,17 @@ NvResult nvhost_gpu::SubmitGPFIFOImpl(IoctlSubmitGpfifo& params, Tegra::CommandL
             return NvResult::BadParameter;
         }
 
-        if (!syncpoint_manager.IsFenceSignalled(params.fence)) {
+        // A legacy fence wait must not synthesize a GPU wait on an
+        // unallocated syncpoint: no submission can ever advance it, so the
+        // command list would stall forever. Keep the normal wait for an
+        // allocated syncpoint and log only bounded scalar fields otherwise.
+        if (!syncpoint_manager.IsSyncpointAllocated(params.fence.id)) {
+            if (params.fence.value != 0) {
+                LOG_WARNING(Service_NVDRV,
+                            "SubmitGPFIFO waiting on unallocated syncpoint id={} value={}",
+                            params.fence.id, params.fence.value);
+            }
+        } else if (!syncpoint_manager.IsFenceSignalled(params.fence)) {
             push_gpu_entries(Tegra::CommandList{BuildWaitCommandList(params.fence)});
         }
     }
