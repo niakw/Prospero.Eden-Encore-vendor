@@ -338,8 +338,9 @@ private:
         if (sample <= 32 || (sample & (sample - 1)) == 0) {
 #ifdef PS5_NATIVE
             std::fprintf(stderr,
-                "EDEN_NS2_SYNCPT_QUERY sample=%u id=%u guest=%llu retired=%u\n",
-                sample, syncpoint, static_cast<unsigned long long>(value),
+                "EDEN_NS2_SYNCPT_QUERY sample=%llu id=%u guest=%llu retired=%u\n",
+                static_cast<unsigned long long>(sample), syncpoint,
+                static_cast<unsigned long long>(value),
                 syncpoint < HostSyncpoints
                     ? system.Host1x().GetSyncpointManager().GetHostSyncpointValue(syncpoint)
                     : 0U);
