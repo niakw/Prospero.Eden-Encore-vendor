@@ -45,12 +45,6 @@ namespace {
 constexpr u32 ASTC_BINDING_INPUT_BUFFER = 0;
 constexpr u32 ASTC_BINDING_OUTPUT_IMAGE = 1;
 constexpr size_t ASTC_NUM_BINDINGS = 2;
-// Whole-image decodes record into the current command buffer. Their staging maps stay owned
-// until the GPU finishes that buffer's tick (IsFree), so several can share one submit; the
-// input is not reused while the tick is still current. Cap queued staging bytes so the
-// pool's retirement pass is not starved by unsubmitted maps.
-constexpr u32 ASTC_FLUSH_BATCH = 8;
-constexpr size_t MAX_QUEUED_ASTC_BYTES = size_t{16} << 20;
 
 template <size_t size>
 inline constexpr VkPushConstantRange COMPUTE_PUSH_CONSTANT_RANGE{
@@ -665,32 +659,8 @@ void ASTCDecoderPass::Assemble(Image& image, const StagingBufferRef& map,
     }
     // Explicit layer batches are retired by the staging owner before reuse.
     if (layer_count == 0) {
-        ++queued_decodes;
-        queued_bytes += map.mapped_span.size();
-        if (queued_decodes >= ASTC_FLUSH_BATCH || queued_bytes >= MAX_QUEUED_ASTC_BYTES) {
-            SubmitQueuedDecodes();
-        }
+        scheduler.Finish();
     }
-}
-
-void ASTCDecoderPass::FlushPending() {
-    if (queued_decodes == 0) {
-        return;
-    }
-    // Present already called Scheduler::Flush on this command buffer. Another Flush would be
-    // empty; only the queue bookkeeping remains.
-    if (!scheduler.RecordedSinceSubmit()) {
-        queued_decodes = 0;
-        queued_bytes = 0;
-        return;
-    }
-    SubmitQueuedDecodes();
-}
-
-void ASTCDecoderPass::SubmitQueuedDecodes() {
-    queued_decodes = 0;
-    queued_bytes = 0;
-    scheduler.Flush();
 }
 
 constexpr u32 BL3D_BINDING_INPUT_BUFFER  = 0;
