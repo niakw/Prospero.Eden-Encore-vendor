@@ -1310,6 +1310,14 @@ void Puller::CallNative3D(DmaPusher& pusher, u32 method,
         // without exposing guest addresses or dumping macro code.
         const char* native_dma_rejection = nullptr;
         Tegra::NativeMmeCbufWriteOverlay staged_cbuf_writes;
+        // TU104/Ampere MME_DMA_WRITE and MME_DMA_REDUCTION write guest memory.
+        // Stage those spans until the whole macro validates, like register
+        // methods, so a late rejection never publishes partial guest writes.
+        struct StagedGuestWrite {
+            GPUVAddr address{};
+            std::vector<u32> words;
+        };
+        std::vector<StagedGuestWrite> staged_guest_writes;
         const auto mme_dma_effect =
             [&](u32 address, u32 count, std::vector<u32>& fifo,
                 Tegra::NativeAmpereMacroState::DataRam& dram,
@@ -1349,8 +1357,107 @@ void Puller::CallNative3D(DmaPusher& pusher, u32 method,
                 constexpr u32 DataRamAddress = 0x156;
                 constexpr u32 DmaRead = 0x157;
                 constexpr u32 DmaReadFifoed = 0x158;
-                if (address != DmaRead && address != DmaReadFifoed)
+                constexpr u32 DmaWrite = 0x159;
+                constexpr u32 DmaReduction = 0x15a;
+                constexpr u32 DmaSync = 0x15c;
+                if (address != DmaRead && address != DmaReadFifoed &&
+                    address != DmaWrite && address != DmaReduction &&
+                    address != DmaSync)
                     return true;
+                if (address == DmaSync) {
+                    // MME_DMA_SYNC writes the method argument into data RAM.
+                    const std::size_t ram = staged_read(DataRamAddress);
+                    if (ram < dram.size()) {
+                        before_dram_write();
+                        dram[ram] = count;
+                    }
+                    return true;
+                }
+                const GPUVAddr dest =
+                    (GPUVAddr{staged_read(MemAddressA) & 0x1ffffffU} << 32) |
+                    staged_read(MemAddressB);
+                if (address == DmaWrite) {
+                    constexpr u32 MaxDmaWords = 0x1000;
+                    const std::size_t words =
+                        (std::min)(std::size_t{count}, std::size_t{MaxDmaWords});
+                    const std::size_t bytes = words * sizeof(u32);
+                    if (bytes == 0)
+                        return true;
+                    if (!pusher.memory_manager.IsFullyMappedRange(dest, bytes)) {
+                        native_dma_rejection = "MME DMA write guest range unmapped";
+                        return false;
+                    }
+                    const std::size_t ram = staged_read(DataRamAddress);
+                    StagedGuestWrite write{dest, std::vector<u32>(words, 0)};
+                    for (std::size_t i = 0; i < words; ++i) {
+                        write.words[i] = ram + i < dram.size() ? dram[ram + i] : 0U;
+                    }
+                    staged_guest_writes.emplace_back(std::move(write));
+                    return true;
+                }
+                if (address == DmaReduction) {
+                    const bool is_64 = ((count >> 8) & 1U) != 0;
+                    const std::size_t bytes = is_64 ? sizeof(u64) : sizeof(u32);
+                    if (!pusher.memory_manager.IsFullyMappedRange(dest, bytes)) {
+                        native_dma_rejection = "MME DMA reduction guest range unmapped";
+                        return false;
+                    }
+                    // Retire queued query/conditional writes and any GPU-dirty
+                    // buffer covering the scalar before read-modify-write.
+                    const GPUVAddr probe_start =
+                        dest - (std::min)(dest, GPUVAddr{15});
+                    const std::size_t probe_bytes =
+                        bytes + static_cast<std::size_t>(dest - probe_start);
+                    if (pusher.memory_manager.IsMemoryDirty(
+                            probe_start, probe_bytes, VideoCommon::CacheType::QueryCache)) {
+                        pusher.memory_manager.FlushRegion(
+                            probe_start, probe_bytes, VideoCommon::CacheType::QueryCache);
+                        pusher.system.GPU().Renderer().ReadRasterizer()->ReleaseFences(true);
+                    }
+                    if (pusher.memory_manager.IsMemoryDirty(
+                            dest, bytes, VideoCommon::CacheType::BufferCache)) {
+                        pusher.memory_manager.FlushRegion(
+                            dest, bytes, VideoCommon::CacheType::BufferCache);
+                    }
+                    std::array<u32, 2> current{};
+                    pusher.memory_manager.ReadBlock(dest, current.data(), bytes);
+                    // Preserve same-macro read-after-write against DMA writes
+                    // staged earlier in this invocation.
+                    auto* const current_bytes = reinterpret_cast<u8*>(current.data());
+                    for (const auto& staged : staged_guest_writes) {
+                        for (std::size_t i = 0; i < staged.words.size(); ++i) {
+                            const GPUVAddr word_address =
+                                staged.address + GPUVAddr{i} * sizeof(u32);
+                            for (std::size_t b = 0; b < sizeof(u32); ++b) {
+                                const GPUVAddr at = word_address + GPUVAddr{b};
+                                if (at < dest || at >= dest + GPUVAddr{bytes})
+                                    continue;
+                                current_bytes[static_cast<std::size_t>(at - dest)] =
+                                    static_cast<u8>(staged.words[i] >> (b * 8));
+                            }
+                        }
+                    }
+                    const u32 ram = staged_read(DataRamAddress);
+                    StagedGuestWrite write{dest, {}};
+                    if (is_64) {
+                        const u64 lo = ram < dram.size() ? dram[ram] : 0U;
+                        const u64 hi = ram + 1 < dram.size() ? dram[ram + 1] : 0U;
+                        const u64 operand = lo | (hi << 32);
+                        const u64 cur = u64{current[0]} | (u64{current[1]} << 32);
+                        const u64 updated =
+                            Tegra::TuringMacroInterpreter::ApplyDmaReduction<u64, s64>(
+                                count, cur, operand);
+                        write.words = {static_cast<u32>(updated), static_cast<u32>(updated >> 32)};
+                    } else {
+                        const u32 operand = ram < dram.size() ? dram[ram] : 0U;
+                        const u32 updated =
+                            Tegra::TuringMacroInterpreter::ApplyDmaReduction<u32, s32>(
+                                count, current[0], operand);
+                        write.words = {updated};
+                    }
+                    staged_guest_writes.emplace_back(std::move(write));
+                    return true;
+                }
 
                 // TU104 MME_MEM_ADDRESS_A encodes the high GPU VA bits
                 // through bit 24 (Lichii/Mesa). Do not truncate to the
@@ -1554,6 +1661,27 @@ void Puller::CallNative3D(DmaPusher& pusher, u32 method,
             }
             fail(detail.data());
             return;
+        }
+        if (!staged_guest_writes.empty()) {
+            try {
+                for (const auto& staged : staged_guest_writes) {
+                    const std::size_t bytes = staged.words.size() * sizeof(u32);
+                    if (bytes && !pusher.memory_manager.IsFullyMappedRange(
+                                     staged.address, bytes)) {
+                        fail("MME DMA write guest mapping changed");
+                        return;
+                    }
+                }
+                for (const auto& staged : staged_guest_writes) {
+                    const std::size_t bytes = staged.words.size() * sizeof(u32);
+                    if (bytes)
+                        pusher.memory_manager.WriteBlock(
+                            staged.address, staged.words.data(), bytes);
+                }
+            } catch (...) {
+                fail("MME DMA guest write commit exception");
+                return;
+            }
         }
         native_macro_method=0;
         native_parameters.clear();
