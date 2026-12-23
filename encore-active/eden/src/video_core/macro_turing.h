@@ -7,7 +7,9 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cstddef>
 #include <cstdint>
+#include <type_traits>
 #include <span>
 #include <utility>
 #include <string_view>
@@ -19,11 +21,32 @@ namespace Tegra {
 class TuringMacroInterpreter {
 public:
     using Word = std::uint32_t;
+    // Strict per-invocation interpreter ceiling. A TU104 instruction has at
+    // most two method outputs; staging uses this same bound, not a smaller
+    // unrelated cap that can abort an otherwise valid guest MME program.
+    static constexpr Word MaxSteps = 1000000;
     struct Result {
         bool success;
         Word pc;
         std::size_t consumed;
         std::string_view error;
+        // Only populated when the 1M-instruction safety ceiling is reached.
+        // No per-step tracing, guest code dump, or change to accepted macros.
+        Word loop_remaining{};
+        Word loop_first{};
+        Word loop_last{};
+        std::array<Word, 2> pc_ops{};
+        std::array<Word, 2> pc_immediates{};
+        // Fatal-only ALU detail for the first rejected operation. This keeps
+        // the reason bounded while exposing the computed operands of a data
+        // RAM bounds failure (for example macro 0xe08 PC 0xf DWRITE).
+        Word failure_op{};
+        Word failure_lane{};
+        Word failure_src_a{};
+        Word failure_src_b{};
+        Word failure_imm{};
+        Word failure_x{};
+        Word failure_y{};
     };
 
     // One instruction's fields, decoded once and reused while its words stay the same (macro
@@ -76,13 +99,18 @@ public:
         return d;
     }
 
-    template <typename Read, typename Emit>
+    // A staged owner supplies before_dram_write for lazy rollback snapshots.
+    // Ordinary calls pass no callback and keep the original hot path.
     // `parameters` is the load FIFO; `emit` may append to it (MME_DMA_READ_FIFOED).
+    template <typename Read, typename Emit, typename BeforeDramWrite = std::nullptr_t>
     Result Execute(std::span<const Word> code, Word start,
-                   std::vector<Word>& parameters, Read read, Emit emit) {
+                   std::vector<Word>& parameters, Read read, Emit emit,
+                   [[maybe_unused]] BeforeDramWrite before_dram_write = nullptr) {
         std::array<Word, 24> regs{};
         Word initialized{}, carry{}, method{}, increment{};
         Word pc = start, loop_count{}, loop_start{}, loop_end{};
+        Word failure_op{}, failure_lane{}, failure_src_a{}, failure_src_b{};
+        Word failure_imm{}, failure_x{}, failure_y{};
         std::size_t consumed{};
         bool end_next{}, stopped{};
         std::string_view error;
@@ -92,7 +120,7 @@ public:
         reread_data_ram = false;
         data_ram_reads.clear();
         data_ram_writes.clear();
-        for (Word steps = 0; steps < 1000000; ++steps) {
+        for (Word steps = 0; steps < MaxSteps; ++steps) {
             if (static_cast<std::size_t>(pc) * 3 + 2 >= code.size()) {
                 fail("instruction outside uploaded RAM");
                 break;
@@ -125,18 +153,16 @@ public:
                 }
             };
             const Word mask = d.pred_mode ? (get(d.pred_reg, 0) ? d.mask_true : d.mask_false) : 15;
-            std::array<Word, 2> xs{}, ys{};
-            for (Word lane = 0; lane < 2; ++lane) {
-                if (mask & (1U << lane)) {
-                    xs[lane] = get(d.src_a[lane], lane);
-                    ys[lane] = get(d.src_b[lane], lane);
-                }
-            }
+            // Mesa mme_tu104_sim_core executes ALU0 before ALU1 and reads
+            // each lane's sources at execution. ALU1 can use an ALU0
+            // destination from this SAME 96-bit instruction. Pre-reading both
+            // lanes instead used stale Rn and could alter a loop/branch.
             Word next_pc = pc + 1;
             bool branch_cancels_end{};
             for (Word lane = 0; lane < 2 && error.empty(); ++lane) {
                 if (!(mask & (1U << lane))) continue;
-                const Word x = xs[lane], y = ys[lane];
+                const Word x = get(d.src_a[lane], lane);
+                const Word y = get(d.src_b[lane], lane);
                 const Word imm = d.imm[lane];
                 Word value{};
                 const auto condition = [&](Word comparison) {
@@ -205,7 +231,12 @@ public:
                     }
                     break;
                 case 30:
-                    if (x >= active_dram->size()) { fail("data RAM read out of bounds"); break; }
+                    if (x >= active_dram->size()) {
+                        failure_op = d.op[lane]; failure_lane = lane;
+                        failure_src_a = d.src_a[lane]; failure_src_b = d.src_b[lane];
+                        failure_imm = imm; failure_x = x; failure_y = y;
+                        fail("data RAM read out of bounds"); break;
+                    }
                     value = (*active_dram)[x];
                     if (std::ranges::find(data_ram_writes, x, &DataRamAccess::first) != data_ram_writes.end()) {
                         reread_data_ram = true;
@@ -213,7 +244,14 @@ public:
                     data_ram_reads.emplace_back(x, value);
                     break;
                 case 31:
-                    if (x >= active_dram->size()) { fail("data RAM write out of bounds"); break; }
+                    if (x >= active_dram->size()) {
+                        failure_op = d.op[lane]; failure_lane = lane;
+                        failure_src_a = d.src_a[lane]; failure_src_b = d.src_b[lane];
+                        failure_imm = imm; failure_x = x; failure_y = y;
+                        fail("data RAM write out of bounds"); break;
+                    }
+                    if constexpr (!std::is_same_v<BeforeDramWrite, std::nullptr_t>)
+                        before_dram_write();
                     (*active_dram)[x] = y;
                     data_ram_writes.emplace_back(x, y);
                     break;
@@ -250,11 +288,68 @@ public:
             if (loop_count && pc == loop_end) { --loop_count; next_pc = loop_start + 1; }
             pc = next_pc;
         }
-        if (error.empty()) error = "instruction limit exceeded";
-        return {false, pc, consumed, error};
+        if (error.empty()) {
+            // The console's identical 0xe18/PC 0x64 failures cannot tell a
+            // legitimate oversized native LOOP from a self-branch or wrong
+            // uploaded code. Preserve just the terminal control-flow state:
+            // a single fatal receipt, with no guest instruction words.
+            Result rejected{false, pc, consumed, "instruction limit exceeded"};
+            rejected.loop_remaining = loop_count;
+            rejected.loop_first = loop_start;
+            rejected.loop_last = loop_end;
+            if (static_cast<std::size_t>(pc) * 3 + 2 < code.size()) {
+                const Decoded next = Decode(
+                    {code[pc * 3 + 2], code[pc * 3 + 1], code[pc * 3]});
+                rejected.pc_ops = next.op;
+                rejected.pc_immediates = next.imm;
+            }
+            return rejected;
+        }
+        Result rejected{false, pc, consumed, error};
+        rejected.failure_op = failure_op;
+        rejected.failure_lane = failure_lane;
+        rejected.failure_src_a = failure_src_a;
+        rejected.failure_src_b = failure_src_b;
+        rejected.failure_imm = failure_imm;
+        rejected.failure_x = failure_x;
+        rejected.failure_y = failure_y;
+        return rejected;
     }
 
     using DataRam = std::array<Word, 0xc00>;
+
+    /// Applies an Ampere MME_DMA_REDUCTION (method 0x15a): bits 2:0 select the op
+    /// (ADD/MIN/MAX/INC/DEC/AND/OR/XOR), bits 5:4 select the format (0=unsigned, 1=signed).
+    template <typename Unsigned, typename Signed>
+    static constexpr Unsigned ApplyDmaReduction(Word control, Unsigned current,
+                                                Unsigned operand) noexcept {
+        const Word op = control & 7;
+        const bool is_signed = ((control >> 4) & 3) == 1;
+        switch (op) {
+        case 0: // ADD
+            return current + operand;
+        case 1: // MIN
+            return is_signed ? static_cast<Unsigned>(std::min(static_cast<Signed>(current),
+                                                              static_cast<Signed>(operand)))
+                             : std::min(current, operand);
+        case 2: // MAX
+            return is_signed ? static_cast<Unsigned>(std::max(static_cast<Signed>(current),
+                                                              static_cast<Signed>(operand)))
+                             : std::max(current, operand);
+        case 3: // INC (wrapping at operand)
+            return current >= operand ? Unsigned{0} : current + 1;
+        case 4: // DEC (wrapping at operand)
+            return (current == 0 || current > operand) ? operand : current - 1;
+        case 5: // AND
+            return current & operand;
+        case 6: // OR
+            return current | operand;
+        case 7: // XOR
+            return current ^ operand;
+        default:
+            return current;
+        }
+    }
     DataRam dram{};
     // The data RAM DREAD/DWRITE use: a channel's own copy when the caller sets one. Macro code is
     // shared by the channels of a process, but each channel keeps its own data RAM (title 1's

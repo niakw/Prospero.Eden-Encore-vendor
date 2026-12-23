@@ -14,7 +14,6 @@
 #include "video_core/textures/decoders.h"
 
 using VideoCore::Surface::BytesPerBlock;
-using VideoCore::Surface::PixelFormatFromRenderTargetFormat;
 
 namespace Tegra::Engines {
 
@@ -37,7 +36,10 @@ void Fermi2D::BindRasterizer(VideoCore::RasterizerInterface* rasterizer_) {
 }
 
 void Fermi2D::CallMethod(Core::System& system, u32 method, u32 method_argument, bool is_last_call) {
-    ASSERT_MSG(method < Regs::NUM_REGS, "Invalid Fermi2D register, increase the size of the Regs structure");
+    if (method >= Regs::NUM_REGS) {
+        LOG_DEBUG(HW_GPU, "Ignoring Fermi2D method {:#x} past the register file", method);
+        return;
+    }
     regs.reg_array[method] = method_argument;
 
     if (method == FERMI2D_REG_INDEX(pixels_from_memory.src_y0) + 1) {
@@ -53,7 +55,9 @@ void Fermi2D::CallMultiMethod(Core::System& system, u32 method, const u32* base_
 
 void Fermi2D::ConsumeSinkImpl(Core::System& system) {
     for (auto [method, value] : method_sink) {
-        regs.reg_array[method] = value;
+        if (method < Regs::NUM_REGS) {
+            regs.reg_array[method] = value;
+        }
     }
     method_sink.clear();
 }
@@ -67,10 +71,32 @@ void Fermi2D::Blit() {
     UNIMPLEMENTED_IF_MSG(regs.src.depth != 1, "Source depth is not one");
     UNIMPLEMENTED_IF_MSG(regs.clip_enable != 0, "Clipped blit enabled");
 
+    // Copies cannot infer a physical pixel size from an undecodable format.
+    const auto src_pixel_format =
+        VideoCore::Surface::TryPixelFormatFromRenderTargetFormat(regs.src.format);
+    const auto dst_pixel_format =
+        VideoCore::Surface::TryPixelFormatFromRenderTargetFormat(regs.dst.format);
+    if (!src_pixel_format || !dst_pixel_format) {
+        return;
+    }
     const auto& args = regs.pixels_from_memory;
     constexpr s64 null_derivative = 1ULL << 32;
     Surface src = regs.src;
-    const auto bytes_per_pixel = BytesPerBlock(PixelFormatFromRenderTargetFormat(src.format));
+    const auto bytes_per_pixel = BytesPerBlock(*src_pixel_format);
+    // Reject empty backing surfaces before either GPU delegation or software
+    // conversion. A pitch-linear width register may exceed the row pitch;
+    // preserve that supported alignment path, but require one complete pixel.
+    const auto valid_surface = [](const Surface& surface, u32 bpp) {
+        return bpp != 0 && surface.height != 0 &&
+               (surface.linear == MemoryLayout::Pitch ? surface.pitch >= bpp
+                                                      : surface.width != 0);
+    };
+    const auto dst_bytes_per_pixel = BytesPerBlock(*dst_pixel_format);
+    if (!valid_surface(src, bytes_per_pixel) ||
+        !valid_surface(regs.dst, dst_bytes_per_pixel) ||
+        args.dst_width == 0 || args.dst_height == 0) {
+        return;
+    }
     const bool delegate_to_gpu = src.width > 512 && src.height > 512 && bytes_per_pixel <= 8 &&
                                  src.format != regs.dst.format;
 

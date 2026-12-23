@@ -32,8 +32,11 @@ BlitScreen::BlitScreen(Tegra::MaxwellDeviceMemoryManager& device_memory_, const 
 BlitScreen::~BlitScreen() = default;
 
 void BlitScreen::WaitIdle(const Device& device) {
-    present_manager.WaitPresent();
+    // Present() can enqueue into the presenter from a deferred scheduler
+    // callback. Publish and finish those callbacks before checking whether
+    // the present queue is empty, otherwise WaitPresent can return early.
     scheduler.Finish();
+    present_manager.WaitPresent();
     device.GetLogical().WaitIdle();
 }
 
@@ -123,9 +126,21 @@ void BlitScreen::DrawToFrame(const Device& device, RasterizerVulkan& rasterizer,
 
     if (resource_update_required) {
         WaitIdle(device);
+        // Offscreen capture frames own their image and view, but their
+        // framebuffer was created against the OLD window-adapt render pass.
+        // Destroy it before replacing that pass, then rebind the same image
+        // view to the new compatible pass. RecreateFrame is WSI-owned and
+        // must never replace a screenshot/applet capture image.
+        if (target == FrameTarget::Capture) {
+            frame->framebuffer.reset();
+        }
         SetWindowAdaptPass(device);
 
-        if (presentation_recreate_required) {
+        if (target == FrameTarget::Capture) {
+            frame->framebuffer = CreateFramebuffer(
+                device, *frame->image_view,
+                VkExtent2D{frame->width, frame->height}, window_adapt->GetRenderPass());
+        } else if (presentation_recreate_required) {
             present_manager.RecreateFrame(frame, layout.width, layout.height, swapchain_view_format,
                                           window_adapt->GetRenderPass());
         }
@@ -138,11 +153,24 @@ void BlitScreen::DrawToFrame(const Device& device, RasterizerVulkan& rasterizer,
         .height = layout.screen.GetHeight(),
     };
 
-    if (layers.size() != framebuffers.size()) {
-        layers.clear();
-        for (size_t i = 0; i < framebuffers.size(); ++i) {
+    // Layer descriptor pools, staging images and views can still be in use by
+    // previously submitted frames. A transient VI2 layer-stack contraction
+    // must not destroy them before the GPU has retired those submissions.
+    // The draw consumes exactly framebuffers.size() layers, so retain unused
+    // layers and grow in place without draining normal HUD transitions.
+    constexpr size_t kMaxRetainedLayers = 8;
+    if (layers.size() < framebuffers.size()) {
+        for (size_t i = layers.size(); i < framebuffers.size(); ++i) {
             layers.emplace_back(device, memory_allocator, scheduler, device_memory, image_count,
                                 window_size, window_adapt->GetDescriptorSetLayout(), filters);
+        }
+    } else if (layers.size() > kMaxRetainedLayers &&
+               layers.size() > framebuffers.size()) {
+        // Reclaim atypically large stacks only after their pending Vulkan
+        // readers have completed. Never cap or skip active guest layers.
+        WaitIdle(device);
+        while (layers.size() > framebuffers.size()) {
+            layers.pop_back();
         }
     }
 

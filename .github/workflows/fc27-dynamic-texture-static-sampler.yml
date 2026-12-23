@@ -8,7 +8,10 @@ on:
       - 'encore-active/eden/src/video_core/renderer_vulkan/vk_compute_pipeline_cost.cpp'
       - 'encore-active/eden/src/video_core/renderer_vulkan/vk_pipeline_cache_cost.cpp'
       - 'tests/fc27_dynamic_texture_static_sampler_host.py'
+      - 'tests/fc27_bindless_zero_mask_host.py'
+      - 'tests/fc27_wide_cbuf_lane_host.py'
       - 'tests/native_msaa_handle_receipt.py'
+      - 'tests/ns1_rasterizer_post_mesh_successor.py'
       - 'tests/fc27_xmad_pointer_fold_host.py'
       - 'tests/ns1_r23_35_attribute_handle.py'
       - 'tests/ns1_r23_58_bindless_phi.py'
@@ -22,6 +25,8 @@ on:
       - 'encore-active/eden/src/video_core/renderer_vulkan/vk_compute_pipeline_cost.cpp'
       - 'encore-active/eden/src/video_core/renderer_vulkan/vk_pipeline_cache_cost.cpp'
       - 'tests/fc27_dynamic_texture_static_sampler_host.py'
+      - 'tests/fc27_bindless_zero_mask_host.py'
+      - 'tests/fc27_wide_cbuf_lane_host.py'
       - 'tests/fc27_xmad_pointer_fold_host.py'
       - 'tests/ns1_r23_35_attribute_handle.py'
       - 'tests/ns1_r23_58_bindless_phi.py'
@@ -42,6 +47,8 @@ jobs:
       - run: |
           set -eu
           python3 -B tests/fc27_dynamic_texture_static_sampler_host.py
+          python3 -B tests/fc27_bindless_zero_mask_host.py
+          python3 -B tests/fc27_wide_cbuf_lane_host.py
           python3 -B tests/fc27_xmad_pointer_fold_host.py
           python3 -B tests/ns1_r23_35_attribute_handle.py
           python3 -B tests/ns1_r23_58_bindless_phi.py

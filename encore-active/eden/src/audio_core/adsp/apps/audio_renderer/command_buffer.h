@@ -20,6 +20,7 @@ struct CommandBuffer {
     u64 applet_resource_user_id{};
     Kernel::KProcess* process{};
     bool reset_buffer{};
+    bool suspended{}; ///< Output silence; the rest is unset
     // Set by the DSP
     u32 remaining_command_count{};
     u64 render_time_taken_us{};

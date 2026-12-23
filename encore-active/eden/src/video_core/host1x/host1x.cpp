@@ -53,6 +53,13 @@ void Host1x::StartDevice(s32 fd, ChannelType type, u32 syncpt) {
     // Do not destroy a variant while another service thread is enqueuing
     // onto its CDMA worker. The lock spans Shutdown + variant replacement.
     std::scoped_lock lk{device_dispatch_mutexes[static_cast<std::size_t>(fd)]};
+    {
+        std::scoped_lock devices_lock{devices_mutex};
+        if (devices_stopped) {
+            // Shutting down: a device started now would outlive what its lists use.
+            return;
+        }
+    }
     // A repeated Open on a recycled FD also destroys the old variant.
     // Quiesce it first so its jthread cannot access freed decoder state.
     if (type == ChannelType::NvDec || type == ChannelType::VIC) {
@@ -89,6 +96,12 @@ void Host1x::StopDevice(s32 fd, ChannelType type) {
     // Block guest submissions until the worker is quiescent and the
     // device variant is removed.
     std::scoped_lock lk{device_dispatch_mutexes[static_cast<std::size_t>(fd)]};
+    {
+        std::scoped_lock devices_lock{devices_mutex};
+        if (devices_stopped) {
+            return;
+        }
+    }
     auto& device = devices[static_cast<std::size_t>(fd)];
     if (auto* nvdec = std::get_if<Tegra::Host1x::Nvdec>(&device)) {
         nvdec->Shutdown();
@@ -96,6 +109,24 @@ void Host1x::StopDevice(s32 fd, ChannelType type) {
         vic->Shutdown();
     }
     device.emplace<std::monostate>();
+}
+
+void Host1x::StopDevices() {
+    {
+        std::scoped_lock lock{devices_mutex};
+        if (devices_stopped) {
+            return;
+        }
+        devices_stopped = true;
+    }
+    // Lock each FD while clearing it: an operation already past the stop
+    // check finishes and releases its device before the variant is destroyed.
+    // No FD lock is held while taking devices_mutex, so independent FDs do
+    // not wait for each other.
+    for (std::size_t fd = 0; fd < devices.size(); ++fd) {
+        std::scoped_lock lk{device_dispatch_mutexes[fd]};
+        devices[fd].emplace<std::monostate>();
+    }
 }
 
 void Host1x::PushEntries(s32 fd, ChCommandHeaderList&& entries) {
@@ -106,6 +137,12 @@ void Host1x::PushEntries(s32 fd, ChCommandHeaderList&& entries) {
         return;
     }
     std::scoped_lock lk{device_dispatch_mutexes[static_cast<std::size_t>(fd)]};
+    {
+        std::scoped_lock devices_lock{devices_mutex};
+        if (devices_stopped) {
+            return;
+        }
+    }
     auto& device = devices[static_cast<std::size_t>(fd)];
     if (auto* nvdec = std::get_if<Tegra::Host1x::Nvdec>(&device)) {
         nvdec->PushEntries(std::move(entries));

@@ -98,16 +98,16 @@ Id EmitUndefU8(EmitContext& ctx);
 Id EmitUndefU16(EmitContext& ctx);
 Id EmitUndefU32(EmitContext& ctx);
 Id EmitUndefU64(EmitContext& ctx);
-void EmitLoadGlobalU8(EmitContext& ctx);
-void EmitLoadGlobalS8(EmitContext& ctx);
-void EmitLoadGlobalU16(EmitContext& ctx);
-void EmitLoadGlobalS16(EmitContext& ctx);
+Id EmitLoadGlobalU8(EmitContext& ctx, Id address);
+Id EmitLoadGlobalS8(EmitContext& ctx, Id address);
+Id EmitLoadGlobalU16(EmitContext& ctx, Id address);
+Id EmitLoadGlobalS16(EmitContext& ctx, Id address);
 Id EmitLoadGlobal32(EmitContext& ctx, Id address);
 Id EmitLoadGlobal64(EmitContext& ctx, Id address);
 Id EmitLoadGlobal128(EmitContext& ctx, Id address);
 void EmitWriteGlobalU8(EmitContext& ctx);
 void EmitWriteGlobalS8(EmitContext& ctx);
-void EmitWriteGlobalU16(EmitContext& ctx);
+void EmitWriteGlobalU16(EmitContext& ctx, Id address, Id value);
 void EmitWriteGlobalS16(EmitContext& ctx);
 void EmitWriteGlobal32(EmitContext& ctx, Id address, Id value);
 void EmitWriteGlobal64(EmitContext& ctx, Id address, Id value);
@@ -413,8 +413,8 @@ Id EmitStorageAtomicXor32x2(EmitContext& ctx, const IR::Value& binding, const IR
                             Id value);
 Id EmitStorageAtomicExchange32x2(EmitContext& ctx, const IR::Value& binding,
                                  const IR::Value& offset, Id value);
-Id EmitStorageAtomicAddF32(EmitContext& ctx, const IR::Value& binding, const IR::Value& offset,
-                           Id value);
+Id EmitStorageAtomicAddF32(EmitContext& ctx, IR::Inst* inst, const IR::Value& binding,
+                           const IR::Value& offset, Id value);
 Id EmitStorageAtomicAddF16x2(EmitContext& ctx, const IR::Value& binding, const IR::Value& offset,
                              Id value);
 Id EmitStorageAtomicAddF32x2(EmitContext& ctx, const IR::Value& binding, const IR::Value& offset,

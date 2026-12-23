@@ -4,7 +4,10 @@
 // SPDX-FileCopyrightText: Copyright 2020 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <limits>
+
 #include "applet_web_browser_types.h"
+#include "common/alignment.h"
 #include "common/assert.h"
 #include "common/fs/file.h"
 #include "common/fs/fs.h"
@@ -38,12 +41,13 @@ template <typename T>
 void ParseRawValue(T& value, std::span<const u8> data) {
     static_assert(std::is_trivially_copyable_v<T>,
                   "It's undefined behavior to use memcpy with non-trivially copyable objects");
-    std::memcpy(&value, data.data(), data.size());
+    // The storage size comes from the guest: copy no more than the value holds.
+    std::memcpy(&value, data.data(), (std::min)(data.size(), sizeof(T)));
 }
 
 template <typename T>
 T ParseRawValue(std::span<const u8> data) {
-    T value;
+    T value{};
     ParseRawValue(value, data);
     return value;
 }
@@ -204,13 +208,22 @@ void ExtractSharedFonts(Core::System& system) {
             continue;
         }
 
-        std::vector<u32> font_data_u32(font_file->GetSize() / sizeof(u32));
-        font_file->ReadBytes<u32>(font_data_u32.data(), font_file->GetSize());
+        // A short file would underflow the header subtraction below and feed
+        // an empty word vector to the decrypter.
+        const auto font_size = font_file->GetSize();
+        if (font_size < 2 * sizeof(u32) || font_size % sizeof(u32) != 0) {
+            LOG_ERROR(Service_AM, "SharedFont file \"{}\" has invalid size {}!", font.second,
+                      font_size);
+            continue;
+        }
+
+        std::vector<u32> font_data_u32(font_size / sizeof(u32));
+        font_file->ReadBytes<u32>(font_data_u32.data(), font_size);
 
         std::transform(font_data_u32.begin(), font_data_u32.end(), font_data_u32.begin(),
                        Common::swap32);
 
-        std::vector<u8> decrypted_data(font_file->GetSize() - 8);
+        std::vector<u8> decrypted_data(font_size - 8);
 
         NS::DecryptSharedFontToTTF(font_data_u32, decrypted_data);
 
@@ -362,11 +375,22 @@ void WebBrowser::ExtractOfflineRomFS() {
               Common::FS::PathToUTF8String(offline_cache_dir));
 
     const auto extracted_romfs_dir = FileSys::ExtractRomFS(offline_romfs);
+    if (!extracted_romfs_dir) {
+        return;
+    }
 
-    const auto temp_dir = system.GetFilesystem()->CreateDirectory(
-        Common::FS::PathToUTF8String(offline_cache_dir), FileSys::OpenMode::ReadWrite);
+    const auto& cache = Common::FS::GetEdenPath(Common::FS::EdenPath::CacheDir);
+    const auto temp_dir = system.GetFilesystem()->CreateExtractionDirectory(
+        Common::FS::PathToUTF8String(cache),
+        Common::FS::PathToUTF8String(offline_cache_dir.lexically_relative(cache)));
 
-    FileSys::VfsRawCopyD(extracted_romfs_dir, temp_dir);
+    if (!FileSys::VfsRawCopyD(extracted_romfs_dir, temp_dir)) {
+        LOG_ERROR(Service_AM, "Failed to extract offline RomFS");
+        // Leave no partial cache behind: later opens would treat the copied
+        // document as a complete extraction and skip copying the rest.
+        system.GetFilesystem()->DeleteDirectory(
+            Common::FS::PathToUTF8String(offline_cache_dir));
+    }
 }
 
 void WebBrowser::WebBrowserExit(WebExitReason exit_reason, std::string last_url) {
@@ -377,19 +401,30 @@ void WebBrowser::WebBrowserExit(WebExitReason exit_reason, std::string last_url)
 
     // https://switchbrew.org/wiki/Internet_Browser#TLVs
     if (use_tlv_output) {
-        LOG_DEBUG(Service_AM, "Using TLV output: exit_reason={}, last_url={}, last_url_size={}", exit_reason, last_url, last_url.size());
-
         // storage size for TLVs is 0x2000 bytes (as per switchbrew documentation)
         constexpr size_t TLV_STORAGE_SIZE = 0x2000;
+        constexpr size_t TLV_ALIGNMENT = 8;
+        constexpr size_t URL_OFFSET =
+            Common::AlignUp(sizeof(WebArgHeader) + sizeof(WebArgOutputTLV) + sizeof(u32),
+                            TLV_ALIGNMENT) +
+            sizeof(WebArgOutputTLV);
+        // Reserve the trailing LastURLSize TLV and round down for URL padding.
+        constexpr size_t URL_END_LIMIT =
+            Common::AlignDown(TLV_STORAGE_SIZE - sizeof(WebArgOutputTLV) - sizeof(u64),
+                              TLV_ALIGNMENT);
+        static_assert(URL_END_LIMIT > URL_OFFSET);
+        constexpr size_t MAX_URL_DATA_SIZE = URL_END_LIMIT - URL_OFFSET;
+        static_assert(MAX_URL_DATA_SIZE <= std::numeric_limits<u16>::max());
+
+        if (last_url.size() >= MAX_URL_DATA_SIZE) {
+            last_url.resize(MAX_URL_DATA_SIZE - 1); // Leave room for the terminator.
+        }
+
+        LOG_DEBUG(Service_AM, "Using TLV output: exit_reason={}, last_url={}, last_url_size={}", exit_reason, last_url, last_url.size());
         std::vector<u8> out_data(TLV_STORAGE_SIZE, 0);
 
         size_t current_offset = sizeof(WebArgHeader);
         u16 tlv_count = 0;
-
-        // align and matchng TLV struct alignment
-        auto align_offset = [](size_t offset) -> size_t {
-            return (offset + 7) & ~static_cast<size_t>(7);
-        };
 
         // 0x1 ShareExitReason
         {
@@ -404,7 +439,7 @@ void WebBrowser::WebBrowserExit(WebExitReason exit_reason, std::string last_url)
             std::memcpy(out_data.data() + current_offset, &exit_reason_value, sizeof(u32));
             current_offset += sizeof(u32);
 
-            current_offset = align_offset(current_offset);
+            current_offset = Common::AlignUp(current_offset, TLV_ALIGNMENT);
             tlv_count++;
         }
 
@@ -418,10 +453,9 @@ void WebBrowser::WebBrowserExit(WebExitReason exit_reason, std::string last_url)
             std::memcpy(out_data.data() + current_offset, &tlv, sizeof(WebArgOutputTLV));
             current_offset += sizeof(WebArgOutputTLV);
 
-            // null terminator
-            std::memcpy(out_data.data() + current_offset, last_url.c_str(), last_url.size() + 1);
+            std::memcpy(out_data.data() + current_offset, last_url.c_str(), url_data_size);
             current_offset += url_data_size;
-            current_offset = align_offset(current_offset);
+            current_offset = Common::AlignUp(current_offset, TLV_ALIGNMENT);
             tlv_count++;
         }
 

@@ -241,7 +241,10 @@ void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebu
     }
 #endif
 
-    scheduler.Flush(*frame->render_ready);
+    // Vulkan submits asynchronously; the guest image remains owned until
+    // this exact graphics queue tick retires, not just until Composite ends.
+    last_composite_tick.store(scheduler.Flush(*frame->render_ready),
+                              std::memory_order_release);
 
     present_manager.Present(frame);
     ::Eden::FrameMetrics::OnRealQueued();

@@ -43,22 +43,42 @@ constexpr std::optional<U64> RangeSize(U64 begin, U64 end) {
 struct SparseBatchCommand {
     U32 address_space{};
     U32 notification{};
-    U64 count{};
+    U64 header_count{};
     U8 sync{};
 };
-// Worker TIPC 216: count and element size are 64-bit values. Reject size
-// mismatch and oversize batches before allocating or reading guest buffers.
+// Worker TIPC 216: words 8-9 are an SDK header count/marker, which may be
+// 1 even for an A-buffer with several 40-byte remap entries (Lichii and
+// EglantinePS5). Never derive the actual remap count from these words.
+// Keep header validation separate from the bounded buffer-derived count.
 inline std::optional<SparseBatchCommand> DecodeSparseBatch(
     std::span<const U32> packet) {
     if (packet.size() != 15 || packet[0] != 0x011000e8U || packet[1] != 7 ||
         !packet[10] || packet[14] >= MaxNotifications ||
         (packet[13] & 0xff) > 1)
         return {};
-    const U64 count = Pair(packet[8], packet[9]);
-    if (!count || count > 256 || Pair(packet[11], packet[12]) != 40)
+    const U64 header_count = Pair(packet[8], packet[9]);
+    if (!header_count || header_count > 256 || Pair(packet[11], packet[12]) != 40)
         return {};
-    return SparseBatchCommand{packet[10], packet[14], count,
+    return SparseBatchCommand{packet[10], packet[14], header_count,
                               static_cast<U8>(packet[13] & 0xff)};
+}
+
+// A contains one or more 40-byte remaps. B reports selected kinds, but is
+// optional. The observed header marker is 1, even for multiple A entries;
+// preserve legacy callers that provided the actual count in the header.
+[[nodiscard]] constexpr std::optional<std::size_t> DecodeSparseBufferCount(
+    const SparseBatchCommand& request, bool has_a, std::size_t a_bytes,
+    bool has_b, std::size_t b_bytes) {
+    constexpr std::size_t EntryBytes = 40;
+    constexpr std::size_t MaxEntries = 256;
+    if (!has_a || !a_bytes || a_bytes % EntryBytes != 0)
+        return {};
+    const auto count = a_bytes / EntryBytes;
+    if (count > MaxEntries ||
+        (request.header_count != 1 && request.header_count != count) ||
+        (has_b && b_bytes < count))
+        return {};
+    return count;
 }
 
 struct Map4K {

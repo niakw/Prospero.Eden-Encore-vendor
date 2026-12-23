@@ -18,6 +18,15 @@ namespace Vulkan {
 struct RenderPassKey {
     bool operator==(const RenderPassKey&) const noexcept = default;
 
+    [[nodiscard]] u32 ColorAttachmentCount() const noexcept {
+        for (size_t i = color_formats.size(); i > 0; --i) {
+            if (color_formats[i - 1] != VideoCore::Surface::PixelFormat::Invalid) {
+                return static_cast<u32>(i);
+            }
+        }
+        return 0;
+    }
+
     std::array<VideoCore::Surface::PixelFormat, 8> color_formats;
     VideoCore::Surface::PixelFormat depth_format;
     VkSampleCountFlagBits samples;

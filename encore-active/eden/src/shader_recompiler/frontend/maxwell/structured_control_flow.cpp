@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <span>
 #include <string>
 #include "common/container/unordered_map.h"
 #include <utility>
@@ -26,6 +27,12 @@
 
 namespace Shader::Maxwell {
 namespace {
+
+/// The blocks the last tree built on this thread holds, with every call inlined, as counted
+/// before inlining and as inlined.
+thread_local u64 g_checked_blocks{};
+thread_local u64 g_structured_blocks{};
+
 struct Statement;
 
 // Use normal_link because we are not guaranteed to destroy the tree in order
@@ -382,6 +389,9 @@ private:
     }
 
     std::vector<Node> BuildTree(Flow::CFG& cfg) {
+        g_checked_blocks = 0;
+        g_structured_blocks = 0;
+        CheckCalls(cfg);
         u32 label_id{0};
         std::vector<Node> gotos;
         Flow::Function& first_function{cfg.Functions().front()};
@@ -402,6 +412,8 @@ private:
     void BuildTree(Flow::CFG& cfg, Flow::Function& function, u32& label_id,
                    std::vector<Node>& gotos, Node function_insert_point,
                    std::optional<Node> return_label) {
+        // A call is built by inlining the function it calls: CheckCalls has bounded them.
+        g_structured_blocks += function.blocks.size();
         Statement* const false_stmt{pool.Create(Identity{}, IR::Condition{false}, &root_stmt)};
         Tree& root{root_stmt.children};
         ::Common::unordered_map<Flow::Block*, Node> local_labels;
@@ -488,6 +500,73 @@ private:
                 break;
             }
         }
+    }
+
+    /// What inlining every call of a function puts in the tree.
+    struct Inlined {
+        u64 blocks{};   ///< Its blocks and those of the calls in it, at most the budget plus one.
+        size_t depth{}; ///< How deep calls nest in it.
+        bool done{};
+    };
+
+    /// Checks the calls before any is inlined. A call is built by inlining the function it calls,
+    /// at each call, so the tree has a copy of a function for every path of calls that reaches it.
+    /// Refused, as programs inlining can't build:
+    /// - A function that calls itself, directly or through others: it would be inlined without
+    ///   end.
+    /// - Calls nested deeper than MaxCallDepth: the inlining recurses once per level.
+    /// - More blocks than MaxInlinedBlocks: functions calling the same functions from several
+    ///   places multiply the copies with each level, so a short program can make an exponential
+    ///   tree. A program inlined into no more blocks than it has, as one without calls, is never
+    ///   refused for its size.
+    void CheckCalls(Flow::CFG& cfg) {
+        const std::span<Flow::Function> functions{cfg.Functions()};
+        u64 program_blocks{};
+        for (const Flow::Function& function : functions) {
+            program_blocks += function.blocks.size();
+        }
+        const u64 budget{std::max(program_blocks, MaxInlinedBlocks)};
+        std::vector<Inlined> inlined(functions.size());
+        std::vector<size_t> active;
+        const u64 blocks{CheckCalls(functions, 0, budget, inlined, active)};
+        if (blocks > budget) {
+            throw NotImplementedException("Inlining the calls into more than {} blocks", budget);
+        }
+        g_checked_blocks = blocks;
+    }
+
+    /// Walks the calls of functions[id] as BuildTree inlines them, each function once. active
+    /// holds the functions being walked, the entry function first. Returns the blocks of the
+    /// function with its calls inlined, at most budget + 1.
+    u64 CheckCalls(std::span<Flow::Function> functions, size_t id, u64 budget,
+                   std::vector<Inlined>& inlined, std::vector<size_t>& active) {
+        const Flow::Function& function{functions[id]};
+        if (std::ranges::find(active, id) != active.end()) {
+            throw NotImplementedException("Recursive call to the function at {:#x}",
+                                          function.entrypoint.Offset());
+        }
+        // The entry function is at depth 0: the calls nested in it follow.
+        if (active.size() + inlined[id].depth > MaxCallDepth) {
+            throw NotImplementedException("A call nested deeper than {}", MaxCallDepth);
+        }
+        if (inlined[id].done) {
+            return inlined[id].blocks;
+        }
+        active.push_back(id);
+        u64 blocks{function.blocks.size()};
+        size_t depth{0};
+        for (const Flow::Block& block : function.blocks) {
+            if (block.end_class != Flow::EndClass::Call) {
+                continue;
+            }
+            const size_t call{block.function_call};
+            blocks =
+                std::min(blocks + CheckCalls(functions, call, budget, inlined, active), budget + 1);
+            depth = std::max(depth, inlined[call].depth + 1);
+        }
+        active.pop_back();
+        inlined[id] = Inlined{.blocks = blocks, .depth = depth, .done = true};
+        return blocks;
     }
 
     void UpdateTreeUp(Statement* tree) {
@@ -641,6 +720,13 @@ private:
     Statement root_stmt{FunctionTag{}};
     bool converge_exits{};
     std::optional<Node> exit_label;
+    static constexpr size_t MaxCallDepth{64};
+    /// The most blocks inlining may give the tree, unless the program has more blocks of its own.
+    /// Measured on a release build, an inlined block costs about 13 to 14 KB to translate, on
+    /// three shapes of calls, so this caps one translation's inlining at about 1.8 GB, which a
+    /// machine with 8 to 16 GB and several translation threads can still afford. It is a size
+    /// chosen for memory, not taken from real programs.
+    static constexpr u64 MaxInlinedBlocks{u64{1} << 17};
 };
 
 [[nodiscard]] Statement* TryFindForwardBlock(Statement& stmt) {
@@ -897,12 +983,21 @@ private:
         std::vector<IR::U1> demote_conds;
         u32 num_epilogues{};
         u32 branch_depth{};
+        // A demote in a loop stays: its condition is one iteration's value, and a break before
+        // it can leave the loop on a path that never computed it
+        u32 loop_depth{};
         for (const IR::AbstractSyntaxNode& node : syntax_list) {
             if (node.type == Type::If) {
                 ++branch_depth;
             }
             if (node.type == Type::EndIf) {
                 --branch_depth;
+            }
+            if (node.type == Type::Loop) {
+                ++loop_depth;
+            }
+            if (node.type == Type::Repeat) {
+                --loop_depth;
             }
             if (node.type != Type::Block) {
                 continue;
@@ -913,7 +1008,7 @@ private:
             for (const IR::Inst& inst : node.data.block->Instructions()) {
                 const IR::Opcode op{inst.GetOpcode()};
                 if (op == IR::Opcode::DemoteToHelperInvocation) {
-                    if (branch_depth <= 1)
+                    if (branch_depth <= 1 && loop_depth == 0)
                         demote_blocks.push_back(node.data.block);
                     break;
                 }
@@ -929,16 +1024,97 @@ private:
             LOG_DEBUG(Shader, "Combining demotes with more than one return is not implemented.");
             return;
         }
-        s64 last_iterator_offset{};
+        // Every demote must be the body of a selection before any is moved: stopping halfway
+        // would lose the demotes already taken out
+        const auto is_if_body{[&](const IR::Block* demote_block) {
+            return std::ranges::any_of(syntax_list, [&](const IR::AbstractSyntaxNode& asn) {
+                return asn.type == Type::If && asn.data.if_node.body == demote_block;
+            });
+        }};
+        if (!std::ranges::all_of(demote_blocks, is_if_body)) {
+            return;
+        }
         auto& asl{syntax_list};
+        // A demote moves only when its selection holds nothing else: the demote alone in the
+        // body block, then the empty block the kill opens, then the end of the selection. Code
+        // beside it keeps the demote in place, as a nested demote stays: moving the body would
+        // run the code after the demote on every invocation, and the code before it would move
+        // after the code that uses its values. The goto variables a label sets where the body
+        // starts are not read again outside loops, so they go with the demote.
+        const auto alone_in_selection{[&](const IR::Block* demote_block) {
+            const auto& insts{demote_block->Instructions()};
+            const auto demote_it{std::ranges::find_if_not(insts, [](const IR::Inst& inst) {
+                return inst.GetOpcode() == IR::Opcode::SetGotoVariable;
+            })};
+            if (demote_it == insts.end() ||
+                demote_it->GetOpcode() != IR::Opcode::DemoteToHelperInvocation ||
+                std::next(demote_it) != insts.end()) {
+                return false;
+            }
+            const auto if_it{std::ranges::find_if(asl, [&](const IR::AbstractSyntaxNode& asn) {
+                return asn.type == Type::If && asn.data.if_node.body == demote_block;
+            })};
+            const auto body_it{std::next(if_it)};
+            if (body_it == asl.end() || body_it->type != Type::Block ||
+                body_it->data.block != demote_block) {
+                return false;
+            }
+            const auto rest_it{std::next(body_it)};
+            if (rest_it == asl.end() || rest_it->type != Type::Block ||
+                !rest_it->data.block->Instructions().empty()) {
+                return false;
+            }
+            const auto end_if_it{std::next(rest_it)};
+            return end_if_it != asl.end() && end_if_it->type == Type::EndIf &&
+                   end_if_it->data.end_if.merge == if_it->data.if_node.merge;
+        }};
+        std::erase_if(demote_blocks, [&](const IR::Block* demote_block) {
+            return !alone_in_selection(demote_block);
+        });
+        if (demote_blocks.empty()) {
+            return;
+        }
+        const auto epilogue_func{[](const IR::AbstractSyntaxNode& asn) {
+            if (asn.type != Type::Block) {
+                return false;
+            }
+            for (const auto& inst : asn.data.block->Instructions()) {
+                if (inst.GetOpcode() == IR::Opcode::Epilogue) {
+                    return true;
+                }
+            }
+            return false;
+        }};
+        // The combined demote goes before the last block with the epilogue, so that block must
+        // follow every demote's selection: a program whose only EXIT comes before a demote would
+        // use the demote's condition before computing it
+        const auto epilogue_it{std::find_if(asl.rbegin(), asl.rend(), epilogue_func)};
+        if (epilogue_it == asl.rend()) {
+            return;
+        }
+        const auto epilogue_index{std::distance(asl.begin(), epilogue_it.base()) - 1};
+        const auto ends_before_epilogue{[&](const IR::Block* demote_block) {
+            const auto if_it{std::ranges::find_if(asl, [&](const IR::AbstractSyntaxNode& asn) {
+                return asn.type == Type::If && asn.data.if_node.body == demote_block;
+            })};
+            const IR::Block* const merge{if_it->data.if_node.merge};
+            const auto end_if_it{
+                std::find_if(if_it, asl.end(), [&](const IR::AbstractSyntaxNode& asn) {
+                    return asn.type == Type::EndIf && asn.data.end_if.merge == merge;
+                })};
+            return std::distance(asl.begin(), end_if_it) < epilogue_index;
+        }};
+        if (!std::ranges::all_of(demote_blocks, ends_before_epilogue)) {
+            return;
+        }
+        s64 last_iterator_offset{};
         for (const IR::Block* demote_block : demote_blocks) {
             const auto start_it{asl.begin() + last_iterator_offset};
             auto asl_it{std::find_if(start_it, asl.end(), [&](const IR::AbstractSyntaxNode& asn) {
                 return asn.type == Type::If && asn.data.if_node.body == demote_block;
             })};
             if (asl_it == asl.end()) {
-                // Demote without a conditional branch.
-                // No need to proceed since all fragment instances will be demoted regardless.
+                // Not reached: the check above found a selection for every demote.
                 return;
             }
             const IR::Block* const end_if = asl_it->data.if_node.merge;
@@ -956,17 +1132,6 @@ private:
             });
             asl_it = asl.erase(asl_it);
         }
-        const auto epilogue_func{[](const IR::AbstractSyntaxNode& asn) {
-            if (asn.type != Type::Block) {
-                return false;
-            }
-            for (const auto& inst : asn.data.block->Instructions()) {
-                if (inst.GetOpcode() == IR::Opcode::Epilogue) {
-                    return true;
-                }
-            }
-            return false;
-        }};
         const auto reverse_it{std::find_if(asl.rbegin(), asl.rend(), epilogue_func)};
         const auto return_block_it{(reverse_it + 1).base()};
 
@@ -1017,6 +1182,10 @@ IR::AbstractSyntaxList BuildASL(ObjectPool<IR::Inst>& inst_pool, ObjectPool<IR::
     TranslatePass{inst_pool, block_pool, stmt_pool, env, root, syntax_list, host_info};
     stmt_pool.ReleaseContents();
     return syntax_list;
+}
+
+StructuredBlocks LastStructuredBlocks() {
+    return StructuredBlocks{.checked = g_checked_blocks, .built = g_structured_blocks};
 }
 
 } // namespace Shader::Maxwell

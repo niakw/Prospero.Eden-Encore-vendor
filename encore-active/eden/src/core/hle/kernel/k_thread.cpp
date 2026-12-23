@@ -592,8 +592,42 @@ namespace Kernel {
             return;
         }
 
+        // Older libnx NROs keep thread-local pointer slots beginning at
+        // TLS+0x108. Updating Horizon's newer thread_cpu_time field at
+        // exactly that address replaces slot zero with an elapsed-tick
+        // value, which the homebrew later dereferences as a guest pointer.
+        // Preserve the kernel field for NS2 and titled NS1 applications;
+        // NROs use the default metadata program ID 0 on the active loader.
+        // This is a process-ABI compatibility decision, not a game list.
+        auto* const owner = this->GetOwnerProcess();
+#ifndef PS5_NATIVE
+        // Discriminate a kernel TLS+0x108 write from a guest TLS write. Only
+        // the first scheduled user thread is sampled. No guest state change.
+        static std::atomic_flag first_tls_policy = ATOMIC_FLAG_INIT;
+        if (owner != nullptr &&
+            !first_tls_policy.test_and_set(std::memory_order_relaxed)) {
+            auto& guest_mem = owner->GetMemory();
+            const auto slot = m_tls_address + offsetof(ThreadLocalRegion, thread_cpu_time);
+            const bool mapped = guest_mem.IsValidVirtualAddressRange(slot, sizeof(u64));
+            const bool skip = !owner->IsSwitch2() && owner->IsApplication() &&
+                              owner->GetProgramId() == 0;
+            LOG_ERROR(Kernel,
+                      "EDEN_NS1_TLS_POLICY program={:#x} application={} switch2={} "
+                      "tls={:#x} slot108={:#x} mapped={} old_value={:#x} "
+                      "skip_kernel_write={} cpu_time={} switch_tick={}",
+                      owner->GetProgramId(), owner->IsApplication(),
+                      owner->IsSwitch2(), GetInteger(m_tls_address), GetInteger(slot),
+                      mapped, mapped ? guest_mem.Read64(slot) : 0,
+                      skip, this->GetCpuTime(), switch_tick);
+        }
+#endif
+        if (owner == nullptr ||
+            (!owner->IsSwitch2() && owner->IsApplication() && owner->GetProgramId() == 0)) {
+            return;
+        }
+
         const s64 value = this->GetCpuTime() - switch_tick;
-        auto& memory = this->GetOwnerProcess()->GetMemory();
+        auto& memory = owner->GetMemory();
         memory.Write64(m_tls_address + offsetof(ThreadLocalRegion, thread_cpu_time), static_cast<u64>(value));
     }
 

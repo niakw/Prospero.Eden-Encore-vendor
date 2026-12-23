@@ -332,18 +332,25 @@ private:
             : syncpoint < HostSyncpoints
                 ? static_cast<u64>(manager.GetGuestSyncpointValue(syncpoint))
                 : std::numeric_limits<u64>::max();
-#ifndef PS5_NATIVE
-        // Bounded host qualification: correlate the queried producer with
-        // NVDRV's reserved target, without changing counter semantics.
+        // Bounded qualification: correlate the queried producer with NVDRV's
+        // reserved target, without changing counter semantics.
         const auto sample = ++m_counter_queries;
         if (sample <= 32 || (sample & (sample - 1)) == 0) {
+#ifdef PS5_NATIVE
+            std::fprintf(stderr,
+                "EDEN_NS2_SYNCPT_QUERY sample=%u id=%u guest=%llu retired=%u\n",
+                sample, syncpoint, static_cast<unsigned long long>(value),
+                syncpoint < HostSyncpoints
+                    ? system.Host1x().GetSyncpointManager().GetHostSyncpointValue(syncpoint)
+                    : 0U);
+#else
             LOG_INFO(Service_NVDRV, "EDEN_HOST_NS2_SYNCPT_QUERY sample={} id={} guest={} retired={}",
                      sample, syncpoint, value,
                      syncpoint < HostSyncpoints
                          ? system.Host1x().GetSyncpointManager().GetHostSyncpointValue(syncpoint)
                          : 0U);
-        }
 #endif
+        }
         NativeTipcReplyWords(ctx, {static_cast<u32>(value), static_cast<u32>(value >> 32),
                                    display_release ? 1U : 0U});
     }
@@ -388,6 +395,31 @@ private:
         const u32 slot = wait->slot;
         const u32 syncpoint = wait->id;
         const u64 value = wait->threshold;
+#ifdef PS5_NATIVE
+        {
+            static std::atomic<u32> wait_trace{};
+            const auto n = wait_trace.fetch_add(1, std::memory_order_relaxed) + 1;
+            if (n <= 48 || (n & (n - 1)) == 0) {
+                auto& trace_manager = system.Host1x().GetSyncpointManager();
+                const bool host_id =
+                    syncpoint < Tegra::Host1x::SyncpointManager::NUM_MAX_SYNCPOINTS;
+                const bool native_id =
+                    syncpoint < Tegra::Host1x::SyncpointManager::NativeSyncpointCount;
+                std::fprintf(stderr,
+                    "EDEN_NS2_SYNCPT_WAIT slot=%u id=%u target=%llu wide=%u "
+                    "guest=%u host=%u native=%llu count=%u\n",
+                    slot, syncpoint, static_cast<unsigned long long>(value),
+                    unsigned(wait->wide),
+                    host_id ? trace_manager.GetGuestSyncpointValue(syncpoint) : 0U,
+                    host_id ? trace_manager.GetHostSyncpointValue(syncpoint) : 0U,
+                    native_id
+                        ? static_cast<unsigned long long>(
+                              trace_manager.GetNativeGuestSyncpointValue(syncpoint))
+                        : 0ULL,
+                    n);
+            }
+        }
+#endif
         auto* event = EventFor(slot);
         if (!event) {
             IPC::ResponseBuilder rb{ctx, 2};
@@ -468,9 +500,7 @@ private:
     u32 m_configured_slots{MaxSlots};
     std::shared_ptr<SharedState> m_shared = std::make_shared<SharedState>();
     std::atomic<u32> m_trace_count{};
-#ifndef PS5_NATIVE
     u64 m_counter_queries{};
-#endif
 };
 
 struct NativeSyncptState : std::enable_shared_from_this<NativeSyncptState> {
@@ -678,6 +708,10 @@ class IVi2Session final : public ServiceFramework<IVi2Session> {
         std::array<std::shared_ptr<android::GraphicBuffer>,15> retained{};
         std::array<std::optional<android::Fence>,15> release_fences{};
         std::shared_ptr<android::BufferQueueProducer> producer;
+        // Presentation dependencies belong to this client, not the VI2 session:
+        // separate producer channels must never wait for each other's fences.
+        u32 previous_present_fence_id{~u32{0}};
+        u32 previous_present_fence_value{};
     };
 public:
     IVi2Session(Core::System& sys, std::shared_ptr<IGraphicsSupervisor> owner, u64 aruid)
@@ -972,14 +1006,18 @@ private:
     void Limit(HLERequestContext& ctx) {
         const auto* p=ctx.CommandBuffer();
         const u32 command = ctx.GetCommand();
-        const Result result = p[0] == 16 + command && p[1] == 0
+        const Result result = (command == 1 || command == 3 || command == 5) &&
+                              p[0] == 16 + command && p[1] == 0
             ? ResultSuccess : Kernel::ResultInvalidCombination;
         // libounce 9382b1ec reserves index zero and allocates one display
         // notification plus two layer notifications from command 1's limit.
         // A limit of one prevents that layer from being created at all.
-        // Retain the reviewed commercial SDK command 3/5 replies.
+        // libounce VI2 command 3 returns the inclusive maximum event slot,
+        // not a display count (the latter was only guessed upstream).
+        // Advertise the actual 31/32 event registry; command 5 is separate.
         const u32 available = command == 1 ? Vi2NotificationLimit :
-                              command == 5 ? 7u : 1u;
+                              command == 3 ? static_cast<u32>(m_native_events.size() - 1) :
+                              command == 5 ? 7u : 0u;
         IPC::ResponseBuilder rb{ctx, 3};
         rb.Push(result.raw);
         rb.Push<u32>(result.IsSuccess() ? available : 0u);
@@ -1216,16 +1254,24 @@ private:
     void Open(HLERequestContext& ctx) {
         const auto* p=ctx.CommandBuffer();
         Result result=Kernel::ResultInvalidCombination;
-        if(p[0]==0x75&&p[1]==3&&W(p,2)==Default&&p[4]==1){
+        // Command 101 carries the display's notification index, not a
+        // fixed flag (libounce vi2OpenDisplay / vi2CloseDisplay).
+        // Keep ownership distinct from layer notification indices.
+        if(p[0]==0x75&&p[1]==3&&W(p,2)==Default&&p[4]>0&&p[4]<=Vi2NotificationLimit){
+            const u32 bit=1U<<p[4];
             result=Kernel::ResultInvalidState;
-            if(!m_display){
+            if(!m_display && !(m_slots&bit)){
                 auto root=system.ServiceManager().GetService<VI::IManagerRootService>("vi:m",true);
                 if(root)result=root->GetDisplayService(&m_vi,VI::Policy::Compositor);
                 if(result.IsSuccess()&&m_vi) {
                     u64 id{};result=m_vi->OpenDefaultDisplay(&id);
-                    if(result.IsSuccess())m_display=id;
-                }
-            }else if(m_refs<1024)result=ResultSuccess;
+                    if(result.IsSuccess()){
+                        m_display=id;
+                        m_display_notification=p[4];
+                        m_slots|=bit;
+                    }
+                }else if(result.IsSuccess())result=Kernel::ResultInvalidState;
+            }else if(m_display&&m_display_notification==p[4]&&m_refs<1024)result=ResultSuccess;
             if(result.IsSuccess())++m_refs;
         }
         IPC::ResponseBuilder rb{ctx,2};rb.Push(result.raw);
@@ -1235,13 +1281,23 @@ private:
         Result result=Kernel::ResultInvalidCombination;
         if(p[0]==0x76&&p[1]==2&&W(p,2)==Default){
             result=Kernel::ResultNotFound;
-            if(m_display&&m_refs){
+            if(m_display&&m_vi&&m_refs&&m_display_notification){
                 result=ResultSuccess;
                 if(m_refs==1){
                     result=m_vi->CloseDisplay(*m_display);
                     if(result.IsSuccess())m_display.reset();
                 }
-                if(result.IsSuccess())--m_refs;
+                if(result.IsSuccess()){
+                    // The client waits on this exact index after command
+                    // 102; a successful reply alone never completes close.
+                    const u32 index=*m_display_notification;
+                    --m_refs;
+                    if(!m_refs){
+                        m_slots&=~(1U<<index);
+                        m_display_notification.reset();
+                    }
+                    Signal(index);
+                }
             }
         }
         IPC::ResponseBuilder rb{ctx,2};rb.Push(result.raw);
@@ -1268,6 +1324,19 @@ private:
                 }
             }
         }
+#ifndef PS5_NATIVE
+        // VI2 command 201 can fail its inner TIPC ABI while NVDRV still
+        // records a successful service transport. Capture the first failed
+        // admission, not 60 seconds of uninformative compositor polling.
+        if (result.IsFailure()) {
+            static std::atomic_flag first_failure = ATOMIC_FLAG_INIT;
+            if (!first_failure.test_and_set(std::memory_order_relaxed))
+                LOG_WARNING(Service_NVDRV,
+                            "EDEN_NS2_VI2_REGISTER_REJECT command={:#x} words={} "
+                            "token={:#x} bits=({}, {}) owned={:#x} result={:#x}",
+                            p[0], p[1], id, p[4], p[5], m_slots, result.raw);
+        }
+#endif
         IPC::ResponseBuilder rb{ctx,2};rb.Push(result.raw);
     }
     void Unregister(HLERequestContext& ctx) {
@@ -1275,7 +1344,7 @@ private:
         if(p[0]==0xda&&p[1]==2){
             Client* c=Find(W(p,2));result=Kernel::ResultNotFound;
             if(c){
-                Release();
+                Release(true);
                 result=Kernel::ResultBusy;
                 if(std::ranges::none_of(c->queued,[](auto x){return x.has_value();})){
                     if(c->layer&&m_vi)m_vi->GetContainer()->DestroyManagedLayer(*c->layer);
@@ -1315,6 +1384,17 @@ private:
                 }
             }
         }
+#ifndef PS5_NATIVE
+        if (result.IsFailure()) {
+            static std::atomic_flag first_failure = ATOMIC_FLAG_INIT;
+            if (!first_failure.test_and_set(std::memory_order_relaxed))
+                LOG_WARNING(Service_NVDRV,
+                            "EDEN_NS2_VI2_BIND_REJECT command={:#x} words={} "
+                            "token={:#x} display={:#x} registered={} result={:#x}",
+                            p[0], p[1], W(p,2), W(p,4),
+                            static_cast<bool>(Find(W(p,2))), result.raw);
+        }
+#endif
         IPC::ResponseBuilder rb{ctx,2};rb.Push(result.raw);
     }
     void Unbind(HLERequestContext& ctx) {
@@ -1326,7 +1406,7 @@ private:
         IPC::ResponseBuilder rb{ctx,2};rb.Push(result.raw);
     }
     void Availability(HLERequestContext& ctx) {
-        Release();
+        Release(true);
         const auto* p=ctx.CommandBuffer();Result result=Kernel::ResultInvalidCombination;
         u64 mask{};
         if(p[0]==0xe4&&p[1]==2){
@@ -1346,9 +1426,35 @@ private:
                 if(result.IsSuccess())mask=c->available;
 #if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
                 std::fputs("EDEN_HOST_FRAME stage=vi2_availability_reply\n", stderr);
+                // The aggregate reply count cannot distinguish free slots
+                // from an empty mask. Sample the actual returned payload.
+                static std::atomic<unsigned> samples{0};
+                const unsigned sample = samples.fetch_add(1, std::memory_order_relaxed) + 1;
+                if (sample <= 16 || (sample & (sample - 1)) == 0) {
+                    std::fprintf(stderr,
+                        "EDEN_HOST_VI2_AVAIL sample=%u token=%#llx mask=%#llx queued=%zu\n",
+                        sample, static_cast<unsigned long long>(c->token),
+                        static_cast<unsigned long long>(mask),
+                        static_cast<std::size_t>(std::ranges::count_if(
+                            c->queued, [](const auto& slot) { return slot.has_value(); })));
+                }
 #endif
             }
         }
+#ifndef PS5_NATIVE
+        // A transport-level "result=0" does not certify the TIPC command
+        // payload. Distinguish invalid token, invalid word count and missing
+        // registered client, using a single failure per Linux process.
+        if (result.IsFailure()) {
+            static std::atomic_flag first_failure = ATOMIC_FLAG_INIT;
+            if (!first_failure.test_and_set(std::memory_order_relaxed))
+                LOG_WARNING(Service_NVDRV,
+                            "EDEN_NS2_VI2_AVAIL_REJECT command={:#x} words={} "
+                            "token={:#x} registered={} clients={} result={:#x}",
+                            p[0], p[1], W(p,2),
+                            static_cast<bool>(Find(W(p,2))), m_clients.size(), result.raw);
+        }
+#endif
         IPC::ResponseBuilder rb{ctx,4};rb.Push(result.raw);rb.Push(mask);
     }
     void OutputLevels(HLERequestContext& ctx) {
@@ -1424,7 +1530,11 @@ private:
         }
         IPC::ResponseBuilder rb{ctx,2};rb.Push(result.raw);
     }
-    void Release(bool nonblocking = false) {
+    // Never park a VI2 service request behind producer buffer allocation:
+    // the 1 ms CoreTiming release poll needs the same service lock to retire
+    // those buffers and wake the guest. A busy producer is retried by that
+    // poll; only a detached, fence-complete buffer becomes available.
+    void Release(bool nonblocking) {
         for (auto& c : m_clients) {
             if (!c.producer) continue;
 #if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
@@ -1510,7 +1620,7 @@ private:
         u64 mask{};
         std::array<u32,4> dependency{};
         if(p[0]==0xf5&&p[1]==24){
-            Release();
+            Release(true);
             Client* c=Find(W(p,2));result=Kernel::ResultNotFound;
             if(c){
                 const u32 slot=GraphicsSupervisorProtocol::DecodeBufferSlot(p[4]);
@@ -1532,9 +1642,15 @@ private:
                         constexpr u32 PresentBaseFlags = 3;
                         constexpr u32 PresentFlipVFlag = 1U << 18;
                         const u32 present_flags = p[8];
+                        // GSV image format 1/4/5 denotes RGBA8/RGB10A2/RGBA16F.
+                        // Preserve the admitted image's format all the way
+                        // through BufferQueue -> NVDisp -> the renderer.
+                        const bool supported_present_format =
+                            pref[6] == 1 || pref[6] == 4 || pref[6] == 5;
                         if(p[6]==0&&
                             (present_flags&~PresentFlipVFlag)==PresentBaseFlags&&
-                            pref[4]==7&&pref[6]==1&&outw<=width&&outh<=height){
+                            pref[4]==7&&supported_present_format&&
+                            outw<=width&&outh<=height){
                             const u32 fence=~p[22];
                             auto& nv=img->module->GetContainer();
                             result=Kernel::ResultInvalidCombination;
@@ -1546,16 +1662,14 @@ private:
                                         WaitForPresentFence(
                                             fence, p[24], true);
                                     if (!current_ready &&
-                                        m_previous_present_fence_id !=
+                                        c->previous_present_fence_id !=
                                             ~u32{0}) {
                                         static_cast<void>(
                                             WaitForPresentFence(
-                                                m_previous_present_fence_id,
-                                                m_previous_present_fence_value,
-                                                false));
+                                                c->previous_present_fence_id,
+                                                c->previous_present_fence_value,
+                                                true));
                                     }
-                                    m_previous_present_fence_id = fence;
-                                    m_previous_present_fence_value = p[24];
                                 }
                                 if(!c->producer){
                                     // A stored producer means the complete VI2 setup succeeded.
@@ -1636,14 +1750,29 @@ private:
                                 if(result.IsSuccess()){
                                     native->width=static_cast<s32>(width);
                                     native->height=static_cast<s32>(height);
-                                    native->stride=static_cast<s32>(pref[5]*16);
-                                    native->format=android::PixelFormat::Rgba8888;
+                                    // Preference pitch is in 64-byte GOBs, while
+                                    // NvGraphicBuffer::stride is in pixels: divide
+                                    // by 8 Bpp for RGBA16F, 4 otherwise.
+                                    native->stride=static_cast<s32>(
+                                        pref[5]*(pref[6] == 5 ? 8U : 16U));
+                                    native->format=pref[6] == 5
+                                        ? android::PixelFormat::RgbaFp16
+                                        : pref[6] == 4
+                                            ? android::PixelFormat::Rgba1010102
+                                            : android::PixelFormat::Rgba8888;
                                     native->external_format=native->format;
                                     native->buffer_id=img->buffer_id;native->offset=img->offset;
                                     auto& graphic=storage->emplace(nv.GetNvMapFile(),native);
+                                    // GSV constructs its external GraphicBuffer directly,
+                                    // bypassing SetPreallocatedBuffer. Reject a failed NVMap
+                                    // duplicate/pin BEFORE AttachBuffer can publish an
+                                    // unbacked guest image to the compositor.
+                                    if (!graphic.HasValidNvMapBacking()) {
+                                        result=Kernel::ResultInvalidState;
+                                    } else {
                                     std::shared_ptr<android::GraphicBuffer> buffer(std::move(storage), &graphic);
                                     s32 idx{};result=Kernel::ResultOutOfResource;
-                                    const auto attached=c->producer->AttachBuffer(&idx,buffer);
+                                    const auto attached=c->producer->AttachBuffer(&idx,buffer,true);
                                     // AttachBuffer returns ReleaseAllBuffers as a success flag
                                     // after transferring the slot to the producer (Dequeued).
                                     // Treating it as failure strands that slot indefinitely.
@@ -1682,13 +1811,36 @@ private:
                                                         static_cast<u32>(threshold),
                                                         static_cast<u32>(threshold >> 32)};
                                             c->available&=~(u64{1}<<slot);result=ResultSuccess;
+                                            // A failed AttachBuffer/QueueBuffer must not
+                                            // become a predecessor dependency: no guest
+                                            // frame was published. A successful fence-less
+                                            // present also clears an older predecessor.
+                                            c->previous_present_fence_id = fence;
+                                            c->previous_present_fence_value =
+                                                fence == ~u32{0} ? 0 : p[24];
                                         }else{
 #if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
                                             std::fputs("EDEN_HOST_FRAME stage=vi2_queue_rejected\n", stderr);
 #endif
-                                            c->producer->CancelBuffer(idx,input.fence);
+                                            // AttachBuffer already transferred a DEQUEUED slot.
+                                            // QueueBuffer failed before handing it to the consumer:
+                                            // CancelBuffer would leave its GraphicBuffer in a Free
+                                            // slot and repeated failures exhaust all 16 VI2 slots.
+                                            // Detach the exact slot while still DEQUEUED; never
+                                            // detach an arbitrary released frame from the producer.
+                                            if (c->producer->DetachBuffer(idx) !=
+                                                android::Status::NoError) {
+                                                c->producer->CancelBuffer(idx,input.fence);
+                                            }
                                             result=Kernel::ResultInvalidState;
                                         }
+                                    }else if(attached==android::Status::WouldBlock){
+                                        // A busy native producer is transient, not a
+                                        // failed NVMap allocation. No slot was attached.
+                                        result=Kernel::ResultBusy;
+                                    }else{
+                                        result=Kernel::ResultInvalidState;
+                                    }
                                     }
                                 }
                             }
@@ -1722,6 +1874,7 @@ private:
     u32 m_slots{};
     std::shared_ptr<VI::IApplicationDisplayService> m_vi;
     std::optional<u64> m_display;
+    std::optional<u32> m_display_notification;
     std::optional<u64> m_endpoint;
     u32 m_refs{};
     std::array<u32,32> m_notes{};
@@ -1731,8 +1884,6 @@ private:
     Kernel::KEvent* m_present_wait_event{};
     Tegra::Host1x::SyncpointManager::ActionHandle m_present_wait_handle{};
     u32 m_present_wait_syncpoint{Tegra::Host1x::SyncpointManager::NUM_MAX_SYNCPOINTS};
-    u32 m_previous_present_fence_id{~u32{0}};
-    u32 m_previous_present_fence_value{};
     struct VsyncState {
         std::mutex mutex;
         std::vector<Kernel::KEvent*> events;
@@ -1881,11 +2032,12 @@ IGraphicsSupervisor::IGraphicsSupervisor(Core::System& system_, Kernel::KProcess
         {1401, &IGraphicsSupervisor::OpenNvsrvSession, "OpenNvsrvSessionWithTransferMemory"},
         {1402, &IGraphicsSupervisor::OpenNvsrvSession, "OpenNvsrvSession"},
         {1411, &IGraphicsSupervisor::QueryNvDrvTransferMemoryUsage, "GetNvDrv2UserTransferMemoryUsage"},
-        // SDK boot: 4 -> 11 -> 101 -> 1501 -> 1502. The two context
-        // operations have no image handles; retain their real session state.
-        // Actual image operations still require validated native backing.
-        {1501, &IGraphicsSupervisor::InitializeInterModuleImageContext, "CreateInterModuleImageContext"},
-        {1502, &IGraphicsSupervisor::InitializeInterModuleImageContext, "InitializeInterModuleImageContext"},
+        // GSV boot 1501/1502, plus optional 1503, are permission probes
+        // (Lichii nx2 and EglantinePS5), NOT stateful image allocations.
+        // Admit only an authenticated ready root; image ownership remains
+        // enforced by the real downstream GPU/VI2 handlers.
+        {1501, &IGraphicsSupervisor::CheckInterModuleImagePermission, "CreateInterModuleImageContext"},
+        {1502, &IGraphicsSupervisor::CheckInterModuleImagePermission, "InitializeInterModuleImageContext"},
         {301, &IGraphicsSupervisor::InitializeDisplayContext, "InitializeDisplayContext"},
         {303, &IGraphicsSupervisor::FinalizeDisplayContext, "FinalizeDisplayContext"},
         {305, &IGraphicsSupervisor::OpenDisplaySession, "OpenDisplaySession"},
@@ -2029,7 +2181,9 @@ IGraphicsSupervisor::IGraphicsSupervisor(Core::System& system_, Kernel::KProcess
         {466, &IGraphicsSupervisor::UnavailableDocumentedFeature, "Unknown466"},
         {467, &IGraphicsSupervisor::UnavailableDocumentedFeature, "Unknown467"},
         {468, &IGraphicsSupervisor::UnavailableDocumentedFeature, "Unknown468"},
-        {494, &IGraphicsSupervisor::UnavailableDocumentedFeature, "CheckPermission494"},
+        // Validated upstream GPU-group permission probe; real resources
+        // still pass 401/402/497 and NVDRV admission independently.
+        {494, &IGraphicsSupervisor::CheckGpuPermission494, "CheckPermission494"},
         {801, &IGraphicsSupervisor::UnavailableDocumentedFeature, "CheckPermission801"},
         {802, &IGraphicsSupervisor::UnavailableDocumentedFeature, "Unknown802"},
         {803, &IGraphicsSupervisor::UnavailableDocumentedFeature, "Unknown803"},
@@ -2041,7 +2195,7 @@ IGraphicsSupervisor::IGraphicsSupervisor(Core::System& system_, Kernel::KProcess
         {891, &IGraphicsSupervisor::CalculateFeatureImagePoolRequirements, "CalculateFeatureImagePoolSize891"},
         {1091, &IGraphicsSupervisor::UnavailableDocumentedFeature, "Unknown1091"},
         {1121, &IGraphicsSupervisor::OpenGpuTimeSession, "OpenGpuTimeSession"},
-        {1503, &IGraphicsSupervisor::UnavailableDocumentedFeature, "CheckPermission1503"},
+        {1503, &IGraphicsSupervisor::CheckInterModuleImagePermission, "CheckPermission1503"},
         {1601, &IGraphicsSupervisor::UnavailableDocumentedFeature, "CheckPermission1601"},
         {1602, &IGraphicsSupervisor::UnavailableDocumentedFeature, "Unknown1602"},
         {1603, &IGraphicsSupervisor::UnavailableDocumentedFeature, "Unknown1603"},
@@ -2214,10 +2368,16 @@ void IGraphicsSupervisor::QuerySessionMode(HLERequestContext& ctx) {
     }
 }
 
-void IGraphicsSupervisor::InitializeInterModuleImageContext(HLERequestContext& ctx) {
+void IGraphicsSupervisor::CheckInterModuleImagePermission(HLERequestContext& ctx) {
     const std::span<const u32> packet{ctx.CommandBuffer(), IPC::COMMAND_BUFFER_LENGTH};
     const Result result = TranslateBootstrap(
-        m_bootstrap.InitializeInterModuleImageContext(packet, ctx.GetCommand()));
+        m_bootstrap.CheckInterModuleImagePermission(packet, ctx.GetCommand()));
+    IPC::ResponseBuilder rb{ctx, 2};
+    rb.Push(result.raw);
+}
+void IGraphicsSupervisor::CheckGpuPermission494(HLERequestContext& ctx) {
+    const std::span<const u32> packet{ctx.CommandBuffer(), IPC::COMMAND_BUFFER_LENGTH};
+    const Result result = TranslateBootstrap(m_bootstrap.CheckGpuPermission494(packet));
     IPC::ResponseBuilder rb{ctx, 2};
     rb.Push(result.raw);
 }
@@ -2296,26 +2456,55 @@ IGraphicsSupervisor::GetPresentImage(u32 id) {
     if(!image||!image->window_pool||!m_native_module)return {};
     auto& container=m_native_module->GetContainer();
     const auto handle=container.GetNvMapFile().GetHandle(image->backing);
-    if(!handle||!handle->allocated)return {};
-    const auto* session=container.GetSession(handle->session_id);
+    if (!handle) return {};
+    // FreeHandle/Alloc mutate allocation, retirement, address and session
+    // under this exact handle mutex. Snapshot them before resolving an image
+    // through its parent; no nested NVMap handle locks are held.
+    Nvidia::NvCore::SessionId session_id{};
+    VAddr child_address{};
+    {
+        const std::scoped_lock handle_lock{handle->mutex};
+        if (!handle->allocated || handle->native_retired) return {};
+        if (image->offset > handle->orig_size ||
+            image->size > handle->orig_size - image->offset ||
+            image->offset > std::numeric_limits<u32>::max()) return {};
+        session_id = handle->session_id;
+        child_address = handle->address;
+    }
+    const auto* session=container.GetSession(session_id);
     if(!session||session->process!=m_process)return {};
-    if (image->offset > handle->orig_size ||
-        image->size > handle->orig_size - image->offset ||
-        image->offset > std::numeric_limits<u32>::max()) return {};
     u32 backing=image->backing,offset=static_cast<u32>(image->offset);
     if(const auto it=m_native_parents.find(backing);it!=m_native_parents.end()){
         const auto parent=container.GetNvMapFile().GetHandle(it->second);
-        if(!parent||!parent->allocated||handle->address<parent->address||
-            handle->address-parent->address>std::numeric_limits<u32>::max()-offset)return {};
-        offset+=static_cast<u32>(handle->address-parent->address);
+        if (!parent) return {};
+        VAddr parent_address{};
+        Nvidia::NvCore::SessionId parent_session_id{};
+        {
+            const std::scoped_lock parent_lock{parent->mutex};
+            if (!parent->allocated || parent->native_retired) return {};
+            parent_address = parent->address;
+            parent_session_id = parent->session_id;
+        }
+        const auto* parent_session=container.GetSession(parent_session_id);
+        if (!parent_session || parent_session->process != m_process ||
+            child_address < parent_address ||
+            child_address - parent_address > std::numeric_limits<u32>::max()-offset)
+            return {};
+        offset+=static_cast<u32>(child_address-parent_address);
         backing=it->second;
     }
     const auto backing_handle=container.GetNvMapFile().GetHandle(backing);
-    if(!backing_handle||!backing_handle->allocated ||
-        offset>backing_handle->orig_size ||
-        image->size>backing_handle->orig_size-offset)
-        return {};
-    const auto* backing_session=container.GetSession(backing_handle->session_id);
+    if (!backing_handle) return {};
+    Nvidia::NvCore::SessionId backing_session_id{};
+    {
+        const std::scoped_lock backing_lock{backing_handle->mutex};
+        if (!backing_handle->allocated || backing_handle->native_retired ||
+            offset > backing_handle->orig_size ||
+            image->size > backing_handle->orig_size - offset)
+            return {};
+        backing_session_id = backing_handle->session_id;
+    }
+    const auto* backing_session=container.GetSession(backing_session_id);
     if (!backing_session || backing_session->process != m_process)
         return {};
     // Allocate the handle token BEFORE acquiring a new NVMap duplicate.
@@ -2889,14 +3078,14 @@ void IGraphicsSupervisor::ConfigureGraphicsFrameContext(HLERequestContext& ctx) 
         const std::scoped_lock lock{m_graphics_frame_mutex};
         result = Kernel::ResultInvalidState;
         if (m_bootstrap.CurrentPhase() == GB::Phase::Ready) {
-            if (command_id == 1101 && !m_graphics_frame_created) {
-                m_graphics_frame_created = true;
-                result = ResultSuccess;
-            } else if (command_id == 1102 && m_graphics_frame_created &&
-                       !m_graphics_frame_initialized) {
+            // EglantinePS5 and Lichii handle 1101/1102 as independent
+            // permission checks. Neither command creates a host object,
+            // so ordering/repetition must not reject an authenticated SDK
+            // client. 1102 additionally admits later bounded 1111-1113
+            // scheduling-policy requests, without changing GPU/VI2 lifetime.
+            if (command_id == 1102)
                 m_graphics_frame_initialized = true;
-                result = ResultSuccess;
-            }
+            result = ResultSuccess;
         }
     }
     IPC::ResponseBuilder rb{ctx, 2};
@@ -3275,13 +3464,30 @@ void IGraphicsSupervisor::BindNativeGpuMemory(HLERequestContext& ctx) {
             auto& container = m_native_module->GetContainer();
             auto& nvmap = container.GetNvMapFile();
             const auto parent = nvmap.GetHandle(request->parent);
-            if (parent && parent->allocated) {
-                const auto* session = container.GetSession(parent->session_id);
-                const u64 offset = request->parent_offset;
-                if (session && session->process == m_process &&
-                    offset <= parent->size && request->size <= parent->size - offset &&
-                    offset <= std::numeric_limits<u64>::max() - parent->address &&
-                    parent->address + offset == request->address) {
+            if (parent) {
+                // A last guest NVMap free can retire the allocation while
+                // this GSV service owns only a shared_ptr. Read its generation,
+                // real guest extent and address under the SAME mutex as Free.
+                // Do not retain the handle lock across Duplicate/Pin/AS maps.
+                Nvidia::NvCore::SessionId parent_session_id{};
+                bool parent_range_valid{};
+                {
+                    const std::scoped_lock parent_lock{parent->mutex};
+                    const u64 offset = request->parent_offset;
+                    parent_range_valid =
+                        parent->allocated && !parent->native_retired &&
+                        (parent->dupes > 0 || parent->internal_dupes > 0 ||
+                         parent->pins > 0) &&
+                        offset <= parent->orig_size &&
+                        request->size <= parent->orig_size - offset &&
+                        offset <= std::numeric_limits<u64>::max() - parent->address &&
+                        parent->address + offset == request->address;
+                    if (parent_range_valid)
+                        parent_session_id = parent->session_id;
+                }
+                const auto* session = parent_range_valid
+                    ? container.GetSession(parent_session_id) : nullptr;
+                if (session && session->process == m_process) {
                     result = Kernel::ResultOutOfResource;
                     // Reserve the parent/child ledger node BEFORE Duplicate,
                     // PinHandle, guest page-lock and child NVMap Alloc. A
@@ -3349,9 +3555,22 @@ IGraphicsSupervisor::LookupVideoSurface(u32 image_id) {
         return {};
     auto& container = m_native_module->GetContainer();
     const auto handle = container.GetNvMapFile().GetHandle(view->backing);
-    if (!handle || !handle->allocated || handle->size < record->size ||
-        handle->address != record->guest_address) return {};
-    const auto* session = container.GetSession(handle->session_id);
+    if (!handle) return {};
+    Nvidia::NvCore::SessionId session_id{};
+    {
+        // A pool keeps one internal NVMap duplicate and one physical pin
+        // until its final 912/1212 teardown, serialized by this supervisor
+        // mutex. FreeHandle and UnpinHandle use the handle's own mutex:
+        // take a coherent owner/address snapshot before exposing the image.
+        const std::scoped_lock handle_lock{handle->mutex};
+        if (!handle->allocated || handle->native_retired ||
+            handle->internal_dupes <= 0 || handle->pins <= 0 ||
+            !handle->d_address || handle->size < record->size ||
+            handle->address != record->guest_address)
+            return {};
+        session_id = handle->session_id;
+    }
+    const auto* session = container.GetSession(session_id);
     if (!session || session->process != m_process) return {};
     const u64 address = record->guest_address + view->offset;
     if (!m_process->GetMemory().IsValidVirtualAddressRange(
@@ -3399,16 +3618,30 @@ bool IGraphicsSupervisor::WriteVideoSurface(
         return false;
     auto& container = m_native_module->GetContainer();
     const auto handle = container.GetNvMapFile().GetHandle(view->backing);
-    if (!handle || !handle->allocated || handle->address != record->guest_address ||
-        !handle->d_address || view->offset > std::numeric_limits<u64>::max() - handle->d_address)
-        return false;
-    const auto* session = container.GetSession(handle->session_id);
+    if (!handle) return false;
+    Nvidia::NvCore::SessionId session_id{};
+    DAddr device_address{};
+    {
+        // The pool owns the pin throughout this m_native_memory_mutex
+        // lease. Capture the SMMU address under NvMap's unmap mutex; never
+        // read it again after another thread may retire that handle.
+        const std::scoped_lock handle_lock{handle->mutex};
+        if (!handle->allocated || handle->native_retired ||
+            handle->internal_dupes <= 0 || handle->pins <= 0 ||
+            handle->size < record->size ||
+            handle->address != record->guest_address || !handle->d_address ||
+            view->offset > std::numeric_limits<u64>::max() - handle->d_address)
+            return false;
+        session_id = handle->session_id;
+        device_address = handle->d_address;
+    }
+    const auto* session = container.GetSession(session_id);
     if (!session || session->process != m_process ||
         !m_process->GetMemory().IsValidVirtualAddressRange(
             Common::ProcessAddress{expected.address}, pixels.size())) return false;
     if (!m_process->GetMemory().WriteBlock(
             Common::ProcessAddress{expected.address}, pixels.data(), pixels.size())) return false;
-    system.GPU().InvalidateRegion(handle->d_address + view->offset, pixels.size());
+    system.GPU().InvalidateRegion(device_address + view->offset, pixels.size());
     return true;
 }
 
@@ -3604,10 +3837,17 @@ void IGraphicsSupervisor::CreateVideoImagePool(HLERequestContext& ctx) {
                 if (owned && owned->bound && m_native_module) {
                     auto& nvmap = m_native_module->GetContainer().GetNvMapFile();
                     const auto handle = nvmap.GetHandle(backing);
+                    // The decoded video pool and guest NVMap handle can
+                    // retire on independent service paths. Keep allocation,
+                    // source extent and owner in one short handle snapshot;
+                    // Duplicate(true) independently checks retirement before
+                    // the pool retains its backing and physical GPU pin.
+                    const auto live = handle
+                        ? handle->SnapshotNativeRange(0, 0) : std::nullopt;
                     result = Kernel::ResultInvalidSize;
-                    if (handle && handle->allocated && handle->size >= layout->total_bytes) {
+                    if (live && live->size >= layout->total_bytes) {
                         const auto* session =
-                            m_native_module->GetContainer().GetSession(handle->session_id);
+                            m_native_module->GetContainer().GetSession(live->session_id);
                         result = Kernel::ResultInvalidHandle;
                         if (session && session->process == m_process) {
                             result = Kernel::ResultOutOfResource;
@@ -3620,7 +3860,7 @@ void IGraphicsSupervisor::CreateVideoImagePool(HLERequestContext& ctx) {
                                 const DAddr pinned = nvmap.PinHandle(backing, false);
                                 if (pinned) {
                                     if (m_video_pools.Add(static_cast<u32>(m_next_image_id),
-                                                          count, backing, handle->size,
+                                                          count, backing, live->size,
                                                           preference[2], *layout)) {
                                         first = static_cast<u32>(m_next_image_id);
                                         m_next_image_id += count;
@@ -3732,6 +3972,30 @@ void IGraphicsSupervisor::QueryVideoGpuImage(HLERequestContext& ctx) {
                 image_offset = image->offset;
             }
             result = ResultSuccess;
+        } else if (const auto image = m_native_images.Get(packet[2])) {
+            // 429/315 native window images share the 428 query protocol
+            // with decoder/chat pools. Query only the still-owned NVMap
+            // extent; do not allocate a VA or claim a completed GPU draw.
+            const auto native = DescribeNativeImageForQuery(*image);
+            const auto owned = m_native_memory.Get(image->backing);
+            if (native && owned && owned->bound && owned->guest_address &&
+                image->offset <= owned->size &&
+                image->size <= owned->size - image->offset &&
+                m_native_module) {
+                auto& container = m_native_module->GetContainer();
+                const auto handle = container.GetNvMapFile().GetHandle(image->backing);
+                const auto live = handle
+                    ? handle->SnapshotNativeRange(image->offset, image->size)
+                    : std::nullopt;
+                if (live && live->size >= owned->size) {
+                    const auto* session = container.GetSession(live->session_id);
+                    if (session && session->process == m_process) {
+                        descriptor = native->fields;
+                        image_offset = native->backing_offset;
+                        result = ResultSuccess;
+                    }
+                }
+            }
         }
     }
     IPC::ResponseBuilder rb{ctx, 39};
@@ -3813,6 +4077,73 @@ void IGraphicsSupervisor::MapVideoGpuImage(HLERequestContext& ctx) {
                         // offset becomes zero once directly GPU-addressed.
                         descriptor[5] &= 0xffffffff00000000ULL;
                         second_reply = address + size - 1;
+                    }
+                }
+            } else if (const auto native_image = m_native_images.Get(packet[2])) {
+                // A 429 image is not a decoder pool, but the SDK uses the
+                // same 426 command to map it in an authenticated GPU AS.
+                // Never fabricate a GPU VA from its CPU/transfer address.
+                const auto native = DescribeNativeImageForQuery(*native_image);
+                const auto owned = m_native_memory.Get(native_image->backing);
+                if (native && owned && owned->bound && owned->guest_address &&
+                    native_image->offset <= owned->size &&
+                    native_image->size <= owned->size - native_image->offset &&
+                    m_native_module) {
+                    auto& container = m_native_module->GetContainer();
+                    const auto handle = container.GetNvMapFile().GetHandle(native_image->backing);
+                    const auto live = handle
+                        ? handle->SnapshotNativeRange(native_image->offset,
+                                                      native_image->size)
+                        : std::nullopt;
+                    if (live && live->size >= owned->size) {
+                        const auto* session = container.GetSession(live->session_id);
+                        if (session && session->process == m_process) {
+                            descriptor = native->fields;
+                            size = native_image->size;
+                            const auto key = std::make_pair(packet[4], packet[2]);
+                            if (auto it = m_video_mappings.find(key);
+                                it != m_video_mappings.end()) {
+                                // A recycled FD must not alias an unrelated
+                                // native GMMU or overrun its refcounter.
+                                result = Kernel::ResultInvalidState;
+                                if (it->second.address_space == as &&
+                                    it->second.size == size &&
+                                    it->second.references != std::numeric_limits<u32>::max()) {
+                                    ++it->second.references;
+                                    address = it->second.address;
+                                    result = ResultSuccess;
+                                }
+                            } else {
+                                // Publish the ownership node BEFORE mapping:
+                                // MapNativeImage pins physical pages and
+                                // installs real GMMU PTEs on success.
+                                result = Kernel::ResultOutOfResource;
+                                auto staged = m_video_mappings.end();
+                                try {
+                                    const auto [it, inserted] =
+                                        m_video_mappings.try_emplace(
+                                            key, VideoImageMapping{as, 0, size, 1});
+                                    if (inserted) staged = it;
+                                } catch (const std::bad_alloc&) {
+                                    // No VA allocation or NvMap pin yet.
+                                }
+                                if (staged != m_video_mappings.end()) {
+                                    const auto mapped = as->MapNativeImage(
+                                        native_image->backing, native_image->offset,
+                                        size, address);
+                                    if (mapped == Nvidia::NvResult::Success) {
+                                        staged->second.address = address;
+                                        result = ResultSuccess;
+                                    } else {
+                                        // The AS owns its rollback/quarantine.
+                                        m_video_mappings.erase(staged);
+                                        address = 0;
+                                    }
+                                }
+                            }
+                            if (result.IsSuccess())
+                                second_reply = native->backing_offset;
+                        }
                     }
                 }
             }
@@ -3911,8 +4242,14 @@ void IGraphicsSupervisor::CreateNativeImage(HLERequestContext& ctx) {
                 if (owned && owned->bound && m_native_module) {
                     auto& nvmap = m_native_module->GetContainer().GetNvMapFile();
                     const auto handle = nvmap.GetHandle(backing);
+                    // The GSV image ledger and NvMap each have their own
+                    // lock. Snapshot the page extent and retirement state
+                    // atomically; Duplicate(true) independently revalidates
+                    // liveness before any image ID is published.
+                    const auto live = handle
+                        ? handle->SnapshotNativeRange(0, 0) : std::nullopt;
                     result = Kernel::ResultInvalidSize;
-                    if (handle && handle->allocated && handle->size >= requirements->size) {
+                    if (live && live->size >= requirements->size) {
                         result = Kernel::ResultOutOfResource;
                         if (count && count <= NativeImageLedger::MaxEntries - m_native_images.Count() &&
                             m_next_image_id && m_next_image_id + count - 1 <= std::numeric_limits<u32>::max()) {
@@ -3925,7 +4262,7 @@ void IGraphicsSupervisor::CreateNativeImage(HLERequestContext& ctx) {
                             if (duplicated == count) {
                                 try {
                                     if (const auto created = m_native_images.Create(
-                                            backing, handle->size, *requirements, preferences,
+                                            backing, live->size, *requirements, preferences,
                                             static_cast<u32>(m_next_image_id), count)) {
                                         id = *created;
                                         m_next_image_id += count;
@@ -3979,11 +4316,20 @@ void IGraphicsSupervisor::DestroyNativeImage(HLERequestContext& ctx) {
         result = Kernel::ResultNotFound;
         const auto image = m_native_images.Get(packet[2]);
         if (image && m_native_module && !image->window_pool) {
-            const auto freed = m_native_module->GetContainer().GetNvMapFile().FreeHandle(
-                image->backing, true);
-            result = Kernel::ResultInvalidState;
-            if (freed && m_native_images.Destroy(packet[2]))
-                result = ResultSuccess;
+            // The final 430 cannot retire backing while 426 still owns a
+            // real GMMU map and physical pin. Require the exact 427 release.
+            const bool mapped = std::any_of(
+                m_video_mappings.begin(), m_video_mappings.end(),
+                [id = packet[2]](const auto& entry) {
+                    return entry.first.second == id;
+                });
+            result = mapped ? Kernel::ResultBusy : Kernel::ResultInvalidState;
+            if (!mapped) {
+                const auto freed = m_native_module->GetContainer().GetNvMapFile().FreeHandle(
+                    image->backing, true);
+                if (freed && m_native_images.Destroy(packet[2]))
+                    result = ResultSuccess;
+            }
         }
     }
     IPC::ResponseBuilder rb{ctx, 2};
@@ -3998,6 +4344,29 @@ void IGraphicsSupervisor::CalculateFeatureImagePoolRequirements(HLERequestContex
         ? CalculateFeatureImageRequirements(preference, packet[18])
         : std::nullopt;
     const Result result = request ? ResultSuccess : Kernel::ResultInvalidCombination;
+#ifdef PS5_NATIVE
+    // MKW calls GSV 1291 while its loading screen stalls. Report the exact
+    // observed request once per bounded call so a new format or count can be
+    // compared without logging every successful frame request.
+    static std::atomic<unsigned> feature_pool_reports{0};
+    const auto report_index =
+        feature_pool_reports.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (report_index <= 32 || (report_index & (report_index - 1)) == 0) {
+        std::fprintf(stderr,
+                     "EDEN_NS2_GSV_FEATURE_POOL n=%u cmd=%u words=%u pref="
+                     "%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,"
+                     "%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x count=%u "
+                     "ok=%u size=%llx align=%llx\n",
+                     report_index, packet[0], packet[1],
+                     preference[0], preference[1], preference[2], preference[3],
+                     preference[4], preference[5], preference[6], preference[7],
+                     preference[8], preference[9], preference[10], preference[11],
+                     preference[12], preference[13], preference[14], preference[15],
+                     packet[18], static_cast<unsigned>(request.has_value()),
+                     static_cast<unsigned long long>(request ? request->size : 0),
+                     static_cast<unsigned long long>(request ? request->alignment : 0));
+    }
+#endif
     IPC::ResponseBuilder rb{ctx, 6};
     rb.Push(result.raw);
     rb.Push(request ? static_cast<u32>(request->size) : 0u);

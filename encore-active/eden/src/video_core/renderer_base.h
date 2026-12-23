@@ -44,6 +44,11 @@ public:
     /// Finalize rendering the guest frame and draw into the presentation texture
     virtual void Composite(std::span<const Tegra::FramebufferConfig> layers) = 0;
 
+    // VI2 must retain guest GraphicBuffers until the last GPU read has
+    // retired. False means retry at the next VSync without releasing the
+    // BufferQueue owner; synchronous backends retain their old contract.
+    [[nodiscard]] virtual bool IsCompositeGpuComplete() { return true; }
+
     /// Get the tiled applet layer capture buffer
     virtual std::vector<u8> GetAppletCaptureBuffer() = 0;
 

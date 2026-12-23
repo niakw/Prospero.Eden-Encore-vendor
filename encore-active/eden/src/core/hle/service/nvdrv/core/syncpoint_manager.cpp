@@ -2,6 +2,8 @@
 // SPDX-FileCopyrightText: 2022 Skyline Team and Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <cstdio>
+
 #include "common/assert.h"
 #include "common/logging.h"
 #include "core/hle/service/nvdrv/core/syncpoint_manager.h"
@@ -19,6 +21,13 @@ SyncpointManager::SyncpointManager(Tegra::Host1x::Host1x& host1x_) : host1x{host
     ReserveSyncpoint(VBlank0SyncpointId, true);
     ReserveSyncpoint(VBlank1SyncpointId, true);
 
+    // The legacy allocator keeps syncpoint 0 as its "none" sentinel, so it
+    // never reserves ID 0. NS2 guests can still post a host SEM_EXECUTE
+    // acquire on the shim counter 0 (aperture base + 0 * stride, seen in
+    // Pokopia). Mark its shim epoch live without making ID 0 allocatable:
+    // the retired value stays 0 and readers no longer fail the channel.
+    host1x.GetSyncpointManager().SetNativeShimReservation(0, true);
+
     for (u32 syncpoint_id : channel_syncpoints) {
         if (syncpoint_id) {
             ReserveSyncpoint(syncpoint_id, false);
@@ -27,10 +36,14 @@ SyncpointManager::SyncpointManager(Tegra::Host1x::Host1x& host1x_) : host1x{host
 }
 
 SyncpointManager::~SyncpointManager() {
+    host1x.GetSyncpointManager().SetNativeShimReservation(0, false);
     // Queued command lists may retain the token, not this manager.
-    for (auto& syncpoint : syncpoints) {
+    for (u32 id = 0; id < syncpoints.size(); ++id) {
+        auto& syncpoint = syncpoints[id];
         if (syncpoint.native_wait_lease)
             syncpoint.native_wait_lease->store(false, std::memory_order_release);
+        if (syncpoint.reserved)
+            host1x.GetSyncpointManager().SetNativeShimReservation(id, false);
     }
 }
 
@@ -44,6 +57,11 @@ u32 SyncpointManager::ReserveSyncpoint(u32 id, bool client_managed) {
 
     syncpoint.reserved = true;
     syncpoint.interface_managed = client_managed;
+    host1x.GetSyncpointManager().SetNativeShimReservation(id, true);
+#ifdef PS5_NATIVE
+    std::fprintf(stderr, "EDEN_NS2_SYNCPT_RESERVE id=%u managed=%u\n", id,
+                 client_managed ? 1U : 0U);
+#endif
 
     return id;
 }
@@ -88,6 +106,10 @@ void SyncpointManager::FreeSyncpoint(u32 id) {
         syncpoint.native_wait_lease->store(false, std::memory_order_release);
         syncpoint.native_wait_lease.reset();
     }
+#ifdef PS5_NATIVE
+    std::fprintf(stderr, "EDEN_NS2_SYNCPT_FREE id=%u\n", id);
+#endif
+    host1x.GetSyncpointManager().SetNativeShimReservation(id, false);
     syncpoint.reserved = false;
 }
 

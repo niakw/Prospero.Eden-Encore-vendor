@@ -179,17 +179,20 @@ public:
                !puller.PendingNativeAcquireHasGpuProducer(*this);
     }
 
-    // Snapshot generation shared with NVDRV submission. A CPU/unknown
-    // semaphore release invalidates queued submit-time copies; a value proven
-    // to have been published by GPU retirement keeps them valid.
+    // Snapshot generation shared with NVDRV submission. A completed GPU
+    // semaphore proves ordering, NOT immutability of command memory. Native
+    // titles may populate commands after SubmitGPFIFO from CPU or GPU; every
+    // resolved acquire must invalidate unread submit-time copies.
     [[nodiscard]] u64 NativeSnapshotEpoch() const noexcept {
         return native_snapshot_epoch.load(std::memory_order_acquire);
     }
     void NoteNativeAcquireResolved(bool gpu_produced) noexcept {
-        if (gpu_produced) {
-            native_snapshot_resume_safe = true;
-            return;
-        }
+        // A GPU-produced release is also allowed to precede a GPU-written
+        // command-list suffix. Its fence proves completion, not that the
+        // earlier SubmitGPFIFO snapshot contains the new command words.
+        // Keep the provenance argument for the native semaphore interface;
+        // it must NOT authorize reuse of a stale command image.
+        (void)gpu_produced;
         native_snapshot_epoch.fetch_add(1, std::memory_order_release);
         native_snapshot_refresh_pending = true;
         native_snapshot_resume_safe = false;

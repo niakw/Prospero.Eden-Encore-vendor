@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <memory>
@@ -44,12 +45,16 @@
 #include "video_core/shader_environment.h"
 #include "video_core/shader_notify.h"
 #include "video_core/surface.h"
+#include "video_core/vulkan_common/amd_legacy_gcn.h"
 #include "video_core/vulkan_common/vulkan_device.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
 #include "video_core/gpu_logging/gpu_logging.h"
 #if defined(EDEN_HOST_VULKAN)
 #include <array>
 #include <atomic>
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+#include <cstdio>
+#endif
 #include <limits>
 #include <exception>
 #include "core/hle/service/nvdrv/devices/native_gpu_channel_registry.h"
@@ -367,7 +372,8 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
       texture_cache{texture_cache_}, shader_notify{shader_notify_},
       use_asynchronous_shaders{Settings::values.use_asynchronous_shaders.GetValue()},
       use_vulkan_pipeline_cache{Settings::values.use_vulkan_driver_pipeline_cache.GetValue()},
-      workers(device.HasBrokenParallelShaderCompiling() ? 1ULL : GetTotalPipelineWorkers(),
+      workers(DriverPipelineWorkerCount(device.HasBrokenParallelShaderCompiling(),
+                                        device.IsAmdLegacyGcn(), GetTotalPipelineWorkers()),
               "VkPipelineBuilder", {}, Common::ThreadPlacement::Background),
       serialization_thread(1, "VkPipelineSerialization", {},
                            Common::ThreadPlacement::Background) {
@@ -424,6 +430,13 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
         .support_shader_quad_control = device.IsKhrShaderQuadControlSupported(),
         .support_quad_shuffles = device.IsSubgroupFeatureSupported(VK_SUBGROUP_FEATURE_QUAD_BIT),
         .support_vote = device.IsSubgroupFeatureSupported(VK_SUBGROUP_FEATURE_VOTE_BIT),
+        .support_subgroup_ballot =
+            device.IsSubgroupFeatureSupported(VK_SUBGROUP_FEATURE_BALLOT_BIT),
+        // EDEN_NX2_NO_SUBGROUP_FADD=1: every atomic float add runs the compare-exchange loop per
+        // invocation, as before (to compare frame times, or for a driver that gets the sum wrong).
+        .support_subgroup_arithmetic =
+            device.IsSubgroupFeatureSupported(VK_SUBGROUP_FEATURE_ARITHMETIC_BIT) &&
+            std::getenv("EDEN_NX2_NO_SUBGROUP_FADD") == nullptr,
         .supported_subgroup_stages = supported_subgroup_stages,
         .support_viewport_index_layer_non_geometry =
             device.IsExtShaderViewportIndexLayerSupported(),
@@ -476,6 +489,7 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
         .min_ssbo_alignment = device.GetStorageBufferAlignment(),
         .max_per_stage_descriptor_sampled_images = device.GetMaxPerStageDescriptorSampledImages(),
         .max_per_stage_descriptor_samplers = device.GetMaxPerStageDescriptorSamplers(),
+        .max_per_stage_descriptor_storage_buffers = device.GetMaxPerStageDescriptorStorageBuffers(),
         .max_per_stage_resources = device.GetMaxPerStageResources(),
         .max_descriptor_set_samplers = device.GetMaxDescriptorSetSamplers(),
         .max_descriptor_set_uniform_buffers = device.GetMaxDescriptorSetUniformBuffers(),
@@ -577,6 +591,21 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipeline() {
     // Use the same authenticated channel and bounded capture owners as PS5.
     auto& registry = Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance();
     const auto ticket = registry.CaptureGraphicsTicket(maxwell3d);
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+    // Report the selected GPU engine ownership BEFORE shader translation.
+    // A native guest draw falling back to the 64-bit Maxwell stage reader
+    // has different semantics from a rejected Ampere shader. No title
+    // heuristics: this is the same authenticated channel ticket as the
+    // real pipeline builder.
+    static std::atomic<u32> first_shader_owners{0};
+    if (first_shader_owners.fetch_add(1, std::memory_order_relaxed) < 24) {
+        std::fprintf(stderr,
+                     "EDEN_HOST_GPU_SHADER stage=graphics_owner native=%u"
+                     " channel_epoch=%llu\n",
+                     unsigned(ticket.has_value()),
+                     static_cast<unsigned long long>(ticket ? ticket->channel_generation : 0));
+    }
+#endif
     bool stages_valid{};
     if (ticket) {
         const auto cache = registry.AcquireGraphicsTranslationCache(maxwell3d, *ticket);
@@ -737,6 +766,29 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipeline() {
                 }
 
             }();
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+            // Identify each newly translated stage pair by immutable native
+            // capture hashes, not by whatever pipeline was bound last.
+            // One line per cold key, capped at 32; a refused compile is
+            // distinguishable from a successful shader with no pixel writes.
+            static std::atomic<u32> first_keys{0};
+            if (first_keys.fetch_add(1, std::memory_order_relaxed) < 32) {
+                const auto& hashes = graphics_key.unique_hashes;
+                std::fprintf(stderr,
+                    "EDEN_HOST_GPU_SHADER stage=graphics_build outcome=%u"
+                    " pipeline=%016llx vertex_a=%016llx vertex_b=%016llx"
+                    " tess_c=%016llx tess_e=%016llx geometry=%016llx"
+                    " fragment=%016llx\n",
+                    unsigned(static_cast<bool>(pipeline)),
+                    static_cast<unsigned long long>(graphics_key.Hash()),
+                    static_cast<unsigned long long>(hashes[0]),
+                    static_cast<unsigned long long>(hashes[1]),
+                    static_cast<unsigned long long>(hashes[2]),
+                    static_cast<unsigned long long>(hashes[3]),
+                    static_cast<unsigned long long>(hashes[4]),
+                    static_cast<unsigned long long>(hashes[5]));
+            }
+#endif
         }
         if (!pipeline || !registry.IsGraphicsCurrent(maxwell3d, *ticket)) {
             current_pipeline = nullptr;
@@ -1039,6 +1091,13 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
 
         Shader::IR::Program& program{programs[index]};
         const size_t stage_index{index - 1};
+        if (!VideoCommon::FitsGraphicsTextureBufferLimit(program.info)) {
+            LOG_WARNING(Render_Vulkan,
+                        "Skipping graphics pipeline {:016x}: stage {} exceeds {} texture and "
+                        "image buffer bindings",
+                        hash, stage_index, VideoCommon::NUM_TEXTURE_BUFFERS);
+            return nullptr;
+        }
         infos[stage_index] = &program.info;
 
         const auto runtime_info{MakeRuntimeInfo(programs, key, program, previous_stage, device)};
@@ -1069,6 +1128,27 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
             const std::string name{fmt::format("Shader {:016x}", key.unique_hashes[index])};
             modules[stage_index].SetObjectNameEXT(name.c_str());
         }
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+        // Bounded cold-build reflection for the original native guest shader.
+        // A successful shader or positive occlusion query does not prove that
+        // sampled images or fragment output declarations were bound.
+        static std::atomic<u32> first_resource_stages{0};
+        if (first_resource_stages.fetch_add(1, std::memory_order_relaxed) < 20) {
+            const auto& refl = program.info;
+            std::fprintf(stderr,
+                         "EDEN_HOST_GPU_SHADER stage=resources pipeline=%016llx"
+                         " stage_index=%zu textures=%u texture_buffers=%u"
+                         " images=%u storage=%u cbufmask=%08x color0=%u components0=%u\n",
+                         static_cast<unsigned long long>(key.Hash()), stage_index,
+                         static_cast<unsigned>(Shader::NumDescriptors(refl.texture_descriptors)),
+                         static_cast<unsigned>(Shader::NumDescriptors(refl.texture_buffer_descriptors)),
+                         static_cast<unsigned>(Shader::NumDescriptors(refl.image_descriptors)),
+                         static_cast<unsigned>(Shader::NumDescriptors(refl.storage_buffers_descriptors)),
+                         static_cast<unsigned>(refl.constant_buffer_mask),
+                         static_cast<unsigned>(refl.stores_frag_color[0]),
+                         static_cast<unsigned>(refl.frag_color_components[0]));
+        }
+#endif
         previous_stage = &program;
     }
     Common::ThreadWorker* const thread_worker{build_in_parallel ? &workers : nullptr};
@@ -1172,7 +1252,7 @@ std::unique_ptr<ComputePipeline> PipelineCache::CreateComputePipeline(
         program.shared_memory_size = max_shared_memory;
     }
     Shader::Optimization::LimitSampledTextureArrays(program, host_info);
-    const std::vector<u32> code{EmitSPIRV(profile, program)};
+    std::vector<u32> code{EmitSPIRV(profile, program)};
     device.SaveShader(code);
     vk::ShaderModule spv_module{BuildShader(device, code)};
 
@@ -1197,10 +1277,18 @@ std::unique_ptr<ComputePipeline> PipelineCache::CreateComputePipeline(
         spv_module.SetObjectNameEXT(name.c_str());
     }
     Common::ThreadWorker* const thread_worker{build_in_parallel ? &workers : nullptr};
+    const Shader::Info info{std::move(program.info)};
+    if (!thread_worker) {
+        program = {};
+        code = std::vector<u32>{};
+        pools.flow_block.Free();
+        pools.block.Free();
+        pools.inst.Free();
+    }
     return std::make_unique<ComputePipeline>(device, scheduler, vulkan_pipeline_cache, descriptor_pool,
                                              guest_descriptor_queue, descriptor_buffer_ring,
                                              thread_worker, statistics,
-                                             &shader_notify, program.info, std::move(spv_module),
+                                             &shader_notify, info, std::move(spv_module),
                                              key.unique_hash);
 
 } catch (const Shader::Exception& exception) {

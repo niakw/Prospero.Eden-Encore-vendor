@@ -37,6 +37,7 @@
 #include "core/hle/kernel/k_process.h"
 #include "core/hle/kernel/k_thread.h"
 #include "core/hle/service/filesystem/filesystem.h"
+#include <limits>
 #include "core/loader/nro.h"
 #include "core/memory.h"
 
@@ -242,36 +243,69 @@ static bool LoadNroImpl(Core::System& system, Kernel::KProcess& process,
         return {};
     }
 
-    // Build program image
-    std::vector<u8> program_image(PageAlignSize(nro_header.file_size));
-    std::memcpy(program_image.data(), data.data(), program_image.size());
-    if (program_image.size() != PageAlignSize(nro_header.file_size)) {
-        return {};
+    // Only copy bytes belonging to the NRO code image. The appended ASET
+    // asset blob is not part of that image; more importantly, an unpadded
+    // NRO can end exactly at file_size. Copying PageAlignSize(file_size)
+    // from the input reads past its allocation in that valid case.
+    constexpr u32 MaxAlignable = std::numeric_limits<u32>::max() -
+                                 Core::Memory::YUZU_PAGEMASK;
+    const auto code_bytes = static_cast<std::size_t>(nro_header.file_size);
+    if (code_bytes < sizeof(NroHeader) || code_bytes > data.size() ||
+        nro_header.file_size > MaxAlignable || nro_header.bss_size > MaxAlignable) {
+        LOG_ERROR(Loader, "Invalid NRO image/BSS length");
+        return false;
     }
+    const auto aligned_image_size = PageAlignSize(nro_header.file_size);
+    if (nro_header.module_header_offset > code_bytes ||
+        code_bytes - nro_header.module_header_offset < sizeof(ModHeader)) {
+        LOG_ERROR(Loader, "NRO MOD0 header outside declared code image");
+        return false;
+    }
+
+    // Value-initialization zero-pads the final page; never copy trailing
+    // ASET bytes into executable guest memory.
+    std::vector<u8> program_image(aligned_image_size);
+    std::memcpy(program_image.data(), data.data(), code_bytes);
 
     Kernel::CodeSet codeset;
     for (std::size_t i = 0; i < nro_header.segments.size(); ++i) {
-        codeset.segments[i].addr = nro_header.segments[i].offset;
-        codeset.segments[i].offset = nro_header.segments[i].offset;
-        codeset.segments[i].size = PageAlignSize(nro_header.segments[i].size);
+        const auto& segment = nro_header.segments[i];
+        if (segment.offset > code_bytes ||
+            segment.size > code_bytes - segment.offset ||
+            segment.size > MaxAlignable) {
+            LOG_ERROR(Loader, "NRO segment {} outside declared code image", i);
+            return false;
+        }
+        codeset.segments[i].addr = segment.offset;
+        codeset.segments[i].offset = segment.offset;
+        codeset.segments[i].size = PageAlignSize(segment.size);
     }
 
-    // Default .bss to NRO header bss size if MOD0 section doesn't exist
+    // Default .bss to NRO header BSS size when MOD0 is unavailable.
     u32 bss_size{PageAlignSize(nro_header.bss_size)};
-
-    // Read MOD header
     ModHeader mod_header{};
     std::memcpy(&mod_header, program_image.data() + nro_header.module_header_offset,
                 sizeof(ModHeader));
 
     const bool has_mod_header{mod_header.magic == Common::MakeMagic('M', 'O', 'D', '0')};
     if (has_mod_header) {
-        // Resize program image to include .bss section and page align each section
+        if (mod_header.bss_end_offset < mod_header.bss_start_offset ||
+            mod_header.bss_end_offset - mod_header.bss_start_offset > MaxAlignable) {
+            LOG_ERROR(Loader, "Invalid NRO MOD0 BSS range");
+            return false;
+        }
         bss_size = PageAlignSize(mod_header.bss_end_offset - mod_header.bss_start_offset);
     }
 
+    if (static_cast<u64>(codeset.DataSegment().size) + bss_size >
+            std::numeric_limits<u32>::max() ||
+        static_cast<u64>(program_image.size()) + bss_size >
+            std::numeric_limits<u32>::max()) {
+        LOG_ERROR(Loader, "NRO image/BSS size exceeds 32-bit guest layout");
+        return false;
+    }
     codeset.DataSegment().size += bss_size;
-    program_image.resize(static_cast<u32>(program_image.size()) + bss_size);
+    program_image.resize(program_image.size() + bss_size);
     struct ConfigEntry {
         u32_le key;
         u32_le flags;
@@ -282,15 +316,30 @@ static bool LoadNroImpl(Core::System& system, Kernel::KProcess& process,
     constexpr u32 kSvcExitProcessInstruction = 0xD40000E1;
     constexpr size_t kNumEntries = 4; // MainThreadHandle, AppletType, Argv, EndOfList
     constexpr size_t kConfigTableSize = kNumEntries * sizeof(ConfigEntry);
-    std::string argv_string;
+    // Every NRO is entered through the homebrew ABI, even without explicit
+    // command-line options. libnx/libounce distinguish that from an NSO by
+    // x0=ConfigEntry* and x1=-1. Omitting the table made NROs appear to be
+    // NSOs and suppressed their argv[0], including NXEngine's SDMC userdata
+    // path. This is a loader-wide ABI fix, not a title-specific workaround.
+    std::string argv_string = NroArgvZero(file);
     size_t args_offset_in_image = 0;
     std::optional<size_t> exit_process_offset_in_image;
     const auto& program_args = Settings::values.program_args.GetValue();
+    // The guest libnx argv parser reserves 0x9000 bytes. Check before
+    // concatenation to avoid silently truncating the guest argument table.
+    constexpr size_t kMaxNroArgvBytes = 0x9000;
+    if (argv_string.size() > kMaxNroArgvBytes - 2 ||
+        program_args.size() > kMaxNroArgvBytes - argv_string.size() - 2) {
+        LOG_ERROR(Loader, "NRO homebrew argv exceeds libnx's bounded argument buffer");
+        return false;
+    }
     if (!program_args.empty()) {
-        argv_string = NroArgvZero(file) + " ";
+        argv_string.push_back(' ');
         argv_string += program_args;
-        argv_string.push_back('\0');
+    }
+    argv_string.push_back('\0');
 
+    {
         const auto& code = codeset.CodeSegment();
         const size_t code_end = (std::min)(program_image.size(), code.offset + code.size);
         for (size_t offset = code.offset; offset + sizeof(u32) <= code_end; offset += sizeof(u32)) {
@@ -308,7 +357,11 @@ static bool LoadNroImpl(Core::System& system, Kernel::KProcess& process,
 
         const size_t entries_and_argv =
             Common::AlignUp(kConfigTableSize + argv_string.size(), Core::Memory::YUZU_PAGESIZE);
-
+        if (entries_and_argv > std::numeric_limits<u32>::max() - codeset.DataSegment().size ||
+            program_image.size() > std::numeric_limits<u32>::max() - entries_and_argv) {
+            LOG_ERROR(Loader, "NRO homebrew environment exceeds the 32-bit image layout");
+            return false;
+        }
         args_offset_in_image = program_image.size();
         codeset.DataSegment().size += static_cast<u32>(entries_and_argv);
         program_image.resize(args_offset_in_image + entries_and_argv);

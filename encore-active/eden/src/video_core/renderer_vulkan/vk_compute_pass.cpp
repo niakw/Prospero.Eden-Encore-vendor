@@ -5,6 +5,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <array>
+#include <stdexcept>
+#include "video_core/renderer_vulkan/astc_layer_batches.h"
+#include <cstddef>
 #include <memory>
 #include <numeric>
 #include <optional>
@@ -183,7 +186,9 @@ struct AstcPushConstants {
     u32 x_shift;
     u32 block_height;
     u32 block_height_mask;
+    u32 native_tiling;
 };
+static_assert(sizeof(AstcPushConstants) == 32);
 
 struct QueriesPrefixScanPushConstants {
     u32 first_slot;
@@ -285,33 +290,36 @@ Uint8Pass::Uint8Pass(const Device& device_, Scheduler& scheduler_, DescriptorPoo
 Uint8Pass::~Uint8Pass() = default;
 
 std::pair<VkBuffer, VkDeviceSize> Uint8Pass::Assemble(u32 num_vertices, VkBuffer src_buffer,
-                                                      u32 src_offset) {
-    const u32 staging_size = static_cast<u32>(num_vertices * sizeof(u16));
-    const auto staging = staging_buffer_pool.Request(staging_size, MemoryUsage::DeviceLocal);
+                                                      VkDeviceSize src_offset) {
+    const auto plan = PlanUint8IndexConversion(
+        src_offset, num_vertices, device.GetStorageBufferAlignment(),
+        device.GetMaxStorageBufferRange(), device.GetMaxComputeWorkGroupCount()[0]);
+    if (!plan) return {VK_NULL_HANDLE, 0};
+    const auto staging = staging_buffer_pool.Request(plan->output_size, MemoryUsage::DeviceLocal);
 
     compute_pass_descriptor_queue.Acquire(scheduler, 2);
-    compute_pass_descriptor_queue.AddBuffer(src_buffer, src_offset, num_vertices);
-    compute_pass_descriptor_queue.AddBuffer(staging.buffer, staging.offset, staging_size);
+    compute_pass_descriptor_queue.AddBuffer(src_buffer, plan->input_offset, plan->input_count);
+    compute_pass_descriptor_queue.AddBuffer(staging.buffer, staging.offset, plan->output_size);
     const void* const descriptor_data{compute_pass_descriptor_queue.UpdateData()};
 
     scheduler.RequestOutsideRenderPassOperationContext();
-    scheduler.Record([this, descriptor_data, num_vertices](vk::CommandBuffer cmdbuf) {
+    scheduler.Record([this, descriptor_data, converted_count = plan->input_count](vk::CommandBuffer cmdbuf) {
         static constexpr u32 DISPATCH_SIZE = 1024;
         static constexpr VkMemoryBarrier WRITE_BARRIER{
             .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
             .pNext = nullptr,
             .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
-            .dstAccessMask = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT,
+            .dstAccessMask = VK_ACCESS_INDEX_READ_BIT,
         };
         const VkDescriptorSet set = descriptor_allocator.Commit();
         device.GetLogical().UpdateDescriptorSet(set, *descriptor_template, descriptor_data);
         cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_COMPUTE, *pipeline);
         cmdbuf.BindDescriptorSets(VK_PIPELINE_BIND_POINT_COMPUTE, *layout, 0, set, {});
-        cmdbuf.Dispatch(Common::DivCeil(num_vertices, DISPATCH_SIZE), 1, 1);
+        cmdbuf.Dispatch(Common::DivCeil(converted_count, DISPATCH_SIZE), 1, 1);
         cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                                VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, 0, WRITE_BARRIER);
     });
-    return {staging.buffer, staging.offset};
+    return {staging.buffer, staging.offset + plan->output_bias};
 }
 
 QuadIndexedPass::QuadIndexedPass(const Device& device_, Scheduler& scheduler_,
@@ -327,49 +335,30 @@ QuadIndexedPass::QuadIndexedPass(const Device& device_, Scheduler& scheduler_,
 QuadIndexedPass::~QuadIndexedPass() = default;
 
 std::pair<VkBuffer, VkDeviceSize> QuadIndexedPass::Assemble(
-    Tegra::Engines::Maxwell3D::Regs::IndexFormat index_format, u32 num_vertices, u32 base_vertex,
-    VkBuffer src_buffer, u32 src_offset, bool is_strip) {
-    const u32 index_shift = [index_format] {
-        switch (index_format) {
-        case Tegra::Engines::Maxwell3D::Regs::IndexFormat::UnsignedByte:
-            return 0;
-        case Tegra::Engines::Maxwell3D::Regs::IndexFormat::UnsignedShort:
-            return 1;
-        case Tegra::Engines::Maxwell3D::Regs::IndexFormat::UnsignedInt:
-            return 2;
-        }
-        ASSERT(false);
-        return 2;
-    }();
-    const u32 input_size = num_vertices << index_shift;
-    const u32 num_tri_vertices = (is_strip ? (num_vertices - 2) / 2 : num_vertices / 4) * 6;
-
-    const std::size_t staging_size = num_tri_vertices * sizeof(u32);
-    const auto staging = staging_buffer_pool.Request(staging_size, MemoryUsage::DeviceLocal);
+    const QuadIndexConversionPlan& plan, VkBuffer src_buffer, bool is_strip) {
+    const auto staging = staging_buffer_pool.Request(plan.output_size, MemoryUsage::DeviceLocal);
 
     compute_pass_descriptor_queue.Acquire(scheduler, 2);
-    compute_pass_descriptor_queue.AddBuffer(src_buffer, src_offset, input_size);
-    compute_pass_descriptor_queue.AddBuffer(staging.buffer, staging.offset, staging_size);
+    compute_pass_descriptor_queue.AddBuffer(src_buffer, plan.input_offset, plan.input_size);
+    compute_pass_descriptor_queue.AddBuffer(staging.buffer, staging.offset, plan.output_size);
     const void* const descriptor_data{compute_pass_descriptor_queue.UpdateData()};
 
     scheduler.RequestOutsideRenderPassOperationContext();
-    scheduler.Record([this, descriptor_data, num_tri_vertices, base_vertex, index_shift,
-                      is_strip](vk::CommandBuffer cmdbuf) {
-        static constexpr u32 DISPATCH_SIZE = 1024;
+    scheduler.Record([this, descriptor_data, plan, is_strip](vk::CommandBuffer cmdbuf) {
         static constexpr VkMemoryBarrier WRITE_BARRIER{
             .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
             .pNext = nullptr,
             .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
             .dstAccessMask = VK_ACCESS_INDEX_READ_BIT,
         };
-        const std::array<u32, 3> push_constants{base_vertex, index_shift, is_strip ? 1u : 0u};
+        const std::array<u32, 3> push_constants{plan.input_bias, plan.index_shift, is_strip ? 1u : 0u};
         const VkDescriptorSet set = descriptor_allocator.Commit();
         device.GetLogical().UpdateDescriptorSet(set, *descriptor_template, descriptor_data);
         cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_COMPUTE, *pipeline);
         cmdbuf.BindDescriptorSets(VK_PIPELINE_BIND_POINT_COMPUTE, *layout, 0, set, {});
         cmdbuf.PushConstants(*layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push_constants),
                              &push_constants);
-        cmdbuf.Dispatch(Common::DivCeil(num_tri_vertices, DISPATCH_SIZE), 1, 1);
+        cmdbuf.Dispatch(plan.groups, 1, 1);
         cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                                VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, 0, WRITE_BARRIER);
     });
@@ -386,7 +375,7 @@ ConditionalRenderingResolvePass::ConditionalRenderingResolvePass(
       scheduler{scheduler_}, compute_pass_descriptor_queue{compute_pass_descriptor_queue_} {}
 
 void ConditionalRenderingResolvePass::Resolve(VkBuffer dst_buffer, VkBuffer src_buffer,
-                                              u32 src_offset, bool compare_to_zero) {
+                                              VkDeviceSize src_offset, bool compare_to_zero) {
     if (!device.IsExtConditionalRendering()) {
         return;
     }
@@ -525,24 +514,60 @@ ASTCDecoderPass::ASTCDecoderPass(const Device& device_, Scheduler& scheduler_,
 ASTCDecoderPass::~ASTCDecoderPass() = default;
 
 void ASTCDecoderPass::Assemble(Image& image, const StagingBufferRef& map,
-                               std::span<const VideoCommon::SwizzleParameters> swizzles) {
+                               std::span<const VideoCommon::SwizzleParameters> swizzles,
+                               bool native_tiling, u32 first_layer, u32 layer_count) {
     using namespace VideoCommon::Accelerated;
     const std::array<u32, 2> block_dims{
         VideoCore::Surface::DefaultBlockWidth(image.info.format),
         VideoCore::Surface::DefaultBlockHeight(image.info.format),
     };
+    // Plan every mip before accepting a layout transition. A rejected
+    // descriptor range must not publish an incomplete image.
+    const auto limits = device.GetMaxComputeWorkGroupCount();
+    if (!map.buffer || image.info.resources.layers <= 0 ||
+        image.info.resources.levels <= 0 ||
+        !Astc::ValidMipSequence(swizzles, static_cast<u32>(image.info.resources.levels))) {
+        throw std::runtime_error("Invalid ASTC upload shape");
+    }
+    const auto range = Astc::PlanUploadRange(static_cast<u32>(image.info.resources.layers),
+        image.info.layer_stride, image.guest_size_bytes, first_layer, layer_count);
+    if (!range || (range->count != static_cast<u32>(image.info.resources.layers) &&
+                   (image.info.type != VideoCommon::ImageType::e2D || image.IsRescaled()))) {
+        throw std::runtime_error("Invalid ASTC upload layer range");
+    }
+    std::array<Astc::LayerBatchPlan, 16> plans{};
+    for (size_t i = 0; i < swizzles.size(); ++i) {
+        const auto& swizzle = swizzles[i];
+        const auto plan = Astc::PlanLayers(map.offset, range->bytes,
+            map.mapped_span.size_bytes(), image.info.layer_stride, swizzle.buffer_offset,
+            range->count, device.GetMaxStorageBufferRange(),
+            device.GetStorageBufferAlignment(), limits[2]);
+        const u32 dx = Common::DivCeil(swizzle.num_tiles.width, 8U);
+        const u32 dy = Common::DivCeil(swizzle.num_tiles.height, 8U);
+        if (!plan || swizzle.level != static_cast<s32>(i) || !dx || !dy ||
+            dx > limits[0] || dy > limits[1]) {
+            throw std::runtime_error("ASTC upload exceeds Vulkan dispatch limits");
+        }
+        plans[i] = *plan;
+    }
+    // Like Image::UploadMemory, decode the original extent then restore scale.
+    const bool was_rescaled = image.IsRescaled();
+    if (was_rescaled) {
+        image.ScaleDown(true);
+    }
     scheduler.RequestOutsideRenderPassOperationContext();
     const VkPipeline vk_pipeline = *pipeline;
     const VkImageAspectFlags aspect_mask = image.AspectMask();
     const VkImage vk_image = image.Handle();
-    const bool is_initialized = image.ExchangeInitialization();
+    const bool is_initialized = image.IsInitialized();
     scheduler.Record([vk_pipeline, vk_image, aspect_mask,
                       is_initialized](vk::CommandBuffer cmdbuf) {
         const VkImageMemoryBarrier image_barrier{
             .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
             .pNext = nullptr,
-            .srcAccessMask = static_cast<VkAccessFlags>(is_initialized ? VK_ACCESS_SHADER_WRITE_BIT
-                                                                       : VK_ACCESS_NONE),
+            .srcAccessMask = is_initialized ?
+                                 static_cast<VkAccessFlags>(VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                             VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT) : VkAccessFlags{},
             .dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
             .oldLayout = is_initialized ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_UNDEFINED,
             .newLayout = VK_IMAGE_LAYOUT_GENERAL,
@@ -562,46 +587,57 @@ void ASTCDecoderPass::Assemble(Image& image, const StagingBufferRef& map,
                        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, image_barrier);
         cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_COMPUTE, vk_pipeline);
     });
-    for (const VideoCommon::SwizzleParameters& swizzle : swizzles) {
-        const size_t input_offset = swizzle.buffer_offset + map.offset;
+    // The queued transition now owns GENERAL even if a later dispatch fails.
+    // The texture cache separately retains the dirty pixel revision on failure.
+    (void)image.ExchangeInitialization();
+    for (size_t i = 0; i < swizzles.size(); ++i) {
+        const auto& swizzle = swizzles[i];
+        const auto& plan = plans[i];
         const u32 num_dispatches_x = Common::DivCeil(swizzle.num_tiles.width, 8U);
         const u32 num_dispatches_y = Common::DivCeil(swizzle.num_tiles.height, 8U);
-        const u32 num_dispatches_z = image.info.resources.layers;
-
-        compute_pass_descriptor_queue.Acquire(scheduler, 2);
-        compute_pass_descriptor_queue.AddBuffer(map.buffer, input_offset,
-                                                image.guest_size_bytes - swizzle.buffer_offset);
-        compute_pass_descriptor_queue.AddImage(image.StorageImageView(swizzle.level));
-        const void* const descriptor_data{compute_pass_descriptor_queue.UpdateData()};
-
         // To unswizzle the ASTC data
         const auto params = MakeBlockLinearSwizzle2DParams(swizzle, image.info);
         ASSERT(params.origin == (std::array<u32, 3>{0, 0, 0}));
         ASSERT(params.destination == (std::array<s32, 3>{0, 0, 0}));
         ASSERT(params.bytes_per_block_log2 == 4);
-        scheduler.Record([this, num_dispatches_x, num_dispatches_y, num_dispatches_z, block_dims,
-                          params, descriptor_data](vk::CommandBuffer cmdbuf) {
-            const AstcPushConstants uniforms{
-                .blocks_dims = block_dims,
-                .layer_stride = params.layer_stride,
-                .block_size = params.block_size,
-                .x_shift = params.x_shift,
-                .block_height = params.block_height,
-                .block_height_mask = params.block_height_mask,
-            };
-            const VkDescriptorSet set = descriptor_allocator.Commit();
-            device.GetLogical().UpdateDescriptorSet(set, *descriptor_template, descriptor_data);
-            cmdbuf.BindDescriptorSets(VK_PIPELINE_BIND_POINT_COMPUTE, *layout, 0, set, {});
-            cmdbuf.PushConstants(*layout, VK_SHADER_STAGE_COMPUTE_BIT, uniforms);
-            cmdbuf.Dispatch(num_dispatches_x, num_dispatches_y, num_dispatches_z);
-        });
+        for (u32 base = 0; base < plan.layers;) {
+            const u32 num_dispatches_z = plan.Count(base);
+            const VkImageView view = image.StorageImageRangeView(swizzle.level, range->first + base,
+                                                                 num_dispatches_z);
+            compute_pass_descriptor_queue.Acquire(scheduler, 2);
+            compute_pass_descriptor_queue.AddBuffer(map.buffer, plan.Offset(base), plan.Range(base));
+            compute_pass_descriptor_queue.AddImage(view);
+            const void* const descriptor_data{compute_pass_descriptor_queue.UpdateData()};
+            scheduler.Record([this, num_dispatches_x, num_dispatches_y, num_dispatches_z, block_dims,
+                              params, native_tiling, descriptor_data](vk::CommandBuffer cmdbuf) {
+                const AstcPushConstants uniforms{
+                    .blocks_dims = block_dims,
+                    .layer_stride = params.layer_stride,
+                    .block_size = params.block_size,
+                    .x_shift = params.x_shift,
+                    .block_height = params.block_height,
+                    .block_height_mask = params.block_height_mask,
+                    .native_tiling = native_tiling ? 1U : 0U,
+                };
+                const VkDescriptorSet set = descriptor_allocator.Commit();
+                device.GetLogical().UpdateDescriptorSet(set, *descriptor_template, descriptor_data);
+                cmdbuf.BindDescriptorSets(VK_PIPELINE_BIND_POINT_COMPUTE, *layout, 0, set, {});
+                cmdbuf.PushConstants(*layout, VK_SHADER_STAGE_COMPUTE_BIT, uniforms);
+                cmdbuf.Dispatch(num_dispatches_x, num_dispatches_y, num_dispatches_z);
+            });
+            base += num_dispatches_z;
+        }
     }
     scheduler.Record([vk_image, aspect_mask](vk::CommandBuffer cmdbuf) {
         const VkImageMemoryBarrier image_barrier{
             .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
             .pNext = nullptr,
             .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
-            .dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT |
+                             VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT |
+                             VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                             VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                             VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
             .oldLayout = VK_IMAGE_LAYOUT_GENERAL,
             .newLayout = VK_IMAGE_LAYOUT_GENERAL,
             .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
@@ -616,9 +652,15 @@ void ASTCDecoderPass::Assemble(Image& image, const StagingBufferRef& map,
             },
         };
         cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                       vk::PIPELINE_STAGE_GRAPHICS_COMPUTE, 0, image_barrier);
+                       vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER, 0, image_barrier);
     });
-    scheduler.Finish();
+    if (was_rescaled) {
+        image.ScaleUp();
+    }
+    // Explicit layer batches are retired by the staging owner before reuse.
+    if (layer_count == 0) {
+        scheduler.Finish();
+    }
 }
 
 constexpr u32 BL3D_BINDING_INPUT_BUFFER  = 0;
@@ -638,12 +680,14 @@ struct alignas(16) BlockLinearUnswizzle3DPushConstants {
 
     u32 block_depth;             // Offset 48
     u32 block_depth_mask;        // Offset 52
-    s32 _pad;                    // Offset 56
+    u32 native_tiling;           // Offset 56
 
-    s32 destination[3];          // Offset 60
-    s32 _pad_end;                // Offset 72
+    s32 _pad_before_destination; // Offset 60
+    s32 destination[3];          // Offset 64
 };
-static_assert(sizeof(BlockLinearUnswizzle3DPushConstants) <= 128);
+static_assert(offsetof(BlockLinearUnswizzle3DPushConstants, native_tiling) == 56);
+static_assert(offsetof(BlockLinearUnswizzle3DPushConstants, destination) == 64);
+static_assert(sizeof(BlockLinearUnswizzle3DPushConstants) == 80);
 
 BlockLinearUnswizzle3DPass::BlockLinearUnswizzle3DPass(
     const Device& device_, Scheduler& scheduler_,
@@ -707,7 +751,7 @@ void BlockLinearUnswizzle3DPass::Unswizzle(
     Image& image,
     const StagingBufferRef& swizzled,
     std::span<const VideoCommon::SwizzleParameters> swizzles,
-    u32 z_start, u32 z_count)
+    u32 z_start, u32 z_count, bool native_tiling)
 {
     using namespace VideoCommon::Accelerated;
 
@@ -729,7 +773,7 @@ void BlockLinearUnswizzle3DPass::Unswizzle(
         const u32 current_z_start = z_start + z_offset;
 
         UnswizzleChunk(image, swizzled, sw, params, blocks_x, blocks_y,
-                       current_z_start, current_chunk_slices);
+                       current_z_start, current_chunk_slices, native_tiling);
     }
 }
 
@@ -739,7 +783,7 @@ void BlockLinearUnswizzle3DPass::UnswizzleChunk(
     const VideoCommon::SwizzleParameters& sw,
     const BlockLinearSwizzle3DParams& params,
     u32 blocks_x, u32 blocks_y,
-    u32 z_start, u32 z_count)
+    u32 z_start, u32 z_count, bool native_tiling)
 {
     BlockLinearUnswizzle3DPushConstants pc{};
     pc.origin[0] = params.origin[0];
@@ -758,6 +802,7 @@ void BlockLinearUnswizzle3DPass::UnswizzleChunk(
     pc.block_height_mask    = params.block_height_mask;
     pc.block_depth          = params.block_depth;
     pc.block_depth_mask     = params.block_depth_mask;
+    pc.native_tiling        = native_tiling ? 1U : 0U;
 
     pc.blocks_dim[0] = blocks_x;
     pc.blocks_dim[1] = blocks_y;
@@ -782,7 +827,9 @@ void BlockLinearUnswizzle3DPass::UnswizzleChunk(
         static_cast<VkDeviceSize>(blocks_x) * blocks_y * bytes_per_block;
     const VkDeviceSize barrier_size = output_slice_size * z_count;
 
-    const bool is_first_chunk = (z_start == 0);
+    // A new upload can start at Z=0 on an already initialized image.
+    // Use the actual queued layout, not the slice coordinate.
+    const bool was_initialized = image.initialized;
 
     const VkBuffer out_buffer = *image.compute_unswizzle_buffer;
     const VkImage dst_image = image.Handle();
@@ -791,7 +838,7 @@ void BlockLinearUnswizzle3DPass::UnswizzleChunk(
     const u32 image_height = image.info.size.height;
 
     scheduler.Record([this, set, descriptor_data, pc, gx, gy, gz, z_start, z_count,
-                      barrier_size, is_first_chunk, out_buffer, dst_image, aspect,
+                      barrier_size, was_initialized, out_buffer, dst_image, aspect,
                       image_width, image_height
                       ](vk::CommandBuffer cmdbuf) {
 
@@ -803,6 +850,24 @@ void BlockLinearUnswizzle3DPass::UnswizzleChunk(
         cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_COMPUTE, *pipeline);
         cmdbuf.BindDescriptorSets(VK_PIPELINE_BIND_POINT_COMPUTE, *layout, 0, set, {});
         cmdbuf.PushConstants(*layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+        // Every chunk writes the start of the same output buffer. Retire the
+        // previous transfer's reads before allowing another compute write.
+        if (was_initialized) {
+            const VkBufferMemoryBarrier reuse_barrier{
+                .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+                .pNext = nullptr,
+                .srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+                .dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
+                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .buffer = out_buffer,
+                .offset = 0,
+                .size = barrier_size,
+            };
+            cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                   VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0,
+                                   nullptr, reuse_barrier, nullptr);
+        }
         cmdbuf.Dispatch(gx, gy, gz);
 
         // Single barrier for compute -> transfer (buffer ready, image transition)
@@ -818,15 +883,16 @@ void BlockLinearUnswizzle3DPass::UnswizzleChunk(
             .size = barrier_size,
         };
 
-        // Image layout transition
+        // Initialized images are in GENERAL, including a new upload at Z=0.
+        // Preserve prior slices and order preceding graphics/transfer use.
         const VkImageMemoryBarrier pre_barrier{
             .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
             .pNext = nullptr,
-            .srcAccessMask = is_first_chunk ? VkAccessFlags{} :
-                            static_cast<VkAccessFlags>(VK_ACCESS_TRANSFER_WRITE_BIT),
+            .srcAccessMask = was_initialized ?
+                            static_cast<VkAccessFlags>(VK_ACCESS_MEMORY_READ_BIT |
+                                                       VK_ACCESS_MEMORY_WRITE_BIT) : VkAccessFlags{},
             .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
-            .oldLayout = is_first_chunk ? VK_IMAGE_LAYOUT_UNDEFINED :
-                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            .oldLayout = was_initialized ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_UNDEFINED,
             .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
             .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
             .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
@@ -834,9 +900,10 @@ void BlockLinearUnswizzle3DPass::UnswizzleChunk(
             .subresourceRange = {aspect, 0, 1, 0, 1},
         };
 
-        // Single barrier handles both buffer and image
+        // Single barrier handles both buffer and image.
         cmdbuf.PipelineBarrier(
-            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            was_initialized ? VK_PIPELINE_STAGE_ALL_COMMANDS_BIT :
+                              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
             VK_PIPELINE_STAGE_TRANSFER_BIT,
             0,
             nullptr, buffer_barrier, pre_barrier
@@ -859,7 +926,8 @@ void BlockLinearUnswizzle3DPass::UnswizzleChunk(
             .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
             .pNext = nullptr,
             .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
-            .dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT |
+                             VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
             .oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
             .newLayout = VK_IMAGE_LAYOUT_GENERAL,
             .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
@@ -870,11 +938,16 @@ void BlockLinearUnswizzle3DPass::UnswizzleChunk(
 
         cmdbuf.PipelineBarrier(
             VK_PIPELINE_STAGE_TRANSFER_BIT,
-            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER,
             0,
             nullptr, nullptr, post_barrier
         );
     });
+    // Record may throw before accepting the command. Do not publish GENERAL
+    // until the scheduler has accepted a copy with valid handles.
+    if (dst_image != VK_NULL_HANDLE && out_buffer != VK_NULL_HANDLE) {
+        image.initialized = true;
+    }
 }
 
 } // namespace Vulkan

@@ -135,7 +135,10 @@ Loader::ResultStatus ProgramMetadata::Load(VirtualFile file) {
         return Loader::ResultStatus::ErrorBadFileAccessHeader;
     }
 
+    // The capability region must also fit a real NPDM: a file can claim a size larger than the
+    // bytes it holds, so cap kac_size before resizing the descriptor vector.
     if (aci_header.kac_size % sizeof(u32) != 0 ||
+        static_cast<std::size_t>(aci_header.kac_size) > MaxKernelCapabilityBytes ||
         !contains(aci_header.kac_offset, aci_header.kac_size, aci_size)) {
         return Loader::ResultStatus::ErrorBadKernelCapabilityDescriptors;
     }

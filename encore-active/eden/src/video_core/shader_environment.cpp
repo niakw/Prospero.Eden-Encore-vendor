@@ -29,6 +29,7 @@
 #include "video_core/engines/kepler_compute.h"
 #include "video_core/memory_manager.h"
 #include "video_core/shader_environment.h"
+#include "video_core/native_graphics_cbuf_bounds.h"
 #include "video_core/texture_cache/format_lookup_table.h"
 #ifdef PS5_NATIVE
 #include "core/hle/service/nvdrv/devices/native_gpu_channel_registry.h"
@@ -97,7 +98,11 @@ constexpr u64 NULL_TEXTURE_2D_KEY = 0xffffffff00000001ULL;
 constexpr u32 NULL_TEXTURE_2D_VALUE = 1;
 
 static void NormalizeEmptyTexture(Tegra::Texture::TICEntry& entry) {
-    if (entry.raw != decltype(entry.raw){}) {
+    // An unassigned TIC can carry nonzero header/shape bits while its format
+    // and address are both zero. Normalize it like an all-zero null TIC so the
+    // shader never compiles a false 1D view (Lichii #2220).
+    if (entry.raw != decltype(entry.raw){} &&
+        (entry.format.Value() != Tegra::Texture::TextureFormat{} || entry.Address() != 0)) {
         return;
     }
     entry.format.Assign(Tegra::Texture::TextureFormat::A8B8G8R8);
@@ -522,10 +527,24 @@ u32 GraphicsEnvironment::ReadCbufValue(u32 cbuf_index, u32 cbuf_offset) {
     } else
 #endif
     {
-        const auto& cbuf{maxwell3d->state.shader_stages[stage_index].const_buffers[cbuf_index]};
-        ASSERT(cbuf.enabled);
-        if (cbuf_offset < cbuf.size) {
-            value = gpu_memory->Read<u32>(cbuf.address + cbuf_offset);
+        const auto& buffers = maxwell3d->state.shader_stages[stage_index].const_buffers;
+        if (cbuf_index >= buffers.size()) {
+            throw Shader::LogicError("Graphics CBUF index out of bounds");
+        }
+        const auto& cbuf = buffers[cbuf_index];
+        // NVN2 root tables are register-owned, not GMMU-backed. The native
+        // shader path is synchronous; never bypass the immutable worker snapshot.
+        if (NativeRootTableAlias(cbuf_index, cbuf.enabled)) {
+            const auto word = NativeRootTableWord(maxwell3d->root_tables, cbuf_offset);
+            if (!word) {
+                throw Shader::LogicError("Invalid or unloaded NVN2 root table word");
+            }
+            value = *word;
+        } else {
+            ASSERT(cbuf.enabled);
+            if (cbuf_offset < cbuf.size) {
+                value = gpu_memory->Read<u32>(cbuf.address + cbuf_offset);
+            }
         }
     }
     cbuf_values.emplace(MakeCbufKey(cbuf_index, cbuf_offset), value);
@@ -630,7 +649,11 @@ ComputeEnvironment::ComputeEnvironment(Tegra::Engines::KeplerCompute& kepler_com
 }
 
 u32 ComputeEnvironment::ReadCbufValue(u32 cbuf_index, u32 cbuf_offset) {
+    static_assert(Shader::Info::MAX_COMPUTE_CBUFS == Tegra::Engines::KeplerCompute::NumConstBuffers);
     const auto& qmd{kepler_compute->launch_description};
+    if (cbuf_index >= qmd.const_buffer_config.size()) {
+        throw Shader::LogicError("Compute CBUF index out of bounds");
+    }
     ASSERT(((qmd.const_buffer_enable_mask.Value() >> cbuf_index) & 1) != 0);
     const auto& cbuf{qmd.const_buffer_config[cbuf_index]};
     u32 value{};
@@ -735,6 +758,12 @@ void FileEnvironment::Deserialize(std::ifstream& file) {
 
 void FileEnvironment::Dump(u64 pipeline_hash, u64 shader_hash) {
     DumpImpl(pipeline_hash, shader_hash, code, read_highest, read_lowest, initial_offset, stage);
+}
+
+u32 FileEnvironment::ProgramSizeLimit() const {
+    // Only the recorded range is read (ReadInstruction throws outside it), and a lowered native
+    // program it replays may be longer than a Maxwell program's limit.
+    return std::numeric_limits<u32>::max();
 }
 
 u64 FileEnvironment::ReadInstruction(u32 address) {

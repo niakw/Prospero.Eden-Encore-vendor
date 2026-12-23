@@ -71,8 +71,8 @@ private:
     std::shared_ptr<IProducerListener> delegate;
 };
 
-// Keep the pinned BufferQueueProducer declaration unchanged. Registrations
-// exist only for active producers and are removed on destruction; the queue
+// Release-wake registrations exist only for active producers and are
+// removed on destruction; the queue
 // may retain a callback copy past that point, safely deactivated by Stop().
 namespace {
 std::mutex release_wakes_mutex;
@@ -110,6 +110,16 @@ BufferQueueProducer::~BufferQueueProducer() {
     }
     if (wake) wake->Stop();
     service_context.CloseEvent(buffer_wait_event);
+}
+
+void BufferQueueProducer::CancelPendingDequeuesForShutdown() {
+    // The global VI stop callback can run while Vulkan is still retiring.
+    // Do not disconnect the consumer, free buffers or signal guest release:
+    // only unblock a host IPC thread so ServerManager can finish its loop.
+    std::scoped_lock lk{core->mutex};
+    if (core->dequeue_shutdown) return;
+    core->dequeue_shutdown = true;
+    core->SignalDequeueCondition(); // broadcast under the shared slot mutex
 }
 
 Status BufferQueueProducer::RequestBuffer(s32 slot, std::shared_ptr<GraphicBuffer>* buf) {
@@ -206,6 +216,10 @@ Status BufferQueueProducer::WaitForFreeSlotThenRelock(bool async, s32* found, St
     bool try_again = true;
 
     while (try_again) {
+        if (core->dequeue_shutdown) {
+            // No slot can be handed to the guest after VI shutdown begins.
+            return Status::NoInit;
+        }
         if (core->is_abandoned) {
             LOG_ERROR(Service_Nvnflinger, "BufferQueue has been abandoned");
             return Status::NoInit;
@@ -509,7 +523,8 @@ Status BufferQueueProducer::DetachNextBuffer(std::shared_ptr<GraphicBuffer>* out
 }
 
 Status BufferQueueProducer::AttachBuffer(s32* out_slot,
-                                         const std::shared_ptr<GraphicBuffer>& buffer) {
+                                         const std::shared_ptr<GraphicBuffer>& buffer,
+                                         bool nonblocking) {
     if (out_slot == nullptr) {
         LOG_ERROR(Service_Nvnflinger, "out_slot must not be nullptr");
         return Status::BadValue;
@@ -518,8 +533,18 @@ Status BufferQueueProducer::AttachBuffer(s32* out_slot,
         return Status::BadValue;
     }
 
-    std::unique_lock lock{core->mutex};
-    core->WaitWhileAllocatingLocked();
+    std::unique_lock lock{core->mutex, std::defer_lock};
+    if (nonblocking) {
+        // Present holds the VI2 service lock: waiting for allocator progress
+        // here could starve the release poll that wakes the guest. The caller
+        // retries without publishing a slot or an incorrect release fence.
+        if (!lock.try_lock() || core->is_allocating) {
+            return Status::WouldBlock;
+        }
+    } else {
+        lock.lock();
+        core->WaitWhileAllocatingLocked();
+    }
 
     if (core->is_abandoned) {
         return Status::NoInit;
@@ -896,9 +921,30 @@ Status BufferQueueProducer::SetPreallocatedBuffer(s32 slot,
 
     std::unique_lock lock{core->mutex};
 
+    // The guest may reconfigure a free preallocated slot, but never revoke
+    // a slot that is queued, dequeued or still acquired by the composer.
+    // FreeBufferLocked can mark a previously acquired slot Free while its
+    // release is outstanding: needs_cleanup_on_release retains that owner.
+    // Reject before duplicating/pinning the replacement NVMap handle.
+    if (core->is_abandoned) {
+        return Status::NoInit;
+    }
+    if (core->is_allocating || slots[slot].buffer_state != BufferState::Free ||
+        slots[slot].needs_cleanup_on_release) {
+        return Status::WouldBlock;
+    }
+
+    // Keep an existing producer slot intact if an external buffer cannot
+    // acquire its NvMap duplicate + SMMU pin. Publishing an unowned image
+    // turns a normal transient pin failure into a blank VI/VI2 frame.
+    auto graphic_buffer = std::make_shared<GraphicBuffer>(nvmap, buffer);
+    if (!graphic_buffer->HasValidNvMapBacking()) {
+        return Status::BadValue;
+    }
+
     slots[slot] = {};
     slots[slot].fence = Fence::NoFence();
-    slots[slot].graphic_buffer = std::make_shared<GraphicBuffer>(nvmap, buffer);
+    slots[slot].graphic_buffer = std::move(graphic_buffer);
     slots[slot].frame_number = 0;
 
     // Most games preallocate a buffer and pass a valid buffer here. However, it is possible for

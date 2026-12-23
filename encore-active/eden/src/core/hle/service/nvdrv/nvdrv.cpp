@@ -5,6 +5,8 @@
 // SPDX-FileCopyrightText: 2021 Skyline Team and Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <atomic>
+#include <cstdio>
 #include <utility>
 
 #include <fmt/ranges.h>
@@ -34,6 +36,37 @@
 #include "video_core/gpu.h"
 
 namespace Service::Nvidia {
+
+#ifdef PS5_NATIVE
+namespace {
+std::uint32_t TraceWord(std::span<const u8> bytes, std::size_t index) {
+    if (index + 4 > bytes.size()) return 0;
+    return static_cast<std::uint32_t>(bytes[index]) |
+           (static_cast<std::uint32_t>(bytes[index + 1]) << 8) |
+           (static_cast<std::uint32_t>(bytes[index + 2]) << 16) |
+           (static_cast<std::uint32_t>(bytes[index + 3]) << 24);
+}
+void TraceNs2Ioctl(const char* dev, unsigned op, DeviceFD fd, Ioctl command,
+                   std::span<const u8> input, std::size_t inline_size,
+                   std::span<const u8> output, NvResult result) {
+    static std::atomic<unsigned> trace_count[4]{};
+    const unsigned n = trace_count[op & 3].fetch_add(1, std::memory_order_relaxed) + 1;
+    const bool failure = result != NvResult::Success;
+    if (n > 384 && !failure && (n & (n - 1)) != 0) return;
+    std::fprintf(stderr,
+                 "EDEN_NS2_NVD_IOCTL op=%u fd=%d dev=%s ioctl=%08X in=%zu inl=%zu out=%zu "
+                 "result=%u in0=%08X,%08X,%08X,%08X in4=%08X,%08X,%08X,%08X "
+                 "out0=%08X,%08X,%08X,%08X out4=%08X,%08X,%08X,%08X count=%u\n",
+                 op, fd, dev, command.raw, input.size(), inline_size, output.size(),
+                 static_cast<unsigned>(result), TraceWord(input, 0), TraceWord(input, 4),
+                 TraceWord(input, 8), TraceWord(input, 12), TraceWord(input, 16),
+                 TraceWord(input, 20), TraceWord(input, 24), TraceWord(input, 28),
+                 TraceWord(output, 0), TraceWord(output, 4), TraceWord(output, 8),
+                 TraceWord(output, 12), TraceWord(output, 16), TraceWord(output, 20),
+                 TraceWord(output, 24), TraceWord(output, 28), n);
+}
+} // namespace
+#endif
 
 EventInterface::EventInterface(Module& module_) : module{module_}, guard{}, on_signal{} {}
 
@@ -133,16 +166,26 @@ Module::Module(Core::System& system)
     nx2_stub_builder = [this, &system](DeviceFD fd, const std::string& name) {
         auto device = std::make_shared<Devices::nx2_stub_device>(
             system, name,
-            [this](NvCore::SessionId owner, DeviceFD channel_fd) {
+            [this, tsg_fd = fd](NvCore::SessionId owner, DeviceFD channel_fd) {
                 const auto it = open_files.find(channel_fd);
                 return it != open_files.end() &&
-                       it->second->CanBindNativeTsgChannel(channel_fd, owner);
+                       it->second->CanBindNativeTsgChannel(channel_fd, owner, tsg_fd);
             },
-            [this](NvCore::SessionId owner, DeviceFD channel_fd, bool enabled) {
+            [this, tsg_fd = fd](NvCore::SessionId owner, DeviceFD channel_fd, bool enabled) {
                 const auto it = open_files.find(channel_fd);
                 if (it == open_files.end()) return NvResult::InvalidState;
                 return it->second->SetNativeTsgChannelEnabled(
-                    channel_fd, owner, enabled);
+                    channel_fd, owner, tsg_fd, enabled);
+            },
+            [this, tsg_fd = fd](NvCore::SessionId owner, DeviceFD channel_fd) {
+                const auto it = open_files.find(channel_fd);
+                return it != open_files.end() &&
+                       it->second->TryClaimNativeTsgChannel(channel_fd, owner, tsg_fd);
+            },
+            [this, tsg_fd = fd](NvCore::SessionId owner, DeviceFD channel_fd) {
+                const auto it = open_files.find(channel_fd);
+                if (it != open_files.end())
+                    it->second->ReleaseNativeTsgChannel(channel_fd, owner, tsg_fd);
             });
         open_files.emplace(fd, device);
         return std::static_pointer_cast<Devices::nvdevice>(device);
@@ -220,6 +263,16 @@ NvResult Module::VerifyFD(DeviceFD fd) const {
 }
 
 DeviceFD Module::Open(const std::string& device_name, NvCore::SessionId session_id) {
+#ifdef PS5_NATIVE
+    const auto trace_open = [&device_name](DeviceFD opened_fd) {
+        static std::atomic<unsigned> trace_count{};
+        const auto n = trace_count.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (n <= 96 || (n & (n - 1)) == 0) {
+            std::fprintf(stderr, "EDEN_NS2_NVD_OPEN device=%s fd=%d count=%u\n",
+                         device_name.c_str(), opened_fd, n);
+        }
+    };
+#endif
     auto it = builders.find(device_name);
     const auto* session = container.GetSession(session_id);
     const bool is_switch2_session =
@@ -241,6 +294,10 @@ DeviceFD Module::Open(const std::string& device_name, NvCore::SessionId session_
             open_files.erase(fd);
             throw;
         }
+#ifdef PS5_NATIVE
+        if (is_switch2_session) trace_names.insert_or_assign(fd, device_name);
+        trace_open(fd);
+#endif
         return fd;
     }
     if (it == builders.end()) {
@@ -264,6 +321,10 @@ DeviceFD Module::Open(const std::string& device_name, NvCore::SessionId session_
         throw;
     }
 
+#ifdef PS5_NATIVE
+    if (is_switch2_session) trace_names.insert_or_assign(fd, device_name);
+    trace_open(fd);
+#endif
     return fd;
 }
 
@@ -281,7 +342,23 @@ NvResult Module::Ioctl1(DeviceFD fd, Ioctl command, std::span<const u8> input,
         return NvResult::NotImplemented;
     }
 
-    return itr->second->Ioctl1(fd, command, input, output);
+    const NvResult result = itr->second->Ioctl1(fd, command, input, output);
+#ifdef PS5_NATIVE
+    if (const auto trace = trace_names.find(fd); trace != trace_names.end())
+        TraceNs2Ioctl(trace->second.c_str(), 1, fd, command, input, 0, output, result);
+    if (result != NvResult::Success) {
+        static std::atomic<unsigned> failure_count{};
+        const auto n = failure_count.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (n <= 64 || (n & (n - 1)) == 0) {
+            std::fprintf(stderr,
+                         "EDEN_NS2_NVD_IOCTL_FAIL op=1 fd=%d ioctl=%08X in=%zu out=%zu "
+                         "result=%u count=%u\n",
+                         fd, command.raw, input.size(), output.size(),
+                         static_cast<unsigned>(result), n);
+        }
+    }
+#endif
+    return result;
 }
 
 NvResult Module::Ioctl2(DeviceFD fd, Ioctl command, std::span<const u8> input,
@@ -298,7 +375,24 @@ NvResult Module::Ioctl2(DeviceFD fd, Ioctl command, std::span<const u8> input,
         return NvResult::NotImplemented;
     }
 
-    return itr->second->Ioctl2(fd, command, input, inline_input, output);
+    const NvResult result = itr->second->Ioctl2(fd, command, input, inline_input, output);
+#ifdef PS5_NATIVE
+    if (const auto trace = trace_names.find(fd); trace != trace_names.end())
+        TraceNs2Ioctl(trace->second.c_str(), 2, fd, command, input, inline_input.size(), output,
+                      result);
+    if (result != NvResult::Success) {
+        static std::atomic<unsigned> failure_count{};
+        const auto n = failure_count.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (n <= 64 || (n & (n - 1)) == 0) {
+            std::fprintf(stderr,
+                         "EDEN_NS2_NVD_IOCTL_FAIL op=2 fd=%d ioctl=%08X in=%zu inl=%zu "
+                         "out=%zu result=%u count=%u\n",
+                         fd, command.raw, input.size(), inline_input.size(), output.size(),
+                         static_cast<unsigned>(result), n);
+        }
+    }
+#endif
+    return result;
 }
 
 NvResult Module::Ioctl3(DeviceFD fd, Ioctl command, std::span<const u8> input, std::span<u8> output,
@@ -315,7 +409,24 @@ NvResult Module::Ioctl3(DeviceFD fd, Ioctl command, std::span<const u8> input, s
         return NvResult::NotImplemented;
     }
 
-    return itr->second->Ioctl3(fd, command, input, output, inline_output);
+    const NvResult result = itr->second->Ioctl3(fd, command, input, output, inline_output);
+#ifdef PS5_NATIVE
+    if (const auto trace = trace_names.find(fd); trace != trace_names.end())
+        TraceNs2Ioctl(trace->second.c_str(), 3, fd, command, input, inline_output.size(), output,
+                      result);
+    if (result != NvResult::Success) {
+        static std::atomic<unsigned> failure_count{};
+        const auto n = failure_count.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (n <= 64 || (n & (n - 1)) == 0) {
+            std::fprintf(stderr,
+                         "EDEN_NS2_NVD_IOCTL_FAIL op=3 fd=%d ioctl=%08X in=%zu out=%zu "
+                         "inl_out=%zu result=%u count=%u\n",
+                         fd, command.raw, input.size(), output.size(),
+                         inline_output.size(), static_cast<unsigned>(result), n);
+        }
+    }
+#endif
+    return result;
 }
 
 NvResult Module::Close(DeviceFD fd) {
@@ -331,6 +442,19 @@ NvResult Module::Close(DeviceFD fd) {
         return NvResult::NotImplemented;
     }
 
+#ifdef PS5_NATIVE
+    {
+        static std::atomic<unsigned> close_count{};
+        const unsigned n = close_count.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (n <= 96 || (n & (n - 1)) == 0) {
+            const auto name = trace_names.find(fd);
+            std::fprintf(stderr, "EDEN_NS2_NVD_CLOSE device=%s fd=%d count=%u\n",
+                         name != trace_names.end() ? name->second.c_str() : "?",
+                         static_cast<int>(fd), n);
+        }
+    }
+#endif
+
     try {
         itr->second->OnClose(fd);
     } catch (...) {
@@ -338,10 +462,16 @@ NvResult Module::Close(DeviceFD fd) {
         // reports a fatal host error. The exception still propagates, but the
         // shared module no longer retains the failed device into a relaunch.
         open_files.erase(itr);
+#ifdef PS5_NATIVE
+        trace_names.erase(fd);
+#endif
         throw;
     }
 
     open_files.erase(itr);
+#ifdef PS5_NATIVE
+    trace_names.erase(fd);
+#endif
 
     return NvResult::Success;
 }

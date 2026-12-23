@@ -198,18 +198,25 @@ public:
 
     void ClearBuffer(VkBuffer dest_buffer, u32 offset, size_t size, u32 value);
 
-    void BindIndexBuffer(PrimitiveTopology topology, IndexFormat index_format, u32 num_indices,
-                         u32 base_vertex, VkBuffer buffer, u32 offset, u32 size);
+    [[nodiscard]] bool CanBindIndexBuffer(PrimitiveTopology topology, IndexFormat format,
+                                          u64 offset, u32 size, u32 first, u32 count, u64 backing_size) const;
+
+    void BindIndexBuffer(PrimitiveTopology topology, IndexFormat index_format, u32 first,
+                         u32 count, VkBuffer buffer, u64 offset, u32 size);
 
     void BindQuadIndexBuffer(PrimitiveTopology topology, u32 first, u32 count);
 
-    void BindVertexBuffer(u32 index, VkBuffer buffer, u32 offset, u32 size, u32 stride);
+    void BindVertexBuffer(u32 index, VkBuffer buffer, u64 offset, u32 size, u32 stride);
 
     void BindVertexBuffers(VideoCommon::HostBindings<Buffer>& bindings);
 
-    void BindTransformFeedbackBuffer(u32 index, VkBuffer buffer, u32 offset, u32 size);
+    void BindTransformFeedbackBuffer(u32 index, VkBuffer buffer, u64 offset, u32 size);
 
     void BindTransformFeedbackBuffers(VideoCommon::HostBindings<Buffer>& bindings);
+
+    [[nodiscard]] bool SupportsTransformFeedback() const noexcept {
+        return device.IsExtTransformFeedbackSupported();
+    }
 
     std::span<u8> BindMappedUniformBuffer([[maybe_unused]] size_t stage,
                                           [[maybe_unused]] u32 binding_index,
@@ -236,7 +243,7 @@ public:
         multi_range_total = 0;
     }
 
-    void PushMultiRangeSource(const Buffer& buffer, u32 offset, u32 size) {
+    void PushMultiRangeSource(const Buffer& buffer, u64 offset, u32 size) {
         const vk::MemoryLocation location = buffer.Location();
         multi_range_sources.push_back(MultiRangeSource{
             .handle = buffer.Handle(),
@@ -251,6 +258,18 @@ public:
     }
 
     bool BindMultiRangeStorageBuffer(u64 key, bool is_written);
+
+    // Indirect draws must not consume shader-descriptor queue slots.
+    [[nodiscard]] VkBuffer PrepareMultiRangeIndirectBuffer(u64 key);
+
+    // vkCmdDraw*Indirect reads GPU-written commands at DRAW_INDIRECT, not at
+    // the graphics shader stages. This dependency must precede the render pass.
+    void BarrierBeforeIndirectRead();
+
+    // Transfer/compute writes must be visible to vertex-input index fetches.
+    void BarrierBeforeIndexRead();
+
+    void BarrierBeforeVertexRead();
 
     void InvalidateMultiRange(u64 key) {
         multi_range_buffers.Invalidate(key);

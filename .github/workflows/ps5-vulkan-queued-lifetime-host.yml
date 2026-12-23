@@ -1,0 +1,25 @@
+name: PS5 Vulkan queued builder owner lifetime ASan
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'encore-active/eden/src/video_core/renderer_vulkan/vk_graphics_pipeline_cost.cpp'
+      - 'encore-active/eden/src/video_core/renderer_vulkan/vk_graphics_pipeline.h'
+      - 'encore-active/eden/src/video_core/renderer_vulkan/vk_compute_pipeline_cost.cpp'
+      - 'encore-active/eden/src/video_core/renderer_vulkan/vk_compute_pipeline.cpp'
+      - 'encore-active/eden/src/video_core/renderer_vulkan/vk_compute_pipeline.h'
+      - 'tests/ps5_pipeline_queued_callback_lifetime_host.py'
+      - '.github/workflows/ps5-vulkan-queued-lifetime-host.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  graphics-compute-queue-after-destruction:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: ASan source-pinned late worker callbacks and unsafe legacy mutants
+        run: python3 -B tests/ps5_pipeline_queued_callback_lifetime_host.py

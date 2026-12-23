@@ -125,6 +125,8 @@ struct UserCallbacks {
     virtual void DataCacheOperationRaised(DataCacheOperation /*op*/, VAddr /*value*/) {}
     virtual void InstructionCacheOperationRaised(InstructionCacheOperation /*op*/, VAddr /*value*/) {}
     virtual void InstructionSynchronizationBarrierRaised() {}
+    virtual void CompileBegin() {}
+    virtual void CompileEnd() {}
 
     // Timing-related callbacks
     // ticks ticks have passed

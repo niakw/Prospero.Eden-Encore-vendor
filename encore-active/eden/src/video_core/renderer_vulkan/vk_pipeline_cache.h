@@ -222,6 +222,10 @@ private:
         bool attempted{};
     };
     ::Common::unordered_map<ComputePipelineCacheKey, ComputeRetryState> failed_compute_retries;
+    // Detailed-only failure receipt cap belongs to this game pipeline-cache
+    // generation. A process-global cap masked later FC27 failures and all
+    // subsequent titles. Graphics and Compute share this bounded budget.
+    std::atomic<unsigned> shader_error_receipts{};
 #endif
 
     ShaderPools main_pools;

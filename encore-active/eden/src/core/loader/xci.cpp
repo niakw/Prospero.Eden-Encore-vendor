@@ -14,6 +14,7 @@
 #include "core/file_sys/patch_manager.h"
 #include "core/file_sys/registered_cache.h"
 #include "core/file_sys/submission_package.h"
+#include "core/file_sys/vfs/vfs.h"
 #include "core/hle/kernel/k_process.h"
 #include "core/hle/service/filesystem/filesystem.h"
 #include "core/loader/nca.h"
@@ -195,7 +196,7 @@ ResultStatus AppLoader_XCI::ReadIcon(std::vector<u8>& buffer) {
         return ResultStatus::ErrorNoControl;
     }
 
-    buffer = icon_file->ReadAllBytes();
+    buffer = FileSys::ReadDeliveredBytes(*icon_file, icon_file->GetSize());
     return ResultStatus::Success;
 }
 

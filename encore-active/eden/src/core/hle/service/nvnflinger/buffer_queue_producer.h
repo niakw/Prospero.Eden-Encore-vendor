@@ -51,6 +51,10 @@ public:
                                  Service::Nvidia::NvCore::NvMap& nvmap_);
     ~BufferQueueProducer() override;
 
+    // Called by VI's stop-token owner before its blocked Binder loop can join.
+    // This cancels only a host dequeue wait; buffers/fences retire separately.
+    void CancelPendingDequeuesForShutdown();
+
     void Transact(u32 code, std::span<const u8> parcel_data, std::span<u8> parcel_reply,
                   u32 flags) override;
 
@@ -65,7 +69,10 @@ public:
     // Periodic VI2 retirement must not wait behind a producer allocation.
     Status DetachNextBuffer(std::shared_ptr<GraphicBuffer>* out_buffer, Fence* out_fence,
                             bool nonblocking = false);
-    Status AttachBuffer(s32* outSlot, const std::shared_ptr<GraphicBuffer>& buffer);
+    // Native VI2 must not wait behind producer allocation while holding its service lock.
+    // Ordinary Android Binder callers retain the original blocking contract.
+    Status AttachBuffer(s32* outSlot, const std::shared_ptr<GraphicBuffer>& buffer,
+                        bool nonblocking = false);
     Status QueueBuffer(s32 slot, const QueueBufferInput& input, QueueBufferOutput* output);
     void CancelBuffer(s32 slot, const Fence& fence);
     Status Query(NativeWindow what, s32* out_value);

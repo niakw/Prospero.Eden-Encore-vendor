@@ -1,0 +1,23 @@
+name: Maxwell3D state-only method dispatch (host source)
+on:
+  push:
+    branches: [main]
+    paths:
+      - "encore-active/eden/src/video_core/engines/maxwell_3d.cpp"
+      - "encore-active/eden/src/video_core/engines/draw_manager.cpp"
+      - "tests/maxwell_state_dispatch_host.py"
+      - ".github/workflows/maxwell-state-dispatch-host.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  source-extracted:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Checkout selected vendor source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify real CallMethod dispatch, exhaustive mask and negative mutant
+        run: python3 -B tests/maxwell_state_dispatch_host.py

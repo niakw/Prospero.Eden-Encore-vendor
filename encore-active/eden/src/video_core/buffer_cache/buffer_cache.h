@@ -16,6 +16,7 @@
 
 #include "common/range_sets.inc"
 #include "video_core/buffer_cache/buffer_cache_base.h"
+#include "video_core/native_graphics_cbuf_bounds.h"
 #include "video_core/guest_memory.h"
 #include "video_core/host1x/gpu_device_memory_manager.h"
 #include "video_core/texture_cache/util.h"
@@ -23,6 +24,95 @@
 namespace VideoCommon {
 
 using Core::DEVICE_PAGESIZE;
+
+// Validate the full indirect command ABI before any cache owner is acquired.
+// Multi-draw must fit both the guest byte span and Vulkan/GL's 32-bit arguments;
+// single draws legitimately use stride=0. Byte-count draws read one u32, while
+// their stride is the vertex size, not the distance between command records.
+[[nodiscard]] constexpr bool IsValidIndirectDrawCommandSpan(
+    size_t size, size_t draw_count, size_t stride, bool indexed, bool byte_count,
+    bool has_count_buffer) noexcept {
+    constexpr size_t max_abi_value = static_cast<size_t>((std::numeric_limits<u32>::max)());
+    if (size == 0 || size > max_abi_value || draw_count == 0 ||
+        draw_count > max_abi_value || stride > max_abi_value ||
+        (!byte_count && (stride % sizeof(u32)) != 0)) {
+        return false;
+    }
+    if (byte_count) {
+        return !indexed && !has_count_buffer && stride != 0 && size >= sizeof(u32);
+    }
+    const size_t command_bytes = (indexed ? 5U : 4U) * sizeof(u32);
+    if (size < command_bytes) {
+        return false;
+    }
+    if (draw_count == 1) {
+        return true;
+    }
+    // Never multiply a guest-controlled count by a stride before checking
+    // that the final complete command fits; trailing padding is not required.
+    return stride >= command_bytes &&
+           draw_count - 1 <= (size - command_bytes) / stride;
+}
+
+static_assert(IsValidIndirectDrawCommandSpan(16, 1, 0, false, false, false));
+static_assert(IsValidIndirectDrawCommandSpan(20, 1, 0, true, false, false));
+static_assert(IsValidIndirectDrawCommandSpan(44, 2, 24, true, false, true));
+static_assert(IsValidIndirectDrawCommandSpan(4, 1, 12, false, true, false));
+static_assert(IsValidIndirectDrawCommandSpan(4, 1, 3, false, true, false));
+static_assert(!IsValidIndirectDrawCommandSpan(40, 2, 24, true, false, true));
+static_assert(!IsValidIndirectDrawCommandSpan(15, 1, 0, false, false, false));
+static_assert(!IsValidIndirectDrawCommandSpan(16, 2, 0, false, false, false));
+static_assert(!IsValidIndirectDrawCommandSpan(4, 1, 0, false, true, false));
+static_assert(!IsValidIndirectDrawCommandSpan(4, 1, 12, false, true, true));
+static_assert(!IsValidIndirectDrawCommandSpan(16, 1, 2, false, false, false));
+static_assert(!IsValidIndirectDrawCommandSpan(16, size_t{~u32{0}} + 1ULL, 0,
+                                               false, false, false));
+
+// SSBO descriptors are read as two u64 words. Prove the entire descriptor
+// address before using a guest-supplied CBUF offset for either graphics or compute.
+[[nodiscard]] constexpr bool IsValidSsboDescriptorAddress(GPUVAddr base, u32 offset,
+                                                           u32 descriptor_bytes = 16) noexcept {
+    constexpr GPUVAddr max_addr = (std::numeric_limits<GPUVAddr>::max)();
+    if (descriptor_bytes != sizeof(u64) && descriptor_bytes != 2 * sizeof(u64)) {
+        return false;
+    }
+    return base <= max_addr - offset &&
+           base + offset <= max_addr - (descriptor_bytes - 1);
+}
+
+static_assert(IsValidSsboDescriptorAddress(0, 0));
+static_assert(IsValidSsboDescriptorAddress((std::numeric_limits<GPUVAddr>::max)() - 15, 0));
+static_assert(!IsValidSsboDescriptorAddress((std::numeric_limits<GPUVAddr>::max)() - 14, 0));
+static_assert(!IsValidSsboDescriptorAddress((std::numeric_limits<GPUVAddr>::max)(), 16));
+static_assert(IsValidSsboDescriptorAddress((std::numeric_limits<GPUVAddr>::max)() - 7, 0, 8));
+static_assert(!IsValidSsboDescriptorAddress((std::numeric_limits<GPUVAddr>::max)() - 7, 0, 16));
+
+// Transform feedback writes guest memory. A wrapped or scattered GMMU span
+// cannot be represented by one host buffer starting at the first page.
+[[nodiscard]] constexpr bool IsValidTransformFeedbackSpan(GPUVAddr base, u64 offset,
+                                                           u32 size) noexcept {
+    constexpr GPUVAddr max_addr = (std::numeric_limits<GPUVAddr>::max)();
+    return size != 0 && offset <= max_addr - base &&
+           size <= max_addr - (base + offset);
+}
+
+static_assert(IsValidTransformFeedbackSpan(0, 0, 16));
+static_assert(IsValidTransformFeedbackSpan(128, 16, 16));
+static_assert(!IsValidTransformFeedbackSpan(0, 0, 0));
+static_assert(!IsValidTransformFeedbackSpan((std::numeric_limits<GPUVAddr>::max)(), 1, 16));
+static_assert(!IsValidTransformFeedbackSpan((std::numeric_limits<GPUVAddr>::max)() - 3, 0, 8));
+
+// Native vertex-stream extents are 64-bit before reduction to the host
+// cache's u32 length. Refuse an overflowed guest endpoint instead of
+// accepting the wrapped low address as another GPU allocation.
+[[nodiscard]] constexpr bool IsValidVertexStreamEnd(GPUVAddr begin, u64 size) noexcept {
+    return size != 0 && size <= (std::numeric_limits<GPUVAddr>::max)() - begin;
+}
+
+static_assert(IsValidVertexStreamEnd(0, 1));
+static_assert(IsValidVertexStreamEnd((std::numeric_limits<GPUVAddr>::max)() - 1, 1));
+static_assert(!IsValidVertexStreamEnd((std::numeric_limits<GPUVAddr>::max)(), 1));
+static_assert(!IsValidVertexStreamEnd(0, 0));
 
 template <class P>
 BufferCache<P>::BufferCache(Tegra::MaxwellDeviceMemoryManager& device_memory_, Runtime& runtime_)
@@ -142,6 +232,7 @@ void BufferCache<P>::RunGarbageCollector() {
                     });
             };
             for (const BufferId id : ids) {
+                if (id == inline_buffer_id) continue;
                 const auto& buffer = slot_buffers[id];
                 plan(id, buffer.CpuAddr(), buffer.SizeBytes());
                 if (oversized) break;
@@ -226,8 +317,10 @@ void BufferCache<P>::RunGarbageCollector() {
                 return;
             }
             for (const BufferId id : ids) {
-                auto& buffer = slot_buffers[id];
-                publish(buffer.CpuAddr(), buffer.SizeBytes());
+                if (id != inline_buffer_id) {
+                    auto& buffer = slot_buffers[id];
+                    publish(buffer.CpuAddr(), buffer.SizeBytes());
+                }
                 DeleteBuffer(id);
             }
         };
@@ -255,8 +348,10 @@ void BufferCache<P>::RunGarbageCollector() {
             return true;
         }
         --num_iterations;
-        auto& buffer = slot_buffers[buffer_id];
-        DownloadBufferMemory(buffer);
+        if (buffer_id != inline_buffer_id) {
+            auto& buffer = slot_buffers[buffer_id];
+            DownloadBufferMemory(buffer);
+        }
         DeleteBuffer(buffer_id);
         return false;
     };
@@ -404,10 +499,19 @@ void BufferCache<P>::CachedWriteMemory(DAddr device_addr, u64 size) {
         return;
     }
 
+    // The inline cache owner still accepts a 32-bit byte count. Preserve
+    // sibling GPU writes through the ordinary CPU-write path instead of
+    // allocating a temporary and then narrowing a wider request.
+    if (size > u64{~u32{0}}) {
+        WriteMemory(device_addr, size);
+        return;
+    }
     tmp_buffer.resize_destructive(size);
     device_memory.ReadBlockUnsafe(device_addr, tmp_buffer.data(), size);
 
-    InlineMemoryImplementation(device_addr, size, tmp_buffer);
+    if (!InlineMemoryImplementation(device_addr, static_cast<u32>(size), tmp_buffer)) {
+        WriteMemory(device_addr, size);
+    }
 }
 
 template <class P>
@@ -515,6 +619,16 @@ bool BufferCache<P>::DMACopy(
     // Compare distances rather than forming a potentially overflowing end.
     const DAddr source = *cpu_src_address;
     const DAddr destination = *cpu_dest_address;
+    // Both endpoints must be admissible independently. A registered
+    // destination does not make an invalid source safe (or vice versa).
+    // FindBuffer returns the null owner for such physical intervals.
+    const u64 physical_limit = u64{page_table.size()} << CACHING_PAGEBITS;
+    const auto valid_physical_span = [physical_limit, amount](DAddr addr) {
+        return addr != 0 && addr < physical_limit && amount <= physical_limit - addr;
+    };
+    if (!valid_physical_span(source) || !valid_physical_span(destination)) {
+        return false;
+    }
     if ((source <= destination && destination - source < amount) ||
         (destination < source && source - destination < amount)) {
         return false;
@@ -525,8 +639,6 @@ bool BufferCache<P>::DMACopy(
         return false;
     }
 
-    ClearDownload(*cpu_dest_address, amount);
-
     BufferId buffer_a;
     BufferId buffer_b;
     do {
@@ -534,8 +646,20 @@ bool BufferCache<P>::DMACopy(
         buffer_a = FindBuffer(*cpu_src_address, static_cast<u32>(amount), false);
         buffer_b = FindBuffer(*cpu_dest_address, static_cast<u32>(amount), false);
     } while (channel_state->has_deleted_buffers);
+    if (buffer_a == NULL_BUFFER_ID || buffer_b == NULL_BUFFER_ID) {
+        return false;
+    }
     auto& src_buffer = slot_buffers[buffer_a];
     auto& dest_buffer = slot_buffers[buffer_b];
+    // Owner resolution may merge allocations. Validate the final owners
+    // and the current u32 offset ABI before retiring any destination bytes.
+    if (!src_buffer.Handle() || !dest_buffer.Handle() ||
+        !src_buffer.IsInBounds(source, amount) || !dest_buffer.IsInBounds(destination, amount) ||
+        source - src_buffer.CpuAddr() > u64{~u32{0}} ||
+        destination - dest_buffer.CpuAddr() > u64{~u32{0}}) {
+        return false;
+    }
+    ClearDownload(*cpu_dest_address, amount);
     SynchronizeBuffer(src_buffer, *cpu_src_address, static_cast<u32>(amount));
     SynchronizeBuffer(dest_buffer, *cpu_dest_address, static_cast<u32>(amount));
     std::array copies{BufferCopy{
@@ -599,7 +723,7 @@ bool BufferCache<P>::DMAClear(GPUVAddr dst_address, u64 amount, u32 value) {
         return false;
     }
     const std::optional<DAddr> cpu_dst_address = gpu_memory->GpuToCpuAddress(dst_address);
-    if (!cpu_dst_address) {
+    if (!cpu_dst_address || *cpu_dst_address == 0) {
         return false;
     }
     const bool dest_dirty = IsRegionRegistered(*cpu_dst_address, size);
@@ -607,11 +731,20 @@ bool BufferCache<P>::DMAClear(GPUVAddr dst_address, u64 amount, u32 value) {
         return false;
     }
 
+    const BufferId buffer = FindBuffer(*cpu_dst_address, static_cast<u32>(size), false);
+    if (buffer == NULL_BUFFER_ID) {
+        return false;
+    }
+    Buffer& dest_buffer = slot_buffers[buffer];
+    // vkCmdFillBuffer requires a word-aligned offset. GL's u32 fill
+    // has the same granularity. Preserve dirty ownership on refusal.
+    if (!dest_buffer.Handle() || !dest_buffer.IsInBounds(*cpu_dst_address, size) ||
+        *cpu_dst_address - dest_buffer.CpuAddr() > u64{~u32{0}} ||
+        dest_buffer.Offset(*cpu_dst_address) % sizeof(u32) != 0) {
+        return false;
+    }
     ClearDownload(*cpu_dst_address, size);
     gpu_modified_ranges.Subtract(*cpu_dst_address, size);
-
-    const BufferId buffer = FindBuffer(*cpu_dst_address, static_cast<u32>(size), false);
-    Buffer& dest_buffer = slot_buffers[buffer];
     // Lichii maintained DMAClear: land any pending CPU data before a
     // partial GPU fill, so its neighbouring bytes survive the next read.
     SynchronizeBuffer(dest_buffer, *cpu_dst_address, static_cast<u32>(size));
@@ -622,9 +755,16 @@ bool BufferCache<P>::DMAClear(GPUVAddr dst_address, u64 amount, u32 value) {
 }
 
 template <class P>
-std::pair<typename P::Buffer*, u32> BufferCache<P>::ObtainBuffer(GPUVAddr gpu_addr, u32 size,
+std::pair<typename P::Buffer*, u64> BufferCache<P>::ObtainBuffer(GPUVAddr gpu_addr, u32 size,
                                                                  ObtainBufferSynchronize sync_info,
                                                                  ObtainBufferOperation post_op) {
+    // This API exposes one physical owner. A valid first PTE is insufficient
+    // for a fragmented or partially unmapped GPU span.
+    if (!gpu_memory || size == 0 ||
+        (!gpu_memory->IsGranularRange(gpu_addr, size) &&
+         !gpu_memory->IsContinuousRange(gpu_addr, size))) {
+        return {&slot_buffers[NULL_BUFFER_ID], 0};
+    }
     const std::optional<DAddr> device_addr = gpu_memory->GpuToCpuAddress(gpu_addr);
     if (!device_addr) {
         return {&slot_buffers[NULL_BUFFER_ID], 0};
@@ -633,10 +773,21 @@ std::pair<typename P::Buffer*, u32> BufferCache<P>::ObtainBuffer(GPUVAddr gpu_ad
 }
 
 template <class P>
-std::pair<typename P::Buffer*, u32> BufferCache<P>::ObtainCPUBuffer(
+std::pair<typename P::Buffer*, u64> BufferCache<P>::ObtainCPUBuffer(
     DAddr device_addr, u32 size, ObtainBufferSynchronize sync_info, ObtainBufferOperation post_op) {
     const BufferId buffer_id = FindBuffer(device_addr, size, false);
+    // Match ObtainBuffer's unmapped-address contract. A failed physical lookup
+    // must not synchronize the null owner, mutate dirty ranges or expose a
+    // truncated nonzero offset to the caller.
+    if (buffer_id == NULL_BUFFER_ID) {
+        return {&slot_buffers[NULL_BUFFER_ID], 0};
+    }
     Buffer& buffer = slot_buffers[buffer_id];
+    // Acquisition preserves the full offset; allocation still enforces
+    // the legacy geometry binding limit in CreateBuffer.
+    if (size == 0 || !buffer.IsInBounds(device_addr, size)) {
+        return {&slot_buffers[NULL_BUFFER_ID], 0};
+    }
 
     // synchronize op
     switch (sync_info) {
@@ -660,7 +811,35 @@ std::pair<typename P::Buffer*, u32> BufferCache<P>::ObtainCPUBuffer(
         break;
     }
 
-    return {&buffer, buffer.Offset(device_addr)};
+    return {&buffer, device_addr - buffer.CpuAddr()};
+}
+
+template <class P>
+bool BufferCache<P>::MarkObtainedBufferWritten(GPUVAddr gpu_addr, u32 size,
+                                               const Buffer& expected, u64 offset) {
+    // Caller holds the buffer-cache lock from acquisition through submission.
+    // Do not allocate a new owner or publish a rejected transfer.
+    if (!gpu_memory || size == 0 ||
+        (!gpu_memory->IsGranularRange(gpu_addr, size) &&
+         !gpu_memory->IsContinuousRange(gpu_addr, size))) {
+        return false;
+    }
+    const auto device_addr = gpu_memory->GpuToCpuAddress(gpu_addr);
+    if (!device_addr || *device_addr == 0 || size == 0) {
+        return false;
+    }
+    const u64 page = *device_addr >> CACHING_PAGEBITS;
+    if (page >= page_table.size()) {
+        return false;
+    }
+    const BufferId id = page_table[page];
+    if (id == NULL_BUFFER_ID || &slot_buffers[id] != &expected ||
+        !expected.Handle() || !expected.IsInBounds(*device_addr, size) ||
+        *device_addr - expected.CpuAddr() != offset) {
+        return false;
+    }
+    MarkWrittenBuffer(id, *device_addr, size);
+    return true;
 }
 
 template <class P>
@@ -687,19 +866,50 @@ void BufferCache<P>::DisableGraphicsUniformBuffer(size_t stage, u32 index) {
 }
 
 template <class P>
-void BufferCache<P>::UpdateGraphicsBuffers(bool is_indexed) {
+bool BufferCache<P>::UpdateGraphicsBuffers(bool is_indexed) {
+    span_admission_failed = false;
+    prepared_indirect_gpu_valid = false;
     do {
         channel_state->has_deleted_buffers = false;
         DoUpdateGraphicsBuffers(is_indexed);
     } while (channel_state->has_deleted_buffers);
+    if (is_indexed && !ValidateIndexBinding()) {
+        span_admission_failed = true;
+    }
+    // Validate the final command/count owners after allocation retries, before
+    // geometry or descriptor binding can publish writes for a rejected draw.
+    if (current_draw_indirect) {
+        const Binding& indirect = channel_state->indirect_buffer_binding;
+        const bool has_gather = indirect.segment_count >= 2 &&
+            indirect.segment_first <= graphics_segments.size() &&
+            indirect.segment_count <= graphics_segments.size() - indirect.segment_first;
+        if ((!has_gather && !GetDrawIndirectBuffer().first) ||
+            (current_draw_indirect->include_count && !GetDrawIndirectCount().first)) {
+            span_admission_failed = true;
+        }
+    }
+    if (span_admission_failed) {
+        // Update may have consumed geometry dirty bits. The rejected draw
+        // must not leave the next draw using an incomplete host binding.
+        auto& flags = maxwell3d->dirty.flags;
+        flags[Dirty::IndexBuffer] = true;
+        flags[Dirty::VertexBuffers] = true;
+        for (u32 index = 0; index < NUM_VERTEX_BUFFERS; ++index) {
+            flags[Dirty::VertexBuffer0 + index] = true;
+        }
+        return false;
+    }
+    return true;
 }
 
 template <class P>
-void BufferCache<P>::UpdateComputeBuffers() {
+bool BufferCache<P>::UpdateComputeBuffers() {
+    span_admission_failed = false;
     do {
         channel_state->has_deleted_buffers = false;
         DoUpdateComputeBuffers();
     } while (channel_state->has_deleted_buffers);
+    return !span_admission_failed;
 }
 
 template <class P>
@@ -714,8 +924,20 @@ void BufferCache<P>::BindHostGeometryBuffers(bool is_indexed) {
                                         draw_state.vertex_buffer.count);
         }
     }
+    // A failed GPU gather has no valid geometry handle. Do not synchronize
+    // other streams or publish transform-feedback/indirect side effects for
+    // a draw that the pipeline will refuse.
+    if (span_admission_failed) {
+        return;
+    }
     BindHostVertexBuffers();
+    if (span_admission_failed) {
+        return;
+    }
     BindHostTransformFeedbackBuffers();
+    if (span_admission_failed) {
+        return;
+    }
     if (current_draw_indirect) {
         BindHostDrawIndirectBuffers();
     }
@@ -725,14 +947,18 @@ template <class P>
 void BufferCache<P>::BindHostStageBuffers(size_t stage) {
     BindHostGraphicsUniformBuffers(stage);
     BindHostGraphicsStorageBuffers(stage);
-    BindHostGraphicsTextureBuffers(stage);
+    if (!span_admission_failed) {
+        BindHostGraphicsTextureBuffers(stage);
+    }
 }
 
 template <class P>
 void BufferCache<P>::BindHostComputeBuffers() {
     BindHostComputeUniformBuffers();
     BindHostComputeStorageBuffers();
-    BindHostComputeTextureBuffers();
+    if (!span_admission_failed) {
+        BindHostComputeTextureBuffers();
+    }
     if (any_buffer_uploaded) {
         runtime.PostCopyBarrier();
         any_buffer_uploaded = false;
@@ -777,7 +1003,8 @@ void BufferCache<P>::UnbindGraphicsStorageBuffers(size_t stage) {
 
 template <class P>
 bool BufferCache<P>::BindGraphicsStorageBuffer(size_t stage, size_t ssbo_index, u32 cbuf_index,
-                                               u32 cbuf_offset, bool is_written) {
+                                               u32 cbuf_offset, bool is_written,
+                                               bool nvn_sized) {
     // Reject excess shader slots before shifting a u64 mask or indexing the
     // per-stage storage array. Compute bindings already enforce this limit.
     if (stage >= NUM_STAGES || ssbo_index >= NUM_STORAGE_BUFFERS ||
@@ -809,17 +1036,48 @@ bool BufferCache<P>::BindGraphicsStorageBuffer(size_t stage, size_t ssbo_index, 
 
     const auto& cbufs = maxwell3d->state.shader_stages[stage];
     const auto& cbuf = cbufs.const_buffers[cbuf_index];
-    // Match compute: a disabled CBUF retains its register address, but
-    // must not source an SSBO. Preserve the reflected descriptor position
-    // and discard guest write tracking for the absent storage buffer.
-    if (!cbuf.enabled) {
-        channel_state->storage_buffers[stage][ssbo_index] = NULL_BINDING;
+    // Native banks 24..31 are lowered into unbound bank 17. Their SSBO
+    // pointer/size words live in the 2-KiB register tables, not at a guest
+    // GMMU address. Keep real bank-17 CBUF ownership authoritative.
+    const bool root_alias = NativeRootTableAlias(cbuf_index, cbuf.enabled);
+    auto& binding = channel_state->storage_buffers[stage][ssbo_index];
+    if (!cbuf.enabled && !root_alias) {
+        binding = NULL_BINDING;
         channel_state->written_storage_buffers[stage] &= ~(u64{1} << ssbo_index);
         return false;
     }
-    const GPUVAddr ssbo_addr = cbuf.address + cbuf_offset;
-    auto& binding = channel_state->storage_buffers[stage][ssbo_index];
-    binding = StorageBufferBinding(ssbo_addr, cbuf_index, is_written);
+    if (root_alias) {
+        const auto descriptor =
+            NativeRootTableStorageWords(maxwell3d->root_tables, cbuf_offset);
+        if (!descriptor) {
+            binding = NULL_BINDING;
+            channel_state->written_storage_buffers[stage] &= ~(u64{1} << ssbo_index);
+            return false;
+        }
+        // A root-table pointer is native/bare: a neighboring size can extend
+        // its safe mapping reach, never truncate it to an unrelated small
+        // value. StorageBufferBinding still validates VA, mapping and writability.
+        binding = StorageBufferBinding(0, cbuf_index, is_written,
+            descriptor->has_size_word, true,
+            std::optional<u64>{descriptor->address},
+            descriptor->has_size_word ? std::optional<u64>{descriptor->size}
+                                      : std::nullopt);
+    } else {
+        const u32 available = cbuf_offset <= cbuf.size ? cbuf.size - cbuf_offset : 0;
+        const bool has_size_word = available >= 2 * sizeof(u64);
+        if (available < sizeof(u64) ||
+            !IsValidSsboDescriptorAddress(cbuf.address, cbuf_offset,
+                                          has_size_word ? 16 : 8) ||
+            !gpu_memory->IsFullyMappedRange(cbuf.address + cbuf_offset,
+                                            has_size_word ? 16 : 8)) {
+            binding = NULL_BINDING;
+            channel_state->written_storage_buffers[stage] &= ~(u64{1} << ssbo_index);
+            return false;
+        }
+        const GPUVAddr ssbo_addr = cbuf.address + cbuf_offset;
+        binding = StorageBufferBinding(ssbo_addr, cbuf_index, is_written, has_size_word,
+                                       nvn_sized);
+    }
     if (binding.size == 0) {
         // Keep the descriptor position, but an absent resource cannot be written.
         channel_state->written_storage_buffers[stage] &= ~(u64{1} << ssbo_index);
@@ -909,9 +1167,22 @@ void BufferCache<P>::BindComputeStorageBuffer(size_t ssbo_index, u32 cbuf_index,
     ASSERT(((launch_desc.const_buffer_enable_mask >> cbuf_index) & 1) != 0);
 
     const auto& cbufs = launch_desc.const_buffer_config;
-    const GPUVAddr ssbo_addr = cbufs[cbuf_index].Address() + cbuf_offset;
     auto& binding = channel_state->compute_storage_buffers[ssbo_index];
-    binding = StorageBufferBinding(ssbo_addr, cbuf_index, is_written);
+    const auto& cbuf = cbufs[cbuf_index];
+    const GPUVAddr cbuf_addr = cbuf.Address();
+    const u32 available = cbuf_offset <= cbuf.size ? cbuf.size - cbuf_offset : 0;
+    const bool has_size_word = available >= 2 * sizeof(u64);
+    if (available < sizeof(u64) ||
+        !IsValidSsboDescriptorAddress(cbuf_addr, cbuf_offset,
+                                      has_size_word ? 16 : 8) ||
+        !gpu_memory->IsFullyMappedRange(cbuf_addr + cbuf_offset,
+                                        has_size_word ? 16 : 8)) {
+        binding = NULL_BINDING;
+        channel_state->written_compute_storage_buffers &= ~(u64{1} << ssbo_index);
+        return;
+    }
+    const GPUVAddr ssbo_addr = cbuf_addr + cbuf_offset;
+    binding = StorageBufferBinding(ssbo_addr, cbuf_index, is_written, has_size_word);
     if (binding.size == 0) {
         // Do not publish a write tick or dirty range for a null storage binding.
         channel_state->written_compute_storage_buffers &= ~(u64{1} << ssbo_index);
@@ -1246,10 +1517,131 @@ bool BufferCache<P>::IsRegionCpuModified(DAddr addr, size_t size) {
 }
 
 template <class P>
+bool BufferCache<P>::ValidateIndexBinding() {
+    const auto& draw_state = maxwell3d->draw_manager.draw_state;
+    const auto& index = draw_state.index_buffer;
+    if (!current_draw_indirect && index.count == 0) {
+        return true;
+    }
+    const Binding& binding = channel_state->index_buffer;
+    const u64 element_bytes = index.FormatSizeInBytes();
+    u64 required_count = index.count;
+    if constexpr (!HAS_FULL_INDEX_AND_PRIMITIVE_SUPPORT) {
+        // Vulkan's quad conversion emits only complete primitives. A
+        // trailing guest index that cannot make a quad must not reject an
+        // otherwise valid index buffer before the conversion planner runs.
+        // Leave direct GL semantics and indirect commands unchanged.
+        if (!current_draw_indirect && index.count >= 4) {
+            if (draw_state.topology == Maxwell::PrimitiveTopology::Quads) {
+                required_count = (u64{index.count} / 4) * 4;
+            } else if (draw_state.topology == Maxwell::PrimitiveTopology::QuadStrip) {
+                required_count = ((u64{index.count} - 2) / 2) * 2 + 2;
+            }
+        }
+    }
+    const u64 required = (u64{index.first} + required_count) * element_bytes;
+    if (!element_bytes || !binding.size ||
+        (!current_draw_indirect && required > binding.size)) {
+        return false;
+    }
+    if (binding.segment_count != 0) {
+        if constexpr (requires { runtime.PrepareMultiRangeIndirectBuffer(u64{}); }) {
+            if (binding.segment_count < 2 ||
+                binding.segment_first > graphics_segments.size() ||
+                binding.segment_count > graphics_segments.size() - binding.segment_first) {
+                return false;
+            }
+            const auto segments = std::span<const MultiRangeSegment>(graphics_segments).subspan(
+                binding.segment_first, binding.segment_count);
+            u64 covered = 0;
+            for (const MultiRangeSegment& segment : segments) {
+                if (!segment.buffer_id || !slot_buffers.contains(segment.buffer_id) ||
+                    segment.size == 0 || segment.size > binding.size - covered) {
+                    return false;
+                }
+                const Buffer& owner = slot_buffers[segment.buffer_id];
+                if (!owner.Handle() || owner.IsFallback() ||
+                    segment.device_addr < owner.CpuAddr()) {
+                    return false;
+                }
+                const u64 offset = owner.Offset64(segment.device_addr);
+                if (offset > owner.SizeBytes() ||
+                    segment.size > owner.SizeBytes() - offset) {
+                    return false;
+                }
+                covered += segment.size;
+            }
+            if (covered != binding.size) {
+                return false;
+            }
+            return runtime.CanBindIndexBuffer(draw_state.topology, index.format, 0,
+                                              binding.size, index.first, index.count,
+                                              binding.size);
+        }
+        return false;
+    }
+    if (binding.buffer_id == NULL_BUFFER_ID ||
+        !slot_buffers.contains(binding.buffer_id)) {
+        return false;
+    }
+    Buffer& buffer = slot_buffers[binding.buffer_id];
+    if (!buffer.Handle() || !buffer.IsInBounds(binding.device_addr, binding.size)) {
+        return false;
+    }
+    if constexpr (requires { buffer.IsFallback(); }) {
+        if (buffer.IsFallback()) return false;
+    }
+    const u64 offset = buffer.Offset64(binding.device_addr);
+    if (offset % element_bytes != 0) return false;
+    if constexpr (requires {
+        runtime.CanBindIndexBuffer(draw_state.topology, index.format, offset,
+                                   binding.size, index.first, index.count, buffer.SizeBytes());
+    }) {
+        return runtime.CanBindIndexBuffer(draw_state.topology, index.format, offset,
+                                          binding.size, index.first, index.count, buffer.SizeBytes());
+    }
+    return true;
+}
+
+template <class P>
 void BufferCache<P>::BindHostIndexBuffer() {
+    const Binding& binding = channel_state->index_buffer;
+    if constexpr (requires { runtime.PrepareMultiRangeIndirectBuffer(u64{}); }) {
+        if (binding.segment_count >= 2) {
+            // Assemble the guest's logical index stream from the current GPU
+            // owners; reading guest CPU RAM here would lose GPU-produced indices.
+            const auto segments = std::span<const MultiRangeSegment>(graphics_segments).subspan(
+                binding.segment_first, binding.segment_count);
+            runtime.ResetMultiRange();
+            for (const MultiRangeSegment& segment : segments) {
+                Buffer& owner = slot_buffers[segment.buffer_id];
+                TouchBuffer(owner, segment.buffer_id);
+                SynchronizeBuffer(owner, segment.device_addr, segment.size);
+                const u64 offset = owner.Offset64(segment.device_addr);
+                owner.MarkUsage(offset, segment.size);
+                runtime.PushMultiRangeSource(owner, offset, segment.size);
+            }
+            const u64 key = 0x6a09e667f3bcc909ULL ^
+                            (static_cast<u64>(gpu_memory->GetID()) << 48) ^ binding.gpu_addr;
+            // A GPU write need not increment the source cache's CPU upload tick.
+            runtime.InvalidateMultiRange(key);
+            const auto gathered = runtime.PrepareMultiRangeIndirectBuffer(key);
+            if (!gathered) {
+                span_admission_failed = true;
+                return;
+            }
+            runtime.BarrierBeforeIndexRead();
+            const auto& draw_state = maxwell3d->draw_manager.draw_state;
+            runtime.BindIndexBuffer(draw_state.topology, draw_state.index_buffer.format,
+                                    draw_state.index_buffer.first, draw_state.index_buffer.count,
+                                    gathered, 0, binding.size);
+            return;
+        }
+    }
     Buffer& buffer = slot_buffers[channel_state->index_buffer.buffer_id];
     TouchBuffer(buffer, channel_state->index_buffer.buffer_id);
-    const u32 offset = buffer.Offset(channel_state->index_buffer.device_addr);
+    const u64 offset = channel_state->index_buffer.buffer_id != NULL_BUFFER_ID
+                           ? buffer.Offset64(channel_state->index_buffer.device_addr) : 0;
     const u32 size = channel_state->index_buffer.size;
     const auto& draw_state = maxwell3d->draw_manager.draw_state;
     if (draw_state.inline_index_draw_indexes.empty()) {
@@ -1265,8 +1657,14 @@ void BufferCache<P>::BindHostIndexBuffer() {
         }
     }
     if constexpr (HAS_FULL_INDEX_AND_PRIMITIVE_SUPPORT) {
-        const u32 new_offset = offset + draw_state.index_buffer.first * u32(draw_state.index_buffer.FormatSizeInBytes());
-        runtime.BindIndexBuffer(buffer, new_offset, size);
+        // OpenGL direct draws consume first via the bound byte offset.
+        // Indirect draws carry their own firstIndex in the command stream.
+        const u64 first_bytes = current_draw_indirect ? 0 :
+            u64{draw_state.index_buffer.first} * draw_state.index_buffer.FormatSizeInBytes();
+        const u64 new_offset = offset + first_bytes;
+        buffer.MarkUsage(offset, size);
+        runtime.BindIndexBuffer(buffer, new_offset, first_bytes <= size ?
+            static_cast<u32>(size - first_bytes) : 0);
     } else {
         buffer.MarkUsage(offset, size);
         runtime.BindIndexBuffer(draw_state.topology, draw_state.index_buffer.format, draw_state.index_buffer.first, draw_state.index_buffer.count, buffer, offset, size);
@@ -1274,7 +1672,7 @@ void BufferCache<P>::BindHostIndexBuffer() {
 }
 
 template <class P>
-void BufferCache<P>::BindHostVertexBuffer(u32 index, Buffer& buffer, u32 offset, u32 size,
+void BufferCache<P>::BindHostVertexBuffer(u32 index, Buffer& buffer, u64 offset, u32 size,
                                           u32 stride) {
     if constexpr (IS_OPENGL) {
         runtime.BindVertexBuffer(index, buffer, offset, size, stride);
@@ -1298,11 +1696,14 @@ const Binding& BufferCache<P>::VertexBufferSlot(u32 index) const {
 template <class P>
 void BufferCache<P>::UpdateVertexBufferSlot(u32 index, const Binding& binding) {
     Binding& slot = VertexBufferSlot(index);
-    if (slot.device_addr != binding.device_addr || slot.size != binding.size) {
+    if (slot.device_addr != binding.device_addr || slot.size != binding.size ||
+        slot.gpu_addr != binding.gpu_addr ||
+        slot.segment_count != binding.segment_count) {
         ++vertex_buffers_serial;
     }
     slot = binding;
-    if (binding.buffer_id != NULL_BUFFER_ID && binding.size != 0) {
+    if ((binding.buffer_id != NULL_BUFFER_ID || binding.segment_count >= 2) &&
+        binding.size != 0) {
         enabled_vertex_buffers_mask |= (1u << index);
     } else {
         enabled_vertex_buffers_mask &= ~(1u << index);
@@ -1336,6 +1737,65 @@ void BufferCache<P>::BindHostVertexBuffers() {
             const u32 index = std::countr_zero(enabled_mask);
             enabled_mask &= (enabled_mask - 1);
             const Binding& binding = VertexBufferSlot(index);
+            if constexpr (requires { runtime.PrepareMultiRangeIndirectBuffer(u64{}); }) {
+                if (binding.segment_count >= 2) {
+                    flush_bindings();
+                    if (binding.segment_first > graphics_segments.size() ||
+                        binding.segment_count > graphics_segments.size() - binding.segment_first) {
+                        span_admission_failed = true;
+                        return;
+                    }
+                    const auto segments = std::span<const MultiRangeSegment>(graphics_segments)
+                                              .subspan(binding.segment_first, binding.segment_count);
+                    runtime.ResetMultiRange();
+                    u64 covered = 0;
+                    for (const MultiRangeSegment& segment : segments) {
+                        if (segment.buffer_id == NULL_BUFFER_ID ||
+                            !slot_buffers.contains(segment.buffer_id) || !segment.size ||
+                            covered > binding.size ||
+                            segment.size > binding.size - covered) {
+                            span_admission_failed = true;
+                            return;
+                        }
+                        Buffer& owner = slot_buffers[segment.buffer_id];
+                        if (!owner.Handle() || owner.IsFallback() ||
+                            segment.device_addr < owner.CpuAddr()) {
+                            span_admission_failed = true;
+                            return;
+                        }
+                        const u64 offset = owner.Offset64(segment.device_addr);
+                        if (offset > owner.SizeBytes() ||
+                            segment.size > owner.SizeBytes() - offset) {
+                            span_admission_failed = true;
+                            return;
+                        }
+                        TouchBuffer(owner, segment.buffer_id);
+                        SynchronizeBuffer(owner, segment.device_addr, segment.size);
+                        owner.MarkUsage(offset, segment.size);
+                        runtime.PushMultiRangeSource(owner, offset, segment.size);
+                        covered += segment.size;
+                    }
+                    if (covered != binding.size) {
+                        span_admission_failed = true;
+                        return;
+                    }
+                    const u64 key = 0xbb67ae8584caa73bULL ^
+                                    (static_cast<u64>(gpu_memory->GetID()) << 48) ^
+                                    binding.gpu_addr ^ (static_cast<u64>(index) << 56);
+                    // GPU writes do not necessarily change the CPU upload tick.
+                    runtime.InvalidateMultiRange(key);
+                    const auto gathered = runtime.PrepareMultiRangeIndirectBuffer(key);
+                    if (!gathered) {
+                        span_admission_failed = true;
+                        return;
+                    }
+                    runtime.BarrierBeforeVertexRead();
+                    runtime.BindVertexBuffer(index, gathered, 0, binding.size,
+                                             maxwell3d->regs.vertex_streams[index].stride);
+                    flags[Dirty::VertexBuffer0 + index] = false;
+                    continue;
+                }
+            }
             Buffer& buffer = slot_buffers[binding.buffer_id];
             TouchBuffer(buffer, binding.buffer_id);
             SynchronizeBuffer(buffer, binding.device_addr, binding.size);
@@ -1345,7 +1805,7 @@ void BufferCache<P>::BindHostVertexBuffers() {
             }
             flags[Dirty::VertexBuffer0 + index] = false;
             const u32 stride = maxwell3d->regs.vertex_streams[index].stride;
-            const u32 offset = buffer.Offset(binding.device_addr);
+            const u64 offset = binding.buffer_id != NULL_BUFFER_ID ? buffer.Offset64(binding.device_addr) : 0;
             buffer.MarkUsage(offset, binding.size);
             if (!bindings.buffers.empty() && index != last_index + 1) {
                 flush_bindings();
@@ -1388,7 +1848,7 @@ void BufferCache<P>::BindHostVertexBuffers() {
                 Buffer& buffer = slot_buffers[binding.buffer_id];
 
                 const u32 stride = maxwell3d->regs.vertex_streams[index].stride;
-                const u32 offset = buffer.Offset(binding.device_addr);
+                const u64 offset = binding.buffer_id != NULL_BUFFER_ID ? buffer.Offset64(binding.device_addr) : 0;
                 buffer.MarkUsage(offset, binding.size);
 
                 host_bindings.buffers.push_back(&buffer);
@@ -1409,9 +1869,18 @@ void BufferCache<P>::BindHostDrawIndirectBuffers() {
         if (binding.buffer_id == NULL_BUFFER_ID || binding.size == 0) {
             return;
         }
-        Buffer& buffer = slot_buffers[binding.buffer_id];
-        TouchBuffer(buffer, binding.buffer_id);
-        SynchronizeBuffer(buffer, binding.device_addr, binding.size);
+        const auto [buffer, offset] = LookupCPUBuffer(binding.device_addr, binding.size);
+        if (!buffer || !slot_buffers.contains(binding.buffer_id) ||
+            buffer != &slot_buffers[binding.buffer_id] || offset % sizeof(u32) != 0 ||
+            !buffer->Handle()) {
+            return;
+        }
+        if constexpr (requires { buffer->IsFallback(); }) {
+            if (buffer->IsFallback()) return;
+        }
+        TouchBuffer(*buffer, binding.buffer_id);
+        SynchronizeBuffer(*buffer, binding.device_addr, binding.size);
+        buffer->MarkUsage(offset, binding.size);
     };
     if (current_draw_indirect->include_count) {
         bind_buffer(channel_state->count_buffer_binding);
@@ -1541,20 +2010,73 @@ void BufferCache<P>::BindHostGraphicsUniformBuffer(size_t stage, u32 index, u32 
 }
 
 template <class P>
+void BufferCache<P>::RefreshMultiRangeSegments(std::vector<MultiRangeSegment>& pool) {
+    if constexpr (requires { runtime.BindMultiRangeStorageBuffer(u64{}, bool{}); }) {
+        if (pool.empty() || span_admission_failed) {
+            return;
+        }
+        // Later FindBuffer calls may merge away an earlier segment owner.
+        // DeleteBuffer scrubs the slot IDs, but a reused slot also has to
+        // cover the original physical range before it can be accepted.
+        const auto owner_valid = [this](const MultiRangeSegment& segment) {
+            if (!segment.buffer_id || !slot_buffers.contains(segment.buffer_id) ||
+                segment.size == 0) {
+                return false;
+            }
+            const Buffer& buffer = slot_buffers[segment.buffer_id];
+            if (segment.device_addr < buffer.CpuAddr()) {
+                return false;
+            }
+            const u64 offset = buffer.Offset64(segment.device_addr);
+            return offset <= buffer.SizeBytes() &&
+                   segment.size <= buffer.SizeBytes() - offset;
+        };
+        // A later resolution may invalidate an earlier one. Bound the retry;
+        // never bind stale owners or loop indefinitely on an OOM/replacement.
+        for (u32 pass = 0; pass < 16; ++pass) {
+            for (MultiRangeSegment& segment : pool) {
+                if (!owner_valid(segment)) {
+                    segment.buffer_id = FindBuffer(segment.device_addr, segment.size,
+                                                   runtime.PrefersSparseSources());
+                }
+            }
+            if (std::ranges::all_of(pool, owner_valid)) {
+                return;
+            }
+        }
+        if (!channel_state->has_deleted_buffers) {
+            span_admission_failed = true;
+        }
+    }
+}
+
+template <class P>
 void BufferCache<P>::ResolveMultiRangeStorage(Binding& binding, bool is_written,
                                               std::vector<MultiRangeSegment>& pool) {
     binding.segment_first = 0;
     binding.segment_count = 0;
     if constexpr (requires { runtime.BindMultiRangeStorageBuffer(u64{}, bool{}); }) {
-        if (binding.gpu_addr == 0 || binding.size == 0) {
-            return;
-        }
-        if (is_written && !runtime.PrefersSparseSources()) {
+        if (binding.size == 0) {
             return;
         }
         const VirtualSegments* found =
             virtual_ranges.Query(*gpu_memory, binding.gpu_addr, binding.size);
-        if (!found || found->size() < 2) {
+        if (!found || found->empty()) {
+            span_admission_failed = true;
+            return;
+        }
+        if (found->size() == 1) {
+            // Only a proven physical interval may use the ordinary binding.
+            if (found->front().device_addr != binding.device_addr ||
+                found->front().size != binding.size) {
+                span_admission_failed = true;
+            }
+            return;
+        }
+        if (is_written && !runtime.PrefersSparseSources()) {
+            // A read-only gather has no scatter-back semantics. Do not bind
+            // unrelated physical pages or publish writes for this descriptor.
+            span_admission_failed = true;
             return;
         }
         const VirtualSegments segments = *found;
@@ -1565,6 +2087,7 @@ void BufferCache<P>::ResolveMultiRangeStorage(Binding& binding, bool is_written,
                 FindBuffer(segment.device_addr, segment.size, prefer_sparse);
             if (!buffer_id) {
                 pool.resize(first);
+                span_admission_failed = true;
                 return;
             }
             pool.push_back(MultiRangeSegment{
@@ -1580,31 +2103,59 @@ void BufferCache<P>::ResolveMultiRangeStorage(Binding& binding, bool is_written,
 
 template <class P>
 bool BufferCache<P>::BindMultiRangeStorage(const Binding& binding, bool is_written,
-                                           std::span<const MultiRangeSegment> pool) {
+                                           std::span<const MultiRangeSegment> pool, bool needs_sync) {
     if constexpr (requires { runtime.BindMultiRangeStorageBuffer(u64{}, bool{}); }) {
         if (binding.segment_count < 2) {
             return false;
         }
-        if (binding.segment_first + binding.segment_count > pool.size()) {
+        if (binding.segment_first > pool.size() ||
+            binding.segment_count > pool.size() - binding.segment_first) {
             return false;
+        }
+        const auto segments = pool.subspan(binding.segment_first, binding.segment_count);
+        for (const MultiRangeSegment& segment : segments) {
+            if (!segment.buffer_id || !slot_buffers.contains(segment.buffer_id)) {
+                return false;
+            }
+            const Buffer& buffer = slot_buffers[segment.buffer_id];
+            // Writable sparse aliases and read-only gathers both require live
+            // VkBuffer sources. A fallback or failed GPU allocation must not
+            // become a sparse-memory binding or a copy source.
+            if (!buffer.Handle() || buffer.IsFallback() || segment.size == 0 ||
+                segment.device_addr < buffer.CpuAddr()) {
+                return false;
+            }
+            const u64 offset = buffer.Offset64(segment.device_addr);
+            if (offset > buffer.SizeBytes() || segment.size > buffer.SizeBytes() - offset) {
+                return false;
+            }
         }
         const u64 key = (static_cast<u64>(gpu_memory->GetID()) << 48) ^ binding.gpu_addr;
         runtime.ResetMultiRange();
-        for (u32 index = 0; index < binding.segment_count; ++index) {
-            const MultiRangeSegment& segment = pool[binding.segment_first + index];
+        for (const MultiRangeSegment& segment : segments) {
             Buffer& buffer = slot_buffers[segment.buffer_id];
             TouchBuffer(buffer, segment.buffer_id);
-            if (SynchronizeBuffer(buffer, segment.device_addr, segment.size)) {
-                runtime.InvalidateMultiRange(key);
-            }
-            const u32 offset = buffer.Offset(segment.device_addr);
+            SynchronizeBuffer(buffer, segment.device_addr, segment.size);
+            const u64 offset = buffer.Offset64(segment.device_addr);
             buffer.MarkUsage(offset, segment.size);
-            if (is_written) {
-                MarkWrittenBuffer(segment.buffer_id, segment.device_addr, segment.size);
-            }
             runtime.PushMultiRangeSource(buffer, offset, segment.size);
         }
-        return runtime.BindMultiRangeStorageBuffer(key, is_written);
+        // A scheduler tick is not a content version: multiple GPU writes can
+        // share it, and graphics writes need not update it. Refresh gathered
+        // copies even when no CPU upload occurred; sparse aliases remain live.
+        runtime.InvalidateMultiRange(key);
+        if (!runtime.BindMultiRangeStorageBuffer(key, is_written)) {
+            return false;
+        }
+        // Only a successfully bound sparse alias can publish GPU writes.
+        // Rejected gathered fallbacks must not invalidate CPU-owned data
+        // or supersede pending GPU download snapshots.
+        if (is_written) {
+            for (const MultiRangeSegment& segment : segments) {
+                MarkWrittenBuffer(segment.buffer_id, segment.device_addr, segment.size, needs_sync);
+            }
+        }
+        return true;
     } else {
         return false;
     }
@@ -1616,7 +2167,13 @@ void BufferCache<P>::BindHostGraphicsStorageBuffers(size_t stage) {
     ForEachEnabledBit(channel_state->enabled_storage_buffers[stage], [&](u32 index) {
         const Binding& binding = channel_state->storage_buffers[stage][index];
         const bool is_written = ((channel_state->written_storage_buffers[stage] >> index) & 1) != 0;
-        if (BindMultiRangeStorage(binding, is_written, graphics_segments)) {
+        if (span_admission_failed) {
+            return;
+        }
+        if (binding.segment_count != 0) {
+            if (!BindMultiRangeStorage(binding, is_written, graphics_segments)) {
+                span_admission_failed = true;
+            }
             return;
         }
         Buffer& buffer = slot_buffers[binding.buffer_id];
@@ -1627,7 +2184,14 @@ void BufferCache<P>::BindHostGraphicsStorageBuffers(size_t stage) {
         const u32 offset = buffer.Offset(binding.device_addr);
         buffer.MarkUsage(offset, size);
 
-        if (is_written) {
+        bool real_writable_owner = binding.buffer_id != NULL_BUFFER_ID && size != 0;
+        if constexpr (requires { buffer.IsFallback(); buffer.Handle(); }) {
+            // A GPU allocation may be absent without being the explicit null
+            // substitute. Neither can publish guest GPU-written ranges.
+            real_writable_owner = real_writable_owner && !buffer.IsFallback() &&
+                                  static_cast<bool>(buffer.Handle());
+        }
+        if (is_written && real_writable_owner) {
             MarkWrittenBuffer(binding.buffer_id, binding.device_addr, size);
         }
 
@@ -1649,7 +2213,16 @@ void BufferCache<P>::BindHostGraphicsTextureBuffers(size_t stage) {
         SynchronizeBuffer(buffer, binding.device_addr, size);
 
         const bool is_written = ((channel_state->written_texture_buffers[stage] >> index) & 1) != 0;
-        if (is_written) {
+        // An invalid/unmapped texel resource still takes its descriptor slot,
+        // but must never publish a GPU write against the null sentinel.
+        bool real_writable_owner = binding.buffer_id != NULL_BUFFER_ID && size != 0;
+        if constexpr (requires { buffer.IsFallback(); buffer.Handle(); }) {
+            // A GPU allocation may be absent without being the explicit null
+            // substitute. Neither can publish guest GPU-written ranges.
+            real_writable_owner = real_writable_owner && !buffer.IsFallback() &&
+                                  static_cast<bool>(buffer.Handle());
+        }
+        if (is_written && real_writable_owner) {
             MarkWrittenBuffer(binding.buffer_id, binding.device_addr, size);
         }
 
@@ -1673,6 +2246,12 @@ void BufferCache<P>::BindHostTransformFeedbackBuffers() {
     if (maxwell3d->regs.transform_feedback_enabled == 0) {
         return;
     }
+    // Do not publish guest GPU writes for an unsupported Vulkan feature.
+    // The actual Vulkan binding owner would return without recording anything.
+    // OpenGL deliberately retains its existing transform-feedback behavior.
+    if constexpr (requires { runtime.SupportsTransformFeedback(); }) {
+        if (!runtime.SupportsTransformFeedback()) return;
+    }
     HostBindings<typename P::Buffer> host_bindings;
     for (u32 index = 0; index < NUM_TRANSFORM_FEEDBACK_BUFFERS; ++index) {
         const Binding& binding = channel_state->transform_feedback_buffers[index];
@@ -1680,18 +2259,26 @@ void BufferCache<P>::BindHostTransformFeedbackBuffers() {
         const bool has_layout = control.varying_count != 0 || control.stride != 0;
 
         Buffer* host_buffer = &slot_buffers[NULL_BUFFER_ID];
-        u32 offset = 0;
+        u64 offset = 0;
         u32 size = 0;
 
         if (has_layout && binding.buffer_id != NULL_BUFFER_ID && binding.size != 0) {
             Buffer& buffer = slot_buffers[binding.buffer_id];
-            TouchBuffer(buffer, binding.buffer_id);
-            size = binding.size;
-            SynchronizeBuffer(buffer, binding.device_addr, size);
-            MarkWrittenBuffer(binding.buffer_id, binding.device_addr, size);
-            offset = buffer.Offset(binding.device_addr);
-            buffer.MarkUsage(offset, size);
-            host_buffer = &buffer;
+            // No guest write may be published for a placeholder allocation.
+            // Retain the null XFB slot for the native Vulkan binding instead.
+            bool real_writable_owner = true;
+            if constexpr (requires { buffer.IsFallback(); buffer.Handle(); }) {
+                real_writable_owner = !buffer.IsFallback() && static_cast<bool>(buffer.Handle());
+            }
+            if (real_writable_owner) {
+                TouchBuffer(buffer, binding.buffer_id);
+                size = binding.size;
+                SynchronizeBuffer(buffer, binding.device_addr, size);
+                MarkWrittenBuffer(binding.buffer_id, binding.device_addr, size);
+                offset = buffer.Offset64(binding.device_addr);
+                buffer.MarkUsage(offset, size);
+                host_buffer = &buffer;
+            }
         }
 
         host_bindings.buffers.push_back(host_buffer);
@@ -1756,7 +2343,13 @@ void BufferCache<P>::BindHostComputeStorageBuffers() {
         const Binding& binding = channel_state->compute_storage_buffers[index];
         const bool is_written =
             ((channel_state->written_compute_storage_buffers >> index) & 1) != 0;
-        if (BindMultiRangeStorage(binding, is_written, compute_segments)) {
+        if (span_admission_failed) {
+            return;
+        }
+        if (binding.segment_count != 0) {
+            if (!BindMultiRangeStorage(binding, is_written, compute_segments, true)) {
+                span_admission_failed = true;
+            }
             return;
         }
         Buffer& buffer = slot_buffers[binding.buffer_id];
@@ -1767,7 +2360,14 @@ void BufferCache<P>::BindHostComputeStorageBuffers() {
         const u32 offset = buffer.Offset(binding.device_addr);
         buffer.MarkUsage(offset, size);
 
-        if (is_written) {
+        bool real_writable_owner = binding.buffer_id != NULL_BUFFER_ID && size != 0;
+        if constexpr (requires { buffer.IsFallback(); buffer.Handle(); }) {
+            // A GPU allocation may be absent without being the explicit null
+            // substitute. Neither can publish guest GPU-written ranges.
+            real_writable_owner = real_writable_owner && !buffer.IsFallback() &&
+                                  static_cast<bool>(buffer.Handle());
+        }
+        if (is_written && real_writable_owner) {
             MarkWrittenBuffer(binding.buffer_id, binding.device_addr, size, true);
         }
 
@@ -1790,7 +2390,15 @@ void BufferCache<P>::BindHostComputeTextureBuffers() {
 
         const bool is_written =
             ((channel_state->written_compute_texture_buffers >> index) & 1) != 0;
-        if (is_written) {
+        // Keep the null descriptor position without publishing a fake write.
+        bool real_writable_owner = binding.buffer_id != NULL_BUFFER_ID && size != 0;
+        if constexpr (requires { buffer.IsFallback(); buffer.Handle(); }) {
+            // A GPU allocation may be absent without being the explicit null
+            // substitute. Neither can publish guest GPU-written ranges.
+            real_writable_owner = real_writable_owner && !buffer.IsFallback() &&
+                                  static_cast<bool>(buffer.Handle());
+        }
+        if (is_written && real_writable_owner) {
             MarkWrittenBuffer(binding.buffer_id, binding.device_addr, size);
         }
 
@@ -1811,8 +2419,8 @@ void BufferCache<P>::BindHostComputeTextureBuffers() {
 
 template <class P>
 void BufferCache<P>::DoUpdateGraphicsBuffers(bool is_indexed) {
-    graphics_segments.clear();
     BufferOperations([&]() {
+        graphics_segments.clear();
         if (is_indexed) {
             UpdateIndexBuffer();
         }
@@ -1826,16 +2434,18 @@ void BufferCache<P>::DoUpdateGraphicsBuffers(bool is_indexed) {
         if (current_draw_indirect) {
             UpdateDrawIndirect();
         }
+        RefreshMultiRangeSegments(graphics_segments);
     });
 }
 
 template <class P>
 void BufferCache<P>::DoUpdateComputeBuffers() {
-    compute_segments.clear();
     BufferOperations([&]() {
+        compute_segments.clear();
         UpdateComputeUniformBuffers();
         UpdateComputeStorageBuffers();
         UpdateComputeTextureBuffers();
+        RefreshMultiRangeSegments(compute_segments);
     });
 }
 
@@ -1846,19 +2456,38 @@ void BufferCache<P>::UpdateIndexBuffer() {
     const auto& draw_state = maxwell3d->draw_manager.draw_state;
     const auto& index_buffer_ref = draw_state.index_buffer;
     auto& flags = maxwell3d->dirty.flags;
-    if (!flags[Dirty::IndexBuffer]) {
+    // The per-draw segment pool is rebuilt even when the guest registers
+    // are unchanged; cached segment indices from an earlier draw are invalid.
+    if (!flags[Dirty::IndexBuffer] && channel_state->index_buffer.segment_count < 2) {
         return;
     }
     flags[Dirty::IndexBuffer] = false;
     if (!draw_state.inline_index_draw_indexes.empty()) [[unlikely]] {
-        auto inline_index_size = static_cast<u32>(draw_state.inline_index_draw_indexes.size());
-        u32 buffer_size = Common::AlignUp(inline_index_size, CACHING_PAGESIZE);
-        if (inline_buffer_id == NULL_BUFFER_ID) [[unlikely]] {
-            inline_buffer_id = CreateBuffer(0, buffer_size, false);
+        const u64 inline_size = draw_state.inline_index_draw_indexes.size();
+        if (inline_size > u64{~u32{0}}) {
+            span_admission_failed = true;
+            channel_state->index_buffer = NULL_BINDING;
+            return;
         }
-        if (slot_buffers[inline_buffer_id].SizeBytes() < buffer_size) [[unlikely]] {
-            slot_buffers.erase(inline_buffer_id);
-            inline_buffer_id = CreateBuffer(0, buffer_size, false);
+        const u64 buffer_size = Common::AlignUp(inline_size, u64{CACHING_PAGESIZE});
+        if (buffer_size > u64{~u32{0}}) {
+            span_admission_failed = true;
+            channel_state->index_buffer = NULL_BINDING;
+            return;
+        }
+        const u32 inline_index_size = static_cast<u32>(inline_size);
+        if (inline_buffer_id != NULL_BUFFER_ID &&
+            slot_buffers[inline_buffer_id].SizeBytes() < buffer_size) [[unlikely]] {
+            // Inline indices have no guest physical address. Retire the
+            // previous allocation normally, including all channel references.
+            DeleteBuffer(inline_buffer_id);
+        }
+        if (inline_buffer_id == NULL_BUFFER_ID) [[unlikely]] {
+            CreateInlineBuffer(buffer_size);
+        }
+        if (inline_buffer_id == NULL_BUFFER_ID) {
+            channel_state->index_buffer = NULL_BINDING;
+            return;
         }
         channel_state->index_buffer = Binding{
             .device_addr = 0,
@@ -1869,18 +2498,84 @@ void BufferCache<P>::UpdateIndexBuffer() {
     }
 
     const GPUVAddr gpu_addr_begin = index_buffer_ref.StartAddress();
-    const GPUVAddr gpu_addr_end = index_buffer_ref.EndAddress();
     const std::optional<DAddr> device_addr = gpu_memory->GpuToCpuAddress(gpu_addr_begin);
     // Both the GPU range and (first + count) * format size can exceed
     // 32 bits. Compare their full widths before bounding FindBuffer(u32).
-    const u64 address_size =
-        gpu_addr_end > gpu_addr_begin ? gpu_addr_end - gpu_addr_begin : 0;
+    const u64 address_size = maxwell3d->GetIndexBufferByteSize(index_buffer_ref);
     const u64 index_count =
         static_cast<u64>(index_buffer_ref.count) + index_buffer_ref.first;
     const u64 draw_size = index_count * index_buffer_ref.FormatSizeInBytes();
-    const u32 size = static_cast<u32>((std::min)(
-        (std::min)(address_size, draw_size), static_cast<u64>(~u32{0})));
-    if (size == 0 || !device_addr) {
+    // Indirect commands supply firstIndex and indexCount from GPU memory,
+    // not from these Maxwell draw-state registers. Cap direct draws by the
+    // register span, but expose the guest-declared index range for indirect
+    // commands; otherwise GPU-produced commands can read past the bound view.
+    const u64 requested_size = current_draw_indirect ? address_size :
+        (std::min)(address_size, draw_size);
+    // Indirect firstIndex/indexCount come from live GPU command words and can
+    // address any byte of the guest-declared range. Clamping to FindBuffer's
+    // u32 limit would falsely admit a truncated index allocation. Unlike a
+    // direct draw, there is no register count to bound that read.
+    if (current_draw_indirect && requested_size > u64{~u32{0}}) {
+        channel_state->index_buffer = NULL_BINDING;
+        return;
+    }
+    const u32 size = static_cast<u32>((std::min)(requested_size,
+                                                static_cast<u64>(~u32{0})));
+    // Indexed indirect commands use their full guest-declared index extent.
+    // Avoid a fresh PTE walk for each unchanged GPU draw: the native mapping
+    // revision invalidates MaxContinuousRange's cache on map/unmap. Direct
+    // draws retain their existing narrower and cheaper admission path.
+    const bool continuous = size != 0 &&
+        (gpu_memory->IsGranularRange(gpu_addr_begin, size) ||
+         (current_draw_indirect
+              ? gpu_memory->MaxContinuousRange(gpu_addr_begin, size) >= size
+              : gpu_memory->IsContinuousRange(gpu_addr_begin, size)));
+    if (!device_addr || size == 0) {
+        channel_state->index_buffer = NULL_BINDING;
+        return;
+    }
+    if (!continuous) {
+        if constexpr (requires { runtime.PrepareMultiRangeIndirectBuffer(u64{}); }) {
+            const VirtualSegments* found = virtual_ranges.Query(*gpu_memory, gpu_addr_begin, size);
+            if (!found || found->size() < 2 ||
+                found->size() > (std::numeric_limits<u32>::max)()) {
+                channel_state->index_buffer = NULL_BINDING;
+                return;
+            }
+            const size_t first = graphics_segments.size();
+            if (first > (std::numeric_limits<u32>::max)() - found->size()) {
+                channel_state->index_buffer = NULL_BINDING;
+                return;
+            }
+            // FindBuffer can invalidate the virtual-range cache while merging
+            // allocations. Snapshot its segments before resolving any owner.
+            const VirtualSegments segments = *found;
+            for (const VirtualSegment& segment : segments) {
+                const BufferId owner = FindBuffer(segment.device_addr, segment.size,
+                                                  runtime.PrefersSparseSources());
+                if (!owner) {
+                    graphics_segments.resize(first);
+                    channel_state->index_buffer = NULL_BINDING;
+                    return;
+                }
+                graphics_segments.push_back(MultiRangeSegment{
+                    .buffer_id = owner,
+                    .device_addr = segment.device_addr,
+                    .size = segment.size,
+                });
+            }
+            channel_state->index_buffer = Binding{
+                .device_addr = segments.front().device_addr,
+                .gpu_addr = gpu_addr_begin,
+                .size = size,
+                .buffer_id = NULL_BUFFER_ID,
+                .segment_first = static_cast<u32>(first),
+                .segment_count = static_cast<u32>(segments.size()),
+            };
+            return;
+        }
+        // OpenGL keeps its current fail-closed policy until it has a matching
+        // live GPU gather owner, rather than binding unrelated physical pages.
         channel_state->index_buffer = NULL_BINDING;
         return;
     }
@@ -1894,7 +2589,10 @@ void BufferCache<P>::UpdateIndexBuffer() {
 template <class P>
 void BufferCache<P>::UpdateVertexBuffers() {
     auto& flags = maxwell3d->dirty.flags;
-    if (!maxwell3d->dirty.flags[Dirty::VertexBuffers]) {
+    if (!flags[Dirty::VertexBuffers] &&
+        !std::ranges::any_of(channel_state->vertex_buffers, [](const Binding& b) {
+            return b.segment_count >= 2;
+        })) {
         return;
     }
     flags[Dirty::VertexBuffers] = false;
@@ -1906,8 +2604,13 @@ void BufferCache<P>::UpdateVertexBuffers() {
 
 template <class P>
 void BufferCache<P>::UpdateVertexBuffer(u32 index) {
-    if (!maxwell3d->dirty.flags[Dirty::VertexBuffer0 + index]) {
+    // Segment indices refer to the current draw's graphics pool.
+    const bool was_segmented = channel_state->vertex_buffers[index].segment_count >= 2;
+    if (!maxwell3d->dirty.flags[Dirty::VertexBuffer0 + index] && !was_segmented) {
         return;
+    }
+    if (was_segmented) {
+        maxwell3d->dirty.flags[Dirty::VertexBuffer0 + index] = true;
     }
     const auto& array = maxwell3d->regs.vertex_streams[index];
 #ifdef PS5_NATIVE
@@ -1926,6 +2629,12 @@ void BufferCache<P>::UpdateVertexBuffer(u32 index) {
     // Decode the actual class-specific byte range before reducing it to
     // the host cache's u32 binding size. NS2 does not program a Maxwell limit.
     const u64 address_size = array.enable ? maxwell3d->GetVertexStreamByteSize(index) : 0;
+    if (!IsValidVertexStreamEnd(gpu_addr_begin, address_size) ||
+        !gpu_memory->IsWithinGPUAddressRange(gpu_addr_begin)) {
+        channel_state->vertex_buffers[index] = NULL_BINDING;
+        UpdateVertexBufferSlot(index, NULL_BINDING);
+        return;
+    }
     const GPUVAddr gpu_addr_end = gpu_addr_begin + address_size;
     const std::optional<DAddr> device_addr = gpu_memory->GpuToCpuAddress(gpu_addr_begin);
     u32 size = static_cast<u32>((std::min)(address_size, static_cast<u64>(~u32{0})));
@@ -1934,7 +2643,67 @@ void BufferCache<P>::UpdateVertexBuffer(u32 index) {
         UpdateVertexBufferSlot(index, NULL_BINDING);
         return;
     }
-    if (!gpu_memory->IsWithinGPUAddressRange(gpu_addr_end) || size >= 64_MiB) {
+    // Short fragmented streams must preserve every GMMU page, including
+    // vertices produced on the GPU. Keep the existing large-stream fast path.
+    if constexpr (requires { runtime.PrepareMultiRangeIndirectBuffer(u64{}); }) {
+        if (size < 64_MiB && gpu_memory->IsWithinGPUAddressRange(gpu_addr_end) &&
+            !gpu_memory->IsGranularRange(gpu_addr_begin, size) &&
+            !gpu_memory->IsContinuousRange(gpu_addr_begin, size)) {
+            const VirtualSegments* found = virtual_ranges.Query(*gpu_memory, gpu_addr_begin, size);
+            if (!found || found->size() < 2 ||
+                found->size() > (std::numeric_limits<u32>::max)()) {
+                span_admission_failed = true;
+                channel_state->vertex_buffers[index] = NULL_BINDING;
+                UpdateVertexBufferSlot(index, NULL_BINDING);
+                return;
+            }
+            const size_t first = graphics_segments.size();
+            if (first > (std::numeric_limits<u32>::max)() - found->size()) {
+                span_admission_failed = true;
+                channel_state->vertex_buffers[index] = NULL_BINDING;
+                UpdateVertexBufferSlot(index, NULL_BINDING);
+                return;
+            }
+            // FindBuffer can invalidate the virtual-range cache while joining.
+            const VirtualSegments segments = *found;
+            for (const VirtualSegment& segment : segments) {
+                const BufferId owner = FindBuffer(segment.device_addr, segment.size,
+                                                  runtime.PrefersSparseSources());
+                if (owner == NULL_BUFFER_ID) {
+                    graphics_segments.resize(first);
+                    span_admission_failed = true;
+                    channel_state->vertex_buffers[index] = NULL_BINDING;
+                    UpdateVertexBufferSlot(index, NULL_BINDING);
+                    return;
+                }
+                graphics_segments.push_back(MultiRangeSegment{
+                    .buffer_id = owner,
+                    .device_addr = segment.device_addr,
+                    .size = segment.size,
+                });
+            }
+            const Binding binding{
+                .device_addr = segments.front().device_addr,
+                .gpu_addr = gpu_addr_begin,
+                .size = size,
+                .buffer_id = NULL_BUFFER_ID,
+                .segment_first = static_cast<u32>(first),
+                .segment_count = static_cast<u32>(segments.size()),
+            };
+            channel_state->vertex_buffers[index] = binding;
+            UpdateVertexBufferSlot(index, binding);
+            maxwell3d->dirty.flags[Dirty::VertexBuffer0 + index] = true;
+            return;
+        }
+    }
+    // The host vertex buffer is a single physical allocation. A short
+    // guest stream can still cross remapped GMMU pages: checking only the
+    // first PTE would silently fetch vertices from the wrong guest memory.
+    // Preserve the existing large-buffer fast limit and use the cache-backed
+    // physical-contiguity probe only when the cheap granular check fails.
+    if (!gpu_memory->IsWithinGPUAddressRange(gpu_addr_end) || size >= 64_MiB ||
+        (!gpu_memory->IsGranularRange(gpu_addr_begin, size) &&
+         !gpu_memory->IsContinuousRange(gpu_addr_begin, size))) {
         size = static_cast<u32>(gpu_memory->MaxContinuousRange(gpu_addr_begin, size));
         if (size == 0) {
             // No mapped contiguous data: never create a zero-byte vertex
@@ -1956,6 +2725,14 @@ void BufferCache<P>::UpdateVertexBuffer(u32 index) {
 
 template <class P>
 void BufferCache<P>::UpdateDrawIndirect() {
+    const auto& params = *current_draw_indirect;
+    if (!IsValidIndirectDrawCommandSpan(params.buffer_size, params.max_draw_counts,
+                                        params.stride, params.is_indexed,
+                                        params.is_byte_count, params.include_count)) {
+        channel_state->indirect_buffer_binding = NULL_BINDING;
+        channel_state->count_buffer_binding = NULL_BINDING;
+        return;
+    }
     const auto update = [this](GPUVAddr gpu_addr, size_t size, Binding& binding) {
         // The binding and FindBuffer accept u32 bytes. An empty or wider
         // indirect command range must not wrap into a valid-looking buffer.
@@ -1963,8 +2740,61 @@ void BufferCache<P>::UpdateDrawIndirect() {
             binding = NULL_BINDING;
             return;
         }
+        if (gpu_addr % sizeof(u32) != 0 ||
+            size > (std::numeric_limits<GPUVAddr>::max)() - gpu_addr) {
+            binding = NULL_BINDING;
+            return;
+        }
+        if (!gpu_memory->IsGranularRange(gpu_addr, size) &&
+            !gpu_memory->IsContinuousRange(gpu_addr, size)) {
+            if constexpr (requires { runtime.PrepareMultiRangeIndirectBuffer(u64{}); }) {
+                // GPU-produced command words may be newer than guest CPU memory.
+                // Gather the exact GMMU segments using their live GPU owners.
+                const VirtualSegments* found = virtual_ranges.Query(
+                    *gpu_memory, gpu_addr, static_cast<u32>(size));
+                if (!found || found->size() < 2 ||
+                    found->size() > (std::numeric_limits<u32>::max)()) {
+                    binding = NULL_BINDING;
+                    return;
+                }
+                const size_t first = graphics_segments.size();
+                if (first > (std::numeric_limits<u32>::max)() - found->size()) {
+                    binding = NULL_BINDING;
+                    return;
+                }
+                // FindBuffer may merge owners and invalidate cached virtual
+                // ranges. Snapshot their mapping before the first allocation;
+                // later iterations must not dereference an evicted Query entry.
+                const VirtualSegments segments = *found;
+                for (const VirtualSegment& segment : segments) {
+                    const BufferId owner = FindBuffer(segment.device_addr, segment.size,
+                                                      runtime.PrefersSparseSources());
+                    if (!owner) {
+                        graphics_segments.resize(first);
+                        binding = NULL_BINDING;
+                        return;
+                    }
+                    graphics_segments.push_back(MultiRangeSegment{
+                        .buffer_id = owner,
+                        .device_addr = segment.device_addr,
+                        .size = segment.size,
+                    });
+                }
+                binding = Binding{
+                    .device_addr = segments.front().device_addr,
+                    .gpu_addr = gpu_addr,
+                    .size = static_cast<u32>(size),
+                    .buffer_id = NULL_BUFFER_ID,
+                    .segment_first = static_cast<u32>(first),
+                    .segment_count = static_cast<u32>(segments.size()),
+                };
+                return;
+            }
+            binding = NULL_BINDING;
+            return;
+        }
         const std::optional<DAddr> device_addr = gpu_memory->GpuToCpuAddress(gpu_addr);
-        if (!device_addr) {
+        if (!device_addr || *device_addr == 0 || *device_addr % sizeof(u32) != 0) {
             binding = NULL_BINDING;
             return;
         }
@@ -1978,7 +2808,15 @@ void BufferCache<P>::UpdateDrawIndirect() {
         update(current_draw_indirect->count_start_address, sizeof(u32),
                channel_state->count_buffer_binding);
     }
-    update(current_draw_indirect->indirect_start_address, current_draw_indirect->buffer_size,
+    // The guest may reserve a much larger buffer than the commands consume.
+    // Only the final command's last byte must be mapped and cache-owned;
+    // byte-count draws consume one u32, not their vertex stride in bytes.
+    // IsValidIndirectDrawCommandSpan above proves the arithmetic fits.
+    const size_t command_bytes = params.is_byte_count ? sizeof(u32) :
+        (params.is_indexed ? 5U : 4U) * sizeof(u32);
+    const size_t consumed_bytes = params.is_byte_count ? command_bytes :
+        command_bytes + (params.max_draw_counts - 1) * params.stride;
+    update(params.indirect_start_address, consumed_bytes,
            channel_state->indirect_buffer_binding);
 }
 
@@ -2004,10 +2842,12 @@ void BufferCache<P>::UpdateStorageBuffers(size_t stage) {
     ForEachEnabledBit(channel_state->enabled_storage_buffers[stage], [&](u32 index) {
         // Resolve buffer
         Binding& binding = channel_state->storage_buffers[stage][index];
-        const BufferId buffer_id = FindBuffer(binding.device_addr, binding.size, false);
-        binding.buffer_id = buffer_id;
+        binding.buffer_id = NULL_BUFFER_ID;
         const bool is_written = ((channel_state->written_storage_buffers[stage] >> index) & 1) != 0;
         ResolveMultiRangeStorage(binding, is_written, graphics_segments);
+        if (binding.segment_count == 0 && !span_admission_failed) {
+            binding.buffer_id = FindBuffer(binding.device_addr, binding.size, false);
+        }
     });
 }
 
@@ -2024,6 +2864,15 @@ void BufferCache<P>::UpdateTransformFeedbackBuffers() {
     if (maxwell3d->regs.transform_feedback_enabled == 0) {
         return;
     }
+    if constexpr (requires { runtime.SupportsTransformFeedback(); }) {
+        if (!runtime.SupportsTransformFeedback()) {
+            // No host consumer: also avoid acquiring new guest buffer owners.
+            // Clear previous channel bindings so a later valid draw cannot
+            // inherit a stale transform-feedback allocation.
+            channel_state->transform_feedback_buffers.fill(NULL_BINDING);
+            return;
+        }
+    }
     for (u32 index = 0; index < NUM_TRANSFORM_FEEDBACK_BUFFERS; ++index) {
         UpdateTransformFeedbackBuffer(index);
     }
@@ -2032,10 +2881,23 @@ void BufferCache<P>::UpdateTransformFeedbackBuffers() {
 template <class P>
 void BufferCache<P>::UpdateTransformFeedbackBuffer(u32 index) {
     const auto& binding = maxwell3d->regs.transform_feedback.buffers[index];
-    const GPUVAddr gpu_addr = binding.Address() + binding.start_offset;
+    const GPUVAddr base_addr = binding.Address();
+    const u64 start_offset = binding.start_offset;
     const u32 size = binding.size;
+    if (binding.enable == 0 || !IsValidTransformFeedbackSpan(base_addr, start_offset, size)) {
+        channel_state->transform_feedback_buffers[index] = NULL_BINDING;
+        return;
+    }
+    const GPUVAddr gpu_addr = base_addr + start_offset;
+    if (!gpu_memory->IsGranularRange(gpu_addr, size) &&
+        !gpu_memory->IsContinuousRange(gpu_addr, size)) {
+        // A single host XFB allocation cannot scatter writes across remapped
+        // physical pages. Refuse it instead of corrupting the next allocation.
+        channel_state->transform_feedback_buffers[index] = NULL_BINDING;
+        return;
+    }
     const std::optional<DAddr> device_addr = gpu_memory->GpuToCpuAddress(gpu_addr);
-    if (binding.enable == 0 || size == 0 || !device_addr) {
+    if (!device_addr || *device_addr == 0) {
         channel_state->transform_feedback_buffers[index] = NULL_BINDING;
         return;
     }
@@ -2070,10 +2932,13 @@ void BufferCache<P>::UpdateComputeStorageBuffers() {
     ForEachEnabledBit(channel_state->enabled_compute_storage_buffers, [&](u32 index) {
         // Resolve buffer
         Binding& binding = channel_state->compute_storage_buffers[index];
-        binding.buffer_id = FindBuffer(binding.device_addr, binding.size, false);
+        binding.buffer_id = NULL_BUFFER_ID;
         const bool is_written =
             ((channel_state->written_compute_storage_buffers >> index) & 1) != 0;
         ResolveMultiRangeStorage(binding, is_written, compute_segments);
+        if (binding.segment_count == 0 && !span_admission_failed) {
+            binding.buffer_id = FindBuffer(binding.device_addr, binding.size, false);
+        }
     });
 }
 
@@ -2108,8 +2973,14 @@ BufferId BufferCache<P>::FindBuffer(DAddr device_addr, u32 size, bool sparse_com
     // An unmapped/invalid guest-physical address must never index outside
     // the fixed 16 GiB page table. Keep this guard before any buffer lookup.
     const u64 page = device_addr >> CACHING_PAGEBITS;
-    if (device_addr == 0 || page >= page_table.size() ||
+    // Empty and explicitly unbound slots retain the ordinary null binding.
+    if (device_addr == 0 || size == 0) {
+        return NULL_BUFFER_ID;
+    }
+    if (page >= page_table.size() ||
         size > (u64{page_table.size()} << CACHING_PAGEBITS) - device_addr) {
+        // A nonempty physical request is not an unbound descriptor.
+        span_admission_failed = true;
         return NULL_BUFFER_ID;
     }
     const BufferId buffer_id = page_table[page];
@@ -2148,7 +3019,8 @@ void BufferCache<P>::SynchronizeBufferWrites(Buffer& buffer) {
 
 template <class P>
 typename BufferCache<P>::OverlapResult BufferCache<P>::ResolveOverlaps(DAddr device_addr,
-                                                                       u32 wanted_size) {
+                                                                       u64 wanted_size,
+                                                                       bool allow_stream_leap) {
     static constexpr int STREAM_LEAP_THRESHOLD = 16;
     boost::container::small_vector<BufferId, 16> overlap_ids;
     boost::container::small_vector<BufferId, 2> cut_ids;
@@ -2246,15 +3118,18 @@ typename BufferCache<P>::OverlapResult BufferCache<P>::ResolveOverlaps(DAddr dev
             end = overlap_end;
         }
         stream_score += overlap.StreamScore();
-        if (stream_score > STREAM_LEAP_THRESHOLD && !has_stream_leap) {
+        if (allow_stream_leap && stream_score > STREAM_LEAP_THRESHOLD && !has_stream_leap) {
             // When this memory region has been joined a bunch of times, we assume it's being used
             // as a stream buffer. Increase the size to skip constantly recreating buffers.
             has_stream_leap = true;
+            // Headroom belongs on the side that just grew: a forward stream appends again
+            // past the end, so slack at the begin does nothing and the next append joins
+            // and recreates the buffer all over (eden-emulator/Issue-Reports#763).
             if (expands_right) {
-                expand_begin(CACHING_PAGESIZE * 128);
+                expand_end(CACHING_PAGESIZE * 128);
             }
             if (expands_left) {
-                expand_end(CACHING_PAGESIZE * 128);
+                expand_begin(CACHING_PAGESIZE * 128);
             }
         }
     }
@@ -2292,18 +3167,58 @@ void BufferCache<P>::JoinOverlap(BufferId new_buffer_id, BufferId overlap_id,
 }
 
 template <class P>
-BufferId BufferCache<P>::CreateBuffer(DAddr device_addr, u32 wanted_size,
+BufferId BufferCache<P>::CreateBuffer(DAddr device_addr, u64 wanted_size,
                                       bool sparse_compatible) {
-    DAddr device_addr_end = Common::AlignUp(device_addr + wanted_size, CACHING_PAGESIZE);
+    // Preserve the full interval through page alignment and overlap resolution.
+    // The remaining binding/offset ABI is u32: never publish a wider owner
+    // until ALL of its consumers can address it without narrowing.
+    constexpr u64 max_owner_size = u64{~u32{0}};
+    const u64 table_limit = u64{page_table.size()} << CACHING_PAGEBITS;
+    if (wanted_size == 0 || device_addr >= table_limit ||
+        wanted_size > table_limit - device_addr) {
+        span_admission_failed = true;
+        return NULL_BUFFER_ID;
+    }
+    const DAddr device_addr_end = Common::AlignUp(device_addr + wanted_size, CACHING_PAGESIZE);
     device_addr = Common::AlignDown(device_addr, CACHING_PAGESIZE);
-    wanted_size = static_cast<u32>(device_addr_end - device_addr);
-    const OverlapResult overlap = ResolveOverlaps(device_addr, wanted_size);
+    wanted_size = device_addr_end - device_addr;
+    if (wanted_size > max_owner_size) {
+        span_admission_failed = true;
+        return NULL_BUFFER_ID;
+    }
+    auto overlap = ResolveOverlaps(device_addr, wanted_size);
+    // Picked is a traversal marker, not a reservation. Clear every marker
+    // before retrying or returning, including owners selected for clean cut.
+    const auto unpick = [&](const OverlapResult& result) {
+        for (const BufferId id : result.ids) {
+            slot_buffers[id].Unpick();
+        }
+        for (const BufferId id : result.cut) {
+            slot_buffers[id].Unpick();
+        }
+    };
+    const auto fits = [&](const OverlapResult& result) {
+        return result.begin <= device_addr && result.end >= device_addr_end &&
+               result.end <= table_limit && result.end > result.begin &&
+               result.end - result.begin <= max_owner_size;
+    };
+    unpick(overlap);
+    if (!fits(overlap) && overlap.has_stream_leap) {
+        // Speculative stream growth must not make an otherwise representable
+        // draw fail. Re-resolve the exact required interval without the leap.
+        overlap = ResolveOverlaps(device_addr, wanted_size, false);
+        unpick(overlap);
+    }
+    if (!fits(overlap)) {
+        span_admission_failed = true;
+        return NULL_BUFFER_ID;
+    }
     // Cut only clean, previously used owners. Normal deletion marks the
     // guest range CPU-dirty for future uploads and retains in-flight storage.
     for (const BufferId cut_id : overlap.cut) {
         DeleteBuffer(cut_id);
     }
-    const u32 size = static_cast<u32>(overlap.end - overlap.begin);
+    const u64 size = overlap.end - overlap.begin;
     const BufferId new_buffer_id =
         slot_buffers.insert(runtime, overlap.begin, size, sparse_compatible);
     auto& new_buffer = slot_buffers[new_buffer_id];
@@ -2329,12 +3244,25 @@ void BufferCache<P>::Unregister(BufferId buffer_id) {
 }
 
 template <class P>
+void BufferCache<P>::CreateInlineBuffer(u64 size) {
+    // The slot participates in LRU, memory accounting and GPU retirement,
+    // but must never become the owner of physical guest pages at address 0.
+    inline_buffer_id = slot_buffers.insert(runtime, DAddr{0}, size, false);
+    auto& buffer = slot_buffers[inline_buffer_id];
+    runtime.ClearBuffer(buffer, 0, buffer.SizeBytes(), 0);
+    buffer.MarkUsage(0, buffer.SizeBytes());
+    Register(inline_buffer_id);
+}
+
+template <class P>
 template <bool insert>
 void BufferCache<P>::ChangeRegister(BufferId buffer_id) {
     Buffer& buffer = slot_buffers[buffer_id];
     const auto size = buffer.SizeBytes();
     if (insert) {
-        ::Eden::BufferPages::Mark(buffer.CpuAddr(), size);
+        if (buffer_id != inline_buffer_id) {
+            ::Eden::BufferPages::Mark(buffer.CpuAddr(), size);
+        }
         total_used_memory += Common::AlignUp(size, 1024);
         buffer.setLRUID(lru_cache.Insert(buffer_id, frame_tick));
     } else {
@@ -2349,6 +3277,9 @@ void BufferCache<P>::ChangeRegister(BufferId buffer_id) {
         total_used_memory -= Common::AlignUp(size, 1024);
 #endif
         lru_cache.Free(buffer.getLRUID());
+    }
+    if (buffer_id == inline_buffer_id) {
+        return;
     }
     const DAddr device_addr_begin = buffer.CpuAddr();
     const DAddr device_addr_end = device_addr_begin + size;
@@ -2478,6 +3409,10 @@ void BufferCache<P>::MappedUploadMemory([[maybe_unused]] Buffer& buffer,
 template <class P>
 bool BufferCache<P>::InlineMemory(DAddr dest_address, size_t copy_size,
                                   std::span<const u8> inlined_buffer) {
+    if (copy_size == 0 || copy_size > u64{~u32{0}} ||
+        copy_size > inlined_buffer.size()) {
+        return false;
+    }
     const bool is_dirty = IsRegionRegistered(dest_address, copy_size);
     if (!is_dirty) {
         return false;
@@ -2488,20 +3423,28 @@ bool BufferCache<P>::InlineMemory(DAddr dest_address, size_t copy_size,
         return false;
     }
 
-    InlineMemoryImplementation(dest_address, copy_size, inlined_buffer);
-
-    return true;
+    return InlineMemoryImplementation(dest_address, static_cast<u32>(copy_size), inlined_buffer);
 }
 
 template <class P>
-void BufferCache<P>::InlineMemoryImplementation(DAddr dest_address, size_t copy_size,
+bool BufferCache<P>::InlineMemoryImplementation(DAddr dest_address, u32 copy_size,
                                                 std::span<const u8> inlined_buffer) {
+    // Resolve the real owner before retiring dirty bytes or recording a copy.
+    // The caller can preserve GPU-written siblings with WriteMemory on refusal.
+    if (copy_size == 0 || copy_size > inlined_buffer.size()) {
+        return false;
+    }
+    const BufferId buffer_id = FindBuffer(dest_address, copy_size, false);
+    if (buffer_id == NULL_BUFFER_ID) {
+        return false;
+    }
+    auto& buffer = slot_buffers[buffer_id];
+    if (!buffer.IsInBounds(dest_address, copy_size)) {
+        return false;
+    }
     ClearDownload(dest_address, copy_size);
     gpu_modified_ranges.Subtract(dest_address, copy_size);
-
-    BufferId buffer_id = FindBuffer(dest_address, static_cast<u32>(copy_size), false);
-    auto& buffer = slot_buffers[buffer_id];
-    SynchronizeBuffer(buffer, dest_address, static_cast<u32>(copy_size));
+    SynchronizeBuffer(buffer, dest_address, copy_size);
 
     if constexpr (USE_MEMORY_MAPS_FOR_UPLOADS) {
         auto upload_staging = runtime.UploadStagingBuffer(copy_size);
@@ -2525,6 +3468,7 @@ void BufferCache<P>::InlineMemoryImplementation(DAddr dest_address, size_t copy_
     } else {
         buffer.ImmediateUpload(buffer.Offset(dest_address), inlined_buffer.first(copy_size));
     }
+    return true;
 }
 
 template <class P>
@@ -2654,6 +3598,15 @@ void BufferCache<P>::DeleteBuffer(BufferId buffer_id, bool do_not_mark) {
         channel.has_deleted_buffers = true;
     };
 
+    // Segment pools also retain slot IDs across allocations during a single
+    // update. Scrub them before an erased slot can be reused by another owner.
+    for (auto* pool : {&graphics_segments, &compute_segments}) {
+        for (auto& segment : *pool) {
+            if (segment.buffer_id == buffer_id) {
+                segment.buffer_id = BufferId{};
+            }
+        }
+    }
     scrub_channel(*channel_state);
     for (const size_t channel_id : active_channel_ids) {
         auto& channel = channel_storage[channel_id];
@@ -2663,7 +3616,7 @@ void BufferCache<P>::DeleteBuffer(BufferId buffer_id, bool do_not_mark) {
     }
 
     // Mark the whole buffer as CPU written to stop tracking CPU writes
-    if (!do_not_mark) {
+    if (!do_not_mark && buffer_id != inline_buffer_id) {
         Buffer& buffer = slot_buffers[buffer_id];
         memory_tracker.MarkRegionAsCpuModified(buffer.CpuAddr(), buffer.SizeBytes());
     }
@@ -2689,14 +3642,24 @@ void BufferCache<P>::DeleteBuffer(BufferId buffer_id, bool do_not_mark) {
 #endif
 
     slot_buffers.erase(buffer_id);
+    if (buffer_id == inline_buffer_id) {
+        inline_buffer_id = NULL_BUFFER_ID;
+    }
 }
 
 template <class P>
 Binding BufferCache<P>::StorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
-                                             bool is_written) const {
-    const GPUVAddr gpu_addr = gpu_memory->Read<u64>(ssbo_addr);
+                                             bool is_written, bool has_size_word,
+                                             bool nvn_sized,
+                                             std::optional<u64> resolved_addr,
+                                             std::optional<u64> resolved_size) const {
+    const GPUVAddr gpu_addr = resolved_addr ? *resolved_addr
+                                            : gpu_memory->Read<u64>(ssbo_addr);
 
-    if (gpu_addr == 0) {
+    // The address originates from guest CBUF bytes. A nonzero pointer can
+    // still be outside this Maxwell/Ampere address space; do not query the
+    // kind/layout map until the GPU virtual address is admitted.
+    if (gpu_addr == 0 || !gpu_memory->IsWithinGPUAddressRange(gpu_addr)) {
         return NULL_BINDING;
     }
 
@@ -2704,16 +3667,36 @@ Binding BufferCache<P>::StorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
         // Preserve the full mapping extent before narrowing the binding size.
         const u32 memory_layout_size = static_cast<u32>((std::min)(
             u64{gpu_memory->GetMemoryLayoutSize(gpu_addr)}, u64{~u32{0}}));
-        const u64 next_qword = gpu_memory->Read<u64>(ssbo_addr + 8);
+        // Native bare-pointer records may end after the first u64. Never
+        // interpret the next CBUF's word as this descriptor's size.
+        const u64 next_qword = has_size_word
+            ? (resolved_addr ? resolved_size.value_or(0)
+                             : gpu_memory->Read<u64>(ssbo_addr + 8))
+            : 0;
         const u32 packed_size = static_cast<u32>(next_qword);
         const bool next_qword_is_size = static_cast<u32>(next_qword >> 32) == 0 &&
                                         packed_size != 0 &&
                                         packed_size <= memory_layout_size;
+        const u32 bare_size = (std::min)(memory_layout_size, static_cast<u32>(8_MiB));
+        if (nvn_sized) {
+            // NVN native records may have a neighboring word that resembles
+            // a small size. Never shrink a bare pointer below its safe
+            // mapping extent; only the declared larger extent is meaningful.
+            return next_qword_is_size && packed_size > bare_size ? packed_size : bare_size;
+        }
         if (next_qword_is_size) {
             return packed_size;
         }
-        return (std::min)(memory_layout_size, static_cast<u32>(8_MiB));
+        return bare_size;
     }();
+
+    // Both read-only and writable storage buffers describe an exact guest
+    // VA byte interval. The read-only page-rounding guard below is not
+    // enough: writable bindings also need a non-wrapping end address before
+    // GMMU translation, range-cache queries or sparse buffer publication.
+    if (size == 0 || size > (std::numeric_limits<GPUVAddr>::max)() - gpu_addr) {
+        return NULL_BINDING;
+    }
 
     // Alignment only applies to the offset of the buffer
     const u32 alignment = runtime.GetStorageBufferAlignment();
@@ -2734,18 +3717,29 @@ Binding BufferCache<P>::StorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
                   cbuf_index);
         return NULL_BINDING;
     }
+    // A Vulkan descriptor starts at aligned_device_addr, with the original
+    // SSBO pointer represented as a byte offset. Both GMMU translations
+    // must describe those SAME physical bytes. A remap (or physical address
+    // overflow) inside the alignment prefix cannot be used as one buffer:
+    // it would read/write another guest allocation.
+    const u64 prefix_bytes = gpu_addr - aligned_gpu_addr;
+    if (*aligned_device_addr > (std::numeric_limits<DAddr>::max)() - prefix_bytes ||
+        *device_addr != *aligned_device_addr + prefix_bytes) {
+        return NULL_BINDING;
+    }
     u64 binding_size = aligned_size;
     if (!is_written) {
-        // Page rounding must not wrap or silently truncate the physical range.
-        if (*device_addr > (std::numeric_limits<DAddr>::max)() - size -
-                               (Core::DEVICE_PAGESIZE - 1)) {
+        // The size belongs to the guest VA interval, not to the distance
+        // between two potentially unrelated physical pages.
+        if (gpu_addr > (std::numeric_limits<GPUVAddr>::max)() - size -
+                           (Core::DEVICE_PAGESIZE - 1)) {
             return NULL_BINDING;
         }
-        const DAddr cpu_end = Common::AlignUp(*device_addr + size, Core::DEVICE_PAGESIZE);
-        if (cpu_end <= *aligned_device_addr) {
+        const GPUVAddr gpu_end = Common::AlignUp(gpu_addr + size, Core::DEVICE_PAGESIZE);
+        if (gpu_end <= aligned_gpu_addr) {
             return NULL_BINDING;
         }
-        binding_size = cpu_end - *aligned_device_addr;
+        binding_size = gpu_end - aligned_gpu_addr;
     }
     if (binding_size > u64{~u32{0}}) {
         return NULL_BINDING;
@@ -2762,9 +3756,16 @@ Binding BufferCache<P>::StorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
 template <class P>
 TextureBufferBinding BufferCache<P>::GetTextureBufferBinding(GPUVAddr gpu_addr, u32 size,
                                                              PixelFormat format) {
-    const std::optional<DAddr> device_addr = gpu_memory->GpuToCpuAddress(gpu_addr);
+    // A buffer texture/image is bound as one host physical allocation. A
+    // valid first PTE does not prove that the remaining guest pages belong
+    // to the same owner. Do not silently alias another guest resource.
+    const bool continuous = size != 0 &&
+        (gpu_memory->IsGranularRange(gpu_addr, size) ||
+         gpu_memory->IsContinuousRange(gpu_addr, size));
+    const std::optional<DAddr> device_addr = continuous
+        ? gpu_memory->GpuToCpuAddress(gpu_addr) : std::nullopt;
     TextureBufferBinding binding;
-    if (!device_addr || size == 0) {
+    if (!device_addr || *device_addr == 0 || size == 0) {
         binding.device_addr = 0;
         binding.size = 0;
         binding.buffer_id = NULL_BUFFER_ID;
@@ -2803,23 +3804,99 @@ bool BufferCache<P>::HasFastUniformBufferBound(size_t stage, u32 binding_index) 
 }
 
 template <class P>
-std::pair<typename BufferCache<P>::Buffer*, u32> BufferCache<P>::GetDrawIndirectCount() {
+auto BufferCache<P>::GetDrawIndirectGpuBuffer()
+    -> std::pair<decltype(std::declval<Buffer&>().Handle()), u64> {
+    using Handle = decltype(std::declval<Buffer&>().Handle());
+    if (prepared_indirect_gpu_valid) {
+        return prepared_indirect_gpu;
+    }
+    const auto [direct, offset] = GetDrawIndirectBuffer();
+    if (direct) {
+        return {direct->Handle(), offset};
+    }
+    if constexpr (requires { runtime.PrepareMultiRangeIndirectBuffer(u64{}); }) {
+        const Binding& binding = channel_state->indirect_buffer_binding;
+        if (span_admission_failed || binding.segment_count < 2 ||
+            binding.segment_first > graphics_segments.size() ||
+            binding.segment_count > graphics_segments.size() - binding.segment_first) {
+            return {Handle{}, 0};
+        }
+        const auto segments = std::span<const MultiRangeSegment>(graphics_segments).subspan(
+            binding.segment_first, binding.segment_count);
+        for (const MultiRangeSegment& segment : segments) {
+            if (!segment.buffer_id || !slot_buffers.contains(segment.buffer_id) ||
+                segment.size == 0) {
+                return {Handle{}, 0};
+            }
+            const Buffer& owner = slot_buffers[segment.buffer_id];
+            if (!owner.Handle() || owner.IsFallback() || segment.device_addr < owner.CpuAddr()) {
+                return {Handle{}, 0};
+            }
+            const u64 rel = owner.Offset64(segment.device_addr);
+            if (rel > owner.SizeBytes() || segment.size > owner.SizeBytes() - rel) {
+                return {Handle{}, 0};
+            }
+        }
+        runtime.ResetMultiRange();
+        for (const MultiRangeSegment& segment : segments) {
+            Buffer& owner = slot_buffers[segment.buffer_id];
+            TouchBuffer(owner, segment.buffer_id);
+            SynchronizeBuffer(owner, segment.device_addr, segment.size);
+            const u64 rel = owner.Offset64(segment.device_addr);
+            owner.MarkUsage(rel, segment.size);
+            runtime.PushMultiRangeSource(owner, rel, segment.size);
+        }
+        const u64 key = 0x9e3779b97f4a7c15ULL ^
+                        (static_cast<u64>(gpu_memory->GetID()) << 48) ^ binding.gpu_addr;
+        runtime.InvalidateMultiRange(key);
+        const Handle handle = runtime.PrepareMultiRangeIndirectBuffer(key);
+        if (handle) {
+            prepared_indirect_gpu = {handle, 0};
+            prepared_indirect_gpu_valid = true;
+        }
+        return {handle, 0};
+    }
+    return {Handle{}, 0};
+}
+
+template <class P>
+std::pair<typename BufferCache<P>::Buffer*, u64> BufferCache<P>::GetDrawIndirectCount() {
     const Binding& binding = channel_state->count_buffer_binding;
     if (binding.buffer_id == NULL_BUFFER_ID || binding.size == 0) {
         return {nullptr, 0};
     }
-    auto& buffer = slot_buffers[binding.buffer_id];
-    return std::make_pair(&buffer, buffer.Offset(binding.device_addr));
+    const auto [buffer, offset] = LookupCPUBuffer(binding.device_addr, binding.size);
+    // A non-null C++ cache owner is not necessarily a live GPU allocation:
+    // fallback and failed allocations cannot be passed to indirect Vulkan/GL.
+    if (!buffer || !slot_buffers.contains(binding.buffer_id) ||
+        buffer != &slot_buffers[binding.buffer_id] || offset % sizeof(u32) != 0 ||
+        !buffer->Handle()) {
+        return {nullptr, 0};
+    }
+    if constexpr (requires { buffer->IsFallback(); }) {
+        if (buffer->IsFallback()) return {nullptr, 0};
+    }
+    return {buffer, offset};
 }
 
 template <class P>
-std::pair<typename BufferCache<P>::Buffer*, u32> BufferCache<P>::GetDrawIndirectBuffer() {
+std::pair<typename BufferCache<P>::Buffer*, u64> BufferCache<P>::GetDrawIndirectBuffer() {
     const Binding& binding = channel_state->indirect_buffer_binding;
     if (binding.buffer_id == NULL_BUFFER_ID || binding.size == 0) {
         return {nullptr, 0};
     }
-    auto& buffer = slot_buffers[binding.buffer_id];
-    return std::make_pair(&buffer, buffer.Offset(binding.device_addr));
+    const auto [buffer, offset] = LookupCPUBuffer(binding.device_addr, binding.size);
+    // A non-null C++ cache owner is not necessarily a live GPU allocation:
+    // fallback and failed allocations cannot be passed to indirect Vulkan/GL.
+    if (!buffer || !slot_buffers.contains(binding.buffer_id) ||
+        buffer != &slot_buffers[binding.buffer_id] || offset % sizeof(u32) != 0 ||
+        !buffer->Handle()) {
+        return {nullptr, 0};
+    }
+    if constexpr (requires { buffer->IsFallback(); }) {
+        if (buffer->IsFallback()) return {nullptr, 0};
+    }
+    return {buffer, offset};
 }
 
 } // namespace VideoCommon

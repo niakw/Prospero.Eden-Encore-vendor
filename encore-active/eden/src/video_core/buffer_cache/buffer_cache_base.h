@@ -6,6 +6,8 @@
 
 #pragma once
 
+#include <stdexcept>
+
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -16,6 +18,7 @@
 #include <optional>
 #include <span>
 #include <vector>
+#include <utility>
 
 #include "common/container/unordered_map.h"
 #include <boost/container/static_vector.hpp>
@@ -65,6 +68,21 @@ constexpr u32 NUM_STAGES = 5;
 
 static_assert(NUM_GRAPHICS_UNIFORM_BUFFERS <= 32, "fast bitmask must fit u32");
 static_assert(NUM_STORAGE_BUFFERS <= 64, "storage-buffer bitmasks must fit u64");
+static_assert(NUM_TEXTURE_BUFFERS <= 32, "texture binding masks must fit u32");
+
+inline bool FitsGraphicsTextureBufferLimit(const Shader::Info& info) {
+    u32 remaining = NUM_TEXTURE_BUFFERS;
+    const auto fits = [&remaining](const auto& descriptors) {
+        for (const auto& desc : descriptors) {
+            if (desc.count > remaining) {
+                return false;
+            }
+            remaining -= desc.count;
+        }
+        return true;
+    };
+    return fits(info.texture_buffer_descriptors) && fits(info.image_buffer_descriptors);
+}
 
 using UniformBufferSizes = std::array<std::array<u32, NUM_GRAPHICS_UNIFORM_BUFFERS>, NUM_STAGES>;
 using ComputeUniformBufferSizes = std::array<u32, NUM_COMPUTE_UNIFORM_BUFFERS>;
@@ -238,7 +256,15 @@ public:
 #endif
 
     bool BindMultiRangeStorage(const Binding& binding, bool is_written,
-                               std::span<const MultiRangeSegment> pool);
+                               std::span<const MultiRangeSegment> pool, bool needs_sync = false);
+
+    [[nodiscard]] bool HasBufferAdmissionFailure() const noexcept {
+        return span_admission_failed;
+    }
+
+    // Re-resolve owners invalidated by cache joins during this update.
+    // The owning binding's segment indices remain unchanged.
+    void RefreshMultiRangeSegments(std::vector<MultiRangeSegment>& pool);
 
     void ResolveMultiRangeStorage(Binding& binding, bool is_written,
                                   std::vector<MultiRangeSegment>& pool);
@@ -263,9 +289,9 @@ public:
 
     void DisableGraphicsUniformBuffer(size_t stage, u32 index);
 
-    void UpdateGraphicsBuffers(bool is_indexed);
+    [[nodiscard]] bool UpdateGraphicsBuffers(bool is_indexed);
 
-    void UpdateComputeBuffers();
+    [[nodiscard]] bool UpdateComputeBuffers();
 
     void BindHostGeometryBuffers(bool is_indexed);
 
@@ -281,7 +307,7 @@ public:
     void UnbindGraphicsStorageBuffers(size_t stage);
 
     bool BindGraphicsStorageBuffer(size_t stage, size_t ssbo_index, u32 cbuf_index, u32 cbuf_offset,
-                                   bool is_written);
+                                   bool is_written, bool nvn_sized = false);
 
     void UnbindGraphicsTextureBuffers(size_t stage);
 
@@ -298,13 +324,57 @@ public:
     void BindComputeTextureBuffer(size_t tbo_index, GPUVAddr gpu_addr, u32 size, PixelFormat format,
                                   bool is_written, bool is_image);
 
-    [[nodiscard]] std::pair<Buffer*, u32> ObtainBuffer(GPUVAddr gpu_addr, u32 size,
+    [[nodiscard]] std::pair<Buffer*, u64> ObtainBuffer(GPUVAddr gpu_addr, u32 size,
                                                        ObtainBufferSynchronize sync_info,
                                                        ObtainBufferOperation post_op);
 
-    [[nodiscard]] std::pair<Buffer*, u32> ObtainCPUBuffer(DAddr gpu_addr, u32 size,
+    [[nodiscard]] std::pair<Buffer*, u64> ObtainCPUBuffer(DAddr gpu_addr, u32 size,
                                                           ObtainBufferSynchronize sync_info,
                                                           ObtainBufferOperation post_op);
+    // Inspect the final registered owner without allocating, uploading or
+    // changing dirty state. Caller holds the same cache mutex as acquisition.
+    [[nodiscard]] std::pair<Buffer*, u64> LookupCPUBuffer(DAddr address, u32 size) {
+        const u64 page = address >> CACHING_PAGEBITS;
+        if (address == 0 || size == 0 || page >= page_table.size() ||
+            size > (u64{page_table.size()} << CACHING_PAGEBITS) - address) {
+            return {nullptr, 0};
+        }
+        const BufferId id = page_table[page];
+        if (id == NULL_BUFFER_ID || !slot_buffers.contains(id)) {
+            return {nullptr, 0};
+        }
+        Buffer& buffer = slot_buffers[id];
+        if (!buffer.IsInBounds(address, size) || !buffer.Handle()) {
+            return {nullptr, 0};
+        }
+        return {&buffer, address - buffer.CpuAddr()};
+    }
+
+    // Caller holds mutex from descriptor validation through command acceptance.
+    // Publish to the physical owner actually used by the command, not a
+    // potentially remapped GPU VA. No acquisition or synchronization here.
+    void CommitRegisteredBufferWrite(DAddr address, u32 size) {
+        const auto owner = LookupCPUBuffer(address, size);
+        const auto* buffer = owner.first;
+        ASSERT(buffer != nullptr);
+        if (!buffer) {
+            throw std::logic_error("Accepted GPU write lost its registered owner");
+        }
+        MarkWrittenBuffer(page_table[address >> CACHING_PAGEBITS], address, size);
+    }
+
+    // Publish a write only after the caller has validated the acquired transfer.
+    // The buffer-cache mutex must remain held throughout.
+    [[nodiscard]] bool MarkObtainedBufferWritten(GPUVAddr gpu_addr, u32 size,
+                                                 const Buffer& expected, u64 offset);
+    // QueryCache separately owns delivery of the query value to guest RAM.
+    // Supersede only older in-flight readbacks of those exact bytes.
+    void OutdateQueryDownloads(DAddr address, u64 size) {
+        for (auto& pending : pending_downloads) {
+            pending.ranges.Subtract(address, size);
+        }
+    }
+
     void FlushCachedWrites();
 
     /// Return true when there are uncommitted buffers to be downloaded
@@ -342,12 +412,72 @@ public:
 
     void SetDrawIndirect(
         const Tegra::Engines::Maxwell3D::DrawManager::IndirectParams* current_draw_indirect_) {
+        // Indirect index commands read their own first/count. Reacquire the
+        // complete guest-declared range when entering that mode, then rebuild
+        // the ordinary register-sized binding on exit. Neither mode can reuse
+        // the other's smaller cached index allocation.
+        if ((current_draw_indirect && current_draw_indirect->is_indexed) ||
+            (current_draw_indirect_ && current_draw_indirect_->is_indexed)) {
+            maxwell3d->dirty.flags[Dirty::IndexBuffer] = true;
+        }
         current_draw_indirect = current_draw_indirect_;
+        prepared_indirect_gpu_valid = false;
     }
 
-    [[nodiscard]] std::pair<Buffer*, u32> GetDrawIndirectCount();
+    [[nodiscard]] std::pair<Buffer*, u64> GetDrawIndirectCount();
 
-    [[nodiscard]] std::pair<Buffer*, u32> GetDrawIndirectBuffer();
+    [[nodiscard]] std::pair<Buffer*, u64> GetDrawIndirectBuffer();
+
+    // Vulkan accepts a direct cache owner or an ordered GPU-gathered stream.
+    [[nodiscard]] auto GetDrawIndirectGpuBuffer()
+        -> std::pair<decltype(std::declval<Buffer&>().Handle()), u64>;
+
+    // CPU-uploaded command/count words are also transfer writes. The ordinary
+    // PostCopyBarrier publishes only to shader stages, not DRAW_INDIRECT.
+    // Gathered commands get their own barrier after the GPU copy instead.
+    [[nodiscard]] bool HasDirectIndirectInput() const noexcept {
+        return current_draw_indirect &&
+               channel_state->indirect_buffer_binding.segment_count < 2;
+    }
+
+    // Only direct owners need a shader/transfer-write -> indirect-read barrier.
+    // Fragmented command ranges are already synchronized by GPU gather copies.
+    [[nodiscard]] bool HasGpuWrittenIndirectInput() {
+        if constexpr (!IS_OPENGL) {
+            if (!current_draw_indirect) return false;
+            const auto was_gpu_written = [this](const Binding& binding) {
+                return binding.buffer_id != NULL_BUFFER_ID && binding.size != 0 &&
+                       IsRegionGpuModified(binding.device_addr, binding.size);
+            };
+            return was_gpu_written(channel_state->indirect_buffer_binding) ||
+                   (current_draw_indirect->include_count &&
+                    was_gpu_written(channel_state->count_buffer_binding));
+        }
+        return false;
+    }
+
+    // Run GPU copies before the graphics pipeline opens a render pass.
+    // The rasterizer's draw callback reads the saved handle without copying.
+    [[nodiscard]] bool PrepareDrawIndirectGpuBuffer() {
+        if constexpr (requires { runtime.PrepareMultiRangeIndirectBuffer(u64{}); }) {
+            if (current_draw_indirect &&
+                channel_state->indirect_buffer_binding.segment_count >= 2) {
+                if (!GetDrawIndirectGpuBuffer().first) {
+                    span_admission_failed = true;
+                    return false;
+                }
+                // The gather's final write is a TRANSFER, even if its guest
+                // source pages were CPU-owned. PostCopyBarrier targets shader
+                // stages, not DRAW_INDIRECT. Publish the gathered command
+                // words after the copy and before ConfigureDraw starts the
+                // render pass; the earlier direct-owner barrier cannot do it.
+                if constexpr (requires { runtime.BarrierBeforeIndirectRead(); }) {
+                    runtime.BarrierBeforeIndirectRead();
+                }
+            }
+        }
+        return true;
+    }
 
     template <typename Func>
     void BufferOperations(Func&& func) {
@@ -372,6 +502,7 @@ public:
     bool any_buffer_uploaded = false;
 
 private:
+    bool span_admission_failed = false;
     template <typename Mask, typename Func>
     static void ForEachEnabledBit(Mask enabled_mask, Func&& func) {
         // Iterate occupied binding slots directly; preserve the original
@@ -407,6 +538,7 @@ private:
 
     void RunGarbageCollector();
 
+    [[nodiscard]] bool ValidateIndexBinding();
     void BindHostIndexBuffer();
 
     void BindHostVertexBuffers();
@@ -423,7 +555,7 @@ private:
 
     void BindHostTransformFeedbackBuffers();
 
-    void BindHostVertexBuffer(u32 index, Buffer& buffer, u32 offset, u32 size, u32 stride);
+    void BindHostVertexBuffer(u32 index, Buffer& buffer, u64 offset, u32 size, u32 stride);
 
     void BindHostComputeUniformBuffers();
 
@@ -469,12 +601,15 @@ private:
     // Same fence-wait member as the maintained R437 BufferCache body.
     void SynchronizeBufferWrites(Buffer& buffer);
 
-    [[nodiscard]] OverlapResult ResolveOverlaps(DAddr device_addr, u32 wanted_size);
+    [[nodiscard]] OverlapResult ResolveOverlaps(DAddr device_addr, u64 wanted_size,
+                                                bool allow_stream_leap = true);
 
     void JoinOverlap(BufferId new_buffer_id, BufferId overlap_id, bool accumulate_stream_score);
 
-    [[nodiscard]] BufferId CreateBuffer(DAddr device_addr, u32 wanted_size,
+    [[nodiscard]] BufferId CreateBuffer(DAddr device_addr, u64 wanted_size,
                                         bool sparse_compatible);
+
+    void CreateInlineBuffer(u64 size);
 
     void Register(BufferId buffer_id);
 
@@ -502,7 +637,10 @@ private:
     void DeleteBuffer(BufferId buffer_id, bool do_not_mark = false);
 
     [[nodiscard]] Binding StorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
-                                               bool is_written) const;
+                                               bool is_written, bool has_size_word,
+                                               bool nvn_sized = false,
+                                               std::optional<u64> resolved_addr = std::nullopt,
+                                               std::optional<u64> resolved_size = std::nullopt) const;
 
     [[nodiscard]] TextureBufferBinding GetTextureBufferBinding(GPUVAddr gpu_addr, u32 size,
                                                                PixelFormat format);
@@ -525,7 +663,7 @@ private:
     void WriteDownloadedMemory(const Common::RangeSet<DAddr>& cpu_written,
                                DAddr device_addr, const u8* data, u64 size);
 
-    void InlineMemoryImplementation(DAddr dest_address, size_t copy_size,
+    bool InlineMemoryImplementation(DAddr dest_address, u32 copy_size,
                                     std::span<const u8> inlined_buffer);
 
     Tegra::MaxwellDeviceMemoryManager& device_memory;
@@ -539,6 +677,8 @@ private:
     DelayedDestructionRing<Buffer, TICKS_TO_DESTROY> delayed_destruction_ring;
 
     const Tegra::Engines::Maxwell3D::DrawManager::IndirectParams* current_draw_indirect{};
+    std::pair<decltype(std::declval<Buffer&>().Handle()), u64> prepared_indirect_gpu{};
+    bool prepared_indirect_gpu_valid{};
 
     u32 last_index_count = 0;
 

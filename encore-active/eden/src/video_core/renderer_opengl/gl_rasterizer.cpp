@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <limits>
 #include <bitset>
 #include <memory>
 #include <string_view>
@@ -409,6 +410,43 @@ void RasterizerOpenGL::DrawTexture() {
 
 void RasterizerOpenGL::DispatchCompute() {
     gpu_memory->FlushCaching();
+    const auto& qmd{kepler_compute->launch_description};
+    auto indirect_address = kepler_compute->GetIndirectComputeAddress();
+    std::array<u32, 3> dim{qmd.grid_dim_x, qmd.grid_dim_y, qmd.grid_dim_z};
+    // An indirect command spans three guest words, not necessarily one
+    // physical allocation. Gather fragmented mappings before cache locks:
+    // ReadBlock flushes GPU owners and may acquire the same cache mutexes.
+    if (indirect_address.has_value()) {
+        const auto address = *indirect_address;
+        constexpr size_t bytes = 3 * sizeof(u32);
+        if (address % sizeof(u32) != 0) {
+            return;
+        }
+        if (!gpu_memory->IsGranularRange(address, bytes) &&
+            !gpu_memory->IsContinuousRange(address, bytes)) {
+            if (!gpu_memory->IsFullyMappedRange(address, bytes)) {
+                return;
+            }
+            gpu_memory->ReadBlock(address, dim.data(), bytes);
+            indirect_address.reset();
+        }
+    }
+    // A direct dispatch with an empty axis launches no workgroups. Do not
+    // publish storage/image writes for a command that cannot execute a shader.
+    if (!indirect_address && (dim[0] == 0 || dim[1] == 0 || dim[2] == 0)) {
+        return;
+    }
+    // The gathered dimensions now reach glDispatchCompute as direct counts.
+    // Check the real host limits only on this exceptional readback path.
+    if (kepler_compute->GetIndirectComputeAddress() && !indirect_address) {
+        for (GLuint axis = 0; axis < dim.size(); ++axis) {
+            GLint limit = 0;
+            glGetIntegeri_v(GL_MAX_COMPUTE_WORK_GROUP_COUNT, axis, &limit);
+            if (limit <= 0 || dim[axis] > static_cast<u32>(limit)) {
+                return;
+            }
+        }
+    }
     ComputePipeline* const pipeline{shader_cache.CurrentComputePipeline()};
     if (!pipeline) {
         return;
@@ -417,20 +455,30 @@ void RasterizerOpenGL::DispatchCompute() {
         program_manager.LocalMemoryWarmup();
     }
     pipeline->SetEngine(kepler_compute, gpu_memory);
-    pipeline->Configure();
-    const auto& qmd{kepler_compute->launch_description};
-    auto indirect_address = kepler_compute->GetIndirectComputeAddress();
+    if (!pipeline->Configure()) {
+        return;
+    }
     if (indirect_address) {
         // DispatchIndirect
         static constexpr auto sync_info = VideoCommon::ObtainBufferSynchronize::FullSynchronize;
-        const auto post_op = VideoCommon::ObtainBufferOperation::DiscardWrite;
+        const auto post_op = VideoCommon::ObtainBufferOperation::DoNothing;
         const auto [buffer, offset] =
             buffer_cache.ObtainBuffer(*indirect_address, 12, sync_info, post_op);
+        if (!buffer || buffer->SizeBytes() < 12 || offset % 4 != 0 ||
+            offset > buffer->SizeBytes() - 12 || buffer->Handle() == 0) {
+            return;
+        }
+        buffer->MarkUsage(offset, 12);
+        glMemoryBarrier(GL_COMMAND_BARRIER_BIT | GL_SHADER_STORAGE_BARRIER_BIT |
+                        GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_UNIFORM_BARRIER_BIT |
+                        GL_TEXTURE_FETCH_BARRIER_BIT);
         glBindBuffer(GL_DISPATCH_INDIRECT_BUFFER, buffer->Handle());
         glDispatchComputeIndirect(static_cast<GLintptr>(offset));
+        ++num_queued_commands;
+        has_written_global_memory |= pipeline->WritesGlobalMemory();
         return;
     }
-    glDispatchCompute(qmd.grid_dim_x, qmd.grid_dim_y, qmd.grid_dim_z);
+    glDispatchCompute(dim[0], dim[1], dim[2]);
     ++num_queued_commands;
     has_written_global_memory |= pipeline->WritesGlobalMemory();
 }
@@ -512,6 +560,14 @@ bool RasterizerOpenGL::MustFlushRegion(DAddr addr, u64 size, VideoCommon::CacheT
         if (buffer_cache.IsRegionGpuModified(addr, size)) {
             return true;
         }
+    }
+    // Query reports can still live in the GPU query cache even when
+    // BufferCache finds no dirty bytes. A native GPFIFO submission must
+    // not reuse a CPU snapshot over pending query-produced command words.
+    // Query coherency is mandatory regardless of the NS1 GPU accuracy preset.
+    if (True(which & VideoCommon::CacheType::QueryCache) &&
+        query_cache.IsRegionGpuModified(addr, size)) {
+        return true;
     }
     if (!Settings::IsGPULevelHigh()) {
         return false;
@@ -722,8 +778,21 @@ Tegra::Engines::AccelerateDMAInterface& RasterizerOpenGL::AccessAccelerateDMA() 
 
 void RasterizerOpenGL::AccelerateInlineToMemory(GPUVAddr address, size_t copy_size,
                                                 std::span<const u8> memory) {
+    if (copy_size == 0 || copy_size > memory.size()) {
+        return;
+    }
     auto cpu_addr = gpu_memory->GpuToCpuAddress(address);
     if (!cpu_addr) [[unlikely]] {
+        gpu_memory->WriteBlock(address, memory.data(), copy_size);
+        return;
+    }
+    // One translated physical interval is valid only for contiguous GMMU pages.
+    // The ordinary WriteBlock path invalidates every translated physical span.
+    if (!gpu_memory->IsGranularRange(address, copy_size) &&
+        !gpu_memory->IsContinuousRange(address, copy_size)) {
+        if (!gpu_memory->IsFullyMappedRange(address, copy_size)) {
+            return;
+        }
         gpu_memory->WriteBlock(address, memory.data(), copy_size);
         return;
     }
@@ -1427,17 +1496,29 @@ template <bool IS_IMAGE_UPLOAD>
 bool AccelerateDMA::DmaBufferImageCopy(const Tegra::DMA::ImageCopy& copy_info,
                                        const Tegra::DMA::BufferOperand& buffer_operand,
                                        const Tegra::DMA::ImageOperand& image_operand) {
+    // The buffer cache accepts u32 sizes, and GL transfer lengths are signed.
+    // Reject an unrepresentable copy before touching cache state; the DMA
+    // engine retains its bounded software fallback.
+    if (!buffer_operand.FitsByteSize((std::numeric_limits<GLsizei>::max)())) {
+        return false;
+    }
+    const u32 buffer_size = static_cast<u32>(buffer_operand.SizeBytes());
     std::scoped_lock lock{buffer_cache.mutex, texture_cache.mutex};
     const auto image_id = texture_cache.DmaImageId(image_operand, IS_IMAGE_UPLOAD);
     if (image_id == VideoCommon::NULL_IMAGE_ID) {
         return false;
     }
-    const u32 buffer_size = static_cast<u32>(buffer_operand.pitch * buffer_operand.height);
     static constexpr auto sync_info = VideoCommon::ObtainBufferSynchronize::FullSynchronize;
-    const auto post_op = IS_IMAGE_UPLOAD ? VideoCommon::ObtainBufferOperation::DoNothing
-                                         : VideoCommon::ObtainBufferOperation::MarkAsWritten;
+    // Acquisition alone must not publish a GPU write: alignment and the
+    // backend handle still need to be accepted.
+    static constexpr auto post_op = VideoCommon::ObtainBufferOperation::DoNothing;
     const auto [buffer, offset] =
         buffer_cache.ObtainBuffer(buffer_operand.address, buffer_size, sync_info, post_op);
+    // The fallback buffer may have a valid backend handle but no guest storage.
+    if (!buffer || buffer_size == 0 || buffer->SizeBytes() < buffer_size ||
+        offset > buffer->SizeBytes() - buffer_size || buffer->Handle() == 0) {
+        return false;
+    }
 
     const auto [image, copy] = texture_cache.DmaBufferImageCopy(
         copy_info, buffer_operand, image_operand, image_id, IS_IMAGE_UPLOAD);
@@ -1447,7 +1528,10 @@ bool AccelerateDMA::DmaBufferImageCopy(const Tegra::DMA::ImageCopy& copy_info,
         texture_cache.PrepareImage(image_id, true, false);
         image->UploadMemory(buffer->Handle(), offset, copy_span);
     } else {
-        if (offset % BytesPerBlock(image->info.format)) {
+        const u32 block_bytes = BytesPerBlock(image->info.format);
+        if (block_bytes == 0 || offset % block_bytes != 0 ||
+            !buffer_cache.MarkObtainedBufferWritten(buffer_operand.address, buffer_size,
+                                                   *buffer, offset)) {
             return false;
         }
         texture_cache.DownloadImageIntoBuffer(image, buffer->Handle(), offset, copy_span,

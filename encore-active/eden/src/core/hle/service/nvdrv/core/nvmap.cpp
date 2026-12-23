@@ -11,8 +11,10 @@
 #include "common/alignment.h"
 #include "common/assert.h"
 #include "common/logging.h"
+#include "core/core.h"
 #include "core/hle/service/nvdrv/core/container.h"
 #include "core/hle/service/nvdrv/core/heap_mapper.h"
+#include "core/hle/kernel/k_process.h"
 #include "core/hle/service/nvdrv/core/nvmap.h"
 #include "core/memory.h"
 #include "video_core/host1x/host1x.h"
@@ -21,9 +23,22 @@ using Core::Memory::YUZU_PAGESIZE;
 constexpr size_t BIG_PAGE_SIZE = YUZU_PAGESIZE * 16;
 
 namespace Service::Nvidia::NvCore {
-NvMap::Handle::Handle(u64 size_, Id id_)
-    : size(size_), aligned_size(size), orig_size(size), id(id_) {
+NvMap::Handle::Handle(Kernel::KernelCore& kernel, u64 size_, Id id_)
+    : size(size_), aligned_size(size), orig_size(size), id(id_), device_share_owner{kernel} {
     flags.raw = 0;
+}
+
+NvMap::Handle::~Handle() {
+    // Unlock the original guest page table only when the very last shared
+    // owner is gone, including transient GetHandle lookups after guest free.
+    // The scoped process reference outlives this call and then closes itself.
+    if (device_share_owner.IsNotNull()) {
+        const auto result =
+            device_share_owner->GetPageTable().UnlockForDeviceAddressSpace(address, size);
+        if (result.IsError()) {
+            LOG_ERROR(Service_NVDRV, "NVMap final device-share unlock failed: {:#x}", result.raw);
+        }
+    }
 }
 
 NvResult NvMap::Handle::Alloc(Flags pFlags, u32 pAlign, u8 pKind, u64 pAddress,
@@ -60,7 +75,11 @@ NvResult NvMap::Handle::Duplicate(bool internal_session) {
     // Unallocated handles cannot be duplicated as duplication requires memory accounting (in HOS).
     // A thread which retained a stale shared_ptr before exclusive retirement
     // cannot resurrect the native handle after waiting for this mutex.
-    if (!allocated || native_retired) [[unlikely]] {
+    // The final FreeHandle may already have erased this object from the
+    // global handle table while another owner retained a stale shared_ptr.
+    // Never resurrect an allocation with no live guest, internal or pin owner.
+    if (!allocated || native_retired ||
+        (dupes <= 0 && internal_dupes <= 0 && pins <= 0)) [[unlikely]] {
         return NvResult::BadValue;
     }
 
@@ -122,7 +141,8 @@ void NvMap::UnmapHandle(Handle& handle_description) {
 
 bool NvMap::TryRemoveHandle(const Handle& handle_description) {
     // No dupes left, we can remove from handle map
-    if (handle_description.dupes == 0 && handle_description.internal_dupes == 0) {
+    if (handle_description.dupes == 0 && handle_description.internal_dupes == 0 &&
+        handle_description.pins == 0 && handle_description.d_address == 0) {
         std::scoped_lock lock(handles_lock);
 
         auto it{handles.find(handle_description.id)};
@@ -142,7 +162,7 @@ NvResult NvMap::CreateHandle(u64 size, std::shared_ptr<NvMap::Handle>& result_ou
     }
 
     u32 id{next_handle_id.fetch_add(HandleIdIncrement, std::memory_order_relaxed)};
-    auto handle_description{std::make_shared<Handle>(size, id)};
+    auto handle_description{std::make_shared<Handle>(host1x.System().Kernel(), size, id)};
     AddHandle(handle_description);
 
     result_out = handle_description;
@@ -291,6 +311,16 @@ DAddr NvMap::PinHandle(NvMap::Handle::Id handle, bool low_area_pin) {
                         : handle_description->d_address;
 }
 
+std::optional<std::size_t> NvMap::RetainHandleSession(Handle::Id handle) {
+    const auto session = core.RetainSessionForHandle(handle);
+    if (!session) return std::nullopt;
+    return session->id;
+}
+
+void NvMap::ReleaseHandleSession(std::size_t session_id) {
+    core.CloseSession(NvCore::SessionId{session_id});
+}
+
 void NvMap::UnpinHandle(Handle::Id handle) {
     auto handle_description{GetHandle(handle)};
     if (!handle_description) {
@@ -304,11 +334,25 @@ void NvMap::UnpinHandle(Handle::Id handle) {
     }
     --handle_description->pins;
     if (!handle_description->pins) {
-        std::scoped_lock queueLock(unmap_queue_lock);
-        if (!handle_description->unmap_queue_entry) {
-            unmap_queue.push_back(handle_description);
-            handle_description->unmap_queue_entry = std::prev(unmap_queue.end());
+        {
+            std::scoped_lock queueLock(unmap_queue_lock);
+            if (handle_description->dupes == 0 &&
+                handle_description->internal_dupes == 0) {
+                // A native AS-GPU/decoder mapping may own only a pin.
+                // Its guest FD can vanish before the GMMU unmaps it.
+                // Release the SMMU mapping only NOW, after the last unpin.
+                if (handle_description->d_address)
+                    UnmapHandle(*handle_description);
+            } else if (!handle_description->unmap_queue_entry) {
+                unmap_queue.push_back(handle_description);
+                handle_description->unmap_queue_entry = std::prev(unmap_queue.end());
+            }
         }
+        // Keep a failed/unavailable SMMU unmap accessible rather than
+        // dropping the last owner of a still-mapped guest GPU range.
+        if (handle_description->dupes == 0 &&
+            handle_description->internal_dupes == 0)
+            (void)TryRemoveHandle(*handle_description);
     }
 }
 
@@ -365,15 +409,22 @@ std::optional<NvMap::FreeInfo> NvMap::FreeHandleImpl(Handle::Id handle, bool int
                 LOG_WARNING(Service_NVDRV, "User duplicate count imbalance detected!");
                 return std::nullopt;
             }
-            if (--handle_description->dupes == 0) {
-                // Force unmap the handle
-                if (handle_description->d_address) {
-                    std::scoped_lock queueLock(unmap_queue_lock);
-                    UnmapHandle(*handle_description);
-                }
+            --handle_description->dupes;
+        }
 
-                handle_description->pins = 0;
+        // A GraphicBuffer retains a real internal duplicate AND a pin
+        // until the compositor retires it. Releasing the last guest ref
+        // must not unmap its SMMU address or erase that still-live pin.
+        // Final retirement can also arrive from the internal owner, after
+        // the guest dropped all external refs. Handle both orders here.
+        if (handle_description->dupes == 0 &&
+            handle_description->internal_dupes == 0 &&
+            handle_description->pins == 0) {
+            if (handle_description->d_address) {
+                std::scoped_lock queueLock(unmap_queue_lock);
+                UnmapHandle(*handle_description);
             }
+            handle_description->pins = 0;
         }
 
         // Try to remove the shared ptr to the handle from the map, if nothing else is using the
@@ -390,7 +441,10 @@ std::optional<NvMap::FreeInfo> NvMap::FreeHandleImpl(Handle::Id handle, bool int
             .address = handle_description->address,
             .size = handle_description->size,
             .was_uncached = handle_description->flags.map_uncached.Value() != 0,
-            .can_unlock = true,
+            .was_device_locked = handle_description->device_locked,
+            // Only an allocated handle was ever locked into the device address space
+            // (IocAlloc now fails instead of falling through), so only it is unlocked.
+            .can_unlock = handle_description->allocated,
         };
     } else {
         return std::nullopt;
@@ -405,21 +459,40 @@ std::optional<NvMap::FreeInfo> NvMap::FreeHandleImpl(Handle::Id handle, bool int
     return freeInfo;
 }
 
-void NvMap::UnmapAllHandles(NvCore::SessionId session_id) {
+std::vector<std::shared_ptr<NvMap::Handle>> NvMap::UnmapAllHandles(
+    NvCore::SessionId session_id) {
     auto handles_copy = [&] {
         std::scoped_lock lk{handles_lock};
         return handles;
     }();
 
+    std::vector<std::shared_ptr<Handle>> released;
     for (auto& [id, handle] : handles_copy) {
+        s32 guest_references{};
         {
             std::scoped_lock lk{handle->mutex};
-            if (handle->session_id.id != session_id.id || handle->dupes <= 0) {
+            if (handle->session_id.id != session_id.id || handle->native_retired) {
                 continue;
             }
+            // FromId adds guest references to this same NvMap handle. The
+            // final session close must drain all of them before the SMMU
+            // ASID and heap mapper are destroyed, not just one per handle.
+            guest_references = handle->dupes;
         }
-        FreeHandle(id, false);
+        // Snapshot the count while locked: a corrupt or newly retired handle
+        // must never turn session teardown into an unbounded retry loop.
+        for (s32 ref = 0; ref < guest_references; ++ref) {
+            if (!FreeHandle(id, false)) {
+                break;
+            }
+        }
+        // The snapshot retains shared_ptrs during cleanup. Return them so the
+        // caller destroys the last owners after unlocking the session: Handle
+        // destruction can close its device_share_owner process and re-enter
+        // other services.
+        released.push_back(std::move(handle));
     }
+    return released;
 }
 
 } // namespace Service::Nvidia::NvCore

@@ -33,7 +33,7 @@ add_test(NAME tests COMMAND tests)
 # Real GPU query scan regression, using the existing host test target.
 # Checked shaders are test-only; the shipping pipeline has three bindings.
 if (NOT PS5_NATIVE)
-    target_sources(tests PRIVATE video_core/query_prefix_scan.cpp)
+    target_sources(tests PRIVATE video_core/query_prefix_scan.cpp video_core/query_copy.cpp)
     if (HAIKUOS)
         set(QUERY_SCAN_GLSLANG glslang)
     else()

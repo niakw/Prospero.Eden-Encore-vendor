@@ -17,6 +17,7 @@
 #include "core/file_sys/registered_cache.h"
 #include "core/file_sys/romfs_factory.h"
 #include "core/file_sys/submission_package.h"
+#include "core/file_sys/vfs/vfs.h"
 #include "core/hle/kernel/k_process.h"
 #include "core/hle/service/filesystem/filesystem.h"
 #include "core/loader/deconstructed_rom_directory.h"
@@ -183,6 +184,18 @@ ResultStatus AppLoader_NSP::VerifyIntegrity(std::function<bool(size_t, size_t)> 
 }
 
 ResultStatus AppLoader_NSP::ReadRomFS(FileSys::VirtualFile& out_file) {
+    // Extracted NSPs keep their ExeFS and .romfs image as sibling PFS0
+    // members. The secondary deconstructed loader is created with
+    // standalone=false, so it cannot discover that sibling RomFS.
+    // Use the partition's real RomFS when present; preserve the existing
+    // secondary loader fallback for NSPs without an embedded RomFS.
+    if (nsp && nsp->IsExtractedType()) {
+        const auto packaged_romfs = nsp->GetRomFS();
+        if (packaged_romfs && packaged_romfs->GetSize() > 0) {
+            out_file = packaged_romfs;
+            return ResultStatus::Success;
+        }
+    }
     return secondary_loader ? secondary_loader->ReadRomFS(out_file) : ResultStatus::ErrorNotInitialized;
 }
 
@@ -225,7 +238,7 @@ ResultStatus AppLoader_NSP::ReadIcon(std::vector<u8>& buffer) {
         return ResultStatus::ErrorNoControl;
     }
 
-    buffer = icon_file->ReadAllBytes();
+    buffer = FileSys::ReadDeliveredBytes(*icon_file, icon_file->GetSize());
     return ResultStatus::Success;
 }
 

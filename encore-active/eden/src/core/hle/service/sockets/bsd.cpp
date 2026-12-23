@@ -6,6 +6,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <array>
+#include <limits>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -906,15 +907,23 @@ Errno BSD_USA::SetSockOptImpl(s32 fd, u32 level, OptName optname, std::span<cons
     Network::SocketBase* const socket = file_descriptors[fd]->socket.get();
 
     if (optname == OptName::LINGER) {
-        ASSERT(optval.size() == sizeof(Linger));
+        // A guest may pass a longer optval buffer. FreeBSD sooptcopyin takes
+        // only the option structure and rejects truncated input with EINVAL.
+        if (optval.size() < sizeof(Linger)) {
+            return Errno::INVAL;
+        }
         auto linger = GetValue<Linger>(optval);
         ASSERT(linger.onoff == 0 || linger.onoff == 1);
 
         return Translate(socket->SetLinger(linger.onoff != 0, linger.linger));
     }
 
-    ASSERT(optval.size() == sizeof(u32));
-    auto value = GetValue<u32>(optval);
+    // Do not assert on legal longer FreeBSD socket option buffers (notably
+    // 16-byte timeval values). Preserve the full guest input for each option.
+    if (optval.size() < sizeof(u32)) {
+        return Errno::INVAL;
+    }
+    const auto value = GetValue<u32>(optval);
 
     switch (optname) {
     case OptName::REUSEADDR:
@@ -931,9 +940,31 @@ Errno BSD_USA::SetSockOptImpl(s32 fd, u32 level, OptName optname, std::span<cons
     case OptName::RCVBUF:
         return Translate(socket->SetRcvBuf(value));
     case OptName::SNDTIMEO:
-        return Translate(socket->SetSndTimeo(value));
-    case OptName::RCVTIMEO:
-        return Translate(socket->SetRcvTimeo(value));
+    case OptName::RCVTIMEO: {
+        u32 timeout_ms = value;
+        if (optval.size() != sizeof(u32)) {
+            // libnx/FreeBSD timeval is two signed 64-bit values. Accept the
+            // already-supported four-byte millisecond form for old guests;
+            // other short buffers must fail instead of being misdecoded.
+            if (optval.size() < 2 * sizeof(s64)) {
+                return Errno::INVAL;
+            }
+            const s64 seconds = GetValue<s64>(optval);
+            const s64 microseconds = GetValue<s64>(optval.subspan(sizeof(s64)));
+            if (seconds < 0 || microseconds < 0 || microseconds >= 1'000'000) {
+                return Errno::INVAL;
+            }
+            constexpr u64 max_ms = (std::numeric_limits<u32>::max)();
+            const u64 time_ms =
+                static_cast<u64>(seconds) >= max_ms / 1000
+                    ? max_ms
+                    : (std::min)(max_ms, static_cast<u64>(seconds) * 1000 +
+                                             (static_cast<u64>(microseconds) + 999) / 1000);
+            timeout_ms = static_cast<u32>(time_ms);
+        }
+        return Translate(optname == OptName::RCVTIMEO ? socket->SetRcvTimeo(timeout_ms)
+                                                      : socket->SetSndTimeo(timeout_ms));
+    }
     case OptName::NOSIGPIPE:
         LOG_WARNING(Service, "(STUBBED) setting NOSIGPIPE to {}", value);
         return Errno::SUCCESS;

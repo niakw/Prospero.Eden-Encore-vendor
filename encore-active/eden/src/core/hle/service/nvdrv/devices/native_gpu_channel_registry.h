@@ -12,7 +12,7 @@
 #include "core/hle/service/nvdrv/devices/native_gpu_process_registry.h"
 
 namespace Tegra::Control { struct ChannelState; }
-namespace Tegra { struct NativeQmdSession; }
+namespace Tegra { struct NativeQmdSession; struct NativeAmpereMacroBanks; }
 namespace Shader::Ampere { class NativeTranslationCache; }
 namespace Service::Nvidia::Devices {
 class NativeGpuChannelRegistry {
@@ -200,6 +200,10 @@ public:
     // NVDRV never links the research QMD compiler.
     [[nodiscard]] std::shared_ptr<Tegra::NativeQmdSession> AcquireNativeQmdSession(
         const Tegra::Control::ChannelState* channel);
+    // Same process generation shares native MME code/entry tables across
+    // GPU channels, but never their channel-local DRAM or parameter FIFO.
+    [[nodiscard]] std::shared_ptr<Tegra::NativeAmpereMacroBanks> AcquireNativeMacroBanks(
+        const Tegra::Control::ChannelState* channel);
     // Shader translation cache is owned by this exact engine bind epoch.
     // Implemented in video_core's opt-in native shader owner, so ordinary
     // NVDRV/core builds never acquire Ampere compiler dependencies.
@@ -283,6 +287,7 @@ public:
         const std::scoped_lock lock{mutex};
         const auto bound = channels.find(channel);
         const auto process = bound == channels.end() ? nullptr : bound->second.process;
+        const auto generation = bound == channels.end() ? 0 : bound->second.generation;
         if (bound != channels.end()) {
             NativeGpuProcessRegistry::Instance().RemoveSemaphoreWaiter(
                 {bound->second.process, bound->second.generation}, channel,
@@ -305,8 +310,34 @@ public:
                     break;
                 }
             }
-            if (!still_owned) qmd_sessions.erase(process);
+            // Code RAM and QMDs are owned by the process GPU epoch, not
+            // by the last currently attached channel. Rebinding a channel
+            // within the same process must see its previously uploaded MME.
+            if (!still_owned &&
+                !NativeGpuProcessRegistry::Instance().IsCurrent({process, generation})) {
+                if (const auto qmd = qmd_sessions.find(process);
+                    qmd != qmd_sessions.end() && qmd->second.generation == generation)
+                    qmd_sessions.erase(qmd);
+                if (const auto macros = macro_banks.find(process);
+                    macros != macro_banks.end() && macros->second.generation == generation)
+                    macro_banks.erase(macros);
+            }
         }
+    }
+    // Called after the GPU session has dropped its process registration.
+    // The generation guard prevents an old destructor from deleting banks
+    // created for a new session at a recycled KProcess address.
+    void RetireProcessGeneration(const Kernel::KProcess* process, std::uint64_t generation) {
+        if (!process || !generation ||
+            NativeGpuProcessRegistry::Instance().IsCurrent({process, generation}))
+            return;
+        const std::scoped_lock lock{mutex};
+        if (const auto qmd = qmd_sessions.find(process);
+            qmd != qmd_sessions.end() && qmd->second.generation == generation)
+            qmd_sessions.erase(qmd);
+        if (const auto macros = macro_banks.find(process);
+            macros != macro_banks.end() && macros->second.generation == generation)
+            macro_banks.erase(macros);
     }
 private:
     mutable std::mutex mutex;
@@ -330,6 +361,11 @@ private:
         std::shared_ptr<Tegra::NativeQmdSession> session{};
     };
     std::map<const Kernel::KProcess*, QmdOwner> qmd_sessions;
+    struct MacroOwner {
+        std::uint64_t generation{};
+        std::shared_ptr<Tegra::NativeAmpereMacroBanks> banks{};
+    };
+    std::map<const Kernel::KProcess*, MacroOwner> macro_banks;
     std::uint64_t last_channel_generation{};
 };
 } // namespace Service::Nvidia::Devices

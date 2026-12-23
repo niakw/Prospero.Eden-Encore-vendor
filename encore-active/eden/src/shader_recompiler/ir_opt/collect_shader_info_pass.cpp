@@ -14,6 +14,14 @@
 
 namespace Shader::Optimization {
 namespace {
+void ValidateConstantBufferBank(Stage stage, u32 index) {
+    const size_t limit{stage == Stage::Compute ? Info::MAX_COMPUTE_CBUFS : Info::MAX_CBUFS};
+    if (index >= limit) {
+        throw RuntimeError("Constant buffer bank {} is out of range for {} (limit {})", index,
+                           stage, limit);
+    }
+}
+
 void AddConstantBufferDescriptor(Info& info, u32 index, u32 count) {
     if (count != 1) {
         throw NotImplementedException("Constant buffer descriptor indexing");
@@ -118,7 +126,7 @@ void CheckCBufNVN(Info& info, IR::Inst& inst) {
     }
 }
 
-void VisitUsages(Info& info, IR::Inst& inst) {
+void VisitUsages(Stage stage, Info& info, IR::Inst& inst) {
     switch (inst.GetOpcode()) {
     case IR::Opcode::CompositeConstructF16x2:
     case IR::Opcode::CompositeConstructF16x3:
@@ -520,9 +528,11 @@ void VisitUsages(Info& info, IR::Inst& inst) {
         const IR::Value index{inst.Arg(0)};
         const IR::Value offset{inst.Arg(1)};
         if (index.IsImmediate()) {
-            AddConstantBufferDescriptor(info, index.U32(), 1);
+            const u32 bank{index.U32()};
+            ValidateConstantBufferBank(stage, bank);
+            AddConstantBufferDescriptor(info, bank, 1);
             u32 element_size = GetElementSize(info.used_constant_buffer_types, inst.GetOpcode());
-            u32& size{info.constant_buffer_used_sizes[index.U32()]};
+            u32& size{info.constant_buffer_used_sizes[bank]};
             if (offset.IsImmediate()) {
                 size = Common::AlignUp((std::max)(size, offset.U32() + element_size), 16u);
             } else {
@@ -623,6 +633,7 @@ void VisitUsages(Info& info, IR::Inst& inst) {
     case IR::Opcode::WriteStorageS8:
         info.used_storage_buffer_types |= IR::Type::U8;
         break;
+    case IR::Opcode::WriteGlobalU16:
     case IR::Opcode::LoadStorageU16:
     case IR::Opcode::LoadStorageS16:
     case IR::Opcode::WriteStorageU16:
@@ -854,24 +865,22 @@ void VisitFpModifiers(Info& info, IR::Inst& inst) {
     }
 }
 
-void VisitCbufs(Info& info, IR::Inst& inst) {
-    switch (inst.GetOpcode()) {
+bool IsConstantBufferRead(IR::Opcode opcode) {
+    switch (opcode) {
     case IR::Opcode::GetCbufU8:
     case IR::Opcode::GetCbufS8:
     case IR::Opcode::GetCbufU16:
     case IR::Opcode::GetCbufS16:
     case IR::Opcode::GetCbufU32:
     case IR::Opcode::GetCbufF32:
-    case IR::Opcode::GetCbufU32x2: {
-        CheckCBufNVN(info, inst);
-        break;
-    }
+    case IR::Opcode::GetCbufU32x2:
+        return true;
     default:
-        break;
+        return false;
     }
 }
 
-void Visit(Info& info, IR::Inst& inst) {
+void Visit(Stage stage, Info& info, IR::Inst& inst) {
     // The global-to-SSBO pass preserves the flag on rewritten loads. Unresolved
     // loads retain it on their global opcode for the existing runtime helpers.
     switch (inst.GetOpcode()) {
@@ -894,12 +903,14 @@ void Visit(Info& info, IR::Inst& inst) {
     default:
         break;
     }
-    VisitUsages(info, inst);
+    VisitUsages(stage, info, inst);
     VisitFpModifiers(info, inst);
-    VisitCbufs(info, inst);
+    if (IsConstantBufferRead(inst.GetOpcode())) {
+        CheckCBufNVN(info, inst);
+    }
 }
 
-void GatherInfoFromHeader(Environment& env, Info& info) {
+void GatherInfoFromHeader(Environment& env, Info& info, const VaryingState& direct_stores) {
     Stage stage{env.ShaderStage()};
     if (stage == Stage::Compute) {
         return;
@@ -920,6 +931,44 @@ void GatherInfoFromHeader(Environment& env, Info& info) {
         return;
     }
     if (info.loads_indexed_attributes) {
+        // The header lists what an indexed load can reach, and the indexed loads read only
+        // position and generics. A system input it lists is only declared, so it is taken only in
+        // a stage that can have it: elsewhere Vulkan doesn't allow it. A direct read of a system
+        // input is kept whether the header lists it or not, as a program without an indexed load
+        // keeps it: the SPIR-V backend has no fallback for these, and an instruction that reads
+        // one needs it declared. Generics are left to the header: the backends read an undeclared
+        // generic as a constant.
+        const auto stage_has_input{[stage](IR::Attribute attribute) {
+            if (stage == Stage::Task || stage == Stage::Mesh) {
+                return true;
+            }
+            const bool vertex{stage == Stage::VertexA || stage == Stage::VertexB};
+            switch (attribute) {
+            case IR::Attribute::PrimitiveId:
+            case IR::Attribute::PositionX:
+            case IR::Attribute::PositionY:
+            case IR::Attribute::PositionZ:
+            case IR::Attribute::PositionW:
+                return !vertex;
+            case IR::Attribute::Layer:
+            case IR::Attribute::PointSpriteS:
+            case IR::Attribute::PointSpriteT:
+                return false; // fragment inputs, and fragment programs returned above
+            case IR::Attribute::TessellationEvaluationPointU:
+            case IR::Attribute::TessellationEvaluationPointV:
+                return stage == Stage::TessellationEval;
+            case IR::Attribute::InstanceId:
+            case IR::Attribute::VertexId:
+                return vertex;
+            default:
+                return true;
+            }
+        }};
+        const auto set_system_input{
+            [&info, &stage_has_input](IR::Attribute attribute, bool listed) {
+                info.loads.Set(attribute,
+                               (listed && stage_has_input(attribute)) || info.loads[attribute]);
+            }};
         for (size_t index = 0; index < IR::NUM_GENERICS; ++index) {
             const IR::Attribute attribute{IR::Attribute::Generic0X + index * 4};
             const auto mask = header.vtg.InputGeneric(index);
@@ -931,23 +980,24 @@ void GatherInfoFromHeader(Environment& env, Info& info) {
             const u16 mask{header.vtg.clip_distances};
             info.loads.Set(IR::Attribute::ClipDistance0 + index, ((mask >> index) & 1) != 0);
         }
-        info.loads.Set(IR::Attribute::PrimitiveId, header.vtg.imap_systemb.primitive_array_id != 0);
-        info.loads.Set(IR::Attribute::Layer, header.vtg.imap_systemb.rt_array_index != 0);
-        info.loads.Set(IR::Attribute::ViewportIndex, header.vtg.imap_systemb.viewport_index != 0);
-        info.loads.Set(IR::Attribute::PointSize, header.vtg.imap_systemb.point_size != 0);
-        info.loads.Set(IR::Attribute::PositionX, header.vtg.imap_systemb.position_x != 0);
-        info.loads.Set(IR::Attribute::PositionY, header.vtg.imap_systemb.position_y != 0);
-        info.loads.Set(IR::Attribute::PositionZ, header.vtg.imap_systemb.position_z != 0);
-        info.loads.Set(IR::Attribute::PositionW, header.vtg.imap_systemb.position_w != 0);
-        info.loads.Set(IR::Attribute::PointSpriteS, header.vtg.point_sprite_s != 0);
-        info.loads.Set(IR::Attribute::PointSpriteT, header.vtg.point_sprite_t != 0);
-        info.loads.Set(IR::Attribute::FogCoordinate, header.vtg.fog_coordinate != 0);
-        info.loads.Set(IR::Attribute::TessellationEvaluationPointU,
-                       header.vtg.tessellation_eval_point_u != 0);
-        info.loads.Set(IR::Attribute::TessellationEvaluationPointV,
-                       header.vtg.tessellation_eval_point_v != 0);
-        info.loads.Set(IR::Attribute::InstanceId, header.vtg.instance_id != 0);
-        info.loads.Set(IR::Attribute::VertexId, header.vtg.vertex_id != 0);
+        set_system_input(IR::Attribute::PrimitiveId,
+                         header.vtg.imap_systemb.primitive_array_id != 0);
+        set_system_input(IR::Attribute::Layer, header.vtg.imap_systemb.rt_array_index != 0);
+        set_system_input(IR::Attribute::ViewportIndex, header.vtg.imap_systemb.viewport_index != 0);
+        set_system_input(IR::Attribute::PointSize, header.vtg.imap_systemb.point_size != 0);
+        set_system_input(IR::Attribute::PositionX, header.vtg.imap_systemb.position_x != 0);
+        set_system_input(IR::Attribute::PositionY, header.vtg.imap_systemb.position_y != 0);
+        set_system_input(IR::Attribute::PositionZ, header.vtg.imap_systemb.position_z != 0);
+        set_system_input(IR::Attribute::PositionW, header.vtg.imap_systemb.position_w != 0);
+        set_system_input(IR::Attribute::PointSpriteS, header.vtg.point_sprite_s != 0);
+        set_system_input(IR::Attribute::PointSpriteT, header.vtg.point_sprite_t != 0);
+        set_system_input(IR::Attribute::FogCoordinate, header.vtg.fog_coordinate != 0);
+        set_system_input(IR::Attribute::TessellationEvaluationPointU,
+                         header.vtg.tessellation_eval_point_u != 0);
+        set_system_input(IR::Attribute::TessellationEvaluationPointV,
+                         header.vtg.tessellation_eval_point_v != 0);
+        set_system_input(IR::Attribute::InstanceId, header.vtg.instance_id != 0);
+        set_system_input(IR::Attribute::VertexId, header.vtg.vertex_id != 0);
         // TODO: Legacy varyings
     }
     if (info.stores_indexed_attributes) {
@@ -985,9 +1035,23 @@ void GatherInfoFromHeader(Environment& env, Info& info) {
         info.stores.Set(IR::Attribute::InstanceId, header.vtg.omap_systemc.instance_id != 0);
         info.stores.Set(IR::Attribute::VertexId, header.vtg.omap_systemc.vertex_id != 0);
         // TODO: Legacy varyings
+        // The output map controls indexed stores; directly written attributes
+        // still need declared SPIR-V outputs even when the map omits them.
+        info.indexed_stores = info.stores;
+        info.stores.mask |= direct_stores.mask;
     }
 }
 } // Anonymous namespace
+
+void ValidateConstantBufferBanks(const IR::Program& program) {
+    for (const IR::Block* block : program.post_order_blocks) {
+        for (const IR::Inst& inst : block->Instructions()) {
+            if (IsConstantBufferRead(inst.GetOpcode()) && inst.Arg(0).IsImmediate()) {
+                ValidateConstantBufferBank(program.stage, inst.Arg(0).U32());
+            }
+        }
+    }
+}
 
 void CollectShaderInfoPass(Environment& env, IR::Program& program) {
     Info& info{program.info};
@@ -1018,12 +1082,18 @@ void CollectShaderInfoPass(Environment& env, IR::Program& program) {
         info.uses_local_invocation_id = true;
     }
 
+    // A merged VertexA/VertexB program can inherit VertexA header outputs.
+    // Count only real SetAttribute instructions as direct stores.
+    VaryingState direct_stores;
     for (IR::Block* const block : program.post_order_blocks) {
         for (IR::Inst& inst : block->Instructions()) {
-            Visit(info, inst);
+            Visit(program.stage, info, inst);
+            if (inst.GetOpcode() == IR::Opcode::SetAttribute) {
+                direct_stores.Set(inst.Arg(0).Attribute());
+            }
         }
     }
-    GatherInfoFromHeader(env, info);
+    GatherInfoFromHeader(env, info, direct_stores);
 }
 
 } // namespace Shader::Optimization

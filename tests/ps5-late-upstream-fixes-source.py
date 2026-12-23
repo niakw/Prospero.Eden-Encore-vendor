@@ -68,7 +68,40 @@ assert '"host1x/codecs/h264.cpp"' in owners
 assert '"video_core/host1x/codecs/h264.cpp"' in owners
 assert "encore_replace_video_source" in owners
 
-assert "(std::min)(size_t{layer.acquire_fence.num_fences}, layer.acquire_fence.fences.size())" in nvdisp
+# Guest-supplied fence counts must be bounded BEFORE indexing. Unlike the
+# older clamp, rejecting the entire malformed layer also prevents a valid
+# prefix from being presented without waiting for omitted producer fences.
+composite = nvdisp.split("void nvdisp_disp0::Composite(", 1)[1].split(
+    "\n}\n", 1)[0]
+assert "const size_t num_fences = static_cast<size_t>(acquire.num_fences);" in composite
+assert composite.index("if (num_fences > acquire.fences.size())") < composite.index(
+    "for (size_t i = 0; i < num_fences; ++i)")
+assert "Tegra::Host1x::SyncpointManager::NUM_MAX_SYNCPOINTS" in composite
+assert "if (fence.id < 0)" in composite  # NoFence still accepted
+assert composite.index("if (invalid_fence)") < composite.index(
+    "output_layers.emplace_back(")
+assert "output_fences.resize(first_fence);" in composite
+# No valid image -> no empty renderer submission (which otherwise scans out
+# black), and no false frame metrics for a rejected guest present.
+assert composite.index("if (output_layers.empty())") < composite.index(
+    "system.GPU().RequestComposite(")
+assert composite.index("if (invalid_fence)") < composite.index(
+    "if (output_layers.empty())")
+# A valid fence does not authorize an unallocated or unmapped framebuffer.
+# Prevent zero-address scanout and remove any staged fence from that layer.
+assert "const auto handle = nvmap.GetHandle(layer.buffer_handle);" in composite
+assert "std::scoped_lock lock{handle->mutex};" in composite
+assert "handle->allocated && !handle->native_retired" in composite
+assert "handle->pins > 0" in composite
+assert "layer.offset < handle->size" in composite
+assert "handle->d_address <= std::numeric_limits<u64>::max() - layer.offset" in composite
+assert composite.index("if (!buffer_address)") < composite.index(
+    "output_layers.emplace_back(")
+assert composite.index("if (!buffer_address)") < composite.index(
+    "if (output_layers.empty())")
+assert "output_fences.resize(first_fence);" in composite
+assert ".address = buffer_address," in composite
+assert "nvmap.GetHandleAddress(layer.buffer_handle)" not in composite
 for method, zero in (("GetProgressiveOffsets", "return {0, 0};"),
                      ("GetInterlacedOffsets", "return {0, 0, 0, 0};")):
     body = h264.split(f"H264::{method}", 1)[1].split("\n}", 1)[0]

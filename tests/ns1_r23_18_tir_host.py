@@ -2,12 +2,103 @@
 """NS1 #18 coherent four-owner TIR mixed-sample scratch/resolve source contract."""
 from pathlib import Path
 import hashlib
-from native_msaa_handle_receipt import restore_integrated_vk_texture_except_blit, restore_native_qmd_image_write
+from native_msaa_handle_receipt import restore_integrated_vk_texture_except_blit, restore_native_qmd_image_write, restore_texture_sync_20261206, restore_bcn_guest_staging, restore_texture_revision_20261207, restore_ns2_framebuffer_formats, restore_native_cost_physical_views, restore_f07_texture_upload_phase_owner, restore_masked_mrt_successor
 import os
 import subprocess
 import tempfile
 
 r=Path(__file__).resolve().parents[1]
+
+def restore_shared_native_tic_retry(source):
+ # Undo only the source-level Linux successor on the historical audit copy.
+ # The PS5 branch and original checksum contract must remain exactly intact.
+ start=source.index("ImageViewId TextureCache<P>::VisitImageView(u32 index, bool compute)")
+ end=source.index("template <class P>\nFramebufferId TextureCache<P>::GetFramebufferId",start)
+ owner=source[start:end]
+ new_guard="#if defined(PS5_NATIVE) || defined(EDEN_NS2_GPU_RANGE_BATCH)"
+ delta=("    // Revalidate cached NULL/remapped descriptors on the canonical Linux Vulkan\n"
+        "    // graph too: its NS2 GMMU may map a TIC's image after its first lookup.\n")
+ assert owner.count(new_guard)==3, "Linux native TIC retry guard drift"
+ assert owner.count(delta)==1, "Linux native TIC retry contract drift"
+ owner=owner.replace(new_guard,"#ifdef PS5_NATIVE").replace(delta,"")
+ return source[:start]+owner+source[end:]
+
+def restore_absent_rt_slot_guard(source):
+ # The PS5-selected framebuffer header added a precise null-slot guard
+ # in commit 6e79d19 (Dec 12). Reverse only this audited delta, then
+ # run all older historical packed-R16/TIR source contracts unchanged.
+ def sha1_blob(text):
+  data=text.encode()
+  return hashlib.sha1(b"blob "+str(len(data)).encode()+b"\x00"+data).hexdigest()
+ after="6fe691f3479d62eabf8d4188c3f4d026e923e0a4"
+ before="5a1c63de8aa069a578a7f902b450bba5b83f34ae"
+ if sha1_blob(source)==before:
+  return source
+ assert sha1_blob(source)==after, ("Unexpected Vulkan RT header owner drift",sha1_blob(source))
+ current=("    [[nodiscard]] bool HasAspectColorBit(size_t index) const noexcept {\n"
+          "        // rt_map is zero-initialized for absent guest RT slots. Reading the\n"
+          "        // packed attachment 0 would falsely accept such a slot whenever a\n"
+          "        // different target is bound. Resolve the real per-slot view and range\n"
+          "        // recorded by CreateFramebuffer instead (Lichii's sparse-RT rule).\n"
+          "        return index < NUM_RT &&\n"
+          "               color_attachment_views[index] != VK_NULL_HANDLE &&\n"
+          "               (color_attachment_ranges[index].aspectMask & VK_IMAGE_ASPECT_COLOR_BIT) != 0;\n"
+          "    }\n")
+ original=("    [[nodiscard]] bool HasAspectColorBit(size_t index) const noexcept {\n"
+           "        return (image_ranges.at(rt_map[index]).aspectMask & VK_IMAGE_ASPECT_COLOR_BIT) != 0;\n"
+           "    }\n")
+ assert source.count(current)==1, "Missing exact reviewed RT-slot guard"
+ prior=source.replace(current,original,1)
+ assert sha1_blob(prior)==before, "RT-slot historical blob mismatch"
+ return prior
+
+def restore_failed_render_target_views(source):
+ # Undo only the reviewed Dec 12 VK_NULL_HANDLE admission guards on an
+ # AUDIT COPY; never modify live Vulkan source to satisfy a predecessor seal.
+ def sha1_blob(text):
+  data=text.encode()
+  return hashlib.sha1(b"blob "+str(len(data)).encode()+b"\x00"+data).hexdigest()
+ if sha1_blob(source)=="3e90f8fc7f8b00d746baad262e34e432acb3d6c2":
+  return source
+ assert sha1_blob(source)=="01e1289b1200791230d3580fdf6368a6dd7f776d", (
+  "Unexpected Vulkan framebuffer view owner drift",sha1_blob(source))
+ sections=[
+  ("static bool IsMixedSamplesTarget(", "void Framebuffer::CreateFramebuffer(",
+   [
+    ("    if (!depth_buffer || !depth_buffer->RenderTarget() ||\n"
+     "        depth_buffer->Samples() == VK_SAMPLE_COUNT_1_BIT) {",
+     "    if (depth_buffer == nullptr || depth_buffer->Samples() == VK_SAMPLE_COUNT_1_BIT) {"),
+    ("        if (!color_buffer || !color_buffer->RenderTarget()) {",
+     "        if (color_buffer == nullptr) {")
+   ]),
+  ("void Framebuffer::CreateFramebuffer(", "void Framebuffer::CreateMixedSamplesFramebuffer(",
+   [
+    ("        // Failed allocation/creation can leave a non-null ImageView wrapper\n"
+     "        // without a VkImageView. Vulkan cannot attach VK_NULL_HANDLE: treat\n"
+     "        // that guest slot as absent, as Lichii's framebuffer does.\n"
+     "        if (!color_buffer || !color_buffer->RenderTarget()) {",
+     "        if (!color_buffer) {"),
+    ("    if (depth_buffer && depth_buffer->RenderTarget()) {",
+     "    if (depth_buffer) {")
+   ]),
+  ("void Framebuffer::CreateMixedSamplesFramebuffer(", None,
+   [
+    ("        if (!color_buffer || !color_buffer->RenderTarget()) {",
+     "        if (!color_buffer) {")
+   ]),
+ ]
+ for start,end,replacements in sections:
+  a=source.index(start)
+  b=source.index(end,a+len(start)) if end else len(source)
+  part=source[a:b]
+  for new,old in replacements:
+   assert part.count(new)==1,("RT view successor drift",start,new)
+   part=part.replace(new,old,1)
+  source=source[:a]+part+source[b:]
+ assert sha1_blob(source)=="3e90f8fc7f8b00d746baad262e34e432acb3d6c2", (
+   "RT view history cannot be reproduced",sha1_blob(source))
+ return source
+
 files={
 "encore-active/eden/src/video_core/renderer_vulkan/fixed_pipeline_state.cpp":"49d707e08245b7a7f485e57b8d38185afe28d6f0",
 "encore-active/eden/src/video_core/renderer_vulkan/vk_texture_cache_cost.cpp":"2b344e2c9adce18a7037194cc4d5f81a5c6df144",
@@ -16,9 +107,35 @@ files={
 }
 for name,expected in files.items():
  raw=(r/name).read_bytes()
+ if Path(name).name == "fixed_pipeline_state.cpp":
+  raw=restore_masked_mrt_successor(name, raw.decode()).encode()
+ if Path(name).name == "vk_texture_cache_cost.cpp":
+  # Revert only the exact reviewed native owner successor, then replay
+  # all original historical R23 predecessor assertions unchanged.
+  view_normalized=restore_failed_render_target_views(raw.decode())
+  normalized=restore_native_cost_physical_views(Path(name).name, view_normalized)
+  raw=restore_texture_sync_20261206(Path(name).name, normalized).encode()
  if Path(name).name in ("vk_texture_cache.h", "texture_cache.h"):
-  raw=restore_native_qmd_image_write(Path(name).name, raw.decode()).encode()
+  source=raw.decode()
+  if Path(name).name == "texture_cache.h":
+   # Normalize the exact reviewed native profiling successor FIRST. The
+   # subsequent independent Linux TIC inverse changes the whole-file SHA.
+   source=restore_masked_mrt_successor("texture_cache.h", source)
+   source=restore_f07_texture_upload_phase_owner("texture_cache.h", source)
+   source=restore_shared_native_tic_retry(source)
+  if Path(name).name == "vk_texture_cache.h":
+   source=restore_absent_rt_slot_guard(source)
+  raw=restore_native_qmd_image_write(Path(name).name, source).encode()
  sha=hashlib.sha1(b"blob "+str(len(raw)).encode()+bytes([0])+raw).hexdigest()
+ # Normalize the reviewed all-graphics texture upload delta before older receipts.
+ if name.endswith("/renderer_vulkan/vk_texture_cache_cost.cpp") and sha == "423ec1d3eb5675872513d2c509e56b06ce62180b":
+  source=raw.decode()
+  current="void CopyBufferToImage(vk::CommandBuffer cmdbuf, VkBuffer src_buffer, VkImage image,\n                       VkImageAspectFlags aspect_mask, bool is_initialized,\n                       std::span<const VkBufferImageCopy> copies) {\n    static constexpr VkAccessFlags WRITE_ACCESS_FLAGS =\n        VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |\n        VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;\n    static constexpr VkAccessFlags READ_ACCESS_FLAGS =\n        VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |\n        VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT;\n\n    //  Compute exact mip/layer range being written to\n    RangedBarrierRange range;\n    for (const auto& region : copies) {\n        range.AddLayers(region.imageSubresource);\n    }\n    const VkImageSubresourceRange subresource_range = range.SubresourceRange(aspect_mask);\n\n    const VkImageMemoryBarrier read_barrier{\n            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,\n            .pNext = nullptr,\n            .srcAccessMask = WRITE_ACCESS_FLAGS,\n            .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,\n            .oldLayout = is_initialized ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_UNDEFINED,\n            .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,\n            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,\n            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,\n            .image = image,\n            .subresourceRange = subresource_range,\n    };\n\n    const VkImageMemoryBarrier write_barrier{\n            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,\n            .pNext = nullptr,\n            .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,\n            .dstAccessMask = WRITE_ACCESS_FLAGS | READ_ACCESS_FLAGS,\n            .oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,\n            .newLayout = VK_IMAGE_LAYOUT_GENERAL,\n            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,\n            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,\n            .image = image,\n            .subresourceRange = subresource_range,\n    };\n\n    // Order prior graphics/compute/transfer users before the layout transition,\n    // then publish the upload to every stage that can consume these subresources.\n    cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER,\n                           VK_PIPELINE_STAGE_TRANSFER_BIT, 0, read_barrier);\n    cmdbuf.CopyBufferToImage(src_buffer, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, copies);\n    cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT,\n                           vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER, 0, write_barrier);\n}\n"
+  previous="void CopyBufferToImage(vk::CommandBuffer cmdbuf, VkBuffer src_buffer, VkImage image,\n                       VkImageAspectFlags aspect_mask, bool is_initialized,\n                       std::span<const VkBufferImageCopy> copies) {\n    static constexpr VkAccessFlags WRITE_ACCESS_FLAGS =\n                                           VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |\n                                           VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;\n    static constexpr VkAccessFlags READ_ACCESS_FLAGS = VK_ACCESS_SHADER_READ_BIT |\n                                                       VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |\n                                                       VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT;\n\n    //  Compute exact mip/layer range being written to\n    RangedBarrierRange range;\n    for (const auto& region : copies) {\n        range.AddLayers(region.imageSubresource);\n    }\n    const VkImageSubresourceRange subresource_range = range.SubresourceRange(aspect_mask);\n\n    const VkImageMemoryBarrier read_barrier{\n            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,\n            .pNext = nullptr,\n            .srcAccessMask = WRITE_ACCESS_FLAGS,\n            .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,\n            .oldLayout = is_initialized ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_UNDEFINED,\n            .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,\n            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,\n            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,\n            .image = image,\n            .subresourceRange = subresource_range,\n    };\n\n    const VkImageMemoryBarrier write_barrier{\n            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,\n            .pNext = nullptr,\n            .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,\n            .dstAccessMask = WRITE_ACCESS_FLAGS | READ_ACCESS_FLAGS,\n            .oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,\n            .newLayout = VK_IMAGE_LAYOUT_GENERAL,\n            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,\n            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,\n            .image = image,\n            .subresourceRange = subresource_range,\n    };\n\n    // Include shader and transfer producers of the previous contents. Color\n    // attachment and late-depth alone cannot order vertex/fragment writers,\n    // early depth, or a preceding copy to the same image.\n    cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |\n                           VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |\n                           VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |\n                           VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT |\n                           VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |\n                           VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |\n                           VK_PIPELINE_STAGE_TRANSFER_BIT,\n                           VK_PIPELINE_STAGE_TRANSFER_BIT, 0, read_barrier);\n    cmdbuf.CopyBufferToImage(src_buffer, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, copies);\n    // TODO: Move this to another API\n    // After copying, fragment/vertex texture sampling must see the upload.\n    // The existing destination access mask already names shader reads, but\n    // without those stage bits they are outside the destination scope.\n    cmdbuf.PipelineBarrier(\n            VK_PIPELINE_STAGE_TRANSFER_BIT,\n            VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |\n            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |\n            VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |\n            VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT |\n            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |\n            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |\n            VK_PIPELINE_STAGE_TRANSFER_BIT,\n            0, nullptr, nullptr, write_barrier);\n}\n"
+  assert source.count(current)==1, "texture upload publication owner drift"
+  raw=source.replace(current,previous,1).encode()
+  sha=hashlib.sha1(b"blob "+str(len(raw)).encode()+bytes([0])+raw).hexdigest()
+  assert sha=="f4cee13fb3d28f719cc03d171b2f386ad51d9278", ("texture upload exact predecessor drift",sha)
  # Replay reviewed storage-view and decode-lifetime successors on the audit copy.
  # Require the exact predecessor before running all original TIR assertions.
  if name.endswith("/renderer_vulkan/vk_texture_cache_cost.cpp") and sha == "f4cee13fb3d28f719cc03d171b2f386ad51d9278":
@@ -332,7 +449,22 @@ for name,expected in files.items():
     sig="void TextureCache<P>::TickAsyncUnswizzle() {"
     def selected_method(src):
      return src.split(sig,1)[1].split("\n}\n",1)[0]
-    assert selected_method(text)==selected_method(shadow), "selected BCn 3D protection parity lost"
+    active_bcn=selected_method(shadow)
+    # The F07 refresh phase changes the full blob; unwind that reviewed
+    # successor before the TIC retry and older BCn/format receipts.
+    # The reviewed draw-framebuffer mask changes the owner SHA, not BCn staging.
+    # Normalize it before the historical SHA-guarded texture owner inverses.
+    shadow=restore_masked_mrt_successor("texture_cache.h",shadow)
+    shadow_prior=restore_shared_native_tic_retry(restore_f07_texture_upload_phase_owner("texture_cache.h",shadow))
+    assert selected_method(shadow_prior)==active_bcn, "Linux TIC retry unexpectedly touched BCn staging"
+    for marker in ("task.total_size = image.guest_size_bytes;",
+                   "const size_t linear_size = image.unswizzled_size_bytes;",
+                   "std::scoped_lock channel_lock{config_mutex};",
+                   "gpu_memory->GetID() != task.address_space",
+                   "const u32 complete_slices = is_final_batch",
+                   "z_start, z_count, task.native_tiling);"):
+     assert marker in active_bcn, ("live BCn staging contract missing", marker)
+    assert selected_method(text)==selected_method(restore_bcn_guest_staging("texture_cache.h",restore_texture_revision_20261207("texture_cache.h",restore_ns2_framebuffer_formats("texture_cache.h",shadow_prior)))), "selected BCn 3D protection parity lost"
    if sha in {"c7cb95ecaf388b925fc29582499bbd4b54a77f75", "9384f3f5534717762dea82796086617b41f1eb53", "f4fc069bee00c6794907b54a9b29ccc52203c880"}:
     assert "Common::ScratchBuffer<u8> local_unswizzle_data_buffer;" in text
     assert "local_unswizzle_data_buffer.resize_destructive(image.unswizzled_size_bytes);" in text

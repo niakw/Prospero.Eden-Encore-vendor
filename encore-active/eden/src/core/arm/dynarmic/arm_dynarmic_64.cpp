@@ -1,5 +1,8 @@
 #include <atomic>
 #include <bit>
+#if defined(__x86_64__) || defined(_M_X64)
+#include <immintrin.h>
+#endif
 #include "jit-startup-retry.h"
 #include "jit_memory_policy.h"
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
@@ -13,6 +16,7 @@
 #include "core/arm/dynarmic/arm_dynarmic.h"
 #include "core/arm/dynarmic/arm_dynarmic_64.h"
 #include "core/arm/dynarmic/dynarmic_exclusive_monitor.h"
+#include "core/arm/dynarmic/guest_stack_guard.h"
 #include "core/core_timing.h"
 #ifdef EDEN_NS2_GUEST_COUNTER
 #include "encore/guest_counter_policy.h"
@@ -26,6 +30,7 @@ using namespace Common::Literals;
 
 namespace {
 std::atomic<u64> low_guest_write_sequence{0};
+std::atomic<u64> guest_stack_guard_sequence{0};
 
 inline void ReportLowGuestWrite(u64 address, std::size_t bytes, u64 value,
                                 u64 pc, u64 thread_id, std::size_t core) {
@@ -235,7 +240,44 @@ u64 DynarmicCallbacks64::GetCNTPCT() {
     return m_parent.m_system.CoreTiming().GetClockTicks();
 }
 
+bool DynarmicCallbacks64::HandleGuestStackGuard(u64 addr, u64 size,
+                                                Kernel::DebugWatchpointType type) {
+    const u64 sp = m_parent.m_jit->GetSP();
+    if (!Core::GuestStackGuard::MayTouchGuard(addr, size, sp) ||
+        m_memory.IsValidVirtualAddressRange(addr, size)) {
+        return false;
+    }
+    const bool is_read = type == Kernel::DebugWatchpointType::Read;
+    const u64 sequence =
+        guest_stack_guard_sequence.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (sequence <= 64 || (sequence & (sequence - 1)) == 0) {
+        const auto& thread = Kernel::GetCurrentThread(m_parent.m_system.Kernel());
+        const u64 stack_top = thread.GetUserStackTop().GetValue();
+        const u64 pc = m_parent.m_jit->GetPC();
+        const u64 lr = m_parent.m_jit->GetRegister(30);
+        const u64 fp = m_parent.m_jit->GetRegister(29);
+        const u64 sp_from_top = stack_top >= sp ? stack_top - sp : 0;
+        const u64 addr_from_top = stack_top >= addr ? stack_top - addr : 0;
+        LOG_CRITICAL(Core_ARM,
+                     "EDEN_GUEST_STACK_GUARD seq={} access={} addr={:#x} bytes={} "
+                     "pc={:#x} lr={:#x} sp={:#x} fp={:#x} tid={} core={} switch2={} "
+                     "stack_top={:#x} sp_from_top={:#x} addr_from_top={:#x}",
+                     sequence, is_read ? "read" : "write", addr, size, pc, lr, sp, fp,
+                     thread.GetThreadId(), m_parent.m_core_index,
+                     m_process != nullptr && m_process->IsSwitch2() ? 1 : 0, stack_top,
+                     sp_from_top, addr_from_top);
+    }
+    if (m_process != nullptr && m_process->IsSwitch2()) {
+        m_parent.m_jit->HaltExecution(PrefetchAbort);
+        return true;
+    }
+    return false;
+}
+
 bool DynarmicCallbacks64::CheckMemoryAccess(u64 addr, u64 size, Kernel::DebugWatchpointType type) {
+    if (HandleGuestStackGuard(addr, size, type)) {
+        return false;
+    }
     if (!m_check_memory_access) {
         return true;
     }
@@ -440,7 +482,48 @@ void ArmDynarmic64::MakeJit(Common::PageTable* page_table, std::size_t address_s
 
 HaltReason ArmDynarmic64::RunThread(Kernel::KThread* thread) {
     m_jit->ClearExclusiveState();
-    return TranslateHaltReason(m_jit->Run());
+    const auto run = [this] { return m_jit->Run(); };
+    if (m_gate == nullptr) {
+        return TranslateHaltReason(run());
+    }
+    while (true) {
+        while (m_gate->stalls.load(std::memory_order_acquire) != 0) {
+#if defined(__x86_64__) || defined(_M_X64)
+            _mm_pause();
+#endif
+        }
+        const Dynarmic::HaltReason hr = run();
+        if (hr != StallHalt) {
+            return TranslateHaltReason(hr & ~StallHalt);
+        }
+    }
+}
+
+void DynarmicCallbacks64::CompileBegin() {
+    StallGate* gate = m_parent.m_gate;
+    if (gate == nullptr) {
+        return;
+    }
+    gate->stalls.fetch_add(1, std::memory_order_acq_rel);
+    for (std::size_t core = 0; core < Core::Hardware::NUM_CPU_CORES; ++core) {
+        if (core != m_parent.m_core_index) {
+            if (auto* arm = m_process->GetArmInterface(core)) {
+                arm->RequestStallHalt();
+            }
+        }
+    }
+}
+
+void DynarmicCallbacks64::CompileEnd() {
+    if (StallGate* gate = m_parent.m_gate) {
+        gate->stalls.fetch_sub(1, std::memory_order_acq_rel);
+    }
+}
+
+void ArmDynarmic64::RequestStallHalt() {
+    if (m_gate != nullptr) {
+        m_jit->HaltExecution(StallHalt);
+    }
 }
 
 HaltReason ArmDynarmic64::StepThread(Kernel::KThread* thread) {
@@ -477,6 +560,9 @@ ArmDynarmic64::ArmDynarmic64(System& system, bool uses_wall_clock, Kernel::KProc
     , m_cb(std::make_optional<DynarmicCallbacks64>(*this, process))
     , m_core_index{core_index}
 {
+    if (uses_wall_clock && process->IsApplication()) {
+        m_gate = &process->GetStallGate();
+    }
     auto& page_table = process->GetPageTable().GetBasePageTable();
     auto& page_table_impl = page_table.GetImpl();
     MakeJit(&page_table_impl, page_table.GetAddressSpaceWidth());

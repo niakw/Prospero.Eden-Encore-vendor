@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Copyright 2022 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
+
 #include "audio_core/renderer/memory/pool_mapper.h"
 #include "audio_core/renderer/sink/circular_buffer_sink_info.h"
 #include "audio_core/renderer/upsampler/upsampler_manager.h"
@@ -53,6 +55,9 @@ void CircularBufferSinkInfo::Update(BehaviorInfo::ErrorInfo& error_info, OutStat
     } else {
         *current_params = *buffer_params;
     }
+    // input_count is guest data and indexes the six entry inputs array when commands are
+    // generated.
+    current_params->input_count = (std::min)(current_params->input_count, MaxChannels);
     out_status.writeOffset = current_state->last_pos2;
 }
 

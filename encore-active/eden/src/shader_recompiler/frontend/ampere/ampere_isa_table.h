@@ -86,10 +86,14 @@ inline constexpr IsaListEntry ISA_ROWS[] = {
     {0x2bf, {"PopC", {0x003fffffU, 0xc000003fU, 0x08000000U, 0xfffffe00U}}},
     {0x300, {"Flo", {0x00ffffffU, 0xc00000ffU, 0x000e0600U, 0xfffffe00U}}},
     {0x301, {"BRev", {0x00ffffffU, 0xc00000ffU, 0x00000000U, 0xfffffe00U}}},
-    {0x304, {"F2F", {0x00ffffffU, 0xc00000ffU, 0x0031d800U, 0xfffffe00U}}},
+    // SM70 F2F.F32.F16 GPR .H1 selects source high half with bit 60 (NAK).
+    // Only that bit is newly admitted; higher swizzles and all other fields remain rejected.
+    {0x304, {"F2F", {0x00ffffffU, 0xd00000ffU, 0x0031d800U, 0xfffffe00U}}},
     {0x305, {"F2I", {0x00ffffffU, 0xd00000ffU, 0x0031f900U, 0xfffffe00U}}},
     {0x306, {"I2F", {0x00ffffffU, 0xf00000ffU, 0x0030dc00U, 0xfffffe00U}}},
-    {0x307, {"FRnd", {0x00ffffffU, 0xc00000ffU, 0x0031d800U, 0xfffffe00U}}},
+    // H1 (word1 bit28) is a reviewed F16 source selector; non-F16
+    // formats still reject it independently in the semantic lowerer.
+    {0x307, {"FRnd", {0x00ffffffU, 0xd00000ffU, 0x0031d800U, 0xfffffe00U}}},
     {0x308, {"MuFu", {0x00ffffffU, 0xd00000ffU, 0x0000fe00U, 0xfffffe00U}}},
     {0x309, {"PopC", {0x00ffffffU, 0xc00000ffU, 0x00000000U, 0xfffffe00U}}},
     {0x310, {"F2F", {0x00ffffffU, 0xc00000ffU, 0x0031d800U, 0xfffffe00U}}},
@@ -494,6 +498,8 @@ inline constexpr IsaListEntry ISA_ROWS[] = {
     {0xb9b, {"SUST", {0xff00ffffU, 0xe7ffffffU, 0x0070ff00U, 0xfffffe00U}}},
     {0xc02, {"Mov", {0x00ffffffU, 0xc000003fU, 0x08000f00U, 0xfffffe00U}}},
     {0xc07, {"Sel", {0xffffffffU, 0xc000003fU, 0x0f800300U, 0xfffffe00U}}},
+    // FSEL.B uses the same bounded uniform-register source as SEL.B (0xc07).
+    {0xc08, {"FSEL", {0xffffffffU, 0xc000003fU, 0x0f800300U, 0xfffffe00U}}},
     {0xc09, {"FMnMx", {0xffffffffU, 0xc000003fU, 0x0f81031eU, 0xfffffe00U}}},
     {0xc0a, {"FSet", {0xffffffffU, 0xc000003fU, 0x0f81f300U, 0xfffffe00U}}},
     {0xc0b, {"FSetP", {0xff00ffffU, 0xc000003fU, 0x0fffff00U, 0xfffffe00U}}},

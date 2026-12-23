@@ -8,7 +8,9 @@ namespace Shader::Ampere {
 namespace {
 constexpr u32 MaxwellHeaderSize = 0x50;
 constexpr u32 MaxwellSchedulingPeriod = 0x20;
-constexpr u64 ImageSalt = 0x4e53325053354d31ULL; // NS2PS5M1 (versioned)
+// Native sampled-texture CBUF ownership changes emitted descriptor bindings.
+// This key is consumed by GraphicsPipelineCache: do not alias old M1 pipelines.
+constexpr u64 ImageSalt = 0x4e53325053354d32ULL; // NS2PS5M2 (versioned)
 constexpr u64 FnvPrime = 0x100000001b3ULL;
 
 [[nodiscard]] u64 ImageKey(std::span<const u8> header,
@@ -16,7 +18,8 @@ constexpr u64 FnvPrime = 0x100000001b3ULL;
                            std::span<const NativeIndirectBranchPlan> indirect_dispatch,
                            std::optional<u64> native_code_address) {
     // The key is deliberately distinct from Switch 1 shader cache keys.
-    // This is a diagnostic identity, not yet wired into disk-cache lookup.
+    // Native graphics uses this identity for its in-memory pipeline key;
+    // version the salt when the lowering or descriptor semantics change.
     u64 h = 0xcbf29ce484222325ULL ^ ImageSalt;
     const auto mix = [&h](u8 b) { h = (h ^ b) * FnvPrime; };
     for (u32 shift = 0; shift < 64; shift += 8)
@@ -57,6 +60,7 @@ bool MaxwellShaderImage::ValidForCompiler() const {
         instruction_end_address <= first_instruction_address ||
         instruction_end_address % sizeof(u64) ||
         code.size() > std::numeric_limits<u32>::max() / sizeof(u64) ||
+        (required_texture_buffer != ~0U && required_texture_buffer >= 18) ||
         !HasNativeAddressMap(code) || code.size() < 5) return false;
     const u64 count = code[code.size() - 2];
     if (!count || count > 65536 || count + 3 > code.size()) return false;
@@ -159,6 +163,7 @@ MaxwellShaderImage BuildMaxwellShaderImage(
     image.diagnostic_cache_key = ImageKey(maxwell_header, native_code, shader_stage,
                                           indirect_dispatch, native_code_address);
     image.native_stage = shader_stage;
+    image.required_texture_buffer = lowered.required_texture_buffer;
     image.code = std::move(code);
     for (u32 source = 0; source < lowered.source_instruction_offsets.size(); ++source) {
         const auto target = image.TranslateNativeAddress(source * 16);

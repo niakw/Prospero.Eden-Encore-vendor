@@ -71,6 +71,7 @@ private:
 
 private:
     std::array<std::unique_ptr<Core::ArmInterface>, Core::Hardware::NUM_CPU_CORES> m_arm_interfaces{};
+    Core::StallGate m_stall_gate;
     std::array<KThread*, Core::Hardware::NUM_CPU_CORES> m_running_threads{};
     std::array<u64, Core::Hardware::NUM_CPU_CORES> m_running_thread_idle_counts{};
     std::array<u64, Core::Hardware::NUM_CPU_CORES> m_running_thread_switch_counts{};
@@ -131,13 +132,14 @@ private:
     u32 m_version{};
 
     std::atomic<u16> m_num_running_threads{};
+    /// Written under the scheduler lock; the audio renderer reads it without.
+    std::atomic<bool> m_is_suspended{};
 
     bool m_is_signaled : 1 = false;
     bool m_is_initialized : 1 = false;
     bool m_is_application : 1 = false;
     bool m_is_switch2 : 1 = false;
     bool m_is_default_application_system_resource : 1 = false;
-    bool m_is_suspended : 1 = false;
     bool m_is_immortal : 1 = false;
     bool m_is_handle_table_initialized : 1 = false;
 
@@ -503,6 +505,10 @@ public:
         return m_post_handlers;
     }
 #endif
+
+    Core::StallGate& GetStallGate() {
+        return m_stall_gate;
+    }
 
     Core::ArmInterface* GetArmInterface(size_t core_index) const {
         return m_arm_interfaces[core_index].get();

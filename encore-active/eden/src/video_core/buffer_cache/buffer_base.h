@@ -79,7 +79,8 @@ public:
 
     /// Returns true when vaddr -> vaddr+size is fully contained in the buffer
     [[nodiscard]] bool IsInBounds(VAddr addr, u64 size) const noexcept {
-        return addr >= cpu_addr && addr + size <= cpu_addr + SizeBytes();
+        return addr >= cpu_addr && addr - cpu_addr <= SizeBytes() &&
+               size <= SizeBytes() - (addr - cpu_addr);
     }
 
     /// Returns true if the buffer has been marked as picked
@@ -105,8 +106,13 @@ public:
 
     /// Returns the offset relative to the given CPU address
     /// @pre IsInBounds returns true
+    [[nodiscard]] u64 Offset64(VAddr other_cpu_addr) const noexcept {
+        return other_cpu_addr - cpu_addr;
+    }
+
+    // Remaining legacy consumers are bounded by CreateBuffer's owner cap.
     [[nodiscard]] u32 Offset(VAddr other_cpu_addr) const noexcept {
-        return static_cast<u32>(other_cpu_addr - cpu_addr);
+        return static_cast<u32>(Offset64(other_cpu_addr));
     }
 
     size_t getLRUID() const noexcept {

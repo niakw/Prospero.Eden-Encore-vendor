@@ -240,6 +240,7 @@ private:
 
     Result GetSocketDescriptor(Out<u32> out_fd) {
         LOG_WARNING(Service_SSL, "(STUBBED)");
+        R_UNLESS(socket, ResultNoSocket);
         *out_fd = socket->GetFD();
         R_SUCCEED();
     }

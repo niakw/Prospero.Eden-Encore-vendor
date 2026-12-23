@@ -4,6 +4,7 @@
 // SPDX-FileCopyrightText: Copyright 2018 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
 #include <atomic>
 #include <fstream>
 #include <functional>
@@ -21,6 +22,7 @@
 #include "shader_recompiler/backend/glasm/emit_glasm.h"
 #include "shader_recompiler/backend/glsl/emit_glsl.h"
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
+#include "shader_recompiler/exception.h"
 #include "shader_recompiler/frontend/ir/program.h"
 #include "shader_recompiler/frontend/maxwell/control_flow.h"
 #include "shader_recompiler/frontend/maxwell/translate_program.h"
@@ -55,6 +57,16 @@ using VideoCommon::SerializePipeline;
 using Context = ShaderContext::Context;
 
 constexpr u32 CACHE_VERSION = 15;
+
+Shader::HostTranslateInfo StorageHostInfo(const Shader::HostTranslateInfo& base, const Device& device,
+                                          Shader::Stage stage, bool assembly) {
+    auto info = base;
+    if (!assembly) {
+        info.max_per_stage_descriptor_storage_buffers = device.GetMaxStorageBuffers(stage);
+        info.max_descriptor_set_storage_buffers = device.GetMaxCombinedStorageBuffers();
+    }
+    return info;
+}
 
 template <typename Container>
 auto MakeSpan(Container& container) {
@@ -472,20 +484,23 @@ std::unique_ptr<GraphicsPipeline> ShaderCache::CreateGraphicsPipeline(
     auto hash = key.Hash();
     LOG_INFO(Render_OpenGL, "{:#016x}", hash);
     size_t env_index{};
-    u32 total_storage_buffers{};
     std::array<Shader::IR::Program, Maxwell::MaxShaderProgram> programs;
     const bool uses_vertex_a{key.unique_hashes[0] != 0};
     const bool uses_vertex_b{key.unique_hashes[1] != 0};
+    const bool assembly = ::Settings::values.renderer_backend.GetValue() ==
+                          Settings::RendererBackend::OpenGL_GLASM;
 
     // Layer passthrough generation for devices without GL_ARB_shader_viewport_layer_array
     Shader::IR::Program* layer_source_program{};
 
     for (size_t index = 0; index < Maxwell::MaxShaderProgram; ++index) {
+        const auto stage = Shader::StageFromIndex(index == 0 ? 0 : index - 1);
+        const auto stage_host_info = StorageHostInfo(host_info, device, stage, assembly);
         const bool is_emulated_stage = layer_source_program != nullptr
             && index == u32(Maxwell::ShaderType::Geometry);
         if (key.unique_hashes[index] == 0 && is_emulated_stage) {
             auto topology = MaxwellToOutputTopology(key.gs_input_topology);
-            programs[index] = GenerateGeometryPassthrough(pools.inst, pools.block, host_info,
+            programs[index] = GenerateGeometryPassthrough(pools.inst, pools.block, stage_host_info,
                                                           *layer_source_program, topology);
             continue;
         }
@@ -504,20 +519,40 @@ std::unique_ptr<GraphicsPipeline> ShaderCache::CreateGraphicsPipeline(
 
         if (!uses_vertex_a || index != 1) {
             // Normal path
-            programs[index] = TranslateProgram(pools.inst, pools.block, env, cfg, host_info);
+            programs[index] = TranslateProgram(pools.inst, pools.block, env, cfg, stage_host_info);
 
-            total_storage_buffers += Shader::NumDescriptors(programs[index].info.storage_buffers_descriptors);
         } else {
             // VertexB path when VertexA is present.
             auto& program_va{programs[0]};
-            auto program_vb{TranslateProgram(pools.inst, pools.block, env, cfg, host_info)};
-            total_storage_buffers += Shader::NumDescriptors(program_vb.info.storage_buffers_descriptors);
+            auto program_vb{TranslateProgram(pools.inst, pools.block, env, cfg, stage_host_info)};
             programs[index] = MergeDualVertexPrograms(program_va, program_vb, env);
         }
 
         if (programs[index].info.requires_layer_emulation) {
             layer_source_program = &programs[index];
         }
+    }
+    // Count the final emitted stages, not the two pre-merge vertex layouts.
+    // The graphics binding owner uses the same merged reflection.
+    const size_t first_index = uses_vertex_a && uses_vertex_b ? 1 : 0;
+    u32 total_storage_buffers{};
+    for (size_t index = first_index; index < Maxwell::MaxShaderProgram; ++index) {
+        const bool is_emulated_stage = layer_source_program != nullptr &&
+                                       index == static_cast<u32>(Maxwell::ShaderType::Geometry);
+        if (key.unique_hashes[index] == 0 && !is_emulated_stage) {
+            continue;
+        }
+        const u32 count = Shader::NumDescriptors(programs[index].info.storage_buffers_descriptors);
+        const auto stage = Shader::StageFromIndex(index == 0 ? 0 : index - 1);
+        // Unlike the translator's generic zero-as-unknown policy, a queried
+        // OpenGL limit of zero is a real capacity and must be enforced here.
+        if (!assembly && count > device.GetMaxStorageBuffers(stage)) {
+            throw Shader::NotImplementedException("OpenGL stage SSBO capacity exceeded");
+        }
+        total_storage_buffers += count;
+    }
+    if (!assembly && total_storage_buffers > device.GetMaxCombinedStorageBuffers()) {
+        throw Shader::NotImplementedException("OpenGL combined SSBO capacity exceeded");
     }
     const u32 glasm_storage_buffer_limit = device.GetMaxGLASMStorageBufferBlocks();
     const bool glasm_use_storage_buffers = total_storage_buffers <= glasm_storage_buffer_limit;
@@ -529,7 +564,6 @@ std::unique_ptr<GraphicsPipeline> ShaderCache::CreateGraphicsPipeline(
     Shader::Backend::Bindings binding;
     Shader::IR::Program* previous_program{};
     const bool use_glasm = device.UseAssemblyShaders();
-    const size_t first_index = uses_vertex_a && uses_vertex_b ? 1 : 0;
     for (size_t index = first_index; index < Maxwell::MaxShaderProgram; ++index) {
         const bool is_emulated_stage = layer_source_program != nullptr &&
                                        index == static_cast<u32>(Maxwell::ShaderType::Geometry);
@@ -540,6 +574,13 @@ std::unique_ptr<GraphicsPipeline> ShaderCache::CreateGraphicsPipeline(
 
         Shader::IR::Program& program{programs[index]};
         const size_t stage_index{index - 1};
+        if (!VideoCommon::FitsGraphicsTextureBufferLimit(program.info)) {
+            LOG_WARNING(Render_OpenGL,
+                        "Skipping graphics pipeline {:016x}: stage {} exceeds {} texture and "
+                        "image buffer bindings",
+                        hash, stage_index, VideoCommon::NUM_TEXTURE_BUFFERS);
+            return nullptr;
+        }
         infos[stage_index] = &program.info;
 
         const auto runtime_info = MakeRuntimeInfo(key, program, previous_program, glasm_use_storage_buffers, use_glasm);
@@ -599,8 +640,15 @@ std::unique_ptr<ComputePipeline> ShaderCache::CreateComputePipeline(
         env.Dump(hash, key.unique_hash);
     }
 
-    auto program{TranslateProgram(pools.inst, pools.block, env, cfg, host_info)};
+    const bool assembly = ::Settings::values.renderer_backend.GetValue() ==
+                          Settings::RendererBackend::OpenGL_GLASM;
+    const auto stage_host_info = StorageHostInfo(host_info, device, Shader::Stage::Compute, assembly);
+    auto program{TranslateProgram(pools.inst, pools.block, env, cfg, stage_host_info)};
     const u32 num_storage_buffers{Shader::NumDescriptors(program.info.storage_buffers_descriptors)};
+    if (!assembly && (num_storage_buffers > device.GetMaxStorageBuffers(Shader::Stage::Compute) ||
+                      num_storage_buffers > device.GetMaxCombinedStorageBuffers())) {
+        throw Shader::NotImplementedException("OpenGL compute SSBO capacity exceeded");
+    }
     Shader::RuntimeInfo info;
     info.glasm_use_storage_buffers = num_storage_buffers <= device.GetMaxGLASMStorageBufferBlocks();
 

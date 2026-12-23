@@ -98,9 +98,9 @@ public:
 
     void ClearBuffer(Buffer& dest_buffer, u32 offset, size_t size, u32 value);
 
-    void BindIndexBuffer(Buffer& buffer, u32 offset, u32 size);
+    void BindIndexBuffer(Buffer& buffer, u64 offset, u32 size);
 
-    void BindVertexBuffer(u32 index, Buffer& buffer, u32 offset, u32 size, u32 stride);
+    void BindVertexBuffer(u32 index, Buffer& buffer, u64 offset, u32 size, u32 stride);
 
     void BindVertexBuffers(VideoCommon::HostBindings<Buffer>& bindings);
 
@@ -114,7 +114,7 @@ public:
     void BindComputeStorageBuffer(u32 binding_index, Buffer& buffer, u32 offset, u32 size,
                                   bool is_written);
 
-    void BindTransformFeedbackBuffer(u32 index, Buffer& buffer, u32 offset, u32 size);
+    void BindTransformFeedbackBuffer(u32 index, Buffer& buffer, u64 offset, u32 size);
 
     void BindTransformFeedbackBuffers(VideoCommon::HostBindings<Buffer>& bindings);
 
@@ -240,7 +240,7 @@ private:
         copy_uniforms;
     std::array<OGLBuffer, VideoCommon::NUM_COMPUTE_UNIFORM_BUFFERS> copy_compute_uniforms;
 
-    u32 index_buffer_offset = 0;
+    u64 index_buffer_offset = 0;
 
     u64 device_access_memory;
     ::Common::unordered_map<GPUVAddr, OGLTransformFeedback> tfb_objects;

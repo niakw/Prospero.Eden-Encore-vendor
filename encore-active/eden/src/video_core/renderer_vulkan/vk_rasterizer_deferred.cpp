@@ -229,15 +229,19 @@ DrawParams MakeDrawParams(const Tegra::Engines::Maxwell3D::DrawManager::State& d
         .first_index = is_indexed ? draw_state.index_buffer.first : 0,
         .is_indexed = is_indexed,
     };
-    // 6 triangle vertices per quad, base vertex is part of the index
-    // See BindQuadIndexBuffer for more details
-    if (draw_state.topology == Maxwell::PrimitiveTopology::Quads) {
-        params.num_vertices = (params.num_vertices / 4) * 6;
-        params.base_vertex = 0;
-        params.is_indexed = true;
-    } else if (draw_state.topology == Maxwell::PrimitiveTopology::QuadStrip) {
-        params.num_vertices = params.num_vertices >= 2 ? (params.num_vertices - 2) / 2 * 6 : 0;
-        params.base_vertex = 0;
+    if (draw_state.topology == Maxwell::PrimitiveTopology::Quads ||
+        draw_state.topology == Maxwell::PrimitiveTopology::QuadStrip) {
+        const u64 expanded = QuadTriangleIndexCount(params.num_vertices,
+            draw_state.topology == Maxwell::PrimitiveTopology::QuadStrip);
+        const bool array_overflow = !is_indexed &&
+            u64{draw_state.vertex_buffer.first} + draw_state.vertex_buffer.count > ~u32{0};
+        params.num_vertices = expanded <= ~u32{0} && !array_overflow ?
+            static_cast<u32>(expanded) : 0;
+        // The converted indexed stream starts at zero. Its values remain
+        // guest indices; Vulkan applies the guest baseVertex exactly once.
+        // Array LUTs still contain absolute vertex indices.
+        params.first_index = 0;
+        if (!is_indexed) params.base_vertex = 0;
         params.is_indexed = true;
     }
     return params;
@@ -533,6 +537,13 @@ void RasterizerVulkan::Draw(bool is_indexed, u32 instance_count) {
 }
 
 void RasterizerVulkan::DrawIndirect() {
+    // Indirect quads need per-command topology expansion, not a direct LUT.
+    // Never submit an unconverted guest command against a triangle pipeline.
+    const auto topology = maxwell3d->draw_manager.draw_state.topology;
+    if (topology == Maxwell::PrimitiveTopology::Quads ||
+        topology == Maxwell::PrimitiveTopology::QuadStrip) {
+        return;
+    }
     const auto& params = maxwell3d->draw_manager.indirect_state;
     buffer_cache.SetDrawIndirect(&params);
     PrepareDraw(params.is_indexed, [this, &params] {
@@ -1148,8 +1159,8 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
                     if (info.format == VideoCore::Surface::PixelFormat::Invalid ||
                         !info.resources.levels || !info.resources.layers)
                         return false;
-                    // CalculateGuestSizeInBytes returns u32, but multiplies
-                    // width/pitch/stride by layers before checking overflow.
+                    // A descriptor can still exceed the u32 processable byte
+                    // domain even with saturated size helpers.
                     // First establish an exact (linear/buffer/layered) or
                     // conservative minimum (single-layer tiled) byte bound
                     // in u64, before any 32-bit size arithmetic.
@@ -1202,10 +1213,10 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
                          u64{info.layer_stride} * info.resources.layers > u32_limit))
                         return false;
                     const u64 image_base = tic.Address() - layer_offset;
-                    const u32 bytes = VideoCommon::CalculateGuestSizeInBytes(info);
+                    const u64 bytes = VideoCommon::CalculateGuestSizeInBytes(info);
                     if (!bytes || bytes < minimum_bytes) return false;
                     return Shader::Ampere::NativeQmdContiguousGpuSpan(
-                        image_base, bytes, [this](u64 address) {
+                        image_base, static_cast<u32>(bytes), [this](u64 address) {
                             return gpu_memory->GpuToCpuAddress(address);
                         });
                 });
@@ -1348,7 +1359,7 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
                             u64{item.tic.BaseLayer()} * pinned_info.layer_stride;
                         if (item.tic.Address() < layer_offset) return false;
                         const u64 guest_base = item.tic.Address() - layer_offset;
-                        const u32 guest_bytes =
+                        const u64 guest_bytes =
                             VideoCommon::CalculateGuestSizeInBytes(pinned_info);
                         const auto guest_cpu_base =
                             gpu_memory->GpuToCpuAddress(guest_base);
@@ -2524,16 +2535,16 @@ bool AccelerateDMA::DmaBufferImageCopy(const Tegra::DMA::ImageCopy& copy_info,
     const u32 buffer_size = static_cast<u32>(buffer_size_wide);
 #endif
     static constexpr auto sync_info = VideoCommon::ObtainBufferSynchronize::FullSynchronize;
-    const auto post_op = IS_IMAGE_UPLOAD ? VideoCommon::ObtainBufferOperation::DoNothing
-                                         : VideoCommon::ObtainBufferOperation::MarkAsWritten;
+    // Acquisition alone must not publish a GPU write: alignment and the
+    // backend handle still need to be accepted.
+    static constexpr auto post_op = VideoCommon::ObtainBufferOperation::DoNothing;
     const auto [buffer, offset] =
         buffer_cache.ObtainBuffer(buffer_operand.address, buffer_size, sync_info, post_op);
-#ifdef PS5_NATIVE
-    // Guest size alone does not prove a valid GPU buffer handle.
-    if (!buffer || buffer->Handle() == VK_NULL_HANDLE) {
+    // The fallback buffer may have a valid backend handle but no guest storage.
+    if (!buffer || buffer_size == 0 || buffer->SizeBytes() < buffer_size ||
+        offset > buffer->SizeBytes() - buffer_size || buffer->Handle() == VK_NULL_HANDLE) {
         return false;
     }
-#endif
 
     const auto [image, copy] = texture_cache.DmaBufferImageCopy(
         copy_info, buffer_operand, image_operand, image_id, IS_IMAGE_UPLOAD);
@@ -2543,7 +2554,10 @@ bool AccelerateDMA::DmaBufferImageCopy(const Tegra::DMA::ImageCopy& copy_info,
         texture_cache.PrepareImage(image_id, true, false);
         image->UploadMemory(buffer->Handle(), offset, copy_span);
     } else {
-        if (offset % BytesPerBlock(image->info.format)) {
+        const u32 block_bytes = BytesPerBlock(image->info.format);
+        if (block_bytes == 0 || offset % block_bytes != 0 ||
+            !buffer_cache.MarkObtainedBufferWritten(buffer_operand.address, buffer_size,
+                                                   *buffer, offset)) {
             return false;
         }
         texture_cache.DownloadImageIntoBuffer(image, buffer->Handle(), offset, copy_span,

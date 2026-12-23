@@ -6,6 +6,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <mutex>
 #include <span>
@@ -729,6 +730,23 @@ struct Memory::Impl {
     inline T Read(Common::ProcessAddress vaddr) noexcept requires(std::is_trivially_copyable_v<T>) {
         const u64 addr = GetInteger(vaddr);
         if (auto const ptr = GetPointerImpl(addr, [addr]() {
+#ifndef PS5_NATIVE
+            // A faulting guest can spin for millions of unmapped reads while
+            // permissive Dynarmic memory-abort settings return zero. Preserve
+            // the first eight errors and a bounded logarithmic counter; do
+            // not allocate hundreds of MiB of repeated journal records.
+            // Every access still returns the exact same guest value/fault.
+            if (addr < 0x1000) {
+                static std::atomic<u64> low_read_failures{0};
+                const u64 sequence = low_read_failures.fetch_add(1, std::memory_order_relaxed) + 1;
+                if (sequence > 8 && (sequence & (sequence - 1)) != 0) {
+                    return;
+                }
+                LOG_ERROR(HW_Memory, "Unmapped Read{} @ {:#016x} repeated={}",
+                          sizeof(T) * 8, addr, sequence);
+                return;
+            }
+#endif
             LOG_ERROR(HW_Memory, "Unmapped Read{} @ {:#016x}", sizeof(T) * 8, addr);
         }, [&]() {
             HandleRasterizerDownload(addr, sizeof(T));

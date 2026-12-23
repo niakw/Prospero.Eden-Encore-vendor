@@ -78,6 +78,8 @@ VK_DEFINE_HANDLE(VmaAllocator)
     FEATURE(KHR, PipelineExecutableProperties, PIPELINE_EXECUTABLE_PROPERTIES,                     \
             pipeline_executable_properties)                                                        \
     FEATURE(KHR, ShaderQuadControl, SHADER_QUAD_CONTROL, shader_quad_control)                      \
+    FEATURE(KHR, ShaderMaximalReconvergence, SHADER_MAXIMAL_RECONVERGENCE,                          \
+            shader_maximal_reconvergence)                                                          \
     FEATURE(KHR, WorkgroupMemoryExplicitLayout, WORKGROUP_MEMORY_EXPLICIT_LAYOUT,                  \
             workgroup_memory_explicit_layout)
 
@@ -215,6 +217,39 @@ enum class FormatType { Linear, Optimal, Buffer };
 
 /// Subgroup size of the guest emulated hardware (Nvidia has 32 threads per subgroup).
 const u32 GuestWarpSize = 32;
+
+struct QueueFamilies {
+    std::optional<u32> graphics;
+    std::optional<u32> present;
+};
+
+// Draws and compute dispatches share the main command pool. Prefer a family that can also
+// present, but allow a separate presentation queue when the surface requires it.
+template <typename SupportsPresent>
+[[nodiscard]] QueueFamilies SelectQueueFamilies(std::span<const VkQueueFamilyProperties> families,
+                                                bool has_surface, SupportsPresent supports_present) {
+    QueueFamilies result;
+    constexpr VkQueueFlags required = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT;
+    for (u32 index = 0; index < families.size(); ++index) {
+        const auto& family = families[index];
+        if (family.queueCount == 0) {
+            continue;
+        }
+        const bool main = (family.queueFlags & required) == required;
+        const bool present = has_surface && supports_present(index);
+        if (main && (!has_surface || present)) {
+            return {index, index};
+        }
+        // With separate presentation, leave room for extra queues such as Streamline's.
+        if (main && (!result.graphics || family.queueCount > families[*result.graphics].queueCount)) {
+            result.graphics = index;
+        }
+        if (present && !result.present) {
+            result.present = index;
+        }
+    }
+    return result;
+}
 
 enum class NvidiaArchitecture {
     Arch_KeplerOrOlder,
@@ -374,6 +409,8 @@ public:
     FN_MAX_LIMIT_ELEM(PerStageDescriptorSampledImages) \
     FN_MAX_LIMIT_ELEM(PerStageDescriptorSamplers) \
     FN_MAX_LIMIT_ELEM(PerStageDescriptorStorageBuffers) \
+    FN_MAX_LIMIT_ELEM(PerStageDescriptorUniformBuffers) \
+    FN_MAX_LIMIT_ELEM(PerStageDescriptorStorageImages) \
     FN_MAX_LIMIT_ELEM(PerStageResources) \
     FN_MAX_LIMIT_ELEM(DescriptorSetSamplers) \
     FN_MAX_LIMIT_ELEM(DescriptorSetUniformBuffers) \
@@ -741,6 +778,27 @@ FN_MAX_LIMIT_LIST
         return extensions.transform_feedback && properties.transform_feedback.transformFeedbackDraw;
     }
 
+    // vkCmdDrawIndirectByteCountEXT has separate Vulkan VUIDs for the
+    // transform-feedback feature, 4-byte vertex stride and device limit.
+    // Vulkan core VUID 02718: the non-count draw commands require this
+    // *enabled* device feature when drawCount is greater than one.
+    // The enabled KHR extension is the authenticated Count route. Vulkan
+    // 1.2's optional drawIndirectCount bit is not part of this device's
+    // enabled core-feature chain; do not infer it from apiVersion alone.
+    [[nodiscard]] bool CanDrawIndirectCount() const noexcept {
+        return extensions.draw_indirect_count;
+    }
+
+    [[nodiscard]] bool CanDrawIndirectMulti(u64 draw_count) const noexcept {
+        return draw_count <= 1 || features.features.multiDrawIndirect == VK_TRUE;
+    }
+
+    [[nodiscard]] bool CanDrawIndirectByteCount(u64 vertex_stride) const noexcept {
+        return IsTransformFeedbackDrawSupported() && vertex_stride != 0 &&
+               vertex_stride % sizeof(u32) == 0 &&
+               vertex_stride <= properties.transform_feedback.maxTransformFeedbackBufferDataStride;
+    }
+
     /// Returns true if transform feedback query types are supported.
     bool IsTransformFeedbackQueriesSupported() const {
         return extensions.transform_feedback &&
@@ -969,6 +1027,10 @@ FN_MAX_LIMIT_LIST
     /// Returns true when the device does not properly support cube compatibility.
     bool HasBrokenCubeImageCompatibility() const {
         return has_broken_cube_compatibility;
+    }
+
+    bool IsAmdLegacyGcn() const {
+        return is_amd_legacy_gcn;
     }
 
     /// Returns true if parallel shader compiling has issues with the current driver.
@@ -1259,6 +1321,7 @@ private:
     bool has_broken_cube_compatibility{};      ///< Has broken cube compatibility bit
     bool has_broken_descriptor_aliasing{};     ///< Miscompiles descriptors aliased on one binding
     bool has_broken_parallel_compiling{};      ///< Has broken parallel shader compiling.
+    bool is_amd_legacy_gcn{};                  ///< AMD GCN4 or older on the AMD driver.
     bool has_renderdoc{};                      ///< Has RenderDoc attached
     bool has_nsight_graphics{};                ///< Has Nsight Graphics attached
     bool has_radeon_gpu_profiler{};            ///< Has Radeon GPU Profiler attached.

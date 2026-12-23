@@ -6,6 +6,8 @@
 
 #pragma once
 
+#include <unordered_set>
+
 #include "core/hle/service/nvnflinger/buffer_item_consumer.h"
 #include "core/hle/service/nvnflinger/hwc_layer.h"
 
@@ -55,6 +57,9 @@ struct Display {
 
     u64 id;
     LayerStack stack;
+    // A Layer can be attached to more than one display. A deferred close
+    // belongs to this display's stack, never to the shared Layer object.
+    std::unordered_set<s32> pending_removals;
 };
 
 } // namespace Service::Nvnflinger

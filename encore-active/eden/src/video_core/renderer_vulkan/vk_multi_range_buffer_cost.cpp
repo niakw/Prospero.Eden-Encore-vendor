@@ -298,7 +298,7 @@ void MultiRangeBufferCache::DrainRetired(Scheduler& scheduler) {
 MultiRangeRef MultiRangeBufferCache::Get(const Device& device, Scheduler& scheduler,
                                          MemoryAllocator& memory_allocator, u64 key,
                                          std::span<const MultiRangeSource> sources,
-                                         VkDeviceSize total) {
+                                         VkDeviceSize total, bool require_sparse, bool force_gather) {
     if (sources.empty() || total == 0) {
         return MultiRangeRef{};
     }
@@ -332,8 +332,20 @@ MultiRangeRef MultiRangeBufferCache::Get(const Device& device, Scheduler& schedu
 #endif
         covered += source.size;
     }
+    // The logical binding is an exact concatenation of source ranges.
+    // A trailing hole would expose uninitialized gathered bytes or unbound sparse pages.
+    if (covered != total) {
+        return MultiRangeRef{};
+    }
     if (!retired.empty()) {
         DrainRetired(scheduler);
+    }
+    // A writable SSBO cannot use a gathered copy: it would lose GPU
+    // writes to the original guest pages. Refuse an incompatible sparse
+    // layout before hashing, allocating or evicting cached owners.
+    if ((require_sparse && force_gather) ||
+        (require_sparse && !CanBindSparse(sources))) {
+        return MultiRangeRef{};
     }
 #ifndef PS5_NATIVE
     const u64 geometry = HashSources(sources);
@@ -346,7 +358,8 @@ MultiRangeRef MultiRangeBufferCache::Get(const Device& device, Scheduler& schedu
     // write ticks cannot stale it, unlike the gathered copy. Skip the
     // second source walk and dirty-state bookkeeping on a sparse cache hit.
     if (it != entries.end() && it->second.geometry == geometry &&
-        it->second.size == total && it->second.sparse_handle) {
+        it->second.size == total && it->second.sparse_handle &&
+        !force_gather && !it->second.indirect_usage) {
         const Entry& entry = it->second;
         return MultiRangeRef{
             .handle = *entry.sparse_handle,
@@ -359,14 +372,33 @@ MultiRangeRef MultiRangeBufferCache::Get(const Device& device, Scheduler& schedu
     // A new sparse allocation references guest backing directly; its content
     // hash has no consumer. Compute the hash on cache hits that may gather.
     const bool same_geometry = it != entries.end() &&
-        it->second.geometry == geometry && it->second.size == total;
+        it->second.geometry == geometry && it->second.size == total &&
+        it->second.indirect_usage == force_gather;
     const u64 content = same_geometry ? HashContent(sources) : 0;
 #else
     const u64 content = HashContent(sources);
     const auto it = entries.find(key);
 #endif
-    if (it != entries.end() && it->second.geometry == geometry && it->second.size == total) {
+    if (it != entries.end() && it->second.geometry == geometry && it->second.size == total &&
+        it->second.indirect_usage == force_gather) {
         Entry& entry = it->second;
+        // An earlier read-only bind may have cached a gather when sparse
+        // creation failed temporarily. Upgrade to a real sparse alias on a
+        // later writable bind. The old gather stays live if CreateSparse
+        // fails, and is retired under the scheduler's GPU tick only AFTER
+        // the replacement has been successfully bound.
+        if (require_sparse && !entry.sparse_handle) {
+            SparseBuffer replacement = CreateSparse(device, scheduler, sources, total);
+            if (!replacement) {
+                return MultiRangeRef{};
+            }
+            RetireEntry(scheduler, entry);
+            entry.sparse_handle = std::move(replacement);
+            entry.address = device.IsBufferDeviceAddressSupported()
+                                ? device.GetLogical().GetBufferDeviceAddress(*entry.sparse_handle)
+                                : 0;
+            entry.dirty = false;
+        }
         if (entry.content != content) {
             entry.content = content;
             entry.dirty = true;
@@ -393,6 +425,7 @@ MultiRangeRef MultiRangeBufferCache::Get(const Device& device, Scheduler& schedu
     Entry entry{};
     entry.geometry = geometry;
     entry.content = content;
+    entry.indirect_usage = force_gather;
     entry.size = total;
     // Both sparse and gathered bindings keep their source owners. Otherwise
     // DropOwner cannot retire a gathered buffer after its input is destroyed.
@@ -408,8 +441,14 @@ MultiRangeRef MultiRangeBufferCache::Get(const Device& device, Scheduler& schedu
 #endif
         entry.owners.push_back(source.handle);
     }
-    if (CanBindSparse(sources)) {
+    if (!force_gather && CanBindSparse(sources)) {
         entry.sparse_handle = CreateSparse(device, scheduler, sources, total);
+    }
+    // Sparse device-memory binding can fail even with compatible sources.
+    // The usual gathered fallback is read-only and MUST NOT be allocated or
+    // inserted for a writable descriptor that cannot scatter back.
+    if (require_sparse && !entry.sparse_handle) {
+        return MultiRangeRef{};
     }
     if (!entry.sparse_handle) {
 #ifdef PS5_NATIVE
@@ -420,6 +459,11 @@ MultiRangeRef MultiRangeBufferCache::Get(const Device& device, Scheduler& schedu
         VkBufferUsageFlags flags = VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
                                    VK_BUFFER_USAGE_TRANSFER_DST_BIT |
                                    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+        if (force_gather) {
+            // Gathered guest index streams require INDEX_BUFFER usage on PS5 too.
+            flags |= VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
+                     VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
+        }
         if (device.IsBufferDeviceAddressSupported()) {
             flags |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
         }

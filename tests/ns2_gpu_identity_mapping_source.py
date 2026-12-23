@@ -29,7 +29,95 @@ native_acquire=puller.split("void Puller::ProcessNativeSemaphoreExecute",1)[1].s
 # by 128 position entries. The high half must alias the low table instead of
 # quarantining an otherwise valid native channel.
 assert "macro_method>=0x1000" in native_mme_state
-assert "std::size_t{(macro_method-0xe00u)>>1}%positions.size()" in native_mme_state
+assert "std::size_t{(macro_method-0xe00u)>>1}%bank->positions.size()" in native_mme_state
+# The high 128 macro-method aliases still use the same 0x80-entry table,
+# but that table and its 0x8000 words belong to a process-generation bank.
+# Every GPU channel keeps an independent TU104 interpreter and DRAM.
+# The reset position table defaults to PC 0, as in Lichii's real 3D
+# owner, only when all three words at PC 0 have been uploaded. A sparse
+# high-bank upload must not accidentally execute unwritten zero code.
+for token in (
+    "static constexpr std::size_t MaxPositions=0x80;",
+    "static constexpr std::size_t MaxCodeWords=0x8000;",
+    "std::array<Word,MaxPositions> positions{};",
+    "std::array<bool,MaxPositions> bound{};",
+    "std::shared_ptr<CodeBank> bank;",
+    "std::scoped_lock lock{bank->mutex};",
+    "std::uint8_t initial_instruction_writes{};",
+    "if (bank->write_offset < 3)",
+    "1u << bank->write_offset",
+    "if (!bank->bound[index] && bank->initial_instruction_writes != 0x7u)",
+    "bank->positions[index]",
+    "std::span<const Word>{bank->code.data(),bank->uploaded}",
+    "TuringMacroInterpreter interpreter;",
+    "DataRam owned_dram{};",
+    "DataRam* active_dram{};",
+    "struct NativeAmpereMacroBanks {",
+):
+    assert token in native_mme_state,token
+# Lichii's NativeMacroContext owns one MacroEngine (and native_write_offset)
+# per process bank. Maxwell's visible upload pointer is still per channel,
+# but that register must not turn the *native code stream* cursor into
+# independent per-channel state. The PS5 owner now shares code and cursor.
+code_bank=native_mme_state.split("struct CodeBank {",1)[1].split("\n    };",1)[0]
+assert "std::size_t write_offset{};" in code_bank
+assert "position_pointer" not in code_bank
+native_state_owner=native_mme_state.split("class NativeAmpereMacroState final {",1)[1]
+private_state=native_state_owner.split("\nprivate:",1)[1]
+assert "Word position_pointer{};" in private_state
+assert "    std::size_t write_offset{};" not in private_state
+for token in (
+    "bank->write_offset = start_word < bank->code.size()",
+    "if (bank->write_offset >= bank->code.size()) return true;",
+    "bank->code[bank->write_offset++]=word;",
+    "bank->uploaded=std::max(bank->uploaded,bank->write_offset);",
+    "position_pointer=index;",
+    "if (position_pointer < bank->positions.size()) {",
+    "bank->positions[position_pointer]=start_pc;",
+    "bank->bound[position_pointer]=true;",
+    "++position_pointer;",
+    "else if (advance_out_of_range) {",
+):
+    assert token in native_mme_state,token
+# Exactly the upstream word-level boundary: preserve final partial
+# instruction words without wrapping large guest instruction pointers.
+assert "const std::uint64_t start_word = std::uint64_t{instruction_index} * 3;" in native_mme_state
+assert "static_cast<std::size_t>(start_word)" in native_mme_state
+assert ": bank->code.size();" in native_mme_state
+# TU104 C797 increments the guest-visible upload cursor even when the
+# position slot is not present; C7C0 preserves its private cursor outside
+# the table. Both accept invalid (unused) PC values at upload and reject
+# them only when the program actually executes.
+assert "bool BindPosition(Word start_pc, bool advance_out_of_range=true)" in native_mme_state
+assert "if (position_pointer>=bank->positions.size() ||" not in native_mme_state
+assert "start_pc>=MaxCodeWords/3) return false;" not in native_mme_state
+assert "if (!bank->BindPosition(value, false))" in puller
+assert "if (!native_3d->BindPosition(value))" in puller
+assert "if(std::size_t{start}*3+2>=bank->uploaded)" in native_mme_state
+native_channel_registry=(R/"encore-active/eden/src/core/hle/service/nvdrv/devices/native_gpu_channel_registry.h").read_text()
+for token in (
+    "AcquireNativeMacroBanks(",
+    "std::map<const Kernel::KProcess*, MacroOwner> macro_banks;",
+    "void RetireProcessGeneration(const Kernel::KProcess* process, std::uint64_t generation)",
+    "NativeGpuProcessRegistry::Instance().IsCurrent({process, generation})",
+    "macro_banks.erase(macros);",
+):
+    assert token in native_channel_registry,token
+# Erasing the process bank simply because the last channel detached loses
+# the TU104 upload across legitimate same-process channel rebinds. Require
+# final-session retirement, not the historical early channel-unbind cleanup.
+assert "macro_banks.erase(process);" not in native_channel_registry
+assert "RetireProcessGeneration(ticket->process, ticket->generation)" in (
+    R/"encore-active/eden/src/core/hle/service/am/service/gpu_worker_shared.cpp"
+).read_text()
+bank_owner=puller.split("NativeGpuChannelRegistry::AcquireNativeMacroBanks(",1)[1].split(
+    "} // namespace Service::Nvidia::Devices",1)[0]
+assert "ticket.process, ticket.generation" in bank_owner
+assert "existing->second.generation == ticket.generation" in bank_owner
+assert "macro_banks[ticket.process] = {ticket.generation, banks};" in bank_owner
+assert "catch (const std::bad_alloc&)" in bank_owner
+assert puller.count("AcquireNativeMacroBanks(&dma_pusher.channel_state)") == 1
+assert puller.count("AcquireNativeMacroBanks(&pusher.channel_state)") == 2
 assert "macro_method>=0xf00" not in native_mme_state
 assert puller.count("method>=0x1000 || values.empty()") == 1
 assert puller.count("method >= 0x1000 || values.empty()") == 1
@@ -65,14 +153,140 @@ ampere_wait=native_acquire.split("if (operation > 5U)",1)[1]
 assert "rasterizer->ReleaseFences(" not in ampere_wait
 assert "ReadCoherentNativeSemaphore(dma_pusher, address)" in ampere_wait
 
+# Extract and compile the actual native snapshot-epoch method. A completed
+# GPU semaphore cannot prove that a command list copied at SubmitGPFIFO is
+# immutable: MKW and Pokopia can populate an unread suffix before release.
+# Both producer types must force the exact same coherent unread-tail path.
+import shutil
+import subprocess
+import tempfile
+
+note_sig="    void NoteNativeAcquireResolved(bool gpu_produced) noexcept {"
+assert dma_header.count(note_sig)==1
+note_start=dma_header.index(note_sig)
+note_end=dma_header.index("\n    }",note_start)+len("\n    }")
+actual_note=dma_header[note_start:note_end]
+assert "native_snapshot_epoch.fetch_add(1, std::memory_order_release)" in actual_note
+assert "native_snapshot_refresh_pending = true;" in actual_note
+assert "native_snapshot_resume_safe = false;" in actual_note
+assert "if (native_using_snapshot)" in actual_note
+assert "if (gpu_produced)" not in actual_note, "GPU-complete is not snapshot immutable"
+assert "NoteNativeAcquireResolved(true);" in puller
+assert "NoteNativeAcquireResolved(observed.gpu_produced);" in puller
+# Preserve the existing full owner chain: epoch invalidates snapshots,
+# refresh skips consumed words, and SafeRead fetches the suffix.
+refresh=dma.split("void DmaPusher::RefreshQueuedNativeSnapshots() {",1)[1]
+for proof in (
+    "list.submitted_valid[i] = 0;",
+    "if (i < first_entry) continue;",
+    "list.snapshot_epoch = epoch;",
+):
+    assert proof in refresh, proof
+for proof in (
+    "command_list.snapshot_epoch ==",
+    "native_snapshot_epoch.load(std::memory_order_acquire)",
+    "command_resume_offset = offset_before + index;",
+    "headers.data(), headers.size()}.subspan(command_resume_offset)",
+):
+    assert proof in dma, proof
+
+snapshot_fixture=r"""
+#include <atomic>
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#include <initializer_list>
+using u64=std::uint64_t;
+struct DmaPusher {
+    std::atomic<u64> native_snapshot_epoch{0};
+    bool native_snapshot_refresh_pending{};
+    bool native_snapshot_resume_safe{};
+    bool native_using_snapshot{};
+    bool native_snapshot_restart{};
+    u64 NativeSnapshotEpoch() const noexcept {
+        return native_snapshot_epoch.load(std::memory_order_acquire);
+    }
+__ACTUAL_NATIVE_ACQUIRE_NOTE__
+};
+int main() {
+    // A snapshot of commands [semaphore, old_command] was taken at submit.
+    // The guest writes new_command before releasing either semaphore kind.
+    for (bool gpu_produced : {false,true}) {
+        DmaPusher p;
+        p.native_snapshot_epoch.store(7, std::memory_order_release);
+        p.native_snapshot_resume_safe=true;
+        p.native_using_snapshot=true;
+        const u64 copied_epoch=p.NativeSnapshotEpoch();
+        const unsigned old_command=0x111, new_command=0x222;
+        p.NoteNativeAcquireResolved(gpu_produced);
+        assert(p.NativeSnapshotEpoch()==copied_epoch+1);
+        assert(p.native_snapshot_refresh_pending);
+        assert(!p.native_snapshot_resume_safe);
+        assert(p.native_snapshot_restart);
+        // The real Step epoch check rejects the old copied command;
+        // refresh must copy only the unread suffix, not the semaphore.
+        const bool old_copy_eligible=copied_epoch==p.NativeSnapshotEpoch();
+        assert(!old_copy_eligible);
+        unsigned consumed_prefix=1;
+        unsigned executed_tail=old_copy_eligible ? old_command : new_command;
+        assert(consumed_prefix==1 && executed_tail==new_command);
+        // A parked (not currently scanning) channel still invalidates its
+        // future command lists, but need not restart a nonexistent reader.
+        p.native_snapshot_refresh_pending=false;
+        p.native_snapshot_restart=false;
+        p.native_using_snapshot=false;
+        const u64 later=p.NativeSnapshotEpoch();
+        p.NoteNativeAcquireResolved(gpu_produced);
+        assert(p.NativeSnapshotEpoch()==later+1);
+        assert(p.native_snapshot_refresh_pending);
+        assert(!p.native_snapshot_restart);
+    }
+    std::puts("NS2_NATIVE_GPFIFO_GPU_CPU_SEMAPHORE_SNAPSHOT_PASS");
+}
+""".replace("__ACTUAL_NATIVE_ACQUIRE_NOTE__",actual_note)
+assert "std::atomic<u64>" in snapshot_fixture and snapshot_fixture.count(actual_note)==1
+legacy_gpu_note=actual_note.replace(
+    "        (void)gpu_produced;\n",
+    "        if (gpu_produced) {\n"
+    "            native_snapshot_resume_safe = true;\n"
+    "            return;\n"
+    "        }\n",1)
+assert legacy_gpu_note!=actual_note
+legacy_fixture=snapshot_fixture.replace(actual_note,legacy_gpu_note)
+compilers=[cc for cc in ("clang++","g++") if shutil.which(cc)]
+assert len(compilers)==2,compilers
+with tempfile.TemporaryDirectory(prefix="encore-native-snapshot-") as directory:
+    for cc in compilers:
+        for label,source,expect_pass in (
+            ("current",snapshot_fixture,True),
+            ("old_gpu_reuse",legacy_fixture,False),
+        ):
+            unit=Path(directory)/(cc.replace("+","p")+label+".cpp")
+            unit.write_text(source)
+            executable=unit.with_suffix("")
+            build=subprocess.run(
+                [cc,"-std=c++20","-O2","-Wall","-Wextra","-Werror",
+                 "-UNDEBUG","-fsanitize=undefined","-fno-sanitize-recover=all",
+                 str(unit),"-o",str(executable)],
+                capture_output=True,text=True,timeout=60)
+            assert build.returncode==0,(cc,label,build.stderr[-2500:])
+            run=subprocess.run([str(executable)],capture_output=True,
+                               text=True,timeout=20)
+            assert (run.returncode==0)==expect_pass,(
+                cc,label,run.returncode,run.stderr[-1200:])
+            if expect_pass:
+                assert "NS2_NATIVE_GPFIFO_GPU_CPU_SEMAPHORE_SNAPSHOT_PASS" in run.stdout
+            print("NS2_NATIVE_GPFIFO_SNAPSHOT",cc,label,"PASS")
+
 # Generic NS2 frame ownership: CPU-authored populated GPFIFO words are copied
 # at SubmitGPFIFO without any per-title runtime exception. A completely zero
 # native snapshot has no meaningful command stream to preserve and therefore
 # remains on the execution-time coherent fetch path, matching hardware fetch
 # semantics and the upstream Bananza producer-race fix.
 assert "0x040074a01bf12000" not in native_nvhost
-# SubmitGPFIFO, but a CPU/unknown semaphore release invalidates those copies.
-# GPU-retired releases retain them and expose in-flight producer state to VI2.
+# SubmitGPFIFO, but any resolved native semaphore release invalidates unread
+# copies, including GPU-produced releases. Producer provenance still informs
+# VI2's wait policy; it must not authorize stale command snapshots.
 for token in (
     "std::vector<CommandHeader> submitted_words;",
     "std::vector<std::size_t> submitted_offsets;",
@@ -169,6 +383,121 @@ assert "impl->scheduler.HasCpuBlockedNativeChannels()" in gpu_vulkan
 shared=(R/"encore-active/eden/src/core/hle/service/am/service/gpu_worker_shared.h").read_text()
 worker=(R/"encore-active/eden/src/core/hle/service/am/service/gpu_worker.cpp").read_text()
 worker_hdr=(R/"encore-active/eden/src/core/hle/service/am/service/gpu_worker.h").read_text()
+# Source owner: 211/216 and native NVDRV maps must take a coherent
+# allocated/retired/range snapshot under the NvMap handle mutex. Any later
+# pin revalidates it, and the GMMU/AS owner never holds that handle mutex.
+native_handle=(R/"encore-active/eden/src/core/hle/service/nvdrv/core/nvmap.h").read_text()
+native_as=(R/"encore-active/eden/src/core/hle/service/nvdrv/devices/nvhost_as_gpu.cpp").read_text()
+snapshot=native_handle.split("SnapshotNativeRange(",1)[1].split("\n        }",1)[0]
+assert snapshot.index("std::scoped_lock lock{mutex}") < snapshot.index("!allocated") < snapshot.index("native_retired")
+assert "offset > orig_size || length > orig_size - offset" in snapshot
+assert "NativeRangeSnapshot{session_id, orig_size, kind, size}" in snapshot
+assert worker.count("SnapshotNativeRange(") == 2
+assert native_as.count("SnapshotNativeRange(") >= 5
+# NS2 GSV 423 references an NVMap parent which can be freed concurrently by
+# the guest. The address, native generation and original allocation extent
+# must be sampled under the same mutex used by NvMap Free/Alloc.
+gsv_parent = (R/"encore-active/eden/src/core/hle/service/am/service/graphics_supervisor.cpp").read_text().split(
+    "void IGraphicsSupervisor::BindNativeGpuMemory(HLERequestContext& ctx) {", 1)[1].split(
+    "std::shared_ptr<Nvidia::Devices::nvhost_as_gpu>", 1)[0]
+for token in (
+    "const std::scoped_lock parent_lock{parent->mutex};",
+    "!parent->native_retired",
+    "parent->dupes > 0 || parent->internal_dupes > 0",
+    "offset <= parent->orig_size",
+    "request->size <= parent->orig_size - offset",
+    "parent_session_id = parent->session_id",
+):
+    assert token in gsv_parent, token
+assert (gsv_parent.index("const std::scoped_lock parent_lock{parent->mutex};") <
+        gsv_parent.index("parent->allocated") <
+        gsv_parent.index("parent_session_id = parent->session_id") <
+        gsv_parent.index("container.GetSession(parent_session_id)") <
+        gsv_parent.index("m_native_parents.try_emplace(") <
+        gsv_parent.index("parent->Duplicate(true)") <
+        gsv_parent.index("nvmap.PinHandle(request->parent, false)"))
+assert "parent->size" not in gsv_parent
+nvmap_owner = (R/"encore-active/eden/src/core/hle/service/nvdrv/core/nvmap.cpp").read_text()
+duplicate = nvmap_owner.split("NvResult NvMap::Handle::Duplicate(bool internal_session) {", 1)[1].split(
+    "\nNvMap::NvMap(", 1)[0]
+assert duplicate.index("std::scoped_lock lock(mutex);") < duplicate.index(
+    "(dupes <= 0 && internal_dupes <= 0 && pins <= 0)") < duplicate.index(
+    "internal_dupes++")
+
+# GSV 428 must describe real 429 native-window image IDs as well as
+# decoder/chat image pools; Lichii and Eglantine both expose this metadata.
+# A query is not a GPU map, so no synthetic mapping, pin or frame may appear.
+native_layout=(R/"encore-active/eden/src/core/hle/service/am/service/native_image_layout.h").read_text()
+query_helper=native_layout.split("DescribeNativeImageForQuery(",1)[1].split(
+    "class NativeImageLedger",1)[0]
+for token in (
+    "CalculateNativeImageRequirements(image.preference, 1)",
+    "image.size > std::numeric_limits<u32>::max()",
+    "reply.backing_offset = image.offset;",
+    "reply.fields[0] = 1ULL | (u64{image.preference[1]} << 32);",
+    "reply.fields[2] = u64{image.preference[4]} |",
+    "reply.fields[5] = image.size << 32;",
+):
+    assert token in query_helper,token
+native_428=(R/"encore-active/eden/src/core/hle/service/am/service/graphics_supervisor.cpp").read_text().split(
+    "void IGraphicsSupervisor::QueryVideoGpuImage(HLERequestContext& ctx) {",1)[1].split(
+    "void IGraphicsSupervisor::MapVideoGpuImage(HLERequestContext& ctx) {",1)[0]
+assert native_428.index("m_video_pools.Lookup(packet[2])") < native_428.index(
+    "m_native_images.Get(packet[2])")
+assert native_428.index("DescribeNativeImageForQuery(*image)") < native_428.index(
+    "handle->SnapshotNativeRange(image->offset, image->size)") < native_428.index(
+    "session->process == m_process") < native_428.index(
+    "descriptor = native->fields;")
+assert "MapNativeImage(" not in native_428
+assert "ResultSuccess;" in native_428
+# Upstream MKW 1.8.0 boot row 126: NVN needs BOTH 428 metadata and
+# 426's real GMMU mapping. A valid 429 image must not be a video-pool miss.
+native_426=(R/"encore-active/eden/src/core/hle/service/am/service/graphics_supervisor.cpp").read_text().split(
+    "void IGraphicsSupervisor::MapVideoGpuImage(HLERequestContext& ctx) {",1)[1].split(
+    "void IGraphicsSupervisor::UnmapVideoGpuImage(HLERequestContext& ctx) {",1)[0]
+assert native_426.index("m_video_pools.Lookup(packet[2])") < native_426.index(
+    "m_native_images.Get(packet[2])")
+native_426_path=native_426.split("m_native_images.Get(packet[2])",1)[1]
+for token in (
+    "DescribeNativeImageForQuery(*native_image)",
+    "m_native_memory.Get(native_image->backing)",
+    "handle->SnapshotNativeRange(native_image->offset,",
+    "session->process == m_process",
+    "m_video_mappings.try_emplace(",
+    "as->MapNativeImage(",
+    "m_video_mappings.erase(staged)",
+    "second_reply = native->backing_offset;",
+):
+    assert token in native_426_path,token
+assert native_426_path.index("m_video_mappings.try_emplace(") < native_426_path.index(
+    "as->MapNativeImage(")
+native_430=(R/"encore-active/eden/src/core/hle/service/am/service/graphics_supervisor.cpp").read_text().split(
+    "void IGraphicsSupervisor::DestroyNativeImage(HLERequestContext& ctx) {",1)[1].split(
+    "void IGraphicsSupervisor::CalculateFeatureImagePoolRequirements(",1)[0]
+assert native_430.index("m_video_mappings.begin()") < native_430.index(
+    "result = mapped ? Kernel::ResultBusy") < native_430.index(
+    "FreeHandle(") < native_430.index("m_native_images.Destroy(packet[2])")
+
+present_owner = (R/"encore-active/eden/src/core/hle/service/am/service/graphics_supervisor.cpp").read_text()
+present = present_owner.split("IGraphicsSupervisor::GetPresentImage(u32 id) {",1)[1].split(
+    "void IGraphicsSupervisor::InitializeDisplayContext(",1)[0]
+for owner, lock_name in (("handle", "handle_lock"),
+                         ("parent", "parent_lock"),
+                         ("backing_handle", "backing_lock")):
+    assert f"std::scoped_lock {lock_name}{{{owner}->mutex}}" in present
+assert present.index("handle_lock{handle->mutex}") < present.index("image->offset > handle->orig_size")
+assert present.index("parent_lock{parent->mutex}") < present.index("child_address-parent_address")
+assert present.index("backing_lock{backing_handle->mutex}") < present.index("backing_handle->Duplicate(true)")
+assert present.count("native_retired") == 3
+assert "parent_session->process != m_process" in present
+assert present.index("backing_session->process != m_process") < present.index("backing_handle->Duplicate(true)")
+worker_map=worker.split("void IGpuWorker::NormalMapGpuMemory4K(",1)[1].split("void IGpuWorker::NormalModifyGpuMemory4K",1)[0]
+assert "backing->allocated" not in worker_map
+assert "backing->orig_size" not in worker_map
+native_map=native_as.split("NvResult nvhost_as_gpu::MapNative4K(",1)[1].split("NvResult nvhost_as_gpu::MapNativeImage(",1)[0]
+assert "handle->allocated" not in native_map and "handle->orig_size" not in native_map
+assert native_map.index("SnapshotNativeRange(") < native_map.index("const std::scoped_lock lock{mutex}")
+
 registration=(R/"encore-active/eden/src/core/hle/service/am/service/gpu_memory_registration.h").read_text()
 # libounce gsvGpuMap reads the selected kind after worker 211 succeeds.
 # Both 211 and 212 signal completion on the actual slot and return the
@@ -468,11 +797,17 @@ for x in ("identity.RemoveSpace(id)","opened_gpu_as.erase(it)"):
 assert "native_registered = Nvidia::Devices::NativeGpuProcessRegistry::Instance().Register(process);" in shared_cpp
 shared_destroy=shared_cpp.split("GpuWorkerSharedState::~GpuWorkerSharedState() {",1)[1].split("\n}",1)[0]
 for x in ("NativeGpuProcessRegistry::Instance().RemoveVm(","opened_gpu_as.clear();",
-          "NativeGpuProcessRegistry::Instance().Unregister(native_process);"):
+          "const auto ticket = processes.CaptureTicket(native_process);",
+          "processes.Unregister(native_process);",
+          "RetireProcessGeneration(ticket->process, ticket->generation);"):
     assert x in shared_destroy,x
 for forbidden in ("module->Close(","CloseSession(","nv_session"):
     assert forbidden not in shared_destroy,forbidden
-assert shared_destroy.index("NativeGpuProcessRegistry::Instance().RemoveVm(") < shared_destroy.index("NativeGpuProcessRegistry::Instance().Unregister(native_process);")
+assert (shared_destroy.index("NativeGpuProcessRegistry::Instance().RemoveVm(") <
+        shared_destroy.index("opened_gpu_as.clear();") <
+        shared_destroy.index("const auto ticket = processes.CaptureTicket(native_process);") <
+        shared_destroy.index("processes.Unregister(native_process);") <
+        shared_destroy.index("RetireProcessGeneration(ticket->process, ticket->generation);"))
 
 # Native NVDRV descriptors keep the ABI generation they were opened under.
 # GSV teardown invalidates that generation and retires imported VM ownership;
@@ -1129,8 +1464,9 @@ unmap=as_cpp.split("NvResult nvhost_as_gpu::UnmapBuffer(IoctlUnmapBuffer& params
     "\n}",1)[0]
 for needle in (
     "NativeGpuProcessRegistry::Instance().Contains(m_native_process)",
-    "container.GetSession(handle->session_id)",
-    "!handle->allocated || !owner || owner->process != m_native_process",
+    "native_view = handle->SnapshotNativeRange(0, 0);",
+    "container.GetSession(native_view->session_id)",
+    "!native_view || !owner || owner->process != m_native_process",
     "mapping_map.lower_bound(address)",
     "std::prev(next)->second.size > address - std::prev(next)->first",
 ):
@@ -1656,7 +1992,12 @@ _nvmap_native = (R/"encore-active/eden/src/core/hle/service/nvdrv/core/nvmap.cpp
 _free_impl = _nvmap_native.split("NvMap::FreeHandleImpl(",1)[1].split("void NvMap::UnmapAllHandles",1)[0]
 assert _free_impl.index("std::scoped_lock lock(handle_description->mutex);") < _free_impl.index("handle_description->pins != 0") < _free_impl.index("handle_description->native_retired = true;") < _free_impl.index("--handle_description->dupes")
 assert "if (handle_description->native_retired) return 0;" in _nvmap_native
-assert "if (!allocated || native_retired)" in _nvmap_native
+_dupe_owner = _nvmap_native.split("NvResult NvMap::Handle::Duplicate(bool internal_session) {",1)[1].split(
+    "\nNvMap::NvMap(",1)[0]
+assert _dupe_owner.index("std::scoped_lock lock(mutex);") < _dupe_owner.index(
+    "if (!allocated || native_retired ||") < _dupe_owner.index(
+    "(dupes <= 0 && internal_dupes <= 0 && pins <= 0)") < _dupe_owner.index(
+    "internal_dupes++")
 assert "return FreeHandleImpl(handle, internal_session, false);" in _nvmap_native
 assert "nvmap.FreeHandleIfUnpinned(id)" in teardown
 assert "nvmap.FreeHandleIfUnpinned(region.nvmap_handle)" in worker
@@ -1724,7 +2065,6 @@ for reason in (
     "Native GPFIFO syncpoint has no strict renderer fence",
     "Ampere SEM_EXECUTE: unmapped acquire address",
     "Ampere SEM_EXECUTE: parked acquire channel epoch retired",
-    "Native GPFIFO puller method unsupported",
     "Native Ampere 3D macro channel unavailable",
     "Native Ampere Compute macro channel unavailable",
     "Native inline QMD destination unmapped",
@@ -2050,7 +2390,47 @@ strict_create = gsv_source.split("void IGraphicsSupervisor::CreateNativeImage(",
 assert "CalculateNativeImageRequirements(preferences, count)" in strict_create
 assert "CalculateNativeImageSizingRequirements" not in strict_create
 assert "const u32 count = std::max<u32>(packet[18], 1);" in gsv_source
-assert "if (handle && handle->allocated && handle->size >= requirements->size)" in gsv_source
+assert "if (live && live->size >= requirements->size)" in gsv_source
+assert "handle->SnapshotNativeRange(0, 0)" in gsv_source
+create_image = gsv_source.split("void IGraphicsSupervisor::CreateNativeImage(",1)[1].split(
+    "void IGraphicsSupervisor::ConfigureNativeWindowImagePool(",1)[0]
+assert create_image.index("SnapshotNativeRange(0, 0)") < create_image.index(
+    "handle->Duplicate(true)") < create_image.index("m_native_images.Create(")
+assert "handle->allocated" not in create_image and "handle->size" not in create_image
+# The same backing contract applies to the actual NS2 codec/chat video
+# image-pool producer. No unlocked handle extent/session reads are allowed
+# between layout validation and the retained duplicate/pin.
+video_pool = gsv_source.split("void IGraphicsSupervisor::CreateVideoImagePool(",1)[1].split(
+    "void IGraphicsSupervisor::DestroyVideoImagePool(",1)[0]
+assert "handle->SnapshotNativeRange(0, 0)" in video_pool
+assert "live->size >= layout->total_bytes" in video_pool
+assert "GetSession(live->session_id)" in video_pool
+assert "count, backing, live->size," in video_pool
+assert video_pool.index("SnapshotNativeRange(0, 0)") < video_pool.index(
+    "handle->Duplicate(true)") < video_pool.index("nvmap.PinHandle(backing, false)")
+assert "handle->allocated" not in video_pool and "handle->size" not in video_pool
+# The real video decoder's lookup/write side must consume the same pinned
+# backing that 911/1211 published, under NvMap's handle mutex rather than
+# racing FreeHandle/UnpinHandle during a guest write or GPU invalidation.
+for name, end in (("LookupVideoSurface", "WriteVideoSurface"),
+                  ("WriteVideoSurface", "// 901 is")):
+    segment = gsv_source.split(f"IGraphicsSupervisor::{name}(",1)[1].split(end,1)[0]
+    assert "const std::scoped_lock lock{m_native_memory_mutex};" in segment
+    assert "const std::scoped_lock handle_lock{handle->mutex};" in segment
+    assert "handle->internal_dupes <= 0 || handle->pins <= 0" in segment
+    assert "handle->native_retired" in segment
+    assert "handle->size < record->size" in segment
+    assert "session_id = handle->session_id;" in segment
+    assert segment.index("handle_lock{handle->mutex}") < segment.index(
+        "session_id = handle->session_id;") < segment.index(
+        "container.GetSession(session_id)")
+write_surface = gsv_source.split("IGraphicsSupervisor::WriteVideoSurface(",1)[1].split(
+    "// 901 is",1)[0]
+assert "device_address = handle->d_address;" in write_surface
+assert "InvalidateRegion(device_address + view->offset, pixels.size())" in write_surface
+assert write_surface.index("GetMemory().WriteBlock(") < write_surface.index(
+    "InvalidateRegion(device_address + view->offset, pixels.size())")
+assert "InvalidateRegion(handle->d_address" not in write_surface
 assert "if (result.IsError())" in gsv_source
 import shutil
 import subprocess
@@ -2132,3 +2512,472 @@ with tempfile.TemporaryDirectory(prefix="eden-ns2-gsv-image-layout-") as tmp:
             output = subprocess.run([str(executable)],capture_output=True,text=True,timeout=15)
             assert output.returncode==0,(cc,output.stderr[-3500:])
 print("NS2_GSV_NATIVE_IMAGE_LAYOUT_REAL_OWNER_HOST_PASS zero_count=one RGBA8=4 RGBA16F=8 backing=bounded")
+# Reuse the compiled production HasPendingGpuSemaphoreRelease body, not a
+# handwritten approximation. A pending GPU release is associated with its
+# physical backing word: two GPU virtual pages aliasing that word BOTH observe
+# the in-flight producer (as in upstream Lichii's physical-word GPU write
+# check). Exact (GPU page, backing word) ownership still governs Begin/End,
+# and completed-value provenance remains page-exact. Unknown process epochs,
+# different backing words and fully retired producers must fail closed.
+src_method = native_process_registry.split(
+    "    [[nodiscard]] bool HasPendingGpuSemaphoreRelease(", 1)[1].split(
+        "\n    // True only while", 1)[0]
+src_method = "    [[nodiscard]] bool HasPendingGpuSemaphoreRelease(" + src_method
+assert "const auto word = device_address & ~std::uint64_t{3};" in src_method
+assert "published.device_address == word && published.pending_releases != 0" in src_method
+assert "published.gpu_page == page" not in src_method
+# Exact registration and retirement are deliberately NOT widened by this
+# advisory query. A different physical word or process must never borrow them.
+producer_begin = native_process_registry.split(
+    "[[nodiscard]] bool BeginGpuSemaphoreRelease(", 1)[1].split(
+        "\n    void EndGpuSemaphoreRelease(", 1)[0]
+producer_end = native_process_registry.split(
+    "void EndGpuSemaphoreRelease(", 1)[1].split(
+        "\n    [[nodiscard]] bool HasPendingGpuSemaphoreRelease(", 1)[0]
+producer_value = native_process_registry.split(
+    "void RecordGpuSemaphoreValue(", 1)[1].split(
+        "\n    // Register a backend GPU producer", 1)[0]
+for exact_owner in (producer_begin, producer_end, producer_value):
+    assert "published.device_address == word &&" in exact_owner
+    assert "published.gpu_page == page" in exact_owner
+producer_fixture = r"""
+#include <array>
+#include <cassert>
+#include <cstddef>
+#include <cstdint>
+#include <mutex>
+#include <unordered_map>
+namespace Kernel { struct KProcess {}; }
+struct Ticket { Kernel::KProcess* process{}; std::uint64_t generation{}; };
+struct GpuSemaphoreValue {
+    std::uint64_t device_address{}, gpu_page{};
+    std::uint32_t value{};
+    bool valid{};
+    std::uint32_t pending_releases{};
+};
+struct Owner {
+    std::uint64_t generation{};
+    std::size_t gpu_semaphore_value_count{};
+    std::array<GpuSemaphoreValue,4> gpu_semaphore_values{};
+};
+class NativeGpuProcessRegistry {
+public:
+    mutable std::mutex mutex;
+    std::unordered_map<Kernel::KProcess*,Owner> owners;
+__ACTUAL_PRODUCER_METHOD__
+};
+int main() {
+    Kernel::KProcess p;
+    NativeGpuProcessRegistry registry;
+    auto& owner = registry.owners[&p];
+    owner.generation=7;
+    owner.gpu_semaphore_value_count=3;
+    // Two virtual pages alias one physical word; a third is unrelated.
+    owner.gpu_semaphore_values[0] = {0x1000,0x4000,0,false,1};
+    owner.gpu_semaphore_values[1] = {0x1000,0x7000,0,false,0};
+    owner.gpu_semaphore_values[2] = {0x2000,0x9000,0,false,0};
+    Ticket current{&p,7};
+    assert(registry.HasPendingGpuSemaphoreRelease(current,0x4004,0x1000));
+    assert(registry.HasPendingGpuSemaphoreRelease(current,0x7004,0x1000));
+    assert(registry.HasPendingGpuSemaphoreRelease(current,0x8004,0x1000));
+    assert(!registry.HasPendingGpuSemaphoreRelease(current,0x7004,0x2000));
+    assert(!registry.HasPendingGpuSemaphoreRelease(current,0x7004,0x3000));
+    assert(!registry.HasPendingGpuSemaphoreRelease({&p,8},0x7004,0x1000));
+    assert(!registry.HasPendingGpuSemaphoreRelease({nullptr,7},0x7004,0x1000));
+    Kernel::KProcess unrelated;
+    registry.owners[&unrelated].generation=7;
+    assert(!registry.HasPendingGpuSemaphoreRelease({&unrelated,7},0x7004,0x1000));
+    owner.gpu_semaphore_values[1].pending_releases=1;
+    owner.gpu_semaphore_values[0].pending_releases=0;
+    assert(registry.HasPendingGpuSemaphoreRelease(current,0x4004,0x1000));
+    assert(registry.HasPendingGpuSemaphoreRelease(current,0x7004,0x1000));
+    // Once BOTH aliases have retired, no false pending producer remains.
+    owner.gpu_semaphore_values[1].pending_releases=0;
+    assert(!registry.HasPendingGpuSemaphoreRelease(current,0x4004,0x1000));
+    assert(!registry.HasPendingGpuSemaphoreRelease(current,0x7004,0x1000));
+    owner.gpu_semaphore_values[2].pending_releases=1;
+    assert(registry.HasPendingGpuSemaphoreRelease(current,0x4004,0x2000));
+    assert(!registry.HasPendingGpuSemaphoreRelease(current,0x4004,0x1000));
+    assert(!registry.HasPendingGpuSemaphoreRelease(current,0x4004,0x3000));
+}
+""".replace("__ACTUAL_PRODUCER_METHOD__",src_method)
+with tempfile.TemporaryDirectory(prefix="encore-ns2-sem-page-owner-") as tmp:
+    source=Path(tmp)/"page_owner.cpp"
+    source.write_text(producer_fixture)
+    cc=shutil.which("clang++") or shutil.which("g++")
+    assert cc
+    for opt in ("-O0","-O2"):
+        binary=Path(tmp)/("page_owner_"+opt)
+        built=subprocess.run([cc,"-std=c++20",opt,"-Wall","-Wextra","-Werror",
+            "-fsanitize=undefined","-fno-sanitize-recover=all",
+            str(source),"-o",str(binary)],capture_output=True,text=True,timeout=60)
+        assert built.returncode==0,(opt,built.stderr[-3500:])
+        executed=subprocess.run([str(binary)],capture_output=True,text=True,timeout=15)
+        assert executed.returncode==0,(opt,executed.stderr[-3500:])
+print("NS2_GPU_SEMAPHORE_PRODUCER_ALIAS_HOST_PASS compiled_owner=1 physical_alias=1 exact_retirement=1 epoch=1 word_isolation=1")
+
+
+# Compile the actual selected NvMap::UnmapAllHandles implementation in a
+# small owner harness. A guest FromId duplication must be fully retired on
+# last-session close; a different session and internal owner must survive.
+# Replacing the method with the old one-FreeHandle-per-ID implementation
+# makes the duplicate-count assertions fail.
+import os
+import subprocess
+import tempfile
+
+nvmap_owner = (R / "encore-active/eden/src/core/hle/service/nvdrv/core/nvmap.cpp").read_text()
+nvmap_cleanup_prefix = "std::vector<std::shared_ptr<NvMap::Handle>> NvMap::UnmapAllHandles("
+nvmap_cleanup = nvmap_cleanup_prefix + nvmap_owner.split(
+    nvmap_cleanup_prefix, 1)[1].split(
+    "\n\n} // namespace Service::Nvidia::NvCore", 1)[0]
+assert "guest_references = handle->dupes;" in nvmap_cleanup
+assert "if (!FreeHandle(id, false))" in nvmap_cleanup
+assert "UnlockHandleMemory(" not in nvmap_cleanup
+assert "handle_description->device_share_owner.SetObject(process);" in (
+    R / "encore-active/eden/src/core/hle/service/nvdrv/devices/nvmap.cpp").read_text()
+assert "NvMap::Handle::~Handle()" in nvmap_owner
+close_harness = r"""
+#include <cassert>
+#include <cstddef>
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <vector>
+using s32 = std::int32_t;
+using u64 = std::uint64_t;
+namespace Service::Nvidia::NvCore {
+struct SessionId { std::size_t id; };
+struct NvMap {
+    struct Handle {
+        std::mutex mutex;
+        SessionId session_id{};
+        s32 dupes{};
+        s32 internal_dupes{};
+        s32 pins{};
+        bool native_retired{}, device_locked{};
+        u64 address{0x2000}, size{0x1000};
+    };
+    struct FreeInfo {
+        u64 address{}, size{};
+        bool was_uncached{}, was_device_locked{}, can_unlock{};
+    };
+    std::map<int, std::shared_ptr<Handle>> handles;
+    std::mutex handles_lock;
+    std::map<int, int> releases;
+    std::map<std::size_t, int> unlocks;
+    void UnlockHandleMemory(std::size_t sid, const FreeInfo& info) {
+        assert(info.was_device_locked && info.can_unlock && info.address);
+        ++unlocks[sid];
+    }
+    std::optional<int> FreeHandle(int id, bool internal) {
+        std::shared_ptr<Handle> handle;
+        {
+            std::scoped_lock lk{handles_lock};
+            const auto it = handles.find(id);
+            if (it == handles.end()) return {};
+            handle = it->second;
+        }
+        std::scoped_lock lk{handle->mutex};
+        if (internal || handle->native_retired || handle->dupes <= 0) return {};
+        --handle->dupes;
+        ++releases[id];
+        if (handle->dupes == 0 && handle->internal_dupes == 0) {
+            std::scoped_lock map_lock{handles_lock};
+            handles.erase(id);
+        }
+        return 1;
+    }
+    std::vector<std::shared_ptr<Handle>> UnmapAllHandles(SessionId session_id);
+};
+/* SELECTED_NVMAP_CLEANUP */
+} // namespace Service::Nvidia::NvCore
+int main() {
+    using namespace Service::Nvidia::NvCore;
+    NvMap nvmap;
+    const auto add = [&](int id, int session, s32 dupes,
+                         s32 internal = 0, bool retired = false,
+                         bool locked = false) {
+        auto handle = std::make_shared<NvMap::Handle>();
+        handle->session_id = {static_cast<std::size_t>(session)};
+        handle->dupes = dupes;
+        handle->internal_dupes = internal;
+        handle->native_retired = retired;
+        handle->device_locked = locked;
+        nvmap.handles.emplace(id, std::move(handle));
+    };
+    add(4, 1, 1, 0, false, true);
+    add(8, 1, 3, 0, false, true);  // FromId twice, still ONE lock
+    add(12, 2, 2, 0, false, true); // unrelated session must remain locked
+    add(16, 1, 4, 1, false, true); // compositor duplicate retains lock
+    add(20, 1, 1, 0, true); // native-retired handle is not released again
+    add(24, 1, 1); // native GPU-only alias was NEVER device-locked
+    const auto released = nvmap.UnmapAllHandles({1});
+    assert(released.size() == 4);
+    assert(!nvmap.handles.contains(4) && !nvmap.handles.contains(8));
+    assert(nvmap.handles.contains(12));
+    assert(nvmap.handles.contains(16));
+    assert(nvmap.handles.at(16)->dupes == 0);
+    assert(nvmap.handles.at(16)->internal_dupes == 1);
+    assert(nvmap.handles.contains(20));
+    assert(nvmap.releases[8] == 3 && nvmap.releases[16] == 4);
+    assert(nvmap.handles.at(16)->device_locked);
+    assert(!nvmap.handles.contains(24) && nvmap.unlocks[1] == 0);
+    const auto released_foreign = nvmap.UnmapAllHandles({2});
+    assert(released_foreign.size() == 1);
+    assert(!nvmap.handles.contains(12));
+    assert(nvmap.releases[12] == 2);
+    assert(nvmap.unlocks[2] == 0 && nvmap.unlocks[1] == 0);
+}
+""".replace("/* SELECTED_NVMAP_CLEANUP */", nvmap_cleanup)
+with tempfile.TemporaryDirectory(prefix="encore-nvmap-session-") as tmp:
+    source = os.path.join(tmp, "close.cpp")
+    binary = os.path.join(tmp, "close")
+    with open(source, "w") as file:
+        file.write(close_harness)
+    subprocess.run([os.environ.get("CXX", "clang++"), "-std=c++20",
+                    "-Wall", "-Wextra", "-Werror", "-O1",
+                    "-fsanitize=address,undefined", source, "-o", binary],
+                   check=True, timeout=60)
+    subprocess.run([binary], check=True, timeout=20)
+print("NS2_NVMAP_SESSION_CLOSE_DUPLICATES_HOST_PASS guest_refs=all foreign=preserved internal=preserved no_premature_unlock=1")
+
+
+# Reuse the selected native-AS source itself for GSV-102 raw-alias ownership.
+# The actual GMMU/PTE + NvMap unpin logic remains FreeMappingLocked.
+import shutil as _sh102
+from pathlib import Path as _P102
+_as102=(R/"encore-active/eden/src/core/hle/service/nvdrv/devices/nvhost_as_gpu.cpp").read_text()
+_wr102=(R/"encore-active/eden/src/core/hle/service/am/service/gpu_worker.cpp").read_text()
+_start102="bool nvhost_as_gpu::HasNativeMappingsOfHandle(u32 handle_id) {"
+_end102="NvResult nvhost_as_gpu::UnmapNative4K(u64 address, u64 size) {"
+assert _as102.count(_start102)==1 and _as102.count(_end102)==1
+_owner102=_start102+_as102.split(_start102,1)[1].split(_end102,1)[0]
+_release102=_wr102.split("Result IGpuWorker::ReleaseMemory(",1)[1].split("\nvoid IGpuWorker::CreateGpuAccessibleMemory(",1)[0]
+assert _release102.index("HasNativeMappingsOfHandle(id)") < _release102.index(
+    "TryRetireNativeMappings()") < _release102.index(
+    "RetireNativeHandleMappingsAfterFence(id)") < _release102.index("handle->pins == 0")
+assert "if (!FreeMappingLocked(address)) return NvResult::InvalidState;" in _owner102
+_fixture102=r"""
+#include <algorithm>
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#include <map>
+#include <mutex>
+#include <new>
+#include <ranges>
+#include <vector>
+using u32=std::uint32_t; using u64=std::uint64_t;
+enum class NvResult {Success,BadParameter,InsufficientMemory,InvalidState};
+struct Mapping {u32 handle;u64 size;bool fixed;};
+struct Allocation {std::vector<u64> mappings;u64 size;};
+namespace NativeGpuAllocation {
+template<class T> auto FindContaining(T& values,u64 address,u64 size) {
+ auto it=values.upper_bound(address);
+ if(it==values.begin()) return values.end();
+ --it;
+ return address>=it->first && address-it->first<it->second.size &&
+   size<=it->second.size-(address-it->first) ? it:values.end();
+}}
+struct nvhost_as_gpu {
+ std::mutex mutex; std::map<u64,Mapping> mapping_map;
+ std::map<u64,Allocation> allocation_map; int m_native_process{1};
+ struct {bool initialised{true};} vm;
+ bool native_sparse_poisoned{}; bool epoch{true}; u64 fail_at{~u64{}};
+ std::vector<u64> retired;
+ bool NativeEpochCurrent() const {return epoch;}
+ bool FreeMappingLocked(u64 address) noexcept {
+   if(address==fail_at) return false;
+   retired.push_back(address);
+   return mapping_map.erase(address)==1;
+ }
+ bool HasNativeMappingsOfHandle(u32);
+ NvResult RetireNativeHandleMappingsAfterFence(u32);
+};
+__METHODS__
+int main() {
+ nvhost_as_gpu as;
+ as.mapping_map.emplace(0x1000,Mapping{7,0x1000,true});
+ as.mapping_map.emplace(0x3000,Mapping{7,0x1000,false});
+ as.mapping_map.emplace(0x5000,Mapping{9,0x1000,true});
+ as.allocation_map.emplace(0x1000,Allocation{{0x1000},0x1000});
+ as.allocation_map.emplace(0x5000,Allocation{{0x5000},0x1000});
+ assert(as.HasNativeMappingsOfHandle(7) && !as.HasNativeMappingsOfHandle(8));
+ assert(as.RetireNativeHandleMappingsAfterFence(7)==NvResult::Success);
+ assert(as.retired.size()==2 && as.mapping_map.size()==1);
+ assert(as.mapping_map.contains(0x5000) && as.allocation_map.at(0x1000).mappings.empty());
+ assert(as.allocation_map.at(0x5000).mappings.size()==1);
+ assert(as.RetireNativeHandleMappingsAfterFence(7)==NvResult::Success);
+ assert(as.RetireNativeHandleMappingsAfterFence(0)==NvResult::BadParameter);
+ as.mapping_map.emplace(0x7000,Mapping{7,0x1000,true});
+ as.fail_at=0x7000;
+ assert(as.RetireNativeHandleMappingsAfterFence(7)==NvResult::InvalidState);
+ assert(as.mapping_map.contains(0x7000));
+ as.fail_at=~u64{}; as.epoch=false;
+ assert(as.RetireNativeHandleMappingsAfterFence(7)==NvResult::InvalidState);
+ assert(as.mapping_map.contains(0x7000));
+ std::puts("NS2_GPU102_NATIVE_ALIAS_SELECTED_CPP_PASS");
+}
+""".replace("__METHODS__",_owner102)
+with tempfile.TemporaryDirectory(prefix="encore-102-native-alias-") as directory:
+    src=_P102(directory)/"alias.cpp";src.write_text(_fixture102)
+    n=0
+    for compiler in ("g++","clang++"):
+        if not _sh102.which(compiler):continue
+        output=_P102(directory)/("alias-"+compiler.replace("+","p"))
+        proc=subprocess.run([compiler,"-std=c++20","-O1","-Wall","-Wextra","-Werror",
+                             str(src),"-o",str(output)],capture_output=True,text=True,timeout=60)
+        assert proc.returncode==0,(compiler,proc.stderr[-4000:])
+        executed=subprocess.run([str(output)],capture_output=True,text=True,timeout=15)
+        assert executed.returncode==0,(compiler,executed.stderr[-3000:])
+        assert "NS2_GPU102_NATIVE_ALIAS_SELECTED_CPP_PASS" in executed.stdout
+        n+=1
+    assert n>0
+print("NS2_GPU102_NATIVE_ALIAS_HOST_PASS compilers=",n,"PS5_GAMEPLAY=NOT_TESTED")
+
+
+# Real CallPullerMethod dispatch: DKB/Pokopia 17/12 now reach a rejected
+# native host method. C76F SEM_ADDR_LO/HI and SEM_PAYLOAD_LO are state writes,
+# NOT operations. Test the actual selected method, including all four
+# semaphore words and the subsequent 0x1b execution/NS1 separation.
+# NVIDIA/open-gpu-doc classes/host/clc76f.h blob a88e9c1b.
+from pathlib import Path as _PullerPath
+import shutil as _puller_shutil
+import subprocess as _puller_subprocess
+import tempfile as _puller_tempfile
+_puller_begin = "void Puller::CallPullerMethod(DmaPusher& dma_pusher, const MethodCall& method_call) {"
+_puller_end = "\n// Research-only native Ampere 3D MME."
+assert puller.count(_puller_begin) == 1 and puller.count(_puller_end) == 1
+_puller_method = _puller_begin + puller.split(_puller_begin,1)[1].split(_puller_end,1)[0]
+_puller_enum = "enum class BufferMethods : u32 {" + dma_header.split("enum class BufferMethods : u32 {",1)[1].split("};",1)[0] + "};"
+_puller_fixture = r"""
+#include <array>
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#include <stdexcept>
+#include <string>
+using u32 = std::uint32_t;
+#define LOG_ERROR(...) do {} while (0)
+struct Channel { bool native{}; };
+namespace Service::Nvidia::Devices {
+struct NativeGpuChannelRegistry {
+    static NativeGpuChannelRegistry& Instance() { static NativeGpuChannelRegistry r; return r; }
+    bool IsNative(const Channel* channel) const { return channel->native; }
+};
+}
+struct Rasterizer {
+    unsigned references{}, idle{}, invalidations{}, fences{};
+    void SignalReference() { ++references; }
+    void WaitForIdle() { ++idle; }
+    void InvalidateGPUCache() { ++invalidations; }
+    void ReleaseFences() { ++fences; }
+};
+struct DmaPusher {
+    Channel channel_state{};
+    Rasterizer rasterizer_object{};
+    Rasterizer* rasterizer{&rasterizer_object};
+    [[noreturn]] void FailNativeSubmission(const char* reason) { throw std::runtime_error(reason); }
+};
+__ENUM__
+struct Puller {
+    struct MethodCall {u32 method, argument, subchannel;};
+    struct {std::array<u32,64> reg_array{};} regs;
+    unsigned native_exec{}, legacy_acquire{}, legacy_release{}, binds{}, fence{}, trigger{};
+    std::array<u32,4> consumed{};
+    u32 control{};
+    bool legacy_trigger{};
+    void ProcessBindMethod(DmaPusher&, const MethodCall&) { ++binds; }
+    void ProcessFenceActionMethod(DmaPusher&) { ++fence; }
+    void ProcessSemaphoreTriggerMethod(DmaPusher&) { ++trigger; }
+    void ProcessSemaphoreAcquire(DmaPusher&) { ++legacy_acquire; }
+    void ProcessSemaphoreRelease(DmaPusher&) { ++legacy_release; }
+    void ProcessNativeSemaphoreExecute(DmaPusher&,u32 v,bool legacy=false) {
+        ++native_exec; control=v; legacy_trigger=legacy;
+        for (u32 n=0;n<4;++n) consumed[n]=regs.reg_array[(legacy ? 4 : 0x17)+n];
+    }
+    void CallPullerMethod(DmaPusher&,const MethodCall&);
+};
+__METHOD__
+int main() {
+    Puller p; DmaPusher d; d.channel_state.native=true;
+    for (u32 n=0;n<4;++n) {
+        p.CallPullerMethod(d,{0x17+n,0x100+n,2});
+        assert(p.regs.reg_array[0x17+n]==0x100+n);
+        assert(p.native_exec==0 && p.legacy_acquire==0 && p.legacy_release==0);
+    }
+    p.CallPullerMethod(d,{0x1b,1,2});
+    assert(p.native_exec==1 && p.control==1);
+    for (u32 n=0;n<4;++n) assert(p.consumed[n]==0x100+n);
+    assert(!p.legacy_trigger);
+    p.CallPullerMethod(d,{4,0x12,6});
+    p.CallPullerMethod(d,{5,0x3450,6});
+    p.CallPullerMethod(d,{6,0x789,6});
+    p.CallPullerMethod(d,{7,0x1000002,6});
+    assert(p.native_exec==2 && p.legacy_trigger && p.control==0x1000002);
+    assert(p.consumed[0]==0x12 && p.consumed[1]==0x3450 &&
+           p.consumed[2]==0x789 && p.consumed[3]==0x1000002);
+    for (u32 n=0;n<4;++n) assert(p.regs.reg_array[0x17+n]==0x100+n);
+    for (u32 method: {0x1u,0x8u,0x16u,0x1fu,0x20u,0x21u}) {
+        bool rejected=false;
+        try { p.CallPullerMethod(d,{method,0,2}); }
+        catch(const std::runtime_error& e) {
+            char expected[112]{};
+            std::snprintf(expected,sizeof(expected),"Native GPFIFO puller method unsupported: method=0x%x sub=2",method);
+            rejected=std::string(e.what())==expected;
+        }
+        assert(rejected);
+    }
+    assert(p.native_exec==2 && p.trigger==0);
+    // C76F MEM_OP_A/C only store controls; MEM_OP_D executes the selected
+    // operation. Every documented L2/TLB operation is one host cache flush
+    // plus one fence retirement; unknown operations stay refused.
+    p.CallPullerMethod(d,{0xa,0x1234,2});
+    p.CallPullerMethod(d,{0xc,0x5678,2});
+    assert(d.rasterizer_object.invalidations==0 && d.rasterizer_object.fences==0);
+    for (u32 op: {0x05u,0x09u,0x0au,0x0bu,0x0du,0x0eu,0x0fu,0x10u,0x15u,0x16u}) {
+        const unsigned inv=d.rasterizer_object.invalidations, fen=d.rasterizer_object.fences;
+        p.CallPullerMethod(d,{0xd,op<<27,2});
+        assert(d.rasterizer_object.invalidations==inv+1 && d.rasterizer_object.fences==fen+1);
+    }
+    {
+        bool rejected=false;
+        try { p.CallPullerMethod(d,{0xd,0x1bu<<27,2}); }
+        catch(const std::runtime_error& e) {
+            rejected=std::string(e.what()).find("arg=0xd8000000")!=std::string::npos;
+        }
+        assert(rejected);
+        assert(d.rasterizer_object.invalidations==10 && d.rasterizer_object.fences==10);
+    }
+    d.channel_state.native=false;
+    for (u32 n=0;n<3;++n) p.CallPullerMethod(d,{0x17+n,0x200+n,2});
+    p.CallPullerMethod(d,{0x1a,0x555,2});
+    p.CallPullerMethod(d,{0x1b,0x666,2});
+    assert(p.native_exec==2 && p.legacy_acquire==1 && p.legacy_release==1);
+    p.CallPullerMethod(d,{0x7,0,2});
+    assert(p.trigger==1);
+    std::puts("NS2_NATIVE_SEMAPHORE_HOST_DISPATCH_CPP_PASS");
+}
+""".replace("__ENUM__",_puller_enum).replace("__METHOD__",_puller_method)
+with _puller_tempfile.TemporaryDirectory(prefix="encore-native-sem-host-dispatch-") as directory:
+    src=_PullerPath(directory)/"puller.cpp"; src.write_text(_puller_fixture)
+    n=0
+    for compiler in ("g++","clang++"):
+        if not _puller_shutil.which(compiler): continue
+        for platform in ("linux", "ps5"):
+            out=_PullerPath(directory)/(compiler.replace("+","p")+"-"+platform)
+            defines=["-DPS5_NATIVE=1"] if platform=="ps5" else []
+            proc=_puller_subprocess.run([compiler,"-std=c++20","-O1","-Wall","-Wextra","-Werror",
+                "-fsanitize=undefined","-fno-sanitize-recover=all",*defines,str(src),"-o",str(out)],
+                capture_output=True,text=True,timeout=60)
+            assert proc.returncode==0,(compiler,platform,proc.stderr[-4000:])
+            executed=_puller_subprocess.run([str(out)],capture_output=True,text=True,timeout=10)
+            assert executed.returncode==0,(compiler,platform,executed.stderr[-4000:])
+            assert "NS2_NATIVE_SEMAPHORE_HOST_DISPATCH_CPP_PASS" in executed.stdout
+            print("NS2_NATIVE_SEMAPHORE_HOST_DISPATCH_PLATFORM_PASS",compiler,platform)
+        n+=1
+    assert n>0
+print("NS2_NATIVE_SEMAPHORE_HOST_DISPATCH_HOST_PASS compilers=",n,"platforms=2 PS5_GAMEPLAY=NOT_TESTED")

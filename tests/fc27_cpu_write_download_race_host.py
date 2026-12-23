@@ -600,6 +600,7 @@ struct Runtime {
 template<class P>struct BufferCache {
  static constexpr bool USE_MEMORY_MAPS=true,IS_OPENGL=false;
  u64 total_used_memory=100,critical_memory=200,frame_tick=200;
+ BufferId inline_buffer_id=~BufferId{0};
  Lru lru_cache;std::vector<Buffer> slot_buffers;Tracker memory_tracker;Ranges gpu_modified_ranges;Runtime runtime;
  unsigned deletes=0,legacy=0,landed=0,protected_writes=0;u64 landed_bytes=0;
  void Add(u64 a,u64 n,bool dirty){auto id=slot_buffers.size();slot_buffers.push_back({a,n});lru_cache.ids.push_back(id);if(dirty){memory_tracker.pages.ranges.emplace_back(a,a+n);gpu_modified_ranges.ranges.emplace_back(a,a+n);}}
@@ -619,6 +620,16 @@ int main(){
  assert(c.legacy==3&&c.runtime.waits==0);
 #endif
  assert(c.gpu_modified_ranges.ranges.empty());}
+ // Inline host index allocation overlaps these guest-address numbers only
+ // in the metadata fixture. Retirement must not download or clear RAM.
+ {BufferCache<int> c;c.Add(0,0x10000,false);c.inline_buffer_id=0;
+ c.memory_tracker.pages.ranges={{0x2000,0x3000}};
+ c.gpu_modified_ranges.ranges=c.memory_tracker.pages.ranges;
+ c.RunGarbageCollector();
+ assert(c.deletes==1&&c.legacy==0&&c.runtime.waits==0&&c.runtime.allocs==0);
+ assert(c.landed==0&&c.gpu_modified_ranges.ranges.size()==1&&
+        c.gpu_modified_ranges.ranges[0].first==0x2000&&
+        c.memory_tracker.pages.ranges==c.gpu_modified_ranges.ranges);}
 #ifdef PS5_NATIVE
  {BufferCache<int> c;for(unsigned i=1;i<=3;++i)c.Add(i*0x1000,0x1000,false);c.RunGarbageCollector();assert(c.deletes==3&&c.runtime.waits==0&&c.runtime.allocs==0);}
  {BufferCache<int> c;c.Add(0x1000,0x1000,true);c.runtime.alloc_fail=true;c.RunGarbageCollector();assert(c.deletes==0&&c.runtime.waits==0&&c.gpu_modified_ranges.ranges.size()==1&&c.memory_tracker.pages.ranges.size()==1);c.runtime.alloc_fail=false;c.RunGarbageCollector();assert(c.deletes==1&&c.landed==1);}

@@ -314,6 +314,10 @@ Result IHidServer::CreateAppletResource(OutInterface<IAppletResource> out_applet
 
     LOG_DEBUG(Service_HID, "called, applet_resource_user_id={}, result={:#x}", aruid.pid,
               result.raw);
+    if (result.IsError()) {
+        LOG_WARNING(Service_HID, "EDEN_HID_APPLET_CREATE_FAILURE aruid={:#x} result={:#x}",
+                    aruid.pid, result.raw);
+    }
 
     *out_applet_resource = std::make_shared<IAppletResource>(system, resource_manager, aruid.pid);
     R_SUCCEED();
@@ -399,11 +403,12 @@ Result IHidServer::GetXpadIds(Out<u64> out_count,
     LOG_DEBUG(Service_HID, "called");
 
     // This function has been hardcoded since 10.0.0+
-    out_basic_pad_ids[0] = 0;
-    out_basic_pad_ids[1] = 1;
-    out_basic_pad_ids[2] = 2;
-    out_basic_pad_ids[3] = 3;
-    *out_count = 4;
+    // The guest picks the size of the output buffer, so only fill what fits.
+    const u64 count = std::min<u64>(out_basic_pad_ids.size(), 4);
+    for (u64 i = 0; i < count; i++) {
+        out_basic_pad_ids[i] = static_cast<u32>(i);
+    }
+    *out_count = count;
     R_SUCCEED();
 }
 

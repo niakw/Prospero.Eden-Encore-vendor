@@ -88,6 +88,14 @@ void Fermi2D::Blit() {
         UNIMPLEMENTED_MSG("Fermi2D copy with unbound render-target format");
         return;
     }
+    // Copies cannot infer a physical pixel size from an undecodable format.
+    const auto src_pixel_format =
+        VideoCore::Surface::TryPixelFormatFromRenderTargetFormat(regs.src.format);
+    const auto dst_pixel_format =
+        VideoCore::Surface::TryPixelFormatFromRenderTargetFormat(regs.dst.format);
+    if (!src_pixel_format || !dst_pixel_format) {
+        return;
+    }
     // Pitch-linear arrays select a layer by advancing the base address.
     // NV50 depth-tiled 3D destinations instead use DST_LAYER. Support only
     // that hardware-defined destination case; source depth-tiling remains
@@ -133,7 +141,21 @@ void Fermi2D::Blit() {
     const auto& args = regs.pixels_from_memory;
     constexpr s64 null_derivative = 1ULL << 32;
     Surface src = regs.src;
-    const auto bytes_per_pixel = BytesPerBlock(PixelFormatFromRenderTargetFormat(src.format));
+    const auto bytes_per_pixel = BytesPerBlock(*src_pixel_format);
+    // Reject empty backing surfaces before either GPU delegation or software
+    // conversion. A pitch-linear width register may exceed the row pitch;
+    // preserve that supported alignment path, but require one complete pixel.
+    const auto valid_surface = [](const Surface& surface, u32 bpp) {
+        return bpp != 0 && surface.height != 0 &&
+               (surface.linear == MemoryLayout::Pitch ? surface.pitch >= bpp
+                                                      : surface.width != 0);
+    };
+    const auto dst_bytes_per_pixel = BytesPerBlock(*dst_pixel_format);
+    if (!valid_surface(src, bytes_per_pixel) ||
+        !valid_surface(regs.dst, dst_bytes_per_pixel) ||
+        args.dst_width == 0 || args.dst_height == 0) {
+        return;
+    }
     const bool delegate_to_gpu = src.width > 512 && src.height > 512 && bytes_per_pixel <= 8 &&
                                  src.format != regs.dst.format;
 

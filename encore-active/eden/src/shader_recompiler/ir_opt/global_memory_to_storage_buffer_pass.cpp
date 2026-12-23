@@ -383,15 +383,18 @@ std::optional<StorageBufferAddr> Track(
     }};
     // A value returned by a global memory operation can name a different
     // storage buffer. Do not select the descriptor used to read that value.
-    // The resolver is applied to the root and every operand, before the
+    // Nor follow a 1-bit value (a comparison, a select's condition): it decides
+    // which value the address takes, and a word it compares is no part of the
+    // address. The resolver is applied to the root and every operand, before the
     // shared exhausted-subgraph cache, in both bias domains.
-    const auto stop_at_memory = [](IR::Value operand) {
-        if (!operand.IsImmediate() && IsGlobalMemory(*operand.InstRecursive())) {
+    const auto stop_at_memory_or_bool = [](IR::Value operand) {
+        if (!operand.IsImmediate() &&
+            (IsGlobalMemory(*operand.InstRecursive()) || operand.Type() == IR::Type::U1)) {
             return IR::Value{};
         }
         return operand;
     };
-    return BreadthFirstSearchPruned(value, pred, exhausted, stop_at_memory);
+    return BreadthFirstSearchPruned(value, pred, exhausted, stop_at_memory_or_bool);
 }
 
 /// Collects the storage buffer used by a global memory instruction and the instruction itself
@@ -590,10 +593,7 @@ void GlobalMemoryToStorageBufferPass(IR::Program& program, const HostTranslateIn
     }
     // Do not partially populate reflection or rewrite IR when the complete
     // storage set cannot fit the host's descriptor budget.
-    size_t limit = Info::MAX_SSBOS;
-    if (host_info.max_descriptor_set_storage_buffers != 0) {
-        limit = (std::min)(limit, static_cast<size_t>(host_info.max_descriptor_set_storage_buffers));
-    }
+    const size_t limit = host_info.StorageBufferLimit(static_cast<u32>(Info::MAX_SSBOS));
     if (info.set.size() > limit || !program.info.storage_buffers_descriptors.empty()) {
         throw NotImplementedException("Global storage reflection exceeds stage capacity or is already populated");
     }
@@ -617,13 +617,14 @@ void GlobalMemoryToStorageBufferPass(IR::Program& program, const HostTranslateIn
     }
 }
 
-std::vector<u32> JoinStorageInfo(Info& base, Info& source) {
-    base.requires_coherent_global_memory |= source.requires_coherent_global_memory;
-    auto& descriptors = base.storage_buffers_descriptors;
-    const auto checked_count = [](const auto& list) {
+std::vector<u32> JoinStorageInfo(Info& base, Info& source, u32 limit) {
+    limit = (std::min)(limit, static_cast<u32>(Info::MAX_SSBOS));
+    // Validate the complete merged layout before publishing any reflection.
+    auto descriptors = base.storage_buffers_descriptors;
+    const auto checked_count = [limit](const auto& list) {
         u32 count{};
         for (const auto& descriptor : list) {
-            if (!descriptor.count || descriptor.count > Info::MAX_SSBOS - count) {
+            if (!descriptor.count || descriptor.count > limit - count) {
                 throw NotImplementedException("Invalid dual vertex SSBO layout");
             }
             count += descriptor.count;
@@ -645,7 +646,7 @@ std::vector<u32> JoinStorageInfo(Info& base, Info& source) {
             }
             it->is_written |= desc.is_written;
         } else {
-            if (desc.count > Info::MAX_SSBOS - count) {
+            if (desc.count > limit - count) {
                 throw NotImplementedException("Dual vertex SSBO layout exceeds stage capacity");
             }
             first = count;
@@ -656,6 +657,8 @@ std::vector<u32> JoinStorageInfo(Info& base, Info& source) {
             bindings.push_back(first + element);
         }
     }
+    base.storage_buffers_descriptors = std::move(descriptors);
+    base.requires_coherent_global_memory |= source.requires_coherent_global_memory;
     return bindings;
 }
 

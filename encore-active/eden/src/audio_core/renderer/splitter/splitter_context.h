@@ -105,7 +105,14 @@ public:
      * @param input         - Input buffer with the new info,
      *                        expected to point to a InParameterHeader.
      */
-    bool Update(const u8* input);
+    bool Update(const u8* input, u32 section_size);
+
+    /**
+     * Get the number of splitters in the workbuffer.
+     *
+     * @return The number of splitters.
+     */
+    s32 GetCount() const;
 
     /**
      * Update the splitters.
@@ -116,7 +123,7 @@ public:
      * @param splitter_count - Number of splitters in the input buffer.
      * @return Number of bytes consumed in input.
      */
-    u32 UpdateInfo(const u8* input, u32 offset, u32 splitter_count);
+    u32 UpdateInfo(const u8* input, u32 offset, s32 splitter_count, u32 section_size);
 
     /**
      * Update the splitters.
@@ -128,7 +135,7 @@ public:
      * @param destination_count - Number of destinations in the input buffer.
      * @return Number of bytes consumed in input.
      */
-    u32 UpdateData(const u8* input, u32 offset, u32 destination_count);
+    u32 UpdateData(const u8* input, u32 offset, s32 destination_count, u32 section_size);
 
     /**
      * Update the state of all destinations in all splitters.
@@ -141,7 +148,8 @@ public:
      * @param out_info    - Splitter to recompose.
      * @param info_header - Input parameters containing new destination ids.
      */
-    void RecomposeDestination(SplitterInfo& out_info, const SplitterInfo::InParameter* info_header);
+    bool RecomposeDestination(SplitterInfo& out_info,
+                              const SplitterInfo::InParameter* info_header);
 
     /**
      * Old calculation for destinations, this is the thing the splitter bug fixes.

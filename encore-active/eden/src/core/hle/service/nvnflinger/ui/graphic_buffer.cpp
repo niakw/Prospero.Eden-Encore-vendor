@@ -21,16 +21,43 @@ GraphicBuffer::GraphicBuffer(Service::Nvidia::NvCore::NvMap& nvmap,
                              std::shared_ptr<NvGraphicBuffer> buffer)
     : NvGraphicBuffer(GetBuffer(buffer)), m_nvmap(std::addressof(nvmap)) {
     if (this->BufferId() > 0) {
-        m_nvmap->DuplicateHandle(this->BufferId(), true);
-        m_nvmap->PinHandle(this->BufferId(), false);
+        // Acquire the source NVDRV session BEFORE a duplicate or pin. Without
+        // this lease, guest FD teardown may unregister the ASID while the
+        // compositor still reads a mapped GraphicBuffer.
+        const auto session = m_nvmap->RetainHandleSession(this->BufferId());
+        if (!session) return;
+        m_session_id = *session;
+        m_has_session_lease = true;
+        // DuplicateHandle's legacy void API conceals a failed duplicate.
+        // Acquire the exact handle under its own mutex before pinning. Never
+        // unpin/free another owner's count if this acquisition fails.
+        bool duplicated = false;
+        if (const auto handle = m_nvmap->GetHandle(this->BufferId())) {
+            duplicated = handle->Duplicate(true) == Nvidia::NvResult::Success;
+        }
+        if (!duplicated) {
+            return;
+        }
+        if (!m_nvmap->PinHandle(this->BufferId(), false)) {
+            // The duplicate succeeded but mapping did not. Roll it back
+            // exactly once; the destructor has no ownership to release.
+            (void)m_nvmap->FreeHandle(this->BufferId(), true);
+            return;
+        }
+        m_has_nvmap_pin = true;
     }
 }
 
 GraphicBuffer::~GraphicBuffer() {
-    if (m_nvmap != nullptr && this->BufferId() > 0) {
+    if (m_has_nvmap_pin) {
         m_nvmap->UnpinHandle(this->BufferId());
-        m_nvmap->FreeHandle(this->BufferId(), true);
+        (void)m_nvmap->FreeHandle(this->BufferId(), true);
     }
+    // Always drop the lease, including failed duplicate/pin admission.
+    // Final ASID and process teardown must happen after the last unpin,
+    // internal duplicate release, and guest device-memory unlock.
+    if (m_has_session_lease)
+        m_nvmap->ReleaseHandleSession(m_session_id);
 }
 
 } // namespace Service::android

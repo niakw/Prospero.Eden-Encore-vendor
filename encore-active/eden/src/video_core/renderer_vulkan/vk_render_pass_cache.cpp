@@ -146,7 +146,7 @@ VkRenderPass RenderPassCache::Get(const RenderPassKey& key) {
         2 * std::tuple_size_v<decltype(RenderPassKey::color_formats)> + 2;
     boost::container::static_vector<VkAttachmentDescription, MAX_ATTACHMENTS> descriptions;
     std::array<VkAttachmentReference, 8> references{};
-    u32 num_attachments{};
+    const u32 num_attachments = key.ColorAttachmentCount();
     u32 num_colors{};
     for (size_t index = 0; index < key.color_formats.size(); ++index) {
         const PixelFormat format{key.color_formats[index]};
@@ -164,7 +164,6 @@ VkRenderPass RenderPassCache::Get(const RenderPassKey& key) {
                                                      : VK_ATTACHMENT_STORE_OP_STORE;
             descriptions.push_back(
                 AttachmentDescription(*device, format, key.samples, load_op, store_op));
-            num_attachments = static_cast<u32>(index + 1);
             ++num_colors;
         }
     }

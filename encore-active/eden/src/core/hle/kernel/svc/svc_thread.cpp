@@ -88,8 +88,16 @@ Result CreateThread(Core::System& system, Handle* out_handle, u64 entry_point, u
     // Add the thread to the handle table.
     R_TRY(process.GetHandleTable().Add(system.Kernel(), out_handle, thread));
 
-    // Pass the thread handle to the thread local region.
-    process.GetMemory().Write32(GetInteger(thread->GetTlsAddress()) + 0x110, *out_handle);
+    // Horizon's newer TLS+0x110 current-thread handle overlaps the pointer
+    // slot used by legacy libnx NRO TLS destructors (index 1). In an untitled
+    // NS1 homebrew, inserting *out_handle here makes the guest load a kernel
+    // handle as a heap pointer on its freshly-created worker thread. Keep the
+    // handle in the SVC output; this extra TLS publication is only needed by
+    // titled applications and NS2/libounce. Match the main-thread contract
+    // in KProcess::Run, not a game-specific exception.
+    if (process.IsSwitch2() || !process.IsApplication() || process.GetProgramId() != 0) {
+        process.GetMemory().Write32(GetInteger(thread->GetTlsAddress()) + 0x110, *out_handle);
+    }
 
     R_SUCCEED();
 }

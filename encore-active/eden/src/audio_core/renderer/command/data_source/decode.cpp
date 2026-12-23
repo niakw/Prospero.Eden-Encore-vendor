@@ -4,6 +4,7 @@
 // SPDX-FileCopyrightText: Copyright 2022 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
 #include <array>
 #include <vector>
 
@@ -222,11 +223,32 @@ void DecodeFromWaveBuffers(Core::Memory::Memory& memory, const DecodeFromWaveBuf
         consumed++;
     };
     auto& voice_state{*args.voice_state};
+    if (args.sample_format == SampleFormat::Adpcm) {
+        if (args.data_size != sizeof(AdpcmCoefficients)) {
+            return;
+        }
+        for (u32 i = 0; i < MaxWaveBuffers && i < args.wave_buffers.size(); ++i) {
+            const auto& wavebuffer = args.wave_buffers[i];
+            if (voice_state.wave_buffer_valid[i] && wavebuffer.context != 0 &&
+                wavebuffer.context_size != sizeof(VoiceState::AdpcmContext)) {
+                return;
+            }
+        }
+    }
+
     auto remaining_sample_count{args.sample_count};
     auto fraction{voice_state.fraction};
 
     const auto sample_rate_ratio{Common::FixedPoint<49, 15>(
         (f32)args.source_sample_rate / (f32)args.target_sample_rate * (f32)args.pitch)};
+
+    // The guest sets the voice's pitch unvalidated; a pitch of 0 makes the
+    // ratio zero, and the max_remaining_sample_count division below would
+    // divide by it. Such a voice produces no samples.
+    if (sample_rate_ratio.to_raw() == 0) {
+        return;
+    }
+
     const auto size_required{fraction + remaining_sample_count * sample_rate_ratio};
 
     if (size_required < 0) {
@@ -284,7 +306,8 @@ void DecodeFromWaveBuffers(Core::Memory::Memory& memory, const DecodeFromWaveBuf
 
             auto& wavebuffer = args.wave_buffers[wavebuffer_index];
             if (offset == 0 && args.sample_format == SampleFormat::Adpcm && wavebuffer.context != 0) {
-                memory.ReadBlockUnsafe(wavebuffer.context, &voice_state.adpcm_context, wavebuffer.context_size);
+                memory.ReadBlockUnsafe(wavebuffer.context, &voice_state.adpcm_context,
+                                       sizeof(voice_state.adpcm_context));
             }
 
             auto start_offset{wavebuffer.start_offset};
@@ -326,7 +349,8 @@ void DecodeFromWaveBuffers(Core::Memory::Memory& memory, const DecodeFromWaveBuf
 
             case SampleFormat::Adpcm: {
                 decode_arg.adpcm_context = &voice_state.adpcm_context;
-                memory.ReadBlockUnsafe(args.data_address, &decode_arg.coefficients, args.data_size);
+                memory.ReadBlockUnsafe(args.data_address, decode_arg.coefficients.data(),
+                                       sizeof(decode_arg.coefficients));
                 samples_decoded = DecodeAdpcm( memory, {&temp_buffer[temp_buffer_pos], TempBufferSize - temp_buffer_pos}, decode_arg);
             } break;
 

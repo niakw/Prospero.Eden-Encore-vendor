@@ -50,6 +50,7 @@ void ThreadManager::RunWorker(VideoCore::RendererBase& renderer, Core::Frontend:
                 // submission; retry without blocking the command queue.
                 scheduler.ResumePendingNative(system.GPU());
                 if (!state.queue.TryPop(next)) {
+                    renderer.ReadRasterizer()->CommitSyncOperations();
 #ifdef PS5_NATIVE
                     Eden::LoadingTick(renderer, true);
 #endif
@@ -59,13 +60,19 @@ void ThreadManager::RunWorker(VideoCore::RendererBase& renderer, Core::Frontend:
 #ifdef PS5_NATIVE
             } else if (Eden::LoadingTick(renderer, false)) {
                 if (!state.queue.TryPop(next)) {
+                    renderer.ReadRasterizer()->CommitSyncOperations();
                     Eden::LoadingTick(renderer, true);
                     std::this_thread::sleep_for(std::chrono::milliseconds(1));
                     continue;
                 }
 #endif
             } else {
-                state.queue.PopWait(next, stop_token);
+                if (!state.queue.TryPop(next)) {
+                    // No later command can retire unfenced SyncOperation
+                    // releases while the whole GPU queue is asleep.
+                    renderer.ReadRasterizer()->CommitSyncOperations();
+                    state.queue.PopWait(next, stop_token);
+                }
             }
             if (stop_token.stop_requested()) {
                 break;

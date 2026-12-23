@@ -12,6 +12,7 @@
 #include <memory>
 #include <mutex>
 #include <span>
+#include <stop_token>
 #include <string>
 #include <vector>
 
@@ -141,6 +142,12 @@ enum class SystemResultStatus : u32 {
     ErrorLoader,         ///< The base for loader errors (too many to repeat)
 };
 
+/// Whether UnstallApplication resumes the guest after a stall: not while it is paused (the
+/// frontend's Pause), nor once shutdown has requested its stop (System::StopToken).
+[[nodiscard]] constexpr bool ResumesAfterStall(bool paused, bool stop_requested) {
+    return !paused && !stop_requested;
+}
+
 class System {
 public:
     using CurrentBuildProcessID = std::array<u8, 0x20>;
@@ -190,6 +197,11 @@ public:
 
     std::unique_lock<std::mutex> StallApplication();
     void UnstallApplication();
+
+    /// Requested when emulation shuts down (ShutdownMainProcess, once the guest is told to stop and
+    /// before the services are closed): a host wait inside a service call that would otherwise
+    /// block their close gives up on it.
+    [[nodiscard]] std::stop_token StopToken() const;
 
     void NotifyNVDECChannelOpen(u64 process_id);
     void NotifyNVDECChannelClose(u64 process_id);

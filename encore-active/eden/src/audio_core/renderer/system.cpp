@@ -115,7 +115,7 @@ Result System::Initialize(const AudioRendererParameterInternal& params,
         return Service::Audio::ResultInsufficientBuffer;
     }
 
-    if (process_handle_ == 0) {
+    if (process_handle_ == 0 || transfer_memory == nullptr) {
         return Service::Audio::ResultInvalidHandle;
     }
 
@@ -431,6 +431,9 @@ void System::Finalize() {
 
 void System::Start() {
     std::scoped_lock l{lock};
+    if (!initialized) {
+        return;
+    }
     frames_elapsed = 0;
     state = State::Started;
     active = true;
@@ -451,7 +454,17 @@ void System::Stop() {
 Result System::Update(std::span<const u8> input, std::span<u8> performance, std::span<u8> output) {
     std::scoped_lock l{lock};
 
+    // Renderer::Initialize ignores the result of System::Initialize, so a rejected open (bad
+    // revision, buffer too small) still leaves a session the guest can call into.
+    if (!initialized) {
+        return Service::Audio::ResultOperationFailed;
+    }
+
     const auto start_time{core.CoreTiming().GetGlobalTimeNs().count()};
+    // InfoUpdater writes its header into output and reads its header from input.
+    if (input.size() < 0x40 || output.size() < 0x40) {
+        return Service::Audio::ResultInvalidUpdateInfo;
+    }
     std::memset(output.data(), 0, output.size());
 
     InfoUpdater info_updater(input, output, process_handle, behavior);
@@ -592,6 +605,13 @@ void System::SendCommandToDsp() {
         if (active) {
             terminate_event.Reset();
             const auto remaining_command_count{audio_renderer.GetRemainCommandCount(session_id)};
+            // Suspended under a library applet: its voices hold where they are. Rendering on,
+            // looped ones droned for as long as the applet was open.
+            if (remaining_command_count == 0 && process_handle->IsSuspended()) {
+                audio_renderer.SetSuspended(session_id);
+                adsp_rendered_event->Signal(core.Kernel());
+                return;
+            }
             u64 command_size{0};
 
             if (remaining_command_count) {
@@ -789,6 +809,13 @@ u32 System::DropVoices(CommandBuffer& command_buffer, u32 estimated_process_time
         }
 
         if (node_id_type != 1) {
+            break;
+        }
+
+        // The voice index within the node id originates from the guest's voice
+        // parameters; bound it before indexing the voice context, whose getter
+        // only logs on overflow.
+        if (node_id_base >= voice_context.GetCount()) {
             break;
         }
 

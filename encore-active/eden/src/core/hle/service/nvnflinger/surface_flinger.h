@@ -36,6 +36,9 @@ public:
     ~SurfaceFlinger();
 
     void AddDisplay(u64 display_id);
+    // Called only during the final VI service teardown. In the native PS5
+    // Core::System owner, gpu_core.reset() precedes services.reset().
+    void MarkGpuRetiredForServiceTeardown();
     void RemoveDisplay(u64 display_id);
     bool ComposeDisplay(s32* out_swap_interval, f32* out_compose_speed_scale, u64 display_id);
 
@@ -70,6 +73,7 @@ private:
     std::shared_ptr<Nvidia::Module> nvdrv;
     s32 disp_fd;
     HardwareComposer m_composer;
+    bool m_gpu_retired_for_service_teardown{};
 };
 
 } // namespace Service::Nvnflinger

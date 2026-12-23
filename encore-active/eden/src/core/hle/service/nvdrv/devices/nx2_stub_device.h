@@ -3,6 +3,7 @@
 #pragma once
 #include <algorithm>
 #include <array>
+#include <cstdio>
 #include <functional>
 #include <cstring>
 #include <mutex>
@@ -20,12 +21,18 @@ public:
     using TsgChannelVerifier = std::function<bool(NvCore::SessionId, DeviceFD)>;
     using TsgChannelController =
         std::function<NvResult(NvCore::SessionId, DeviceFD, bool)>;
+    using TsgChannelClaimer = std::function<bool(NvCore::SessionId, DeviceFD)>;
+    using TsgChannelReleaser = std::function<void(NvCore::SessionId, DeviceFD)>;
     explicit nx2_stub_device(Core::System& system_, std::string name_,
                              TsgChannelVerifier verify_channel_ = {},
-                             TsgChannelController control_channel_ = {})
+                             TsgChannelController control_channel_ = {},
+                             TsgChannelClaimer claim_channel_ = {},
+                             TsgChannelReleaser release_channel_ = {})
         : nvdevice{system_}, name{std::move(name_)},
           verify_channel{std::move(verify_channel_)},
-          control_channel{std::move(control_channel_)} {}
+          control_channel{std::move(control_channel_)},
+          claim_channel{std::move(claim_channel_)},
+          release_channel{std::move(release_channel_)} {}
     NvResult Ioctl1(DeviceFD fd, Ioctl command, std::span<const u8> input,
                     std::span<u8> output) override {
         return Stub(fd, command, input, output, {});
@@ -41,11 +48,32 @@ public:
     }
     void OnOpen(NvCore::SessionId session, DeviceFD fd) override {
         tsg_owner = session;
+#ifdef PS5_NATIVE
+        std::fprintf(stderr, "EDEN_NS2_TSG_OPEN name=%s fd=%d\n", name.c_str(),
+                     static_cast<int>(fd));
+#endif
         LOG_WARNING(Service_NVDRV, "(STUBBED) {} opened as fd {}", name, fd);
     }
-    void OnClose(DeviceFD) override {
+    void OnClose(DeviceFD fd) override {
+        (void)fd;
+#ifdef PS5_NATIVE
+        {
+            const std::scoped_lock trace_lock{tsg_mutex};
+            unsigned bound = 0;
+            for (const auto& member : tsg_bindings)
+                bound += member ? 1U : 0U;
+            std::fprintf(stderr,
+                         "EDEN_NS2_TSG_CLOSE name=%s fd=%d bound=%u enabled=%u\n",
+                         name.c_str(), static_cast<int>(fd), bound, tsg_enabled ? 1U : 0U);
+        }
+#endif
         (void)SetTsgEnabled(false);
         const std::scoped_lock lock{tsg_mutex};
+        if (tsg_owner && release_channel) {
+            for (const auto& member : tsg_bindings)
+                if (member)
+                    release_channel(*tsg_owner, member->channel_fd);
+        }
         tsg_bindings.fill(std::nullopt);
         tsg_enabled = false;
         tsg_interleave_level = 0;
@@ -77,6 +105,26 @@ private:
         }
         for (auto& current : tsg_bindings) {
             if (!current) {
+                // Same-process validation does not prevent two TSG sessions
+                // from claiming the SAME GPU FD. Reserve that FD atomically
+                // with its real nvhost_gpu owner before publishing a binding.
+                if (!claim_channel || !release_channel ||
+                    !claim_channel(*tsg_owner, request->channel_fd))
+                    return NvResult::InvalidState;
+                // A TSG can be enabled before its first channel is bound.
+                // Apply its committed state before publishing the association.
+                if (tsg_enabled) {
+                    if (!control_channel) {
+                        release_channel(*tsg_owner, request->channel_fd);
+                        return NvResult::InvalidState;
+                    }
+                    const auto status =
+                        control_channel(*tsg_owner, request->channel_fd, true);
+                    if (status != NvResult::Success) {
+                        release_channel(*tsg_owner, request->channel_fd);
+                        return status; // Never publish an unenabled member.
+                    }
+                }
                 current = *request;
                 std::copy(input.begin(), input.end(), output.begin());
                 return NvResult::Success;
@@ -150,9 +198,12 @@ private:
 
         const std::scoped_lock lock{tsg_mutex};
         if (HasBoundTsgChannels()) {
-            // not implemented yet on Encore: changing scheduling after bind
-            // requires a real runlist reload/preemption boundary.
-            return NvResult::NotImplemented;
+            // Lichii and EglantinePS5 accept the TSG scheduling ioctls with an
+            // input-echoing success. Encore has no real runlist reload, so it
+            // records the requested value without claiming preemption.
+            LOG_WARNING(Service_NVDRV,
+                        "(STUBBED) {} scheduling change after bind accepted: value={}",
+                        name, value);
         }
 
         if (interleave)
@@ -174,8 +225,25 @@ private:
         return NvResult::Success;
     }
 
-    NvResult TsgIoctl(Ioctl command, std::span<const u8> input,
-                      std::span<u8> output) {
+    // Lichii and EglantinePS5 serve /dev/nvhost-tsg-gpu with a logged,
+    // input-echoing success for every ioctl they do not model. Returning
+    // NotImplemented for setup or telemetry ioctls made the guest treat the
+    // TSG as unusable (MKW's Prepare Thread then dereferenced a null object).
+    NvResult EchoUnknownTsgIoctl(DeviceFD fd, Ioctl command,
+                                 std::span<const u8> input, std::span<u8> output,
+                                 std::span<u8> inline_output) {
+        LOG_WARNING(Service_NVDRV,
+                    "(STUBBED) {} fd={} ioctl={:08X} group={:01X} command={:02X} in={:#x}",
+                    name, fd, command.raw, command.group, command.cmd, input.size());
+        // Echo the input (in/out ioctls keep their fields), zero the rest.
+        std::fill(output.begin(), output.end(), u8{0});
+        std::copy_n(input.begin(), std::min(input.size(), output.size()), output.begin());
+        std::fill(inline_output.begin(), inline_output.end(), u8{0});
+        return NvResult::Success;
+    }
+
+    NvResult TsgIoctl(DeviceFD fd, Ioctl command, std::span<const u8> input,
+                      std::span<u8> output, std::span<u8> inline_output) {
         switch (static_cast<u32>(command.raw)) {
         case 0xC0045401U: // BIND_CHANNEL: s32 channel FD
             return BindTsgChannel(input, output, false);
@@ -194,17 +262,10 @@ private:
             if (!input.empty() || !output.empty()) return NvResult::InvalidSize;
             return SetTsgEnabled(false);
         case 0x00005405U: // PREEMPT
-            // not implemented yet on Encore: requires a real GPU preemption boundary.
-            return NvResult::NotImplemented;
         case 0xC0105409U: // EVENT_ID_CTRL
-            // not implemented yet on Encore: TSG event delivery is not modeled.
-            return NvResult::NotImplemented;
         case 0xC018540CU: // READ_SINGLE_SM_ERROR_STATE
-            // not implemented yet on Encore: no per-TSG hardware SM error state exists.
-            return NvResult::NotImplemented;
         case 0xC008540DU: // Ounce SET_L2_SECTOR_PROMOTION
-            // not implemented yet on Encore: requires TSG-scoped L2 cache policy.
-            return NvResult::NotImplemented;
+            return EchoUnknownTsgIoctl(fd, command, input, output, inline_output);
         case 0xC0045402U: { // UNBIND_CHANNEL
             const auto request = DecodeNativeTsgBinding(input, false);
             if (!request || output.size() < input.size())
@@ -212,6 +273,18 @@ private:
             const std::scoped_lock lock{tsg_mutex};
             for (auto& current : tsg_bindings) {
                 if (current && current->channel_fd == request->channel_fd) {
+                    if (!tsg_owner || !release_channel || !control_channel)
+                        return NvResult::InvalidState;
+                    // Detaching an active group member must revoke its
+                    // submission right before freeing exclusive ownership.
+                    // Failed revocation leaves the binding intact for retry.
+                    if (tsg_enabled) {
+                        const auto status =
+                            control_channel(*tsg_owner, request->channel_fd, false);
+                        if (status != NvResult::Success)
+                            return status;
+                    }
+                    release_channel(*tsg_owner, request->channel_fd);
                     current.reset();
                     std::copy(input.begin(), input.end(), output.begin());
                     return NvResult::Success;
@@ -220,15 +293,13 @@ private:
             return NvResult::BadParameter;
         }
         default:
-            // Preempt, event control and post-bind runlist scheduling cannot
-            // be claimed until backed by real host GPU scheduling/events.
-            return NvResult::NotImplemented;
+            return EchoUnknownTsgIoctl(fd, command, input, output, inline_output);
         }
     }
     NvResult Stub(DeviceFD fd, Ioctl command, std::span<const u8> input,
                   std::span<u8> output, std::span<u8> inline_output) {
         if (name == "/dev/nvhost-tsg-gpu")
-            return TsgIoctl(command, input, output);
+            return TsgIoctl(fd, command, input, output, inline_output);
         LOG_WARNING(Service_NVDRV,
                     "(NOT IMPLEMENTED) {} fd={} ioctl={:08X} group={:01X} command={:02X} in={:#x}",
                     name, fd, command.raw, command.group, command.cmd, input.size());
@@ -242,6 +313,8 @@ private:
     std::string name;
     TsgChannelVerifier verify_channel;
     TsgChannelController control_channel;
+    TsgChannelClaimer claim_channel;
+    TsgChannelReleaser release_channel;
     std::mutex tsg_mutex;
     std::optional<NvCore::SessionId> tsg_owner;
     std::array<std::optional<NativeTsgBinding>, NativeGpuSubcontextCount>

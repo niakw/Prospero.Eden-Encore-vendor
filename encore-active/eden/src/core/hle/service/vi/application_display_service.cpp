@@ -9,6 +9,8 @@
 #include "core/hle/service/am/applet.h"
 #include "core/hle/service/am/applet_manager.h"
 #include "core/hle/service/am/window_system.h"
+#include <limits>
+
 #include "core/hle/service/cmif_serialization.h"
 #include "core/hle/service/nvnflinger/hos_binder_driver.h"
 #include "core/hle/service/nvnflinger/parcel.h"
@@ -28,28 +30,28 @@ IApplicationDisplayService::IApplicationDisplayService(Core::System& system_,
       m_container{std::move(container)}, m_context{system, "IApplicationDisplayService"} {
     // clang-format off
     static const FunctionInfo functions[] = {
-        {100, C<&IApplicationDisplayService::GetRelayService>, "GetRelayService"},
-        {101, C<&IApplicationDisplayService::GetSystemDisplayService>, "GetSystemDisplayService"},
-        {102, C<&IApplicationDisplayService::GetManagerDisplayService>, "GetManagerDisplayService"},
-        {103, C<&IApplicationDisplayService::GetIndirectDisplayTransactionService>, "GetIndirectDisplayTransactionService"},
-        {1000, C<&IApplicationDisplayService::ListDisplays>, "ListDisplays"},
-        {1010, C<&IApplicationDisplayService::OpenDisplay>, "OpenDisplay"},
-        {1011, C<&IApplicationDisplayService::OpenDefaultDisplay>, "OpenDefaultDisplay"},
-        {1020, C<&IApplicationDisplayService::CloseDisplay>, "CloseDisplay"},
-        {1101, C<&IApplicationDisplayService::SetDisplayEnabled>, "SetDisplayEnabled"},
-        {1102, C<&IApplicationDisplayService::GetDisplayResolution>, "GetDisplayResolution"},
-        {2020, C<&IApplicationDisplayService::OpenLayer>, "OpenLayer"},
-        {2021, C<&IApplicationDisplayService::CloseLayer>, "CloseLayer"},
-        {2030, C<&IApplicationDisplayService::CreateStrayLayer>, "CreateStrayLayer"},
-        {2031, C<&IApplicationDisplayService::DestroyStrayLayer>, "DestroyStrayLayer"},
-        {2101, C<&IApplicationDisplayService::SetLayerScalingMode>, "SetLayerScalingMode"},
-        {2102, C<&IApplicationDisplayService::ConvertScalingMode>, "ConvertScalingMode"},
-        {2103, C<&IApplicationDisplayService::Cmd2103>, "Cmd2103"},
-        {2450, C<&IApplicationDisplayService::GetIndirectLayerImageMap>, "GetIndirectLayerImageMap"},
-        {2451, C<&IApplicationDisplayService::GetIndirectLayerImageCropMap>, "GetIndirectLayerImageCropMap"},
-        {2460, C<&IApplicationDisplayService::GetIndirectLayerImageRequiredMemoryInfo>, "GetIndirectLayerImageRequiredMemoryInfo"},
-        {5202, C<&IApplicationDisplayService::GetDisplayVsyncEvent>, "GetDisplayVsyncEvent"},
-        {5203, C<&IApplicationDisplayService::GetDisplayVsyncEvent>, "GetDisplayVsyncEventForDebug"},
+        {100, D<&IApplicationDisplayService::GetRelayService>, "GetRelayService"},
+        {101, D<&IApplicationDisplayService::GetSystemDisplayService>, "GetSystemDisplayService"},
+        {102, D<&IApplicationDisplayService::GetManagerDisplayService>, "GetManagerDisplayService"},
+        {103, D<&IApplicationDisplayService::GetIndirectDisplayTransactionService>, "GetIndirectDisplayTransactionService"},
+        {1000, D<&IApplicationDisplayService::ListDisplays>, "ListDisplays"},
+        {1010, D<&IApplicationDisplayService::OpenDisplay>, "OpenDisplay"},
+        {1011, D<&IApplicationDisplayService::OpenDefaultDisplay>, "OpenDefaultDisplay"},
+        {1020, D<&IApplicationDisplayService::CloseDisplay>, "CloseDisplay"},
+        {1101, D<&IApplicationDisplayService::SetDisplayEnabled>, "SetDisplayEnabled"},
+        {1102, D<&IApplicationDisplayService::GetDisplayResolution>, "GetDisplayResolution"},
+        {2020, D<&IApplicationDisplayService::OpenLayer>, "OpenLayer"},
+        {2021, D<&IApplicationDisplayService::CloseLayer>, "CloseLayer"},
+        {2030, D<&IApplicationDisplayService::CreateStrayLayer>, "CreateStrayLayer"},
+        {2031, D<&IApplicationDisplayService::DestroyStrayLayer>, "DestroyStrayLayer"},
+        {2101, D<&IApplicationDisplayService::SetLayerScalingMode>, "SetLayerScalingMode"},
+        {2102, D<&IApplicationDisplayService::ConvertScalingMode>, "ConvertScalingMode"},
+        {2103, D<&IApplicationDisplayService::Cmd2103>, "Cmd2103"},
+        {2450, D<&IApplicationDisplayService::GetIndirectLayerImageMap>, "GetIndirectLayerImageMap"},
+        {2451, D<&IApplicationDisplayService::GetIndirectLayerImageCropMap>, "GetIndirectLayerImageCropMap"},
+        {2460, D<&IApplicationDisplayService::GetIndirectLayerImageRequiredMemoryInfo>, "GetIndirectLayerImageRequiredMemoryInfo"},
+        {5202, D<&IApplicationDisplayService::GetDisplayVsyncEvent>, "GetDisplayVsyncEvent"},
+        {5203, D<&IApplicationDisplayService::GetDisplayVsyncEvent>, "GetDisplayVsyncEventForDebug"},
     };
     // clang-format on
 
@@ -357,11 +359,21 @@ Result IApplicationDisplayService::GetIndirectLayerImageRequiredMemoryInfo(Out<s
                                                                            s64 width, s64 height) {
     LOG_DEBUG(Service_VI, "called width={}, height={}", width, height);
 
+    // width and height are guest data, so keep the product in unsigned 64-bit math and
+    // reject dimensions whose texture size would not fit an s64 instead of overflowing a
+    // signed multiply.
+    R_UNLESS(width > 0 && height > 0, ResultOperationFailed);
+    R_UNLESS(static_cast<u64>(width) <=
+                 static_cast<u64>((std::numeric_limits<s64>::max)() / 4) /
+                     static_cast<u64>(height),
+             ResultOperationFailed);
+    const u64 texel_count = static_cast<u64>(width) * static_cast<u64>(height);
+
     constexpr u64 base_size = 0x20000;
-    const auto texture_size = width * height * 4;
+    const u64 texture_size = texel_count * 4;
 
     *out_alignment = 0x1000;
-    *out_size = (texture_size + base_size - 1) / base_size * base_size;
+    *out_size = static_cast<s64>((texture_size + base_size - 1) / base_size * base_size);
 
     R_SUCCEED();
 }

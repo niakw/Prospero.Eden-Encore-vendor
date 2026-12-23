@@ -28,6 +28,7 @@
 #include "video_core/renderer_vulkan/vk_compute_storage_layout.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_update_descriptor.h"
+#include "video_core/shader_handle_program.h"
 #include "video_core/shader_notify.h"
 #include "video_core/vulkan_common/vulkan_device.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
@@ -155,8 +156,19 @@ ComputePipeline::ComputePipeline(const Device& device_, Scheduler& scheduler, vk
         }
     }
 
-    auto func{[this, shader_notify, pipeline_statistics] {
+    auto func{[this, shader_notify, pipeline_statistics
 #ifdef PS5_NATIVE
+               , counted_first_use = (thread_worker != nullptr)
+#endif
+               ] {
+#ifdef PS5_NATIVE
+        // The GPU FIFO may claim RunBuild() while the original shader worker
+        // merely observes a claimed task. Keep compute in the priority
+        // backlog until the ACTUAL builder finishes or fails.
+        SCOPE_EXIT {
+            if (counted_first_use)
+                pending_first_use_compute_builds.fetch_sub(1, std::memory_order_release);
+        };
         ::Eden::Performance::ProbeSchedulerOnce("VkPipelineBuilder");
 #endif
         // The Vulkan worker may throw before/after vkCreateComputePipelines;
@@ -233,10 +245,11 @@ ComputePipeline::ComputePipeline(const Device& device_, Scheduler& scheduler, vk
 #ifdef PS5_NATIVE
         pending_first_use_compute_builds.fetch_add(1, std::memory_order_release);
         try {
-            thread_worker->QueueWork([this] {
-                SCOPE_EXIT {
-                    pending_first_use_compute_builds.fetch_sub(1, std::memory_order_release);
-                };
+            thread_worker->QueueWork([this, lease = build_queue_lifetime] {
+                std::scoped_lock lock{lease->mutex};
+                // The GPU FIFO may have built the compute pipeline and
+                // freed its owner while this shader-work ticket was queued.
+                if (lease->destroyed) return;
                 RunBuild();
             });
         } catch (...) {
@@ -253,6 +266,27 @@ ComputePipeline::ComputePipeline(const Device& device_, Scheduler& scheduler, vk
 #endif
         RunBuild();
     }
+}
+
+ComputePipeline::~ComputePipeline() {
+    // All backends can have a queued asynchronous Vulkan builder. Join its
+    // publication before destroying shader modules and pipeline layouts.
+    // The native path additionally needs to retire a stale worker ticket.
+    // Unlike inline pipelines, the native queued first-use path can still
+    // have an unclaimed worker callback when the cache evicts this object.
+    // Wait for its actual Vulkan builder, then close the worker lease.
+    if (!is_built.load(std::memory_order_acquire)) {
+        std::unique_lock lock{build_mutex};
+        build_condvar.wait(lock, [this] {
+            return is_built.load(std::memory_order_acquire);
+        });
+    }
+#ifdef PS5_NATIVE
+    {
+        std::scoped_lock lock{build_queue_lifetime->mutex};
+        build_queue_lifetime->destroyed = true;
+    }
+#endif
 }
 
 void ComputePipeline::RunBuild() {
@@ -302,6 +336,83 @@ bool ComputePipeline::Configure(Tegra::Engines::KeplerCompute& kepler_compute,
         max_storage_slots,
         [](u32, u32, u32, bool) { return true; });
     if (!valid_storage_layout) return false;
+    // QMD and shader reflection both originate in guest input. A release
+    // ASSERT does not protect the const-buffer array or a variable bit shift
+    // in the actual texture/image handle reader. Validate each descriptor
+    // BEFORE reserving queue slots or binding any writable guest resources.
+    const auto& qmd{kepler_compute.launch_description};
+    const auto& cbufs{qmd.const_buffer_config};
+    // Shader reflection describes a whole handle array, not proof that its
+    // guest CBUF words are mapped. Check the exact first-through-last span
+    // before issuing any 32-bit GMMU read or publishing a descriptor.
+    const auto mapped_handle_span = [&](u32 bank, u32 first, u64 last_word) {
+        const auto& cbuf = cbufs[bank];
+        if (last_word < first ||
+            last_word > u64{~u32{0}} - (sizeof(u32) - 1) ||
+            last_word + sizeof(u32) > cbuf.size) {
+            return false;
+        }
+        const GPUVAddr base = cbuf.Address();
+        if (base > (std::numeric_limits<GPUVAddr>::max)() -
+                       (last_word + sizeof(u32))) {
+            return false;
+        }
+        const GPUVAddr begin = base + first;
+        const u64 bytes = last_word + sizeof(u32) - first;
+        return gpu_memory.IsGranularRange(begin, bytes) ||
+               gpu_memory.IsFullyMappedRange(begin, bytes);
+    };
+    const auto valid_handles{[&](const auto& descriptors) {
+        for (const auto& desc : descriptors) {
+            if (desc.count == 0) continue;
+            if (desc.handle_program != ~0U) {
+                if (desc.count != 1 || desc.handle_program >= info.handle_programs.size()) {
+                    return false;
+                }
+                continue;
+            }
+            if (desc.cbuf_index == Shader::IMMEDIATE_HANDLE_CBUF_INDEX) {
+                if (desc.count != 1) return false;
+                continue;
+            }
+            // Native Ampere QMD3 uses ConfigureNative with its own owner;
+            // this Kepler path has no graphics attribute-handle register.
+            if (desc.cbuf_index >= cbufs.size() || desc.size_shift >= 32 ||
+                ((qmd.const_buffer_enable_mask >> desc.cbuf_index) & 1U) == 0) {
+                return false;
+            }
+            if (desc.has_secondary &&
+                (desc.secondary_cbuf_index >= cbufs.size() ||
+                 ((qmd.const_buffer_enable_mask >> desc.secondary_cbuf_index) & 1U) == 0)) {
+                return false;
+            }
+            // The Kepler handle walker uses a u32 index shift/CBUF sum.
+            // Check the final element before publishing any descriptor
+            // queue entries, including dynamically indexed secondary words.
+            const u64 last_index_offset = u64{desc.count - 1} << desc.size_shift;
+            if (last_index_offset > u64{~u32{0}} - desc.cbuf_offset ||
+                (desc.has_secondary && desc.secondary_is_dynamic &&
+                 last_index_offset > u64{~u32{0}} - desc.secondary_cbuf_offset)) {
+                return false;
+            }
+            if (!mapped_handle_span(desc.cbuf_index, desc.cbuf_offset,
+                                    u64{desc.cbuf_offset} + last_index_offset) ||
+                (desc.has_secondary &&
+                 !mapped_handle_span(desc.secondary_cbuf_index,
+                                     desc.secondary_cbuf_offset,
+                                     u64{desc.secondary_cbuf_offset} +
+                                         (desc.secondary_is_dynamic ? last_index_offset : 0)))) {
+                return false;
+            }
+        }
+        return true;
+    }};
+    if (!valid_handles(info.texture_buffer_descriptors) ||
+        !valid_handles(info.image_buffer_descriptors) ||
+        !valid_handles(info.texture_descriptors) ||
+        !valid_handles(info.image_descriptors)) {
+        return false;
+    }
     // A descriptor-free compute shader must not reserve the legacy 1024
     // guest entries or wait for a GPU worker while holding both cache locks.
     if (num_descriptor_entries == 0) {
@@ -347,8 +458,6 @@ bool ComputePipeline::Configure(Tegra::Engines::KeplerCompute& kepler_compute,
     boost::container::small_vector<VideoCommon::SamplerId, 64> samplers;
 #endif
 
-    const auto& qmd{kepler_compute.launch_description};
-    const auto& cbufs{qmd.const_buffer_config};
     const bool via_header_index{qmd.linked_tsc != 0};
 #ifdef PS5_NATIVE
     // Descriptor synchronization above fixes the TSC table for this dispatch.
@@ -381,7 +490,20 @@ bool ComputePipeline::Configure(Tegra::Engines::KeplerCompute& kepler_compute,
         return texture_cache.GetSamplerId(handle, true);
     }};
 #endif
+    const auto cbuf_binding{[&](u32 cbuf) -> VideoCommon::CbufBinding {
+        if (cbuf >= cbufs.size() || ((qmd.const_buffer_enable_mask >> cbuf) & 1U) == 0) {
+            return {};
+        }
+        return {cbufs[cbuf].Address(), static_cast<u32>(cbufs[cbuf].size)};
+    }};
     const auto read_handle{[&](const auto& desc, u32 index) {
+        if (desc.handle_program != ~0U) {
+            // Handle computed from the live constant and storage buffer words.
+            return TexturePair(VideoCommon::EvaluateTextureHandle(
+                                   info, desc.handle_program, gpu_memory, cbuf_binding,
+                                   device.GetStorageBufferAlignment(), index),
+                               via_header_index);
+        }
         if (desc.cbuf_index == Shader::IMMEDIATE_HANDLE_CBUF_INDEX) {
             ASSERT(desc.count == 1);
             return TexturePair(desc.cbuf_offset, via_header_index);
@@ -468,12 +590,15 @@ bool ComputePipeline::Configure(Tegra::Engines::KeplerCompute& kepler_compute,
     std::ranges::for_each(info.texture_buffer_descriptors, add_buffer);
     std::ranges::for_each(info.image_buffer_descriptors, add_buffer);
 
-    buffer_cache.UpdateComputeBuffers();
+    if (!buffer_cache.UpdateComputeBuffers()) {
+        return false;
+    }
     buffer_cache.BindHostComputeBuffers();
     if (buffer_cache.any_buffer_uploaded) {
         buffer_cache.runtime.PostCopyBarrier();
         buffer_cache.any_buffer_uploaded = false;
     }
+    if (buffer_cache.HasBufferAdmissionFailure()) return false;
 
     RescalingPushConstant rescaling;
     const VideoCommon::SamplerId* samplers_it{samplers.data()};
@@ -647,7 +772,9 @@ bool ComputePipeline::ConfigureNative(
     Tegra::MemoryManager& gpu_memory, Scheduler& scheduler,
     BufferCache& buffer_cache,
     std::span<const NativeComputeImageBinding> images,
-    std::span<const NativeComputeTexelBinding> texels) {
+    std::span<const NativeComputeTexelBinding> texels,
+    std::vector<NativeComputeBufferBinding>& buffer_bindings) {
+    buffer_bindings.clear();
     // Exactly the shared NS1 descriptor layout: CBUF, SSBO, sampled texel,
     // storage texel, sampled image, storage image. Native QMD3 owns guest
     // addresses and the GPU fence; BufferCache owns VkBuffer/VkBufferView.
@@ -758,46 +885,95 @@ bool ComputePipeline::ConfigureNative(
             return false;
     }
 
-    struct BoundBuffer {
-        VkBuffer handle{};
-        VkDeviceAddress address{};
-        u32 offset{};
-        u32 bytes{};
-        u64 gpu{};
-        bool is_written{};
-    };
+    using BoundBuffer = NativeComputeBufferBinding;
     std::vector<BoundBuffer> staged;
-    staged.reserve(num_descriptor_entries);
-    const auto resolve = [&](u64 address, u32 size, bool written) {
+    std::vector<BoundBuffer> staged_texels;
+    staged.reserve(resources.uniform_buffers.size() + resources.storage_buffers.size());
+    staged_texels.reserve(texels.size());
+    const auto resolve = [&](u64 address, u32 size, bool written,
+                             std::vector<BoundBuffer>& output) {
+        const auto cpu = gpu_memory.GpuToCpuAddress(address);
+        if (!cpu || !mapped(address, size)) {
+            return false;
+        }
         auto [buffer, offset] = buffer_cache.ObtainBuffer(
             address, size, VideoCommon::ObtainBufferSynchronize::FullSynchronize,
             VideoCommon::ObtainBufferOperation::DoNothing);
-        if (!buffer || buffer->Handle() == VK_NULL_HANDLE ||
-            (uses_descriptor_buffer && buffer->DeviceAddress() == 0))
+        if (!buffer || buffer->IsFallback() || buffer->Handle() == VK_NULL_HANDLE ||
+            size == 0 || !buffer->IsInBounds(*cpu, size) ||
+            offset != *cpu - buffer->CpuAddr() ||
+            (uses_descriptor_buffer && buffer->DeviceAddress() == 0)) {
             return false;
-        staged.push_back({buffer->Handle(), buffer->DeviceAddress(),
-                          offset, size, address, written});
+        }
+        buffer->MarkUsage(offset, size);
+        output.push_back({buffer->Handle(), buffer->DeviceAddress(),
+                          offset, size, address, *cpu, written});
         return true;
     };
-    const bool ready = resources.StageVulkanBufferBindings(
-        mapped,
-        [&](u32, u32, u64 address, u32 size) {
-            return resolve(address, size, false);
-        },
-        [&](u32, u64 address, u32 size, bool written) {
-            return resolve(address, size, written);
-        },
-        [&] { staged.clear(); }, with_images);
-    // Staging covers CBUF/SSBO only. Image descriptors are independently
-    // pinned and appended below, so comparing buffers to the full reflected
-    // descriptor count would reject every valid native image shader.
+    bool ready = false;
+    // A later CBUF, SSBO or TIC-backed buffer may merge the owner acquired
+    // earlier in this same dispatch. Resolve ALL of them in one transaction
+    // and repeat the complete plan after any cache deletion. Store handles,
+    // never pointers into SlotVector (its storage may also relocate on insert).
+    buffer_cache.BufferOperations([&] {
+        staged.clear();
+        staged_texels.clear();
+        ready = resources.StageVulkanBufferBindings(
+            mapped,
+            [&](u32, u32, u64 address, u32 size) {
+                return resolve(address, size, false, staged);
+            },
+            [&](u32, u64 address, u32 size, bool written) {
+                return resolve(address, size, written, staged);
+            },
+            [&] { staged.clear(); }, with_images);
+        if (!ready) {
+            return;
+        }
+        for (const auto& texel : texels) {
+            const auto cpu = gpu_memory.GpuToCpuAddress(texel.guest_gpu_address);
+            if (!cpu || *cpu != texel.guest_cpu_address ||
+                !resolve(texel.guest_gpu_address, texel.guest_bytes, texel.is_written, staged_texels) ||
+                staged_texels.back().offset > u64{~u32{0}}) {
+                ready = false;
+                return;
+            }
+        }
+    });
     if (!ready || staged.size() !=
-                      num_descriptor_entries - images.size() - texels.size())
+                      num_descriptor_entries - images.size() - texels.size() ||
+        staged_texels.size() != texels.size()) {
         return false;
-    // Recheck: an unrelated GMMU unmap between staging and descriptor
-    // publication must never be mistaken for a valid compute binding.
-    if (!resources.ValidateGpuBufferMappings(mapped))
+    }
+    // Reauthenticate the actual final owner, not merely GMMU continuity.
+    // No new buffer acquisition or descriptor allocation can repair a stale
+    // staged handle after publication. This lookup is strictly non-allocating.
+    const auto stable_owner = [&](const BoundBuffer& item) -> Buffer* {
+        const auto physical = gpu_memory.GpuToCpuAddress(item.gpu);
+        if (!physical || *physical != item.physical || !mapped(item.gpu, item.bytes)) {
+            return nullptr;
+        }
+        const auto [buffer, offset] = buffer_cache.LookupCPUBuffer(*physical, item.bytes);
+        if (!buffer || buffer->IsFallback() || buffer->Handle() != item.handle ||
+            buffer->DeviceAddress() != item.address || offset != item.offset) {
+            return nullptr;
+        }
+        return buffer;
+    };
+    if (!resources.ValidateGpuBufferMappings(mapped)) {
         return false;
+    }
+    for (const auto& item : staged) {
+        if (!stable_owner(item)) return false;
+    }
+    for (const auto& item : staged_texels) {
+        if (!stable_owner(item)) return false;
+    }
+
+    std::vector<NativeComputeBufferBinding> accepted;
+    accepted.reserve(staged.size() + staged_texels.size());
+    accepted.insert(accepted.end(), staged.begin(), staged.end());
+    accepted.insert(accepted.end(), staged_texels.begin(), staged_texels.end());
 
     VkDeviceSize descriptor_buffer_offset{};
     u32 descriptor_buffer_chunk{};
@@ -824,27 +1000,14 @@ bool ComputePipeline::ConfigureNative(
         guest_descriptor_queue.AddBuffer(item.handle, item.address,
                                          item.offset, item.bytes);
     }
-    // The shared BufferCache resolves/upload texel data and creates REAL
-    // VkBufferView objects. Its existing GPU tick/delayed-destruction path
-    // owns each view; there is no parallel Ampere texture-buffer cache.
-    // The same descriptor callback supports uniform and storage texel
-    // buffers; storage writes are committed by the renderer only after the
-    // final guest QMD/TIC/GMMU snapshot is authenticated.
-    for (const auto& texel : texels) {
-        const auto cpu = gpu_memory.GpuToCpuAddress(texel.guest_gpu_address);
-        if (!cpu || *cpu != texel.guest_cpu_address ||
-            !mapped(texel.guest_gpu_address, texel.guest_bytes))
-            return false;
-        auto [buffer, offset] = buffer_cache.ObtainBuffer(
-            texel.guest_gpu_address, texel.guest_bytes,
-            VideoCommon::ObtainBufferSynchronize::FullSynchronize,
-            VideoCommon::ObtainBufferOperation::DoNothing);
-        if (!buffer || buffer->Handle() == VK_NULL_HANDLE ||
-            (uses_descriptor_buffer && buffer->DeviceAddress() == 0))
-            return false;
-        buffer->MarkUsage(offset, texel.guest_bytes);
+    // Texel views use the exact owner from the stable acquisition pass.
+    // No ObtainBuffer call is permitted after CBUF/SSBO descriptor staging.
+    for (size_t i = 0; i < staged_texels.size(); ++i) {
+        const auto& item = staged_texels[i];
+        Buffer* const buffer = stable_owner(item);
+        if (!buffer) return false;
         buffer_cache.runtime.BindTextureBuffer(
-            *buffer, offset, texel.guest_bytes, texel.format);
+            *buffer, static_cast<u32>(item.offset), item.bytes, texels[i].format);
     }
     // Match SPIR-V descriptor order: sampled then storage images after
     // CBUF/SSBO and texel buffers. Image owners survive until GPU fence.
@@ -902,6 +1065,7 @@ bool ComputePipeline::ConfigureNative(
                 0, descriptor_set, nullptr);
         }
     });
+    buffer_bindings = std::move(accepted);
     // Binds the pipeline/descriptors only. The caller still must order and
     // record vkCmdDispatch, QMD semaphore and GPU fence via RasterizerVulkan.
     return true;

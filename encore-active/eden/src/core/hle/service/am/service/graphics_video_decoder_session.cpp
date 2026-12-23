@@ -178,6 +178,7 @@ void IGraphicsVideoDecoderSession::Configure(HLERequestContext& ctx) {
         return;
     }
     m_decoder = std::move(decoder);
+    m_ready->SetFed(false);
     Acknowledge(ctx, ResultSuccess);
 }
 
@@ -206,6 +207,7 @@ void IGraphicsVideoDecoderSession::Stop(HLERequestContext& ctx) {
         m_stopped = true;
         CancelPendingFences();
     }
+    m_ready->SetFed(false);
     m_ready->Set(m_started, m_pending.size() < MaxFrames);
     if (!m_started && m_event) m_event->Clear(system.Kernel());
     // Flush preserves reservations. Stop cancels them without creating
@@ -257,7 +259,7 @@ void IGraphicsVideoDecoderSession::GetEvent(HLERequestContext& ctx) {
                 "NS2VideoInputReadyPulse",
                 [ready = m_ready](s64, std::chrono::nanoseconds)
                     -> std::optional<std::chrono::nanoseconds> {
-                    ready->Notify();
+                    ready->Tick();
                     return std::nullopt;
                 });
             constexpr auto Interval = std::chrono::milliseconds{4};
@@ -676,6 +678,7 @@ void IGraphicsVideoDecoderSession::SubmitInput(HLERequestContext& ctx) {
     }
     Pump();
     m_ready->SetRoom(m_pending.size() < MaxFrames);
+    m_ready->SetFed(true);
     m_ready->Notify();
     ++m_submitted;
     IPC::ResponseBuilder rb{ctx, 4};

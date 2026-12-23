@@ -46,7 +46,7 @@ VirtualFile PatchIPS(const VirtualFile& in, const VirtualFile& ips) {
     auto const type = IdentifyMagic(ips->ReadBytes(0x5));
     if (type == IPSFileType::Error)
         return nullptr;
-    auto in_data = in->ReadAllBytes();
+    auto in_data = ReadDeliveredBytes(*in, in->GetSize());
     if (in_data.empty())
         return nullptr;
 
@@ -58,9 +58,14 @@ VirtualFile PatchIPS(const VirtualFile& in, const VirtualFile& ips) {
             break;
         }
 
-        u32 real_offset = (type == IPSFileType::IPS32)
-            ? ((temp[0] << 24) | (temp[1] << 16) | (temp[2] << 8) | temp[3])
-            : ((temp[0] << 16) | (temp[1] << 8) | temp[2]);
+        // Promote before shifting: temp holds u8, and an int shift of 0x80+ by 24
+        // overflows the sign bit (UB) before the value ever reaches the u32.
+        const auto word = [](u32 a, u32 b, u32 c, u32 d) {
+            return (a << 24) | (b << 16) | (c << 8) | d;
+        };
+        const u32 real_offset = (type == IPSFileType::IPS32)
+            ? word(temp[0], temp[1], temp[2], temp[3])
+            : word(0, temp[0], temp[1], temp[2]);
         if (real_offset > in_data.size()) {
             return nullptr;
         }
@@ -322,6 +327,11 @@ VirtualFile IPSwitchCompiler::Apply(const VirtualFile& in) const {
     for (const auto& patch : patches) {
         if (patch.enabled) {
             for (const auto& record : patch.records) {
+                // An empty record (a value of one digit, or '') writes nothing; its data() is
+                // null, which memcpy must not be given even for no bytes.
+                if (record.second.data.empty()) {
+                    continue;
+                }
                 if (record.first < in_data.size()) {
                     auto replace_size = record.second.data.size();
                     if (record.first + replace_size > in_data.size())

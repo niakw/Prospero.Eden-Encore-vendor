@@ -5,7 +5,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <algorithm>
+#include "video_core/renderer_vulkan/astc_layer_batches.h"
 #include <limits>
+#include <stdexcept>
 #include <array>
 #include <optional>
 #include <span>
@@ -156,9 +158,43 @@ constexpr VkBorderColor ConvertBorderColor(const std::array<float, 4>& color) {
     if (Settings::values.accelerate_astc.GetValue() != Settings::AstcDecodeMode::Gpu) {
         return false;
     }
-    return Settings::values.astc_recompression.GetValue() ==
-              Settings::AstcRecompression::Uncompressed &&
-          info.size.depth == 1;
+    if (Settings::values.astc_recompression.GetValue() !=
+            Settings::AstcRecompression::Uncompressed ||
+        info.size.depth != 1 || info.resources.layers <= 0 || info.resources.levels <= 0 ||
+        info.resources.levels > 16) {
+        return false;
+    }
+    // An individually unrepresentable layer uses the existing CPU conversion
+    // path; a representable array uses bounded Vulkan groups, not CPU fallback.
+    const auto payload = VideoCommon::CalculateGuestSizeInBytes(info);
+    const auto limits = device.GetMaxComputeWorkGroupCount();
+    const auto swizzles = VideoCommon::FullUploadSwizzles(info);
+    if (!Astc::ValidMipSequence(swizzles, static_cast<u32>(info.resources.levels))) {
+        return false;
+    }
+    for (const auto& swizzle : swizzles) {
+        if (!Astc::PlanLayers(0, payload, payload, info.layer_stride, swizzle.buffer_offset,
+                              static_cast<u32>(info.resources.layers),
+                              device.GetMaxStorageBufferRange(), device.GetStorageBufferAlignment(),
+                              limits[2]) ||
+            !swizzle.num_tiles.width || !swizzle.num_tiles.height ||
+            (u64{swizzle.num_tiles.width} + 7) / 8 > limits[0] ||
+            (u64{swizzle.num_tiles.height} + 7) / 8 > limits[1]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// The image and every cube view must agree on VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT.
+// Multisample images cannot carry that flag (VkImageCreateInfo VUID), even
+// when the guest has six square layers.
+[[nodiscard]] bool CanCreateCubeCompatibleImage(const Device& device,
+                                                const ImageInfo& info) noexcept {
+    return info.type == ImageType::e2D && info.num_samples == 1 &&
+           info.resources.layers >= 6 && info.size.width != 0 &&
+           info.size.width == info.size.height &&
+           !device.HasBrokenCubeImageCompatibility();
 }
 
 [[nodiscard]] VkImageCreateInfo MakeImageCreateInfo(const Device& device, const ImageInfo& info,
@@ -171,8 +207,7 @@ constexpr VkBorderColor ConvertBorderColor(const std::array<float, 4>& color) {
         format_info.storage = true;
     }
     VkImageCreateFlags flags{};
-    if (info.type == ImageType::e2D && info.resources.layers >= 6 &&
-        info.size.width == info.size.height && !device.HasBrokenCubeImageCompatibility()) {
+    if (CanCreateCubeCompatibleImage(device, info)) {
         flags |= VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
     }
     if (info.type == ImageType::e3D) {
@@ -192,8 +227,12 @@ constexpr VkBorderColor ConvertBorderColor(const std::array<float, 4>& color) {
             .height = info.size.height >> samples_y,
             .depth = info.size.depth,
         },
-        .mipLevels = static_cast<u32>(info.resources.levels),
-        .arrayLayers = static_cast<u32>(info.resources.layers),
+        // VkImageCreateInfo requires exactly one mip for multisampled images,
+        // and a 3D VkImage has one array layer regardless of its depth.
+        // Guest layout/stride remain in ImageInfo; only Vulkan allocation is bounded.
+        .mipLevels = info.num_samples == 1 ? static_cast<u32>(info.resources.levels) : 1U,
+        .arrayLayers = info.type == ImageType::e3D ? 1U
+                                                 : static_cast<u32>(info.resources.layers),
         .samples = ConvertSampleCount(info.num_samples),
         .tiling = VK_IMAGE_TILING_OPTIMAL,
         .usage = ImageUsageFlags(format_info, info.format, allow_storage),
@@ -250,7 +289,8 @@ constexpr VkBorderColor ConvertBorderColor(const std::array<float, 4>& color) {
 }
 
 [[nodiscard]] vk::ImageView MakeStorageView(const vk::Device& device, u32 level, VkImage image,
-                                            VkFormat format) {
+                                            VkFormat format, u32 base_layer = 0,
+                                            u32 layer_count = VK_REMAINING_ARRAY_LAYERS) {
     static constexpr VkImageViewUsageCreateInfo storage_image_view_usage_create_info{
         .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO,
         .pNext = nullptr,
@@ -273,8 +313,8 @@ constexpr VkBorderColor ConvertBorderColor(const std::array<float, 4>& color) {
             .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
             .baseMipLevel = level,
             .levelCount = 1,
-            .baseArrayLayer = 0,
-            .layerCount = VK_REMAINING_ARRAY_LAYERS,
+            .baseArrayLayer = base_layer,
+            .layerCount = layer_count,
         },
     });
 }
@@ -620,11 +660,11 @@ void CopyBufferToImage(vk::CommandBuffer cmdbuf, VkBuffer src_buffer, VkImage im
                        VkImageAspectFlags aspect_mask, bool is_initialized,
                        std::span<const VkBufferImageCopy> copies) {
     static constexpr VkAccessFlags WRITE_ACCESS_FLAGS =
-                                           VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
-                                           VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-    static constexpr VkAccessFlags READ_ACCESS_FLAGS = VK_ACCESS_SHADER_READ_BIT |
-                                                       VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
-                                                       VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT;
+        VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+        VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+    static constexpr VkAccessFlags READ_ACCESS_FLAGS =
+        VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+        VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT;
 
     //  Compute exact mip/layer range being written to
     RangedBarrierRange range;
@@ -659,18 +699,13 @@ void CopyBufferToImage(vk::CommandBuffer cmdbuf, VkBuffer src_buffer, VkImage im
             .subresourceRange = subresource_range,
     };
 
-    cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT |
-                           VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
-                           VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
-                           read_barrier);
+    // Order prior graphics/compute/transfer users before the layout transition,
+    // then publish the upload to every stage that can consume these subresources.
+    cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER,
+                           VK_PIPELINE_STAGE_TRANSFER_BIT, 0, read_barrier);
     cmdbuf.CopyBufferToImage(src_buffer, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, copies);
-    // TODO: Move this to another API
-    cmdbuf.PipelineBarrier(
-            VK_PIPELINE_STAGE_TRANSFER_BIT,
-            VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT |
-            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
-            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-            0, nullptr, nullptr, write_barrier);
+    cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT,
+                           vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER, 0, write_barrier);
 }
 
 [[nodiscard]] VkImageBlit MakeImageBlit(const Region2D& dst_region, const Region2D& src_region,
@@ -962,6 +997,19 @@ TextureCacheRuntime::TextureCacheRuntime(const Device& device_, Scheduler& sched
                     MaxwellToVK::SurfaceFormat(device, FormatType::Optimal, true, view_format);
                 view_formats[index_a].push_back(view_info.format);
             }
+        }
+        // A transcoded or recompressed image is made without sRGB (MakeImageCreateInfo asks
+        // SurfaceFormat for no sRGB, which only the transcode paths read), its views with it.
+        // Where the view class has no linear twin of the sRGB format (ASTC 8x6 recompressed to
+        // BC3, the default without native ASTC; ETC2 or BC1-3 decoded to RGBA8), the list held
+        // the sRGB host format alone: no VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT, and the image's own
+        // sRGB view broke VUID-VkImageViewCreateInfo-image-12397 (formerly 01762). The image's
+        // format goes in too. Native formats keep sRGB in the image format and add nothing.
+        const VkFormat image_vk_format =
+            MaxwellToVK::SurfaceFormat(device, FormatType::Optimal, false, image_format).format;
+        if (std::ranges::find(view_formats[index_a], image_vk_format) ==
+            view_formats[index_a].end()) {
+            view_formats[index_a].push_back(image_vk_format);
         }
     }
 
@@ -1610,8 +1658,13 @@ void TextureCacheRuntime::CopyImage(Image& dst, Image& src,
             VkImageMemoryBarrier{
                 .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
                 .pNext = nullptr,
-                .srcAccessMask = 0,
-                .dstAccessMask = 0,
+                .srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+                .dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT |
+                                 VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+                                 VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                                 VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                                 VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
+                                 VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
                 .oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                 .newLayout = VK_IMAGE_LAYOUT_GENERAL,
                 .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
@@ -1638,16 +1691,14 @@ void TextureCacheRuntime::CopyImage(Image& dst, Image& src,
             },
         };
         cmdbuf.PipelineBarrier(
-                VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
-                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+                vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER,
                 VK_PIPELINE_STAGE_TRANSFER_BIT,
                 0, nullptr, nullptr, pre_barriers);
         cmdbuf.CopyImage(src_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst_image,
                          VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VideoCommon::FixSmallVectorADL(vk_copies));
         cmdbuf.PipelineBarrier(
                 VK_PIPELINE_STAGE_TRANSFER_BIT,
-                VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
-                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+                vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER,
                 0, nullptr, nullptr, post_barriers);
     });
 }
@@ -2336,6 +2387,28 @@ VkImageView Image::StorageImageView(s32 level) noexcept {
     return *view;
 }
 
+VkImageView Image::StorageImageRangeView(s32 level, u32 base_layer, u32 layer_count) {
+    if (level < 0 || static_cast<size_t>(level) >= storage_image_views.size() ||
+        info.resources.layers <= 0 || !layer_count ||
+        base_layer >= static_cast<u32>(info.resources.layers) ||
+        layer_count > static_cast<u32>(info.resources.layers) - base_layer) {
+        throw std::out_of_range("ASTC storage range outside image");
+    }
+    if (base_layer == 0 && layer_count == static_cast<u32>(info.resources.layers)) {
+        return StorageImageView(level);
+    }
+    for (const auto& entry : astc_storage_range_views) {
+        if (entry.level == level && entry.base_layer == base_layer &&
+            entry.layer_count == layer_count) {
+            return *entry.view;
+        }
+    }
+    auto view = MakeStorageView(runtime->device.GetLogical(), level, *original_image,
+                                VK_FORMAT_A8B8G8R8_UNORM_PACK32, base_layer, layer_count);
+    astc_storage_range_views.push_back({level, base_layer, layer_count, std::move(view)});
+    return *astc_storage_range_views.back().view;
+}
+
 bool Image::IsRescaled() const noexcept {
     return True(flags & ImageFlagBits::Rescaled);
 }
@@ -2502,6 +2575,43 @@ ImageView::ImageView(TextureCacheRuntime& runtime, const VideoCommon::ImageViewI
       samples(ConvertSampleCount(image.info.num_samples)) {
     using Shader::TextureType;
 
+    // The guest descriptor can request more mip levels/layers than the
+    // reused Vulkan backing image exposes. Keep the guest-visible range
+    // unchanged and admit only representable host subresources.
+    // Match the VkImageCreateInfo contract: MSAA has one mip, and a 3D
+    // image has one array layer. Vulkan still permits 2D views of individual
+    // depth slices when the 3D image has 2D_ARRAY_COMPATIBLE_BIT; retain those
+    // valid slice indices instead of rejecting them as array layers.
+    const s32 host_levels = image.info.num_samples == 1 ? image.info.resources.levels : 1;
+    const s32 host_layers = image.info.type != ImageType::e3D
+        ? image.info.resources.layers
+        : info.type == VideoCommon::ImageViewType::e3D
+            ? 1
+            : static_cast<s32>(std::max(1u, image.info.size.depth >>
+                std::min(std::max(range.base.level, 0), 31)));
+    if (!image_handle || host_levels <= 0 || host_layers <= 0 ||
+        range.base.level < 0 || range.base.level >= host_levels ||
+        range.base.layer < 0 || range.base.layer >= host_layers ||
+        range.extent.levels <= 0 || range.extent.layers <= 0) {
+        static std::atomic<u32> rejected_host_views{};
+        if (rejected_host_views.fetch_add(1, std::memory_order_relaxed) < 8) {
+            LOG_WARNING(Render_Vulkan,
+                        "Rejected image view outside host backing: level={}+{} of {} layer={}+{} of {}",
+                        range.base.level, range.extent.levels, host_levels,
+                        range.base.layer, range.extent.layers, host_layers);
+        }
+        // Reject all later storage/depth/color aliases as well: otherwise the
+        // constructor can return with an uninitialized view array but a live
+        // borrowed image handle, and MakeView would retry the same bad range.
+        image_handle = VK_NULL_HANDLE;
+        return;
+    }
+    host_view_range = range;
+    host_view_range->extent.levels =
+        std::min(range.extent.levels, host_levels - range.base.level);
+    host_view_range->extent.layers =
+        std::min(range.extent.layers, host_layers - range.base.layer);
+
     const VkImageAspectFlags aspect_mask = ImageViewAspectMask(info);
     std::array<SwizzleSource, 4> swizzle{
         SwizzleSource::R,
@@ -2568,7 +2678,7 @@ ImageView::ImageView(TextureCacheRuntime& runtime, const VideoCommon::ImageViewI
         .viewType = VkImageViewType{},
         .format = format_info.format,
         .components = swizzle_mapping,
-        .subresourceRange = MakeSubresourceRange(aspect_mask, info.range),
+        .subresourceRange = MakeSubresourceRange(aspect_mask, *host_view_range),
     };
     const auto create = [&](TextureType tex_type, std::optional<u32> num_layers) {
         VkImageViewCreateInfo ci{create_info};
@@ -2601,10 +2711,38 @@ ImageView::ImageView(TextureCacheRuntime& runtime, const VideoCommon::ImageViewI
         render_target = Handle(Shader::TextureType::Color3D);
         break;
     case VideoCommon::ImageViewType::Cube:
-    case VideoCommon::ImageViewType::CubeArray:
+    case VideoCommon::ImageViewType::CubeArray: {
+        // A cube view without a cube-compatible backing image is invalid
+        // Vulkan. Validate the range before issuing vkCreateImageView, and
+        // leave its handles null rather than feeding an invalid view to RADV.
+        const bool valid_layers =
+            range.base.layer >= 0 && range.extent.layers >= 6 &&
+            range.extent.layers % 6 == 0 &&
+            u64{static_cast<u32>(range.base.layer)} +
+                    u64{static_cast<u32>(range.extent.layers)} <=
+                u64{static_cast<u32>(image.info.resources.layers)};
+        const bool valid_levels =
+            range.base.level >= 0 && range.extent.levels > 0 &&
+            u64{static_cast<u32>(range.base.level)} +
+                    u64{static_cast<u32>(range.extent.levels)} <=
+                u64{static_cast<u32>(image.info.resources.levels)};
+        if (!CanCreateCubeCompatibleImage(*device, image.info) ||
+            !valid_layers || !valid_levels) {
+            static std::atomic<u32> rejected_cube_views{};
+            if (rejected_cube_views.fetch_add(1, std::memory_order_relaxed) < 8) {
+                LOG_WARNING(Render_Vulkan,
+                            "Rejected cube image view without compatible backing or subresources");
+            }
+            break;
+        }
         create(TextureType::ColorCube, 6);
-        create(TextureType::ColorArrayCube, std::nullopt);
+        // VK_IMAGE_VIEW_TYPE_CUBE_ARRAY requires the optional imageCubeArray
+        // device feature. The single-cube view is valid independently.
+        if (device->GetPhysical().GetFeatures().imageCubeArray) {
+            create(TextureType::ColorArrayCube, std::nullopt);
+        }
         break;
+    }
     case VideoCommon::ImageViewType::Buffer:
         ASSERT(false);
         break;
@@ -2705,9 +2843,10 @@ VkImageView ImageView::StorageView(Shader::TextureType texture_type,
             return VK_NULL_HANDLE;
         }
     }
-    const VkFormat vk_format = image_format == Shader::ImageFormat::Typeless
+    const VkFormat base_format = image_format == Shader::ImageFormat::Typeless
         ? MaxwellToVK::SurfaceFormat(*device, FormatType::Optimal, true, format).format
         : Format(image_format);
+    const VkFormat vk_format = SwapRedBlueStorageFormat(base_format);
     // Signedness alone aliases R8/R16/R32 and wider storage formats.
     // Typeless descriptors also need the requested image dimension.
     for (const auto& entry : storage_views) {
@@ -2716,9 +2855,32 @@ VkImageView ImageView::StorageView(Shader::TextureType texture_type,
         }
     }
     auto view = MakeView(vk_format, VK_IMAGE_ASPECT_COLOR_BIT, texture_type);
+    if (!view) {
+        // A rejected cube/array view must never become a cached storage
+        // descriptor or an invalid vkCreateImageView call.
+        return VK_NULL_HANDLE;
+    }
     const VkImageView handle = *view;
     storage_views.push_back({vk_format, texture_type, std::move(view)});
     return handle;
+}
+
+VkFormat ImageView::SwapRedBlueStorageFormat(VkFormat vk_format) const {
+    // A guest descriptor's swizzle applies to the image's stores too, but a Vulkan storage view
+    // ignores its component mapping. An 8-bit RGBA descriptor swapping red and blue (Monster
+    // Hunter Stories 3 composes its present image through one, over BGRA-drawn memory, and
+    // samples it back with the same swizzle) then stored RGBA bytes where BGRA ones belong, and
+    // the screen showed red and blue swapped. A BGRA view stores the same bytes the guest does.
+    const bool swaps_red_blue = swizzle_mapping.r == VK_COMPONENT_SWIZZLE_B &&
+                                swizzle_mapping.g == VK_COMPONENT_SWIZZLE_G &&
+                                swizzle_mapping.b == VK_COMPONENT_SWIZZLE_R &&
+                                (swizzle_mapping.a == VK_COMPONENT_SWIZZLE_A ||
+                                 swizzle_mapping.a == VK_COMPONENT_SWIZZLE_ONE);
+    if (swaps_red_blue && (vk_format == VK_FORMAT_A8B8G8R8_UNORM_PACK32 ||
+                           vk_format == VK_FORMAT_R8G8B8A8_UNORM)) {
+        return VK_FORMAT_B8G8R8A8_UNORM;
+    }
+    return vk_format;
 }
 
 bool ImageView::IsRescaled() const noexcept {
@@ -2728,7 +2890,21 @@ bool ImageView::IsRescaled() const noexcept {
 vk::ImageView ImageView::MakeView(VkFormat vk_format, VkImageAspectFlags aspect_mask,
                                   std::optional<Shader::TextureType> texture_type) {
     VkImageViewType view_type = ImageViewType(type);
-    VkImageSubresourceRange subresource_range = MakeSubresourceRange(aspect_mask, range);
+    VkImageSubresourceRange subresource_range = MakeSubresourceRange(
+        aspect_mask, host_view_range.value_or(range));
+    // Shader-declared storage dimensions do not change the VkImage's physical
+    // dimensionality. Vulkan forbids 3D views of 2D images and vice versa.
+    // Keep the backing view type, as both Lichii nx2 and Eglantine do.
+    const auto is_3d = [](VkImageViewType t) { return t == VK_IMAGE_VIEW_TYPE_3D; };
+    if (texture_type && is_3d(ImageViewType(*texture_type)) != is_3d(view_type)) {
+        static std::atomic<u32> mismatched_storage_views{};
+        if (mismatched_storage_views.fetch_add(1, std::memory_order_relaxed) < 8) {
+            LOG_WARNING(Render_Vulkan,
+                        "Storage image dimension mismatch: shader={} backing={} address={:#x}",
+                        *texture_type, type, gpu_addr);
+        }
+        texture_type.reset();
+    }
     if (texture_type) {
         view_type = ImageViewType(*texture_type);
         switch (view_type) {
@@ -2736,10 +2912,24 @@ vk::ImageView ImageView::MakeView(VkFormat vk_format, VkImageAspectFlags aspect_
         case VK_IMAGE_VIEW_TYPE_2D_ARRAY:
         case VK_IMAGE_VIEW_TYPE_CUBE_ARRAY:
             break;
+        case VK_IMAGE_VIEW_TYPE_CUBE:
+            // VkImageViewCreateInfo VUID-02960: a cube always spans 6 faces.
+            subresource_range.layerCount = 6;
+            break;
         default:
             subresource_range.layerCount = 1;
             break;
         }
+    }
+    // This helper also serves standalone storage, depth and color aliases.
+    // None may manufacture a cube view bypassing the validated backing-image
+    // and enabled feature policy enforced in ImageView's constructor.
+    if (image_id != VideoCommon::NULL_IMAGE_ID &&
+        ((view_type == VK_IMAGE_VIEW_TYPE_CUBE &&
+          !image_views[static_cast<size_t>(Shader::TextureType::ColorCube)]) ||
+         (view_type == VK_IMAGE_VIEW_TYPE_CUBE_ARRAY &&
+          !image_views[static_cast<size_t>(Shader::TextureType::ColorArrayCube)]))) {
+        return {};
     }
     return device->GetLogical().CreateImageView({
         .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
@@ -3166,10 +3356,10 @@ VkRenderPass Framebuffer::RenderPassVariant(u32 color_clear_mask, bool depth_ste
 void TextureCacheRuntime::AccelerateImageUpload(
     Image& image, const StagingBufferRef& map,
     std::span<const VideoCommon::SwizzleParameters> swizzles,
-    u32 z_start, u32 z_count) {
+    u32 z_start, u32 z_count, bool native_tiling) {
 
     if (IsPixelFormatASTC(image.info.format)) {
-        return astc_decoder_pass->Assemble(image, map, swizzles);
+        return astc_decoder_pass->Assemble(image, map, swizzles, native_tiling, z_start, z_count);
     }
 
     if (!Settings::values.gpu_unswizzle_enabled.GetValue() || !bl3d_unswizzle_pass) {
@@ -3181,14 +3371,14 @@ void TextureCacheRuntime::AccelerateImageUpload(
     }
 
     if (bl3d_unswizzle_pass && IsPixelFormatBCn(image.info.format) && image.info.type == ImageType::e3D && image.info.resources.levels == 1 && image.info.resources.layers == 1) {
-        return bl3d_unswizzle_pass->Unswizzle(image, map, swizzles, z_start, z_count);
+        return bl3d_unswizzle_pass->Unswizzle(image, map, swizzles, z_start, z_count, native_tiling);
     }
 
     ASSERT(false);
 }
 
 void TextureCacheRuntime::TransitionImageLayout(Image& image) {
-    if (!image.ExchangeInitialization()) {
+    if (!image.IsInitialized()) {
         VkImageMemoryBarrier barrier{
             .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
             .pNext = nullptr,
@@ -3209,9 +3399,11 @@ void TextureCacheRuntime::TransitionImageLayout(Image& image) {
         };
         scheduler.RequestOutsideRenderPassOperationContext();
         scheduler.Record([barrier](vk::CommandBuffer cmdbuf) {
-            cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE,
-                                   vk::PIPELINE_STAGE_GRAPHICS_COMPUTE, 0, barrier);
+            cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER,
+                                   vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER, 0, barrier);
         });
+        // A rejected record must leave the image eligible for initialization.
+        (void)image.ExchangeInitialization();
     }
 }
 

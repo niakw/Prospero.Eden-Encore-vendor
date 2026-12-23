@@ -71,11 +71,11 @@ inline std::optional<NativeImageRequirements> CalculateNativeImageSizingRequirem
 
     // 429's page-aligned backing admission is not the 1510 allocation
     // alignment contract. Match the upstream exception only for the
-    // observed single-image kind-2 RGBA8 layouts. All other validated
+    // observed single-image kind-2 RGBA8/RGB10A2 layouts. All other validated
     // layouts retain their block-row alignment, even when 429 accepts them.
     if (auto strict = CalculateNativeImageRequirements(preference, requested_count)) {
         const bool page_aligned = requested_count == 1 && preference[1] == 2 &&
-                                  preference[6] == 1;
+                                  (preference[6] == 1 || preference[6] == 4);
         if (!page_aligned)
             strict->alignment = std::max<u64>(4096, u64{64} << preference[4]);
         return strict;
@@ -182,6 +182,34 @@ struct NativeImageRecord {
     bool window_pool{};
     u64 offset{}; // byte offset within this real NVMap backing
 };
+
+// TIPC 428 queries a 429 image's actual NVMap-backed layout. This is
+// metadata, not a GMMU map or proof that the GPU rendered a guest frame.
+// Match Lichii/Eglantine's 16-u64 image descriptor, including the per-image
+// pool offset and the 32-bit image byte extent. Keep unsupported layouts
+// fail-closed instead of truncating sizes or inventing a Vulkan image.
+struct NativeImageQueryDescriptor {
+    std::array<u64, 16> fields{};
+    u64 backing_offset{};
+};
+inline std::optional<NativeImageQueryDescriptor> DescribeNativeImageForQuery(
+    const NativeImageRecord& image) {
+    if (!image.size || image.size > std::numeric_limits<u32>::max() ||
+        image.offset > std::numeric_limits<u64>::max() - image.size)
+        return {};
+    const auto layout = CalculateNativeImageRequirements(image.preference, 1);
+    if (!layout || layout->size != image.size)
+        return {};
+    NativeImageQueryDescriptor reply{};
+    reply.backing_offset = image.offset;
+    reply.fields[0] = 1ULL | (u64{image.preference[1]} << 32);
+    reply.fields[1] = image.preference[2];
+    reply.fields[2] = u64{image.preference[4]} |
+                      (u64{image.preference[5]} << 32);
+    reply.fields[4] = 1ULL | (1ULL << 32);
+    reply.fields[5] = image.size << 32;
+    return reply;
+}
 class NativeImageLedger {
 public:
     static constexpr std::size_t MaxEntries = 1024;

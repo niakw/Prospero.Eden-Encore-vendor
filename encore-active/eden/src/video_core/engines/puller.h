@@ -156,7 +156,8 @@ private:
     void ProcessFenceActionMethod(DmaPusher& dma_pusher);
     void ProcessSemaphoreAcquire(DmaPusher& dma_pusher);
     void ProcessSemaphoreRelease(DmaPusher& dma_pusher);
-    void ProcessNativeSemaphoreExecute(DmaPusher& dma_pusher, u32 control);
+    void ProcessNativeSemaphoreExecute(DmaPusher& dma_pusher, u32 control,
+                                       bool legacy_trigger = false);
     void ProcessSemaphoreTriggerMethod(DmaPusher& dma_pusher);
     [[nodiscard]] bool ExecuteMethodOnEngine(DmaPusher& dma_pusher, u32 method);
 
@@ -173,12 +174,16 @@ private:
         const void* process{};
         u64 process_generation{};
         u64 channel_generation{};
+        // Virtual Host1x counter: no physical RAM alias or buffer-cache flush.
+        u64 shim_epoch{};
+        u32 shim_id{};
     };
     std::optional<PendingNativeAcquire> pending_native_acquire;
     std::array<EngineID, 8> bound_engines{};
-    // One DmaPusher/Puller belongs to one GPU channel. Hardware exposes one
-    // TU104 MME data RAM to that channel, shared by 3D and Compute, while
-    // their uploaded code/position RAM remains engine-local.
+    // One DmaPusher/Puller belongs to one GPU channel: its TU104 MME
+    // DRAM and FIFO are private. The 3D and Compute instruction/position
+    // banks are instead shared across authenticated channels of ONE
+    // process generation, matching the native TSG's macro context.
     Tegra::NativeAmpereMacroState::DataRam native_mme_dram{};
     std::unique_ptr<Tegra::NativeAmpereMacroState> native_3d;
     std::vector<u32> native_parameters;
@@ -188,6 +193,13 @@ private:
     // shares QMD dependency state by process via NativeGpuChannelRegistry.
     std::unique_ptr<Tegra::NativeAmpereMacroState> native_compute;
     std::vector<u32> native_compute_parameters;
+    // C7C0 exposes ordinary method registers 0x000..0xdff. The maintained
+    // Kepler NS1 register file ends at 0xcf7; store only the native upper
+    // window here, preserving the legacy Kepler ABI and its bounds.
+    static constexpr u32 NativeComputeLegacyEnd = 0xcf8;
+    static constexpr u32 NativeComputeRegisterEnd = 0xe00;
+    std::array<u32, NativeComputeRegisterEnd - NativeComputeLegacyEnd>
+        native_compute_upper_registers{};
     u32 native_compute_macro_method{};
     bool native_compute_failed{};
 

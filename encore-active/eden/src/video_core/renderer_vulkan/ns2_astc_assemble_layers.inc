@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Maintained experimental N57 per-layer ASTC GPU decode owner.
+// Maintained production N57 per-layer ASTC GPU decode owner.
 // Included only by the versioned PS5 Vulkan compute source, never built alone.
 // Partial uploads require N60 to hold staging until runtime.Finish retires GPU.
 void ASTCDecoderPass::AssembleLayers(
     Image& image, const StagingBufferRef& map,
     std::span<const VideoCommon::SwizzleParameters> swizzles,
-    std::span<const u32> layers) {
+    std::span<const u32> layers, bool native_tiling) {
     using namespace VideoCommon::Accelerated;
     // Partial decoding is only valid after a successful full initialization.
     // No speculative UNDEFINED -> GENERAL transition may discard other layers.
-    if (!image.IsInitializedForLayerUpload() ||
+    if (!map.buffer || !image.IsInitializedForLayerUpload() || image.IsRescaled() ||
         image.info.type != VideoCommon::ImageType::e2D ||
         image.info.resources.layers <= 1 || image.info.resources.levels <= 0) {
         throw std::runtime_error("NS2 ASTC partial decode requires initialized 2D array");
@@ -29,6 +29,20 @@ void ASTCDecoderPass::AssembleLayers(
             map.mapped_span.size_bytes(), layers, mips)) {
         throw std::runtime_error("NS2 ASTC invalid partial staging or layer selection");
     }
+    // The compact staging input contains only selected layers. Validate every
+    // descriptor offset/range and dispatch before recording any GPU work.
+    const auto limits = device.GetMaxComputeWorkGroupCount();
+    const u64 payload = stride * layers.size();
+    for (const auto& swizzle : swizzles) {
+        if (!limits[2] || !Astc::PlanLayers(map.offset, payload, map.mapped_span.size_bytes(),
+                stride, swizzle.buffer_offset, static_cast<u32>(layers.size()),
+                device.GetMaxStorageBufferRange(), device.GetStorageBufferAlignment(), 1) ||
+            !swizzle.num_tiles.width || !swizzle.num_tiles.height ||
+            (u64{swizzle.num_tiles.width} + 7) / 8 > limits[0] ||
+            (u64{swizzle.num_tiles.height} + 7) / 8 > limits[1]) {
+            throw std::runtime_error("NS2 ASTC partial upload exceeds Vulkan dispatch limits");
+        }
+    }
     const std::array<u32, 2> block_dims{
         VideoCore::Surface::DefaultBlockWidth(image.info.format),
         VideoCore::Surface::DefaultBlockHeight(image.info.format),
@@ -41,7 +55,8 @@ void ASTCDecoderPass::AssembleLayers(
         const VkImageMemoryBarrier barrier{
             .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
             .pNext = nullptr,
-            .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
+            .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                             VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
             .dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
             .oldLayout = VK_IMAGE_LAYOUT_GENERAL,
             .newLayout = VK_IMAGE_LAYOUT_GENERAL,
@@ -76,7 +91,7 @@ void ASTCDecoderPass::AssembleLayers(
             ASSERT(params.bytes_per_block_log2 == 4);
             const u32 dx = Common::DivCeil(swizzle.num_tiles.width, 8U);
             const u32 dy = Common::DivCeil(swizzle.num_tiles.height, 8U);
-            scheduler.Record([this, dx, dy, block_dims, params, descriptor_data](
+            scheduler.Record([this, dx, dy, block_dims, params, native_tiling, descriptor_data](
                                  vk::CommandBuffer cmdbuf) {
                 const AstcPushConstants uniforms{
                     .blocks_dims = block_dims,
@@ -85,6 +100,7 @@ void ASTCDecoderPass::AssembleLayers(
                     .x_shift = params.x_shift,
                     .block_height = params.block_height,
                     .block_height_mask = params.block_height_mask,
+                    .native_tiling = native_tiling ? 1U : 0U,
                 };
                 const VkDescriptorSet set = descriptor_allocator.Commit();
                 device.GetLogical().UpdateDescriptorSet(set, *descriptor_template, descriptor_data);
@@ -99,7 +115,11 @@ void ASTCDecoderPass::AssembleLayers(
             .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
             .pNext = nullptr,
             .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
-            .dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT |
+                             VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT |
+                             VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                             VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                             VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
             .oldLayout = VK_IMAGE_LAYOUT_GENERAL,
             .newLayout = VK_IMAGE_LAYOUT_GENERAL,
             .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
@@ -114,7 +134,7 @@ void ASTCDecoderPass::AssembleLayers(
             },
         };
         cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                               vk::PIPELINE_STAGE_GRAPHICS_COMPUTE, 0, barrier);
+                               vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER, 0, barrier);
     });
     { auto timer = Eden::Performance::VulkanTimer(12); scheduler.Flush(); }
 }

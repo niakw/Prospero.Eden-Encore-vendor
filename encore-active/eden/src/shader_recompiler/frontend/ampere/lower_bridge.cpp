@@ -81,6 +81,7 @@ LowerBridgeResult LowerReviewedToMaxwell(
     }
 
     result.status = LowerBridgeStatus::Ready;
+    result.required_texture_buffer = lowered.required_texture_buffer;
     result.consumed_native_bytes = lowered.source_size;
     result.source_instruction_offsets = std::move(lowered.source_instruction_offsets);
     result.maxwell_instructions = std::move(lowered.instructions);

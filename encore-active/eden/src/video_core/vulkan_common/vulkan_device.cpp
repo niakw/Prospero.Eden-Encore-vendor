@@ -29,7 +29,9 @@
 #include <ranges>
 #include "common/settings.h"
 #include "common/settings_enums.h"
+#include "video_core/vulkan_common/amd_legacy_gcn.h"
 #include "video_core/vulkan_common/nsight_aftermath_tracker.h"
+#include "video_core/vulkan_common/push_descriptor_policy.h"
 #include "video_core/vulkan_common/vma.h"
 #include "video_core/vulkan_common/vulkan_device.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
@@ -586,6 +588,22 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR 
 #endif
     }
 
+    if (extensions.push_descriptor &&
+        ShouldDisablePushDescriptors(driver_id, properties.properties.driverVersion)) {
+        if (driver_id == VK_DRIVER_ID_QUALCOMM_PROPRIETARY) {
+            LOG_WARNING(
+                Render_Vulkan,
+                "Disabling push descriptors on Qualcomm 512.676.53 to avoid heap corruption");
+        } else if (driver_id == VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA) {
+            LOG_WARNING(
+                Render_Vulkan,
+                "Disabling push descriptors on Mesa ANV to avoid severe performance loss (#3618)");
+        } else {
+            LOG_WARNING(Render_Vulkan, "Disabling push descriptors on this driver");
+        }
+        RemoveExtension(extensions.push_descriptor, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME);
+    }
+
     if (is_nvidia) {
         const auto arch = GetNvidiaArch();
         if (arch >= NvidiaArchitecture::Arch_AmpereOrNewer) {
@@ -614,6 +632,9 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR 
     sets_per_pool = 64;
     // Classify the hardware before driver-specific shader FP16 workarounds.
     // EglantinePS5 preserves sampler min/max on newer AMD GPUs this way.
+    is_amd_legacy_gcn =
+        IsAmdLegacyGcnDevice(is_amd_driver, is_amd, properties.properties.vendorID,
+                             properties.properties.deviceID, features.shader_float16_int8.shaderFloat16);
     const bool amd_gcn4_or_older = is_amd && !features.shader_float16_int8.shaderFloat16;
     if (is_amd_driver) {
         // AMD drivers need a higher amount of Sets per Pool in certain circumstances like in XC2.
@@ -1542,8 +1563,15 @@ void Device::RemoveUnsuitableExtensions() {
     RemoveExtensionFeatureIfUnsuitable(extensions.mesh_shader, features.mesh_shader,
                                        VK_EXT_MESH_SHADER_EXTENSION_NAME);
 
-    // VK_KHR_shader_quad_control
-    extensions.shader_quad_control = features.shader_quad_control.shaderQuadControl;
+    // VK_KHR_shader_quad_control requires maximal reconvergence on Vulkan 1.2+.
+    // Negotiate and enable the dependency before exposing QuadControlKHR shaders.
+    extensions.shader_maximal_reconvergence =
+        features.shader_maximal_reconvergence.shaderMaximalReconvergence;
+    RemoveExtensionFeatureIfUnsuitable(extensions.shader_maximal_reconvergence,
+                                       features.shader_maximal_reconvergence,
+                                       VK_KHR_SHADER_MAXIMAL_RECONVERGENCE_EXTENSION_NAME);
+    extensions.shader_quad_control = features.shader_quad_control.shaderQuadControl &&
+                                     extensions.shader_maximal_reconvergence;
     RemoveExtensionFeatureIfUnsuitable(extensions.shader_quad_control, features.shader_quad_control,
                                        VK_KHR_SHADER_QUAD_CONTROL_EXTENSION_NAME);
 
@@ -1598,40 +1626,22 @@ void Device::RemoveUnsuitableExtensions() {
 
 void Device::SetupFamilies(VkSurfaceKHR surface) {
     const std::vector queue_family_properties = physical.GetQueueFamilyProperties();
-    std::optional<u32> graphics;
-    std::optional<u32> present;
-    for (u32 index = 0; index < static_cast<u32>(queue_family_properties.size()); ++index) {
-        if (graphics && (present || !surface)) {
-            break;
-        }
-        const VkQueueFamilyProperties& queue_family = queue_family_properties[index];
-        if (queue_family.queueCount == 0) {
-            continue;
-        }
-        if (queue_family.queueFlags & VK_QUEUE_GRAPHICS_BIT) {
-            graphics = index;
-        }
-        if (surface && physical.GetSurfaceSupportKHR(index, surface)) {
-            present = index;
-        }
-    }
+    const auto [graphics, present] = SelectQueueFamilies(
+        queue_family_properties, surface != VK_NULL_HANDLE,
+        [&](u32 index) { return physical.GetSurfaceSupportKHR(index, surface); });
     if (!graphics) {
-        LOG_ERROR(Render_Vulkan, "Device lacks a graphics queue");
+        LOG_ERROR(Render_Vulkan, "Device lacks a queue supporting both graphics and compute");
         throw vk::Exception(VK_ERROR_FEATURE_NOT_PRESENT);
     }
     if (surface && !present) {
         LOG_ERROR(Render_Vulkan, "Device lacks a present queue");
         throw vk::Exception(VK_ERROR_FEATURE_NOT_PRESENT);
     }
-    if (graphics) {
-        graphics_family = *graphics;
-        graphics_family_sparse_binding =
-            (queue_family_properties[*graphics].queueFlags & VK_QUEUE_SPARSE_BINDING_BIT) != 0 &&
-            !::Eden::DevVulkan::disable_sparse;
-    }
-    if (present) {
-        present_family = *present;
-    }
+    graphics_family = *graphics;
+    graphics_family_sparse_binding =
+        (queue_family_properties[*graphics].queueFlags & VK_QUEUE_SPARSE_BINDING_BIT) != 0 &&
+        !::Eden::DevVulkan::disable_sparse;
+    present_family = *present;
 }
 
 bool Device::TryReserveCustomBorderColorSamplers(size_t count) const {

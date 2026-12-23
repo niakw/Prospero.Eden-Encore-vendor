@@ -275,6 +275,17 @@ void KConditionVariable::Signal(u64 cv_key, s32 count) {
             WriteToUser(m_system.Kernel(), cv_key, HasNoWaiterFlag);
         }
     }
+#ifndef PS5_NATIVE
+    // A single, bounded Linux observation distinguishes missing producer
+    // signals from signals on another key or signals that woke nobody. This
+    // is an observational P0 diagnostic; no guest CV state is modified.
+    static std::atomic_uint32_t signal_samples{};
+    if (signal_samples.fetch_add(1, std::memory_order_relaxed) < 80) {
+        LOG_INFO(Kernel,
+                 "EDEN_CV_BOUNDARY_SIGNAL key={:#x} count={} woken={}",
+                 cv_key, count, num_waiters);
+    }
+#endif
 }
 
 Result KConditionVariable::Wait(KProcessAddress addr, u64 key, u32 value, s64 timeout) {
@@ -346,6 +357,14 @@ Result KConditionVariable::Wait(KProcessAddress addr, u64 key, u32 value, s64 ti
         m_tree.insert(*cur_thread);
 
         // Begin waiting.
+#ifndef PS5_NATIVE
+        static std::atomic_uint32_t wait_samples{};
+        if (wait_samples.fetch_add(1, std::memory_order_relaxed) < 80) {
+            LOG_INFO(Kernel,
+                     "EDEN_CV_BOUNDARY_WAIT key={:#x} mutex={:#x} tag={:#x} timeout={}",
+                     key, GetInteger(addr), value, timeout);
+        }
+#endif
         wait_queue.SetHardwareTimer(timer);
         cur_thread->BeginWait(m_system.Kernel(), std::addressof(wait_queue));
         cur_thread->SetWaitReasonForDebugging(ThreadWaitReasonForDebugging::ConditionVar);

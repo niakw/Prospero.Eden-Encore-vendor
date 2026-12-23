@@ -58,6 +58,7 @@ struct ImageBufferDefinition {
     Id pointer_type;
     u32 count;
     bool is_integer;
+    bool is_signed{};
 };
 
 struct ImageDefinition {
@@ -66,6 +67,7 @@ struct ImageDefinition {
     Id pointer_type;
     u32 count;
     bool is_integer;
+    bool is_signed{};
 };
 
 struct UniformDefinitions {
@@ -215,6 +217,16 @@ public:
                                  SConst(element_4));
     }
 
+    /// An array with an explicit ArrayStride, for a buffer, a push constant or explicitly laid out
+    /// workgroup memory. Sirit interns types, so an array declared with the same element type and
+    /// length constant is the same id, and the ArrayStride would reach every variable of that type,
+    /// including the Workgroup, TaskPayloadWorkgroupEXT, Private and Output arrays that must have
+    /// no layout (VUID-StandaloneSpirv-None-10684). Those declare their lengths as unsigned
+    /// constants; these take a signed one, which keeps the two kinds of array apart. A fixed-length
+    /// array with a layout must be declared here, or it can collide again. Asking for an array
+    /// already declared with another stride is a logic error.
+    [[nodiscard]] Id TypeLaidOutArray(Id element_type, u32 length, u32 stride);
+
     Id Const(f32 value) {
         return CachedConstant(f32_constants, F32[1], value);
     }
@@ -339,6 +351,10 @@ public:
     Id decrement_cas_shared{};
     Id decrement_cas_ssbo{};
     Id f32_add_cas{};
+    /// f32_add_cas for a result nobody reads, summed over the subgroup first; null when the host
+    /// can't or the program has no such add (SubgroupF32Add)
+    Id f32_add_subgroup{};
+    bool has_unread_storage_f32_add{};
     Id f16x2_add_cas{};
     Id f16x2_min_cas{};
     Id f16x2_max_cas{};
@@ -351,6 +367,7 @@ public:
     Id load_global_func_u32{};
     Id load_global_func_u32x2{};
     Id load_global_func_u32x4{};
+    Id write_global_func_u16{};
     Id write_global_func_u32{};
     Id write_global_func_u32x2{};
     Id write_global_func_u32x4{};
@@ -424,6 +441,9 @@ private:
         }
         return it->second;
     }
+
+    /// The ArrayStride of each array TypeLaidOutArray has declared, which it decorates once
+    ::Common::unordered_map<u32, u32> laid_out_arrays;
 
     // Keep integer and float namespaces distinct even when their 32-bit words
     // match. bit_cast also preserves -0 and NaN payloads exactly.

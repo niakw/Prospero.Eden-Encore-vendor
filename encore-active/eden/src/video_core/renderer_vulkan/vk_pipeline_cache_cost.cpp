@@ -10,6 +10,9 @@
 #include <cstdio>
 #include <exception>
 #include <stdexcept>
+#ifdef PS5_NATIVE
+#include "video_core/renderer_vulkan/guest_shader_retry_policy.h"
+#endif
 // ENCORE_PS5_CACHE_DIAG_BEGIN
 #include <filesystem>
 // ENCORE_PS5_CACHE_DIAG_END
@@ -75,6 +78,7 @@
 #include "video_core/shader_environment.h"
 #include "video_core/shader_notify.h"
 #include "video_core/surface.h"
+#include "video_core/vulkan_common/amd_legacy_gcn.h"
 #include "video_core/vulkan_common/vulkan_device.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
 #ifdef PS5_NATIVE
@@ -159,6 +163,26 @@ struct ColdShaderMissTrace {
                     stages.spirv_ns, stages.module_ns);
     }
 };
+// The normal LOG_ERROR shader exceptions are absent from quiet PS5 captures.
+// One bounded sample per failed first-use translation makes the already
+// recorded MISS key actionable; never instrument frame-time cache hits.
+void ReportNativeShaderException(std::atomic<unsigned>& reported, const char* kind, u64 key,
+                                 const std::exception& exception) noexcept {
+    if (!::Eden::Performance::detailed_gpu_profile.load(std::memory_order_relaxed))
+        return;
+    // This cache lifetime owns its own bounded report budget. FC27 had 55
+    // distinct failed graphics first uses; 24 process-global receipts were
+    // insufficient even for one run and concealed the remaining causes.
+    if (reported.fetch_add(1, std::memory_order_relaxed) >= 128) return;
+    char reason[161]{};
+    const char* message = exception.what();
+    for (std::size_t i = 0; i < sizeof(reason) - 1 && message && message[i]; ++i) {
+        const char c = message[i];
+        reason[i] = c == '\n' || c == '\r' ? ' ' : c;
+    }
+    std::printf("EDEN_VULKAN_SHADER_REJECT kind=%s key=%016llx what=%s\n",
+                kind, static_cast<unsigned long long>(key), reason);
+}
 #endif
 #ifdef PS5_NATIVE
 // Keep the OPTIONAL graphics optimizer away from foreground compute
@@ -206,7 +230,7 @@ using VideoCommon::FileEnvironment;
 using VideoCommon::GenericEnvironment;
 using VideoCommon::GraphicsEnvironment;
 
-constexpr u32 CACHE_VERSION = 21;
+constexpr u32 CACHE_VERSION = 22;
 constexpr size_t VULKAN_CACHE_FLUSH_PIPELINES = 128;
 constexpr size_t VULKAN_CACHE_FLUSH_MIN_SECONDS = 30;
 constexpr std::array<char, 8> VULKAN_CACHE_MAGIC_NUMBER{'y', 'u', 'z', 'u', 'v', 'k', 'c', 'h'};
@@ -615,7 +639,8 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
 #ifdef PS5_NATIVE
       shader_translation_workers(2, "VkShaderTranslate"),
 #endif
-      workers(device.HasBrokenParallelShaderCompiling() ? 1ULL : GetTotalPipelineWorkers(),
+      workers(DriverPipelineWorkerCount(device.HasBrokenParallelShaderCompiling(),
+                                        device.IsAmdLegacyGcn(), GetTotalPipelineWorkers()),
               "VkPipelineBuilder", {}, Common::ThreadPlacement::Background),
       serialization_thread(1, "VkPipelineSerialization", {},
                            Common::ThreadPlacement::Background) {
@@ -737,6 +762,7 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
         .min_ssbo_alignment = device.GetStorageBufferAlignment(),
         .max_per_stage_descriptor_sampled_images = device.GetMaxPerStageDescriptorSampledImages(),
         .max_per_stage_descriptor_samplers = device.GetMaxPerStageDescriptorSamplers(),
+        .max_per_stage_descriptor_storage_buffers = device.GetMaxPerStageDescriptorStorageBuffers(),
         .max_per_stage_resources = device.GetMaxPerStageResources(),
         .max_descriptor_set_samplers = device.GetMaxDescriptorSetSamplers(),
         .max_descriptor_set_uniform_buffers = device.GetMaxDescriptorSetUniformBuffers(),
@@ -1297,12 +1323,13 @@ ComputePipeline* PipelineCache::CurrentComputePipeline() {
 #endif
 #ifdef PS5_NATIVE
         ColdShaderMissTrace cold_miss{"compute", key.Hash(), false};
+        GuestShaderRetryPolicy::BeginFirstUse();
 #endif
         pipeline = CreateComputePipeline(key, shader);
 #ifdef PS5_NATIVE
         first_use_compute_cost.Stop();
         cold_miss.Complete(static_cast<bool>(pipeline));
-        if (!pipeline) {
+        if (!pipeline && GuestShaderRetryPolicy::MayRetry()) {
             // Bound recovery metadata without starving the latest failed
             // compute shaders after 32 earlier failed keys. This scan runs
             // ONLY on a new null pipeline, not per compute dispatch.
@@ -1844,12 +1871,13 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipelineSlowPath() {
 #endif
 #ifdef PS5_NATIVE
         ColdShaderMissTrace cold_miss{"graphics", graphics_key.Hash(), false};
+        GuestShaderRetryPolicy::BeginFirstUse();
 #endif
         pipeline = CreateGraphicsPipeline();
 #ifdef PS5_NATIVE
         first_use_cpu_phase.Stop();
         cold_miss.Complete(static_cast<bool>(pipeline));
-        if (!pipeline) {
+        if (!pipeline && GuestShaderRetryPolicy::MayRetry()) {
             // Failed-key retry metadata is capped, but a burst of >=64
             // failures must not permanently deny NEW shaders their one
             // delayed recovery attempt. Rotate only on failure, never on a
@@ -1941,6 +1969,61 @@ GraphicsPipeline* PipelineCache::BuiltPipeline(GraphicsPipeline* pipeline) const
     }
     return nullptr;
 }
+
+#ifdef PS5_NATIVE
+// This is the existing detailed GPU failure's missing replay artifact, not a
+// new shader fallback. Copy only reads already performed by the translator;
+// never fetch another guest CBUF or publish anything into the normal cache.
+template <typename Environments>
+bool SaveFailedNs1ShaderEnvironmentReplay(const GraphicsPipelineCacheKey& key,
+                                          const Environments& environments,
+                                          const std::filesystem::path& shader_cache_file,
+                                          unsigned rejected_before, unsigned rejected_after,
+                                          u32 cache_version) noexcept {
+    if (shader_cache_file.empty() || rejected_after <= rejected_before ||
+        rejected_after > 16) return false;
+    std::filesystem::path staging;
+    bool saved{};
+    try {
+        boost::container::static_vector<const GenericEnvironment*, Maxwell::MaxShaderProgram>
+            env_ptrs;
+        for (size_t index = 0; index < Maxwell::MaxShaderProgram; ++index) {
+            if (key.unique_hashes[index] != 0)
+                env_ptrs.push_back(&environments.envs[index]);
+        }
+        // No autonomous replay is possible if the shader read code outside
+        // its cached snapshot. Leave the failure unchanged and decline export.
+        if (env_ptrs.empty() ||
+            !std::ranges::all_of(env_ptrs, &GenericEnvironment::CanBeSerialized))
+            return false;
+        const auto output = shader_cache_file.parent_path() /
+            fmt::format("ns1_failed_shader_{:016x}.bin", key.Hash());
+        std::error_code error;
+        if (std::filesystem::exists(output, error) || error)
+            return false;
+        staging = output;
+        staging += ".tmp";
+        std::filesystem::remove(staging, error);
+        if (!error) {
+            // Existing environment cache format; separate file per failed key.
+            SerializePipeline(key, env_ptrs, staging, cache_version);
+            const auto bytes = std::filesystem::file_size(staging, error);
+            constexpr std::uintmax_t MaxReplayBytes = std::uintmax_t{16} << 20;
+            if (!error && bytes > sizeof(key) + 32 && bytes <= MaxReplayBytes) {
+                std::filesystem::rename(staging, output, error);
+                saved = !error;
+            }
+        }
+    } catch (...) {
+        // Diagnostic failures must not replace the original shader failure.
+    }
+    if (!saved && !staging.empty()) {
+        std::error_code cleanup_error;
+        std::filesystem::remove(staging, cleanup_error);
+    }
+    return saved;
+}
+#endif
 
 std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
     ShaderPools& pools, const GraphicsPipelineCacheKey& key,
@@ -2456,10 +2539,30 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
 
 } catch (const Shader::Exception& exception) {
 #ifdef PS5_NATIVE
-    // Failed first-use shaders can be retried. Do not rebuild their CFGs or
-    // write .ash dumps on the normal quiet PS5 path: this is optional debug
-    // work on the same GPU-owner thread that already failed translation.
-    if (Settings::values.dump_guest_shaders) {
+    // A deterministic bindless IR cycle cannot recover two seconds later
+    // with an unchanged shader key. Only the matching rejection is skipped;
+    // all other failures retain their bounded retry.
+    GuestShaderRetryPolicy::ObserveFailure(exception.what());
+    // Retain NS1 guest translation failures; native Ampere has its own
+    // authenticated diagnostics. Never spend the cap on unrelated NS2 titles.
+    // The Nov 24 FC27 trace built four of the exact pipeline keys that
+    // rejected on Dec 14. Pipeline hashes alone cannot identify the failing
+    // guest stage or its Phi operands. In an EXISTING detailed-log session,
+    // reuse the established .ash dump owner only for the first 16 NS1 shader
+    // translation failures per pipeline cache. Quiet release and NS2-native
+    // behavior stay unchanged; no dump is attempted on the hot draw path.
+    bool capture_failed_ns1_shader{};
+    if (::Eden::Performance::detailed_gpu_profile.load(std::memory_order_relaxed) &&
+        !Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance()
+             .CaptureGraphicsTicket(maxwell3d)) {
+        ReportNativeShaderException(shader_error_receipts, "graphics", key.Hash(), exception);
+        capture_failed_ns1_shader =
+            shader_error_receipts.load(std::memory_order_relaxed) <= 16;
+    }
+    // A failed shader is not retried just for diagnostics. CFG and .ash
+    // recording happen only on explicit debug opt-in or this bounded,
+    // already-detailed failure path; errors never replace the real failure.
+    if (Settings::values.dump_guest_shaders || capture_failed_ns1_shader) {
         try {
 #endif
     auto hash = key.Hash();
@@ -2480,6 +2583,13 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
         cfg_cost.reset();
         cfg_stage_cost.Stop();
         env.Dump(hash, key.unique_hashes[index]);
+#ifdef PS5_NATIVE
+        if (capture_failed_ns1_shader) {
+            std::printf("EDEN_VULKAN_FAILED_SHADER_STAGE key=%016llx stage=%zu shader=%016llx\n",
+                        static_cast<unsigned long long>(hash), index,
+                        static_cast<unsigned long long>(key.unique_hashes[index]));
+        }
+#endif
     }
 #ifdef PS5_NATIVE
         } catch (const std::exception& dump_error) {
@@ -2708,6 +2818,9 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline() {
             parallel_environments.reset();
         }
     }
+    // Only the detailed NS1 shader exception path increments this receipt.
+    const unsigned shader_rejections_before =
+        shader_error_receipts.load(std::memory_order_relaxed);
     std::unique_ptr<GraphicsPipeline> pipeline;
     if (parallel_environments) {
         try {
@@ -2720,6 +2833,15 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline() {
     if (!parallel_environments) {
         pipeline = CreateGraphicsPipeline(main_pools, graphics_key, environments.Span(),
                                           nullptr, true, false);
+    }
+    if (!pipeline &&
+        ::Eden::Performance::detailed_gpu_profile.load(std::memory_order_relaxed)) {
+        const unsigned shader_rejections_after =
+            shader_error_receipts.load(std::memory_order_relaxed);
+        SaveFailedNs1ShaderEnvironmentReplay(
+            graphics_key, parallel_environments ? *parallel_environments : environments,
+            pipeline_cache_filename, shader_rejections_before,
+            shader_rejections_after, CACHE_VERSION);
     }
     auto& serialized_environments = parallel_environments ? *parallel_environments : environments;
 #else
@@ -2839,7 +2961,7 @@ std::unique_ptr<ComputePipeline> PipelineCache::CreateComputePipeline(
         program.shared_memory_size = max_shared_memory;
     }
     Shader::Optimization::LimitSampledTextureArrays(program, host_info);
-    const std::vector<u32> code{([&] { auto cost = Eden::Performance::VulkanTimer(22); ::Eden::Performance::CachePhaseTimer stage_cost{::Eden::Performance::CachePhase::ShaderSpirv, ::Eden::Performance::detailed_gpu_profile.load(std::memory_order_relaxed)}; return EmitSPIRV(profile, program); }())};
+    std::vector<u32> code{([&] { auto cost = Eden::Performance::VulkanTimer(22); ::Eden::Performance::CachePhaseTimer stage_cost{::Eden::Performance::CachePhase::ShaderSpirv, ::Eden::Performance::detailed_gpu_profile.load(std::memory_order_relaxed)}; return EmitSPIRV(profile, program); }())};
     device.SaveShader(code);
     vk::ShaderModule spv_module{([&] { auto cost = Eden::Performance::VulkanTimer(23); ::Eden::Performance::CachePhaseTimer stage_cost{::Eden::Performance::CachePhase::ShaderModule, ::Eden::Performance::detailed_gpu_profile.load(std::memory_order_relaxed)}; return BuildShader(device, code); }())};
 
@@ -2864,11 +2986,19 @@ std::unique_ptr<ComputePipeline> PipelineCache::CreateComputePipeline(
         spv_module.SetObjectNameEXT(name.c_str());
     }
     Common::ThreadWorker* const thread_worker{build_in_parallel ? &workers : nullptr};
+    const Shader::Info info{std::move(program.info)};
+    if (!thread_worker) {
+        program = {};
+        code = std::vector<u32>{};
+        pools.flow_block.Free();
+        pools.block.Free();
+        pools.inst.Free();
+    }
 #ifdef PS5_NATIVE
     auto result = std::make_unique<ComputePipeline>(device, scheduler, vulkan_pipeline_cache, descriptor_pool,
                                                     guest_descriptor_queue, descriptor_buffer_ring,
                                                     thread_worker, statistics,
-                                                    &shader_notify, program.info, std::move(spv_module),
+                                                    &shader_notify, info, std::move(spv_module),
                                                     key.unique_hash);
     // The shader stage hash is not the compute CACHE key: include workgroup
     // sizes and shared memory for correlation with S01's exact key.Hash().
@@ -2878,11 +3008,34 @@ std::unique_ptr<ComputePipeline> PipelineCache::CreateComputePipeline(
     return std::make_unique<ComputePipeline>(device, scheduler, vulkan_pipeline_cache, descriptor_pool,
                                              guest_descriptor_queue, descriptor_buffer_ring,
                                              thread_worker, statistics,
-                                             &shader_notify, program.info, std::move(spv_module),
+                                             &shader_notify, info, std::move(spv_module),
                                              key.unique_hash);
 #endif
 
 } catch (const Shader::Exception& exception) {
+#ifdef PS5_NATIVE
+    GuestShaderRetryPolicy::ObserveFailure(exception.what());
+    if (::Eden::Performance::detailed_gpu_profile.load(std::memory_order_relaxed)) {
+        ReportNativeShaderException(shader_error_receipts, "compute", key.Hash(), exception);
+        // Compute has a single known stage; the ordinary .ash dump happens
+        // before translation only when explicitly enabled. Record the first
+        // 16 rejected NS1 stages for offline Phi/cycle replay, not every draw.
+        if (!Settings::values.dump_guest_shaders &&
+            shader_error_receipts.load(std::memory_order_relaxed) <= 16) {
+            try {
+                env.Dump(key.Hash(), key.unique_hash);
+                std::printf("EDEN_VULKAN_FAILED_SHADER_STAGE key=%016llx stage=compute shader=%016llx\n",
+                            static_cast<unsigned long long>(key.Hash()),
+                            static_cast<unsigned long long>(key.unique_hash));
+            } catch (const std::exception& dump_error) {
+                LOG_WARNING(Render_Vulkan, "Failed compute shader diagnostic dump: {}",
+                            dump_error.what());
+            } catch (...) {
+                LOG_WARNING(Render_Vulkan, "Failed compute shader diagnostic dump: unknown exception");
+            }
+        }
+    }
+#endif
     LOG_ERROR(Render_Vulkan, "{}", exception.what());
     return nullptr;
 }

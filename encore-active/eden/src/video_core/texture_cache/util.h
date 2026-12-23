@@ -23,7 +23,7 @@ namespace VideoCommon {
 
 using Tegra::Texture::TICEntry;
 
-using LevelArray = std::array<u32, MAX_MIP_LEVELS>;
+using LevelArray = std::array<u64, MAX_MIP_LEVELS>;
 
 struct OverlapResult {
     GPUVAddr gpu_addr;
@@ -31,21 +31,23 @@ struct OverlapResult {
     SubresourceExtent resources;
 };
 
-[[nodiscard]] u32 CalculateGuestSizeInBytes(const ImageInfo& info) noexcept;
+[[nodiscard]] bool IsImageSizeSupported(const ImageInfo& info) noexcept;
 
-[[nodiscard]] u32 CalculateUnswizzledSizeBytes(const ImageInfo& info) noexcept;
+[[nodiscard]] u64 CalculateGuestSizeInBytes(const ImageInfo& info) noexcept;
 
-[[nodiscard]] u32 CalculateConvertedSizeBytes(const ImageInfo& info) noexcept;
+[[nodiscard]] u64 CalculateUnswizzledSizeBytes(const ImageInfo& info) noexcept;
 
-[[nodiscard]] u32 CalculateLayerStride(const ImageInfo& info) noexcept;
+[[nodiscard]] u64 CalculateConvertedSizeBytes(const ImageInfo& info) noexcept;
 
-[[nodiscard]] u32 CalculateLayerSize(const ImageInfo& info) noexcept;
+[[nodiscard]] u64 CalculateLayerStride(const ImageInfo& info) noexcept;
+
+[[nodiscard]] u64 CalculateLayerSize(const ImageInfo& info) noexcept;
 
 [[nodiscard]] LevelArray CalculateMipLevelOffsets(const ImageInfo& info) noexcept;
 
 [[nodiscard]] LevelArray CalculateMipLevelSizes(const ImageInfo& info) noexcept;
 
-[[nodiscard]] boost::container::small_vector<u32, 16> CalculateSliceOffsets(const ImageInfo& info);
+[[nodiscard]] boost::container::small_vector<u64, 16> CalculateSliceOffsets(const ImageInfo& info);
 
 [[nodiscard]] boost::container::small_vector<SubresourceBase, 16> CalculateSliceSubresources(
     const ImageInfo& info);
@@ -121,7 +123,7 @@ void SwizzleImage(Tegra::MemoryManager& gpu_memory, GPUVAddr gpu_addr, const Ima
 void DeduceBlitImages(ImageInfo& dst_info, ImageInfo& src_info, const ImageBase* dst,
                       const ImageBase* src);
 
-[[nodiscard]] u32 MapSizeBytes(const ImageBase& image);
+[[nodiscard]] u64 MapSizeBytes(const ImageBase& image);
 
 // TODO: Remove once Debian STABLE no longer has such outdated boost
 // This is a gcc bug where ADL lookup fails for range niebloids of std::span<T>

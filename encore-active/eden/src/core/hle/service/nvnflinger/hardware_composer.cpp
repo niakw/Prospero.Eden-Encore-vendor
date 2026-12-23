@@ -61,25 +61,37 @@ u32 HardwareComposer::ComposeLocked(f32* out_speed_scale, Display& display,
     // Set default speed limit to 100%.
     *out_speed_scale = 1.0f;
 
-    // Hidden/app-closed layers must not consume producer buffers. Do not
-    // change the current ordering of WaitForComposite and release: upstream
-    // acknowledged early releases can race the display and tear.
-    if (std::none_of(display.stack.layers.begin(), display.stack.layers.end(),
-                     [](const auto& layer) { return layer->visible; })) {
-#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
-        std::fputs("EDEN_HOST_FRAME stage=composer_no_visible_layers\n", stderr);
-#endif
-        return 1;
-    }
+    // A hidden layer must not ACQUIRE another image, but an image that was
+    // acquired while visible still needs its eventual producer release.
+    // Always check the previous composite before handling visibility.
+    const bool no_visible_layers = std::none_of(
+        display.stack.layers.begin(), display.stack.layers.end(),
+        [&display](const auto& layer) {
+            return layer->visible &&
+                   !display.pending_removals.contains(layer->consumer_id);
+        });
 
 #if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
     std::fputs("EDEN_HOST_FRAME stage=composer_wait_previous_enter\n", stderr);
 #endif
-    nvdisp.WaitForComposite();
+    // Vulkan pipeline and view creation may keep an earlier composite in
+    // flight. Preserve every acquired GraphicBuffer, slot and fence until
+    // the GPU owner reports completion. Never park the VI VSync thread.
+    if (!nvdisp.TryWaitForComposite()) {
+        return 1;
+    }
 #if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
     std::fputs("EDEN_HOST_FRAME stage=composer_wait_previous_return\n", stderr);
 #endif
     this->ReleaseFramebuffersLocked(display);
+    if (no_visible_layers) {
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+        std::fputs("EDEN_HOST_FRAME stage=composer_no_visible_layers\n", stderr);
+#endif
+        // Previous GPU reads have retired and any already acquired items
+        // have been released. Never consume a new hidden-layer image.
+        return 1;
+    }
 
     // Determine the number of vsync periods to wait before composing again.
     std::optional<s32> swap_interval{};
@@ -87,7 +99,8 @@ u32 HardwareComposer::ComposeLocked(f32* out_speed_scale, Display& display,
 
     // Acquire all necessary framebuffers.
     for (auto& layer : display.stack.layers) {
-        if (!layer->visible) {
+        if (!layer->visible ||
+            display.pending_removals.contains(layer->consumer_id)) {
             continue;
         }
         auto consumer_id = layer->consumer_id;
@@ -204,7 +217,11 @@ void HardwareComposer::ReleaseFramebuffersLocked(Display& display) {
             continue;
         }
 
-        if (!layer->is_overlay && framebuffer.release_frame_number > m_frame_number) {
+        // Hidden layers no longer contribute to any future composition. Once
+        // the previous GPU composite is retired, release their held buffer
+        // immediately rather than waiting on a frozen frame counter.
+        if (layer->visible && !layer->is_overlay &&
+            framebuffer.release_frame_number > m_frame_number) {
             continue;
         }
 

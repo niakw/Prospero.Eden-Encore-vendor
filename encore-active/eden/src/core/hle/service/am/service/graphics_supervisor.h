@@ -60,7 +60,8 @@ private:
     void CompleteBootstrap(HLERequestContext& ctx);
     void QuerySessionMode(HLERequestContext& ctx);
     void InitializeGpuContext(HLERequestContext& ctx);
-    void InitializeInterModuleImageContext(HLERequestContext& ctx);
+    void CheckInterModuleImagePermission(HLERequestContext& ctx);
+    void CheckGpuPermission494(HLERequestContext& ctx);
     void DestroyGpuContext(HLERequestContext& ctx);
     void CreateSyncptContext(HLERequestContext& ctx);
     void OpenSyncptSession(HLERequestContext& ctx);
@@ -117,7 +118,6 @@ private:
     // the SDK's explicit GSV 603 logical finalization.
     u32 m_camera_contexts{};
     std::mutex m_graphics_frame_mutex;
-    bool m_graphics_frame_created{};
     bool m_graphics_frame_initialized{};
     u32 m_graphics_frame_length{};
     u32 m_graphics_frame_restart_mode{};
@@ -170,7 +170,8 @@ private:
         u64 size{};
         u32 references{};
     };
-    // Key: (registered address-space FD, video image ID).
+    // Key: (registered address-space FD, video/429 native image ID).
+    // Both families use the same real MapNativeImage/UnmapNative4K ledger.
     std::map<std::pair<u32, u32>, VideoImageMapping> m_video_mappings;
     // child NVMap handle -> pinned, internally duplicated parent NVMap handle
     std::map<u32, u32> m_native_parents;

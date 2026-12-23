@@ -62,9 +62,11 @@ private:
     void CreateDescriptorPool(const Device& device);
     void CreateDescriptorSets(const Device& device, VkDescriptorSetLayout layout);
     void CreateStagingBuffer(const Device& device, const Tegra::FramebufferConfig& framebuffer);
-    void CreateRawImages(const Device& device, const Tegra::FramebufferConfig& framebuffer);
+    void CreateRawImages(const Device& device, const Tegra::FramebufferConfig& framebuffer,
+                         bool create_views);
 
-    void RefreshResources(const Device& device, const Tegra::FramebufferConfig& framebuffer);
+    void RefreshResources(const Device& device, const Tegra::FramebufferConfig& framebuffer,
+                          bool need_raw);
     void SetAntiAliasPass(const Device& device);
     void ReleaseRawImages();
 

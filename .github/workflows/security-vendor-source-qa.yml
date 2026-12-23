@@ -115,12 +115,14 @@ jobs:
           python3 -B tests/ns2_ampere_hsetp2_cbuf_host.py
           python3 -B tests/ns2_ampere_branch_modes_host.py
           python3 -B tests/ns2_ampere_atomic_offset_host.py
+          python3 -B tests/ns2_ampere_red_types_host.py
           python3 -B tests/ns2_alias_64g_upstream_parity_host.py
           python3 -B tests/ns2_gpu_partition_new_sdk_source.py
           python3 -B tests/ns2_syncpt_bootstrap_source.py
           python3 -B tests/ns2_recent_svc_fault_trace_host.py
           python3 -B tests/ns2_ipc_started_thread_handoff_source.py
           python3 -B tests/ns2_gpu_identity_mapping_source.py
+          python3 -B tests/ns2_graphic_buffer_nvmap_ownership_host.py
           python3 -B tests/ns2_nvhost_unknown_node_fallback_source.py
           python3 -B tests/ns2_getinfo_page_size_source.py
           python3 -B tests/ns2_getinfo_vamm_region_source.py

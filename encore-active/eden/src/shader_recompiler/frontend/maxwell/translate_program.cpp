@@ -149,8 +149,7 @@ void AddNVNStorageBuffers(IR::Program& program, const HostTranslateInfo& host_in
         throw InvalidArgument("Invalid stage {}", program.stage);
     }()};
     auto& descs{program.info.storage_buffers_descriptors};
-    const auto limit = (std::min)(Info::MAX_SSBOS,
-                                  static_cast<size_t>(host_info.max_descriptor_set_storage_buffers));
+    const size_t limit = host_info.StorageBufferLimit(static_cast<u32>(Info::MAX_SSBOS));
     size_t slots{};
     for (const auto& desc : descs) {
         if (!desc.count || slots > limit || desc.count > limit - slots) {
@@ -354,6 +353,32 @@ void LowerGeometryPassthrough(const IR::Program& program, const HostTranslateInf
     }
 }
 
+// A tessellation control program's outputs go to tessellation evaluation, never to the
+// rasterizer, so its layer, viewport index and viewport mask stores have no effect. Vulkan has no
+// such outputs there, and the backends would write them to per-vertex arrays without an index:
+// remove the stores.
+void RemoveTessellationControlRasterOutputs(IR::Program& program) {
+    if (program.stage != Stage::TessellationControl) {
+        return;
+    }
+    for (IR::Block* const block : program.blocks) {
+        for (IR::Inst& inst : block->Instructions()) {
+            if (inst.GetOpcode() != IR::Opcode::SetAttribute) {
+                continue;
+            }
+            switch (inst.Arg(0).Attribute()) {
+            case IR::Attribute::Layer:
+            case IR::Attribute::ViewportIndex:
+            case IR::Attribute::ViewportMask:
+                inst.Invalidate();
+                break;
+            default:
+                break;
+            }
+        }
+    }
+}
+
 void TightenOutputVertices(IR::Program& program) {
     if (program.stage != Stage::Geometry || program.is_geometry_passthrough) {
         return;
@@ -409,6 +434,8 @@ IR::Program TranslateProgram(ObjectPool<IR::Inst>& inst_pool, ObjectPool<IR::Blo
     normalized_host_info.ApplyDescriptorLimitPolicy();
 
     IR::Program program;
+    program.storage_buffer_limit =
+        normalized_host_info.StorageBufferLimit(static_cast<u32>(Info::MAX_SSBOS));
     program.syntax_list = BuildASL(inst_pool, block_pool, env, cfg, normalized_host_info);
     program.blocks = GenerateBlocks(program.syntax_list);
     program.post_order_blocks = PostOrder(program.syntax_list.front());
@@ -500,6 +527,8 @@ IR::Program TranslateProgram(ObjectPool<IR::Inst>& inst_pool, ObjectPool<IR::Blo
     Optimization::PositionPass(env, program);
     Optimization::BlitConstantsPass(env, program);
 
+    // Resource tracking can consume resolved banks and remove their loads before info collection.
+    Optimization::ValidateConstantBufferBanks(program);
     Optimization::GlobalMemoryToStorageBufferPass(program, normalized_host_info);
     Optimization::GeometryCompactionPass(program, normalized_host_info);
     Optimization::TexturePass(env, program, normalized_host_info);
@@ -507,6 +536,8 @@ IR::Program TranslateProgram(ObjectPool<IR::Inst>& inst_pool, ObjectPool<IR::Blo
     if (Settings::values.resolution_info.active || Settings::values.rescale_hack.GetValue()) {
         Optimization::RescalingPass(program);
     }
+    // Before dead code elimination, so the values only those stores used go too
+    RemoveTessellationControlRasterOutputs(program);
     Optimization::DeadCodeEliminationPass(program);
     TightenOutputVertices(program);
     if (Settings::values.renderer_debug) {
@@ -559,7 +590,11 @@ IR::Program MergeDualVertexPrograms(IR::Program& vertex_a, IR::Program& vertex_b
 
     // Vertex A retains its original indices. Vertex B's local descriptor
     // indices must follow deduplication/appending in the combined stage.
-    const auto storage_bindings = Optimization::JoinStorageInfo(result.info, vertex_b.info);
+    // Both vertex programs become one hardware stage, including on Ampere.
+    result.storage_buffer_limit =
+        (std::min)(vertex_a.storage_buffer_limit, vertex_b.storage_buffer_limit);
+    const auto storage_bindings = Optimization::JoinStorageInfo(
+        result.info, vertex_b.info, result.storage_buffer_limit);
     const auto texture_bindings = Optimization::JoinTextureInfo(result.info, vertex_b.info);
     Optimization::RemapStorageBindings(vertex_b, storage_bindings);
     Optimization::RemapTextureDescriptors(vertex_b, texture_bindings);

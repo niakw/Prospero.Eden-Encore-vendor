@@ -51,6 +51,10 @@ public:
     /// Binds a rasterizer to this engine.
     void BindRasterizer(VideoCore::RasterizerInterface* rasterizer);
 
+    // Native QMD3 dispatch bypasses the legacy launch that normally clears
+    // this list. Retire only old upload metadata, never uploaded GPU data.
+    void RetireNativeUploads() noexcept { uploads.clear(); }
+
     static constexpr std::size_t NumConstBuffers = 8;
 
     struct Regs {
@@ -234,6 +238,7 @@ private:
         u32 copy_size;
         bool was_dirty;
     };
+    static constexpr std::size_t MaxPendingUploads = 4096;
     std::vector<UploadInfo> uploads;
     std::optional<GPUVAddr> indirect_compute{};
 };

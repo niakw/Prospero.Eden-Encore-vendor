@@ -24,7 +24,7 @@ using VideoCore::Surface::DefaultBlockWidth;
 
 namespace {
 /// Returns the base layer and mip level offset
-[[nodiscard]] std::pair<s32, s32> LayerMipOffset(s32 diff, u32 layer_stride) {
+[[nodiscard]] std::pair<u64, u64> LayerMipOffset(u64 diff, u32 layer_stride) {
     if (layer_stride == 0) {
         return {0, diff};
     } else {
@@ -82,21 +82,27 @@ std::optional<SubresourceBase> ImageBase::TryFindBase(GPUVAddr other_addr) const
         // Subresource address can't be lower than the base
         return std::nullopt;
     }
-    const u32 diff = static_cast<u32>(other_addr - gpu_addr);
-    if (diff > guest_size_bytes) {
+    // Compare the full guest address before resolving the half-open image range.
+    const u64 diff = other_addr - gpu_addr;
+    if (diff >= guest_size_bytes) {
         // This can happen when two CPU addresses are used for different GPU addresses
+        return std::nullopt;
+    }
+    if (info.resources.levels <= 0 ||
+        static_cast<size_t>(info.resources.levels) > mip_level_offsets.size()) {
         return std::nullopt;
     }
     if (info.type != ImageType::e3D) {
         const auto [layer, mip_offset] = LayerMipOffset(diff, info.layer_stride);
         const auto end = mip_level_offsets.begin() + info.resources.levels;
-        const auto it = std::find(mip_level_offsets.begin(), end, static_cast<u32>(mip_offset));
-        if (layer > info.resources.layers || it == end) {
+        const auto it = std::find(mip_level_offsets.begin(), end, mip_offset);
+        if (info.resources.layers <= 0 || layer >= static_cast<u64>(info.resources.layers) ||
+            it == end) {
             return std::nullopt;
         }
         return SubresourceBase{
             .level = static_cast<s32>(std::distance(mip_level_offsets.begin(), it)),
-            .layer = layer,
+            .layer = static_cast<s32>(layer),
         };
     } else {
         // TODO: Consider using binary_search after a threshold
@@ -104,7 +110,16 @@ std::optional<SubresourceBase> ImageBase::TryFindBase(GPUVAddr other_addr) const
         if (it == slice_offsets.cend()) {
             return std::nullopt;
         }
-        return slice_subresources[std::distance(slice_offsets.begin(), it)];
+        const auto index = static_cast<size_t>(std::distance(slice_offsets.cbegin(), it));
+        if (index >= slice_subresources.size()) {
+            return std::nullopt;
+        }
+        const auto subresource = slice_subresources[index];
+        if (subresource.level < 0 || subresource.level >= info.resources.levels ||
+            subresource.layer < 0) {
+            return std::nullopt;
+        }
+        return subresource;
     }
 }
 
@@ -251,6 +266,10 @@ bool AddImageAlias(ImageBase& lhs, ImageBase& rhs, ImageId lhs_id, ImageId rhs_i
     }
     lhs.aliased_images.push_back(std::move(lhs_alias));
     rhs.aliased_images.push_back(std::move(rhs_alias));
+#ifdef EDEN_NS2_ASTC_CACHE_BRIDGE
+    lhs.ns2_astc_dirty.reset();
+    rhs.ns2_astc_dirty.reset();
+#endif
     lhs.flags &= ~ImageFlagBits::IsRescalable;
     rhs.flags &= ~ImageFlagBits::IsRescalable;
     return true;

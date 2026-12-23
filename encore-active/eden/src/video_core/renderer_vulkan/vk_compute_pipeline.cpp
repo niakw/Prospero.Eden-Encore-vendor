@@ -5,7 +5,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <exception>
 #include <vector>
+#include "common/scope_exit.h"
 
 #include <boost/container/small_vector.hpp>
 #include <fmt/format.h>
@@ -19,6 +21,7 @@
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_update_descriptor.h"
+#include "video_core/shader_handle_program.h"
 #include "video_core/shader_notify.h"
 #include "video_core/vulkan_common/vulkan_device.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
@@ -47,6 +50,12 @@ ComputePipeline::ComputePipeline(const Device& device_, Scheduler& scheduler, vk
     if (shader_notify) {
         shader_notify->MarkShaderBuilding();
     }
+    bool build_handed_off = false;
+    SCOPE_EXIT {
+        if (!build_handed_off && shader_notify) {
+            shader_notify->MarkShaderComplete();
+        }
+    };
     std::copy_n(info.constant_buffer_used_sizes.begin(), uniform_buffer_sizes.size(),
                 uniform_buffer_sizes.begin());
     num_descriptor_entries = NumDescriptorEntries(info);
@@ -81,77 +90,88 @@ ComputePipeline::ComputePipeline(const Device& device_, Scheduler& scheduler, vk
     }
 
     auto func{[this, shader_notify, pipeline_statistics] {
-        const VkPipelineShaderStageRequiredSubgroupSizeCreateInfoEXT subgroup_size_ci{
-            .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO_EXT,
-            .pNext = nullptr,
-            .requiredSubgroupSize = GuestWarpSize,
-        };
-        VkPipelineCreateFlags flags{};
-        if (device.IsKhrPipelineExecutablePropertiesEnabled() && Settings::values.renderer_debug.GetValue()) {
-            flags |= VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;
-        }
-        if (uses_descriptor_buffer) {
-            flags |= VK_PIPELINE_CREATE_DESCRIPTOR_BUFFER_BIT_EXT;
-        }
-        const VkComputePipelineCreateInfo compute_ci{
-            .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
-            .pNext = nullptr,
-            .flags = flags,
-            .stage{
-                .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
-                .pNext =
-                    device.IsExtSubgroupSizeControlSupported() ? &subgroup_size_ci : nullptr,
-                .flags = 0,
-                .stage = VK_SHADER_STAGE_COMPUTE_BIT,
-                .module = *spv_module,
-                .pName = "main",
-                .pSpecializationInfo = nullptr,
-            },
-            .layout = *pipeline_layout,
-            .basePipelineHandle = 0,
-            .basePipelineIndex = 0,
-        };
-        try {
-            pipeline = device.GetLogical().CreateComputePipeline(compute_ci, *pipeline_cache);
-        } catch (const vk::Exception& exception) {
-            LOG_CRITICAL(Render_Vulkan, "Adreno rejected compute shader {:016X}: {}", shader_hash,
-                         exception.what());
-            std::scoped_lock lock{build_mutex};
-            is_built = true;
-            build_condvar.notify_one();
+        SCOPE_EXIT {
             if (shader_notify) {
                 shader_notify->MarkShaderComplete();
             }
-            return;
-        }
-
-        // Log compute pipeline creation
-        if (GPU::Logging::IsActive()) {
-            GPU::Logging::GPULogger::GetInstance().LogPipelineStateChange(
-                "ComputePipeline created"
-            );
-        }
-
-        if (pipeline_statistics) {
-            pipeline_statistics->Collect(device, *pipeline);
-        }
-        std::scoped_lock lock{build_mutex};
-        is_built = true;
-        build_condvar.notify_one();
-        if (shader_notify) {
-            shader_notify->MarkShaderComplete();
+            std::scoped_lock lock{build_mutex};
+            is_built.store(true, std::memory_order_release);
+            build_condvar.notify_all();
+        };
+        try {
+            const VkPipelineShaderStageRequiredSubgroupSizeCreateInfoEXT subgroup_size_ci{
+                .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO_EXT,
+                .pNext = nullptr,
+                .requiredSubgroupSize = GuestWarpSize,
+            };
+            VkPipelineCreateFlags flags{};
+            if (device.IsKhrPipelineExecutablePropertiesEnabled() && Settings::values.renderer_debug.GetValue()) {
+                flags |= VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;
+            }
+            if (uses_descriptor_buffer) {
+                flags |= VK_PIPELINE_CREATE_DESCRIPTOR_BUFFER_BIT_EXT;
+            }
+            const VkComputePipelineCreateInfo compute_ci{
+                .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+                .pNext = nullptr,
+                .flags = flags,
+                .stage{
+                    .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                    .pNext =
+                        device.IsExtSubgroupSizeControlSupported() ? &subgroup_size_ci : nullptr,
+                    .flags = 0,
+                    .stage = VK_SHADER_STAGE_COMPUTE_BIT,
+                    .module = *spv_module,
+                    .pName = "main",
+                    .pSpecializationInfo = nullptr,
+                },
+                .layout = *pipeline_layout,
+                .basePipelineHandle = 0,
+                .basePipelineIndex = 0,
+            };
+            pipeline = device.GetLogical().CreateComputePipeline(compute_ci, *pipeline_cache);
+            if (pipeline && GPU::Logging::IsActive()) {
+                GPU::Logging::GPULogger::GetInstance().LogPipelineStateChange(
+                    "ComputePipeline created");
+            }
+            if (pipeline_statistics && pipeline) {
+                pipeline_statistics->Collect(device, *pipeline);
+            }
+        } catch (const std::exception& exception) {
+            LOG_CRITICAL(Render_Vulkan, "Compute pipeline build failed {:016X}: {}",
+                         shader_hash, exception.what());
+        } catch (...) {
+            LOG_CRITICAL(Render_Vulkan, "Compute pipeline build failed {:016X}: unknown exception",
+                         shader_hash);
         }
     }};
     if (thread_worker) {
         thread_worker->QueueWork(std::move(func));
+        build_handed_off = true;
     } else {
+        build_handed_off = true;
         func();
+    }
+}
+
+ComputePipeline::~ComputePipeline() {
+    // The portable worker also holds this pipeline while compiling: wait
+    // until build callback publication before freeing shader/layout handles.
+    if (!is_built.load(std::memory_order_acquire)) {
+        std::unique_lock lock{build_mutex};
+        build_condvar.wait(lock, [this] {
+            return is_built.load(std::memory_order_acquire);
+        });
     }
 }
 
 bool ComputePipeline::Configure(Tegra::Engines::KeplerCompute& kepler_compute,
                                 Tegra::MemoryManager& gpu_memory, Scheduler& scheduler,
                                 BufferCache& buffer_cache, TextureCache& texture_cache) {
+    // Do not mutate guest resource bindings for an already failed pipeline.
+    if (is_built.load(std::memory_order_acquire) && !pipeline) {
+        return false;
+    }
     // Same reflection walker as native Ampere: validate the flattened SSBO
     // layout *before* changing any guest descriptor state. Maxwell's one-
     // element descriptors preserve the exact existing binding and order.
@@ -163,6 +183,83 @@ bool ComputePipeline::Configure(Tegra::Engines::KeplerCompute& kepler_compute,
         max_storage_slots,
         [](u32, u32, u32, bool) { return true; });
     if (!valid_storage_layout) return false;
+    // QMD and shader reflection both originate in guest input. A release
+    // ASSERT does not protect the const-buffer array or a variable bit shift
+    // in the actual texture/image handle reader. Validate each descriptor
+    // BEFORE reserving queue slots or binding any writable guest resources.
+    const auto& qmd{kepler_compute.launch_description};
+    const auto& cbufs{qmd.const_buffer_config};
+    // Shader reflection describes a whole handle array, not proof that its
+    // guest CBUF words are mapped. Check the exact first-through-last span
+    // before issuing any 32-bit GMMU read or publishing a descriptor.
+    const auto mapped_handle_span = [&](u32 bank, u32 first, u64 last_word) {
+        const auto& cbuf = cbufs[bank];
+        if (last_word < first ||
+            last_word > u64{~u32{0}} - (sizeof(u32) - 1) ||
+            last_word + sizeof(u32) > cbuf.size) {
+            return false;
+        }
+        const GPUVAddr base = cbuf.Address();
+        if (base > (std::numeric_limits<GPUVAddr>::max)() -
+                       (last_word + sizeof(u32))) {
+            return false;
+        }
+        const GPUVAddr begin = base + first;
+        const u64 bytes = last_word + sizeof(u32) - first;
+        return gpu_memory.IsGranularRange(begin, bytes) ||
+               gpu_memory.IsFullyMappedRange(begin, bytes);
+    };
+    const auto valid_handles{[&](const auto& descriptors) {
+        for (const auto& desc : descriptors) {
+            if (desc.count == 0) continue;
+            if (desc.handle_program != ~0U) {
+                if (desc.count != 1 || desc.handle_program >= info.handle_programs.size()) {
+                    return false;
+                }
+                continue;
+            }
+            if (desc.cbuf_index == Shader::IMMEDIATE_HANDLE_CBUF_INDEX) {
+                if (desc.count != 1) return false;
+                continue;
+            }
+            // Native Ampere QMD3 uses ConfigureNative with its own owner;
+            // this Kepler path has no graphics attribute-handle register.
+            if (desc.cbuf_index >= cbufs.size() || desc.size_shift >= 32 ||
+                ((qmd.const_buffer_enable_mask >> desc.cbuf_index) & 1U) == 0) {
+                return false;
+            }
+            if (desc.has_secondary &&
+                (desc.secondary_cbuf_index >= cbufs.size() ||
+                 ((qmd.const_buffer_enable_mask >> desc.secondary_cbuf_index) & 1U) == 0)) {
+                return false;
+            }
+            // The Kepler handle walker uses a u32 index shift/CBUF sum.
+            // Check the final element before publishing any descriptor
+            // queue entries, including dynamically indexed secondary words.
+            const u64 last_index_offset = u64{desc.count - 1} << desc.size_shift;
+            if (last_index_offset > u64{~u32{0}} - desc.cbuf_offset ||
+                (desc.has_secondary && desc.secondary_is_dynamic &&
+                 last_index_offset > u64{~u32{0}} - desc.secondary_cbuf_offset)) {
+                return false;
+            }
+            if (!mapped_handle_span(desc.cbuf_index, desc.cbuf_offset,
+                                    u64{desc.cbuf_offset} + last_index_offset) ||
+                (desc.has_secondary &&
+                 !mapped_handle_span(desc.secondary_cbuf_index,
+                                     desc.secondary_cbuf_offset,
+                                     u64{desc.secondary_cbuf_offset} +
+                                         (desc.secondary_is_dynamic ? last_index_offset : 0)))) {
+                return false;
+            }
+        }
+        return true;
+    }};
+    if (!valid_handles(info.texture_buffer_descriptors) ||
+        !valid_handles(info.image_buffer_descriptors) ||
+        !valid_handles(info.texture_descriptors) ||
+        !valid_handles(info.image_descriptors)) {
+        return false;
+    }
     guest_descriptor_queue.Acquire(scheduler, num_descriptor_entries, uses_descriptor_buffer);
 
     buffer_cache.SetComputeUniformBufferState(info.constant_buffer_mask, &uniform_buffer_sizes);
@@ -184,10 +281,21 @@ bool ComputePipeline::Configure(Tegra::Engines::KeplerCompute& kepler_compute,
     boost::container::small_vector<VideoCommon::ImageViewInOut, 64> views;
     boost::container::small_vector<VideoCommon::SamplerId, 64> samplers;
 
-    const auto& qmd{kepler_compute.launch_description};
-    const auto& cbufs{qmd.const_buffer_config};
     const bool via_header_index{qmd.linked_tsc != 0};
+    const auto cbuf_binding{[&](u32 cbuf) -> VideoCommon::CbufBinding {
+        if (cbuf >= cbufs.size() || ((qmd.const_buffer_enable_mask >> cbuf) & 1U) == 0) {
+            return {};
+        }
+        return {cbufs[cbuf].Address(), static_cast<u32>(cbufs[cbuf].size)};
+    }};
     const auto read_handle{[&](const auto& desc, u32 index) {
+        if (desc.handle_program != ~0U) {
+            // Handle computed from the live constant and storage buffer words.
+            return TexturePair(VideoCommon::EvaluateTextureHandle(
+                                   info, desc.handle_program, gpu_memory, cbuf_binding,
+                                   device.GetStorageBufferAlignment(), index),
+                               via_header_index);
+        }
         if (desc.cbuf_index == Shader::IMMEDIATE_HANDLE_CBUF_INDEX) {
             ASSERT(desc.count == 1);
             return TexturePair(desc.cbuf_offset, via_header_index);
@@ -271,12 +379,15 @@ bool ComputePipeline::Configure(Tegra::Engines::KeplerCompute& kepler_compute,
     std::ranges::for_each(info.texture_buffer_descriptors, add_buffer);
     std::ranges::for_each(info.image_buffer_descriptors, add_buffer);
 
-    buffer_cache.UpdateComputeBuffers();
+    if (!buffer_cache.UpdateComputeBuffers()) {
+        return false;
+    }
     buffer_cache.BindHostComputeBuffers();
     if (buffer_cache.any_buffer_uploaded) {
         buffer_cache.runtime.PostCopyBarrier();
         buffer_cache.any_buffer_uploaded = false;
     }
+    if (buffer_cache.HasBufferAdmissionFailure()) return false;
 
     RescalingPushConstant rescaling;
     const VideoCommon::SamplerId* samplers_it{samplers.data()};

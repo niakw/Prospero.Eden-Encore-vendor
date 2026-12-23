@@ -8,6 +8,7 @@
 
 #include <array>
 #include <optional>
+#include <unordered_set>
 #include "common/container/unordered_map.h"
 
 #include "common/common_types.h"
@@ -78,11 +79,21 @@ struct ConstBufferAddr {
     u32 primary_mask{~0U};
     u32 secondary_mask{~0U};
     u32 literal_bits{};
+    u32 handle_program{~0U}; ///< index in Info::handle_programs for a handle computed per draw
 };
+
+/// The farthest a program read from guest memory may reach from its start, in bytes. The shader
+/// cache searches this far for a program's end (GenericEnvironment::TryFindSize).
+inline constexpr u32 MAX_PROGRAM_SIZE{0x100000};
 
 class Environment {
 public:
     virtual ~Environment() = default;
+
+    /// How far from its start control flow analysis may follow the program, in bytes. An
+    /// environment whose ReadInstruction already refuses addresses outside the program can raise
+    /// it: control flow analysis throws past it.
+    [[nodiscard]] virtual u32 ProgramSizeLimit() const { return MAX_PROGRAM_SIZE; }
 
     [[nodiscard]] virtual u64 ReadInstruction(u32 address) = 0;
 
@@ -164,6 +175,9 @@ public:
     ::Common::unordered_map<HandleKey,  u32, HandleKeyHash> handle_cache;
     // nullopt denotes an active recursive search, never a cached failure.
     ::Common::unordered_map<const IR::Inst*, std::optional<ConstBufferAddr>> track_cache;
+    /// Values already proven untrackable in the current block, so repeated searches do not redo
+    /// the work below them.
+    std::unordered_set<const IR::Inst*> track_misses;
     u32 track_depth{};
 };
 

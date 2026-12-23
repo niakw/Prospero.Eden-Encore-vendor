@@ -1,0 +1,51 @@
+name: FC27 deterministic shader retry owner (host only)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "encore-active/eden/src/video_core/renderer_vulkan/vk_pipeline_cache_cost.cpp"
+      - "encore-active/eden/src/video_core/renderer_vulkan/vk_pipeline_cache.h"
+      - "tests/fc27_shader_error_receipt_host.py"
+      - "encore-active/eden/src/video_core/renderer_vulkan/guest_shader_retry_policy.h"
+      - "tests/fc27_shader_retry_policy_host.cpp"
+      - ".github/workflows/fc27-shader-retry-host.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fc27-host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout selected vendor source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify the actual retry admission wiring
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          s=Path("encore-active/eden/src/video_core/renderer_vulkan/vk_pipeline_cache_cost.cpp").read_text()
+          anchors=[
+            "GuestShaderRetryPolicy::BeginFirstUse();",
+            "GuestShaderRetryPolicy::ObserveFailure(exception.what());",
+            "if (!pipeline && GuestShaderRetryPolicy::MayRetry()) {",
+            '#include "video_core/renderer_vulkan/guest_shader_retry_policy.h"',
+          ]
+          assert [s.count(a) for a in anchors] == [2,2,2,1], "Selected PS5 shader admission no longer uses retry policy exactly twice"
+          PY
+      - name: Compile and execute exact selected policy with two C++ compilers
+        run: |
+          for cc in clang++ g++; do
+            "$cc" -std=c++20 -O2 -Wall -Wextra -Werror -pedantic -pthread -fsanitize=undefined -fno-sanitize-recover=all -UNDEBUG \
+              -Iencore-active/eden/src tests/fc27_shader_retry_policy_host.cpp -o "/tmp/fc27-retry-${cc}"
+            "/tmp/fc27-retry-${cc}"
+          done
+      - name: Test real per-cache exception reporting under bounded concurrency
+        run: python3 -B tests/fc27_shader_error_receipt_host.py
+      - name: Scope of proof
+        run: |
+          echo "Only host source and retry policy validated; PS5 rendering, gameplay and frame pacing NOT TESTED." >> "$GITHUB_STEP_SUMMARY"

@@ -158,6 +158,8 @@ bool Maxwell3D::IsMethodExecutable(u32 method) {
     case MAXWELL3D_REG_INDEX(inline_index_4x8.index0):
     case MAXWELL3D_REG_INDEX(vertex_array_instance_first):
     case MAXWELL3D_REG_INDEX(vertex_array_instance_subsequent):
+    case MAXWELL3D_REG_INDEX(inline_draw.index_count):
+    case MAXWELL3D_REG_INDEX(inline_draw.vertex_count):
     case MAXWELL3D_REG_INDEX(draw_texture.src_y0):
     case MAXWELL3D_REG_INDEX(wait_for_idle):
     case MAXWELL3D_REG_INDEX(shadow_ram_control):
@@ -276,14 +278,42 @@ u32 Maxwell3D::GetMaxCurrentVertices() {
     return num_vertices;
 }
 
+u64 Maxwell3D::GetIndexBufferByteSize(const Regs::IndexBuffer& index_buffer) const {
+    const GPUVAddr begin = index_buffer.StartAddress();
+    if (Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance().CaptureGraphicsTicket(this)) {
+        const u64 size = DecodeNativeVertexSize(regs.reg_array[NativeIndexSizeMethodBase],
+                                                regs.reg_array[NativeIndexSizeMethodBase + 1]);
+        return size <= (std::numeric_limits<GPUVAddr>::max)() - begin ? size : 0;
+    }
+    // Preserve the established Maxwell extent calculation for NS1.
+    const GPUVAddr end = index_buffer.EndAddress();
+    return end > begin ? end - begin : 0;
+}
+
 size_t Maxwell3D::EstimateIndexBufferSize() {
     GPUVAddr start_address = regs.index_buffer.StartAddress();
-    GPUVAddr end_address = regs.index_buffer.EndAddress();
+    const u64 address_size = GetIndexBufferByteSize(regs.index_buffer);
     auto const byte_size = regs.index_buffer.FormatSizeInBytes();
     auto const max_size = 1ull << (byte_size * CHAR_BIT);
-    auto const upper_cap = GetMaxCurrentVertices() * 4 * byte_size;
-    auto const lower_cap = std::min<size_t>(size_t(end_address - start_address), upper_cap);
-    return std::min<size_t>(memory_manager.GetMemoryLayoutSize(start_address, byte_size * max_size) / byte_size, lower_cap);
+    // Guest vertex counts can exceed the 32-bit product (vertices * 4 * index_bytes).
+    // Never wrap a valid index extent or admit a reversed guest address span.
+    if (address_size == 0) {
+        return 0;
+    }
+    // HLE indexed-indirect draw counts are *indices*, not bytes. Dividing
+    // both the address span and the memory layout by the element width is
+    // required: the former used to admit up to 4x too many 32-bit indices.
+    const u64 index_range = address_size / byte_size;
+    const u32 max_vertices = GetMaxCurrentVertices();
+    // Vertex pulling does not enable classic vertex streams. A zero vertex
+    // count therefore means "no vertex cap available", not "zero indices".
+    // This also preserves indirect-draw batching rather than switching to
+    // the much slower HLE fallback (Eden upstream #4892).
+    const u64 vertex_cap = max_vertices ? u64{max_vertices} * 4ULL : index_range;
+    const u64 index_cap = std::min(index_range, vertex_cap);
+    return std::min<size_t>(
+        memory_manager.GetMemoryLayoutSize(start_address, byte_size * max_size) / byte_size,
+        static_cast<size_t>(index_cap));
 }
 
 u32 Maxwell3D::ProcessShadowRam(u32 method, u32 argument) {
@@ -324,6 +354,10 @@ void Maxwell3D::ProcessDirtyRegisters(u32 method, u32 argument) {
             .CaptureGraphicsTicket(this)) {
         dirty.flags[VideoCommon::Dirty::VertexBuffers] = true;
         dirty.flags[VideoCommon::Dirty::VertexBuffer0 + NativeVertexSizeStream(method)] = true;
+    }
+    if (IsNativeIndexSizeMethod(method) &&
+        Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance().CaptureGraphicsTicket(this)) {
+        dirty.flags[VideoCommon::Dirty::IndexBuffer] = true;
     }
 }
 
@@ -436,7 +470,12 @@ void Maxwell3D::CallMethod(Core::System& system, u32 method, u32 method_argument
     ASSERT(method < Regs::NUM_REGS && "Invalid Maxwell3D register, increase the size of the Regs structure");
     const u32 argument = ProcessShadowRam(method, method_argument);
     ProcessDirtyRegisters(method, argument);
-    ProcessMethodCall(method, argument, method_argument, is_last_call);
+    // State-only writes still update shadow RAM, dirty flags and native
+    // vertex-size tracking. Only skip the no-op executable dispatch: the
+    // constructor's mask covers all 3D and draw-manager side-effect methods.
+    if (execution_mask[method]) {
+        ProcessMethodCall(method, argument, method_argument, is_last_call);
+    }
 }
 
 void Maxwell3D::CallMultiMethod(Core::System& system, u32 method, const u32* base_start, u32 amount, u32 methods_pending) {
@@ -491,7 +530,13 @@ void Maxwell3D::ProcessMacroUpload(u32 data) {
 }
 
 void Maxwell3D::ProcessMacroBind(u32 data) {
-    macro_positions[regs.load_mme.start_address_ptr++] = data;
+    // The guest-visible cursor still advances for out-of-range macro binds.
+    // Lichii and Eglantine ignore the write beyond the 0x80-entry table;
+    // unguarded indexing here corrupts adjacent Maxwell3D state.
+    const u32 index = regs.load_mme.start_address_ptr++;
+    if (index < macro_positions.size()) {
+        macro_positions[index] = data;
+    }
 }
 
 void Maxwell3D::ProcessFirmwareCall4() {
@@ -648,18 +693,25 @@ void Maxwell3D::ProcessCBBind(size_t stage_index) {
 }
 
 void Maxwell3D::ProcessCBMultiData(const u32* start_base, u32 amount) {
-    // Write the input value to the current const buffer at the current position.
+    // The guest CBUF has a declared size. An offset valid at the start
+    // of a multi-method burst does not authorize the whole burst: an
+    // unbounded WriteBlockCached can corrupt adjacent GPU buffers.
+    // Lichii/Eglantine preserve the full guest cursor advance while
+    // dropping only the overflowing words.
     const GPUVAddr buffer_address = regs.const_buffer.Address();
     ASSERT(buffer_address != 0);
+    const size_t copy_size = size_t{amount} * sizeof(u32);
+    const size_t offset = regs.const_buffer.offset;
+    const size_t room = offset < regs.const_buffer.size
+                            ? size_t{regs.const_buffer.size} - offset : 0;
+    const size_t write_size = (std::min)(copy_size, room / sizeof(u32) * sizeof(u32));
+    if (write_size != 0) {
+        const GPUVAddr address{buffer_address + offset};
+        memory_manager.WriteBlockCached(address, start_base, write_size);
+    }
 
-    // Don't allow writing past the end of the buffer.
-    ASSERT(regs.const_buffer.offset <= regs.const_buffer.size);
-
-    const GPUVAddr address{buffer_address + regs.const_buffer.offset};
-    const size_t copy_size = amount * sizeof(u32);
-    memory_manager.WriteBlockCached(address, start_base, copy_size);
-
-    // Increment the current buffer position.
+    // Do not collapse the guest cursor onto the clipped host write:
+    // subsequent CBUF data words must not overwrite previously accepted data.
     regs.const_buffer.offset += static_cast<u32>(copy_size);
 }
 
@@ -694,6 +746,9 @@ Texture::TSCEntry Maxwell3D::GetTSCEntry(u32 tsc_index) const {
 
 u32 Maxwell3D::GetRegisterValue(u32 method) const {
     ASSERT(method < Regs::NUM_REGS && "Invalid Maxwell3D register");
+    if (method >= Regs::NUM_REGS) {
+        return 0;
+    }
     return regs.reg_array[method];
 }
 

@@ -14,6 +14,7 @@
 #include <memory>
 #include <new>
 #include <optional>
+#include <thread>
 #include <utility>
 
 #include "common/alignment.h"
@@ -176,6 +177,15 @@ IGpuWorker::IGpuWorker(Core::System& system_, std::shared_ptr<Nvidia::Module> mo
 }
 
 IGpuWorker::~IGpuWorker() {
+    // The deferred 102 worker holds these GPU pages while it retries.
+    // Join before releasing NvCore, KProcess or notification events.
+    if (m_release_thread.joinable()) {
+        m_release_thread.request_stop();
+        m_release_cv.notify_all();
+        m_release_thread.join();
+    }
+    if (!m_deferred_releases.empty())
+        m_quarantined_nv_session = true;
     // Drain guest GPU work before removing any memory that can be consumed
     // by the native engine; do not release backing while it is still mapped.
     // Ordinary 211 GMMU mappings and 111 registered guest memory can also
@@ -663,8 +673,13 @@ void IGpuWorker::NormalMapGpuMemory4K(HLERequestContext& ctx) {
     u32 selected{};
     if (const auto request = GW::DecodeMap(command)) {
         const std::scoped_lock lock{m_mutex, m_shared->mutex};
-        result = Kernel::ResultNotFound;
+        // GSV sub-102 starts unregistration before its completion event.
+        // Another 211 must not pin the same NVMap memory again while the
+        // deferred owner is waiting for its old GPU views to retire.
+        result = m_deferred_releases.contains(request->memory)
+            ? Kernel::ResultBusy : Kernel::ResultNotFound;
         if (!m_quarantined_nv_session &&
+            !m_deferred_releases.contains(request->memory) &&
             m_shared->address_spaces.Owns(request->address_space) &&
             m_shared->devices.Get(request->device).has_value() &&
             m_shared->events[request->notification] &&
@@ -672,9 +687,11 @@ void IGpuWorker::NormalMapGpuMemory4K(HLERequestContext& ctx) {
             std::find(m_memory.begin(), m_memory.end(), request->memory) != m_memory.end()) {
             auto& nvmap = m_module->GetContainer().GetNvMapFile();
             const auto backing = nvmap.GetHandle(request->memory);
+            const auto live = backing
+                ? backing->SnapshotNativeRange(request->memory_offset, request->size)
+                : std::nullopt;
             result = Kernel::ResultInvalidCombination;
-            if (backing && backing->allocated && request->memory_offset <= backing->orig_size &&
-                request->size <= backing->orig_size - request->memory_offset) {
+            if (live) {
                 // OunceVK maps registered backing into an already reserved VA
                 // lease. A contained 214 reservation is therefore not an
                 // overlap error: its 211 physical views live in a distinct
@@ -793,7 +810,8 @@ void IGpuWorker::NormalModifyGpuMemory4K(HLERequestContext& ctx) {
     u32 selected{};
     if (const auto request = GW::DecodeModify(command)) {
         const std::scoped_lock lock{m_mutex, m_shared->mutex};
-        result = Kernel::ResultNotFound;
+        result = m_quarantined_nv_session
+                     ? Kernel::ResultInvalidState : Kernel::ResultNotFound;
         if (!m_quarantined_nv_session &&
             m_shared->address_spaces.Owns(request->address_space) &&
             m_shared->events[request->notification]) {
@@ -816,16 +834,29 @@ void IGpuWorker::NormalModifyGpuMemory4K(HLERequestContext& ctx) {
                 if (identity != m_shared->identity_gpu_mappings.end()) {
                     const auto as = m_shared->FindOwnedAddressSpace(request->address_space);
                     bool modified = false;
+                    bool native_retired = true;
                     if (as && identity->HasSpace(request->address_space)) {
                         BlockingBoundaryTrace trace{"212_identity_wait_idle", request->address_space,
                                                     request->address, request->size};
+#ifdef PS5_NATIVE
+                        for (unsigned attempt = 0; attempt < 20; ++attempt) {
+                            native_retired = system.GPU().TryRetireNativeMappings();
+                            if (native_retired) break;
+                            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                        }
+#else
                         system.GPU().WaitForIdle();
-                        modified = as->ModifyNativeKind(request->address, request->size,
-                                                       request->backend_kind) ==
-                                   Nvidia::NvResult::Success;
+#endif
+                        if (native_retired) {
+                            modified = as->ModifyNativeKind(request->address, request->size,
+                                                           request->backend_kind) ==
+                                       Nvidia::NvResult::Success;
+                        }
                     } else if (!as) {
                         modified = m_shared->ModifyIdentityBeforeImport(*identity, *request);
                     }
+                    if (!native_retired)
+                        result = Kernel::ResultBusy;
                     if (modified) {
                         selected = request->selected_kind;
                         result = ResultSuccess;
@@ -836,14 +867,26 @@ void IGpuWorker::NormalModifyGpuMemory4K(HLERequestContext& ctx) {
                 result = Kernel::ResultInvalidState;
                 const auto as = m_shared->FindOwnedAddressSpace(
                     static_cast<Nvidia::DeviceFD>(request->address_space));
+                bool native_retired = true;
                 if (as) {
                     BlockingBoundaryTrace trace{"212_wait_idle", request->address_space,
                                                 request->address, request->size};
+#ifdef PS5_NATIVE
+                    for (unsigned attempt = 0; attempt < 20; ++attempt) {
+                        native_retired = system.GPU().TryRetireNativeMappings();
+                        if (native_retired) break;
+                        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    }
+#else
                     system.GPU().WaitForIdle();
+#endif
                 }
-                if (as ? as->ModifyNativeKind(request->address, request->size,
-                                               request->backend_kind) == Nvidia::NvResult::Success
-                       : m_shared->ModifyBeforeImport(*request)) {
+                if (!native_retired) {
+                    result = Kernel::ResultBusy;
+                } else if (as ? as->ModifyNativeKind(request->address, request->size,
+                                                      request->backend_kind) ==
+                                          Nvidia::NvResult::Success
+                              : m_shared->ModifyBeforeImport(*request)) {
                     selected = request->selected_kind;
                     result = ResultSuccess;
                     m_shared->events[request->notification]->Signal(kernel);
@@ -864,8 +907,10 @@ void IGpuWorker::NormalUnmapGpuMemory4K(HLERequestContext& ctx) {
     Result result = Kernel::ResultInvalidCombination;
     if (const auto request = GW::DecodeUnmap(command)) {
         const std::scoped_lock lock{m_mutex, m_shared->mutex};
-        result = Kernel::ResultNotFound;
-        if (m_shared->address_spaces.Owns(request->address_space) &&
+        result = m_quarantined_nv_session
+                     ? Kernel::ResultInvalidState : Kernel::ResultNotFound;
+        if (!m_quarantined_nv_session &&
+            m_shared->address_spaces.Owns(request->address_space) &&
             m_shared->events[request->notification]) {
             auto* ledger = &m_mappings;
             auto preflight = ledger->CanUnmap(*request);
@@ -894,18 +939,31 @@ void IGpuWorker::NormalUnmapGpuMemory4K(HLERequestContext& ctx) {
                 if (identity != m_shared->identity_gpu_mappings.end()) {
                     const auto as = m_shared->FindOwnedAddressSpace(request->address_space);
                     bool retired = false;
+                    bool native_retired = true;
                     if (as && identity->HasSpace(request->address_space)) {
                         BlockingBoundaryTrace trace{"213_identity_wait_idle", request->address_space,
                                                     request->address, request->size};
+#ifdef PS5_NATIVE
+                        for (unsigned attempt = 0; attempt < 20; ++attempt) {
+                            native_retired = system.GPU().TryRetireNativeMappings();
+                            if (native_retired) break;
+                            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                        }
+#else
                         system.GPU().WaitForIdle();
-                        retired = as->UnmapNative4K(request->address, request->size) ==
-                                  Nvidia::NvResult::Success;
-                        if (retired)
-                            identity->RemoveSpace(request->address_space);
+#endif
+                        if (native_retired) {
+                            retired = as->UnmapNative4K(request->address, request->size) ==
+                                      Nvidia::NvResult::Success;
+                            if (retired)
+                                identity->RemoveSpace(request->address_space);
+                        }
                     } else if (!as) {
                         retired = m_shared->SuppressIdentityBeforeImport(
                             *identity, request->address_space);
                     }
+                    if (!native_retired)
+                        result = Kernel::ResultBusy;
                     if (retired) {
                         result = ResultSuccess;
                         m_shared->events[request->notification]->Signal(kernel);
@@ -915,14 +973,25 @@ void IGpuWorker::NormalUnmapGpuMemory4K(HLERequestContext& ctx) {
                 result = Kernel::ResultInvalidState;
                 const auto as = m_shared->FindOwnedAddressSpace(
                     static_cast<Nvidia::DeviceFD>(request->address_space));
+                bool native_retired = true;
                 if (as) {
                     BlockingBoundaryTrace trace{"213_wait_idle", request->address_space,
                                                 request->address, request->size};
+#ifdef PS5_NATIVE
+                    for (unsigned attempt = 0; attempt < 20; ++attempt) {
+                        native_retired = system.GPU().TryRetireNativeMappings();
+                        if (native_retired) break;
+                        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    }
+#else
                     system.GPU().WaitForIdle();
+#endif
                 }
-                if (as ? as->UnmapNative4K(request->address, request->size) ==
-                             Nvidia::NvResult::Success
-                       : m_shared->UnmapBeforeImport(*request)) {
+                if (!native_retired) {
+                    result = Kernel::ResultBusy;
+                } else if (as ? as->UnmapNative4K(request->address, request->size) ==
+                                      Nvidia::NvResult::Success
+                              : m_shared->UnmapBeforeImport(*request)) {
                     if (ledger->RecordUnmapped(*request) == GW::LedgerStatus::Success) {
                         result = ResultSuccess;
                         m_shared->events[request->notification]->Signal(kernel);
@@ -950,8 +1019,9 @@ void IGpuWorker::CreateSparseRegion(HLERequestContext& ctx) {
             request->allocation_mode <= 1 && request->sync <= 1 &&
             request->notification < GW::MaxNotifications) {
             const std::scoped_lock lock{m_mutex, m_shared->mutex};
-            result = Kernel::ResultNotFound;
-            if (m_shared->events[request->notification] &&
+            result = m_quarantined_nv_session
+                    ? Kernel::ResultInvalidState : Kernel::ResultNotFound;
+            if (!m_quarantined_nv_session && m_shared->events[request->notification] &&
                 m_shared->address_spaces.Owns(request->address_space) &&
                 m_shared->devices.Get(request->device).has_value()) {
                 const u64 size = request->end - request->begin + 1;
@@ -984,17 +1054,26 @@ void IGpuWorker::CreateSparseRegion(HLERequestContext& ctx) {
                         // Replacing 214 is destructive to the old PTEs and
                         // possibly their NVMap pin. Drain old GPU users first,
                         // just like an explicit 215.
+                        bool native_retired = true;
                         if (!gmmu_already_released) {
                             BlockingBoundaryTrace trace{
                                 "214_replace_wait_idle", request->address_space,
                                 request->begin, replaced->size};
+#ifdef PS5_NATIVE
+                            native_retired = system.GPU().TryRetireNativeMappings();
+#else
                             system.GPU().WaitForIdle();
+#endif
                         }
-                        const auto release_result = gmmu_already_released
-                            ? Nvidia::NvResult::Success
-                            : as->ReleaseNativeSparse4K(
-                                  request->begin, replaced->size);
-                        if (release_result == Nvidia::NvResult::InsufficientMemory) {
+                        const auto release_result = !native_retired
+                            ? Nvidia::NvResult::InvalidState
+                            : gmmu_already_released
+                                ? Nvidia::NvResult::Success
+                                : as->ReleaseNativeSparse4K(
+                                      request->begin, replaced->size);
+                        if (!native_retired) {
+                            result = Kernel::ResultBusy;
+                        } else if (release_result == Nvidia::NvResult::InsufficientMemory) {
                             result = Kernel::ResultOutOfResource;
                         } else if (release_result == Nvidia::NvResult::Success) {
                             if (physical) dense->second.gmmu_released = true;
@@ -1086,8 +1165,9 @@ void IGpuWorker::DestroySparseRegion(HLERequestContext& ctx) {
     Result result = Kernel::ResultInvalidCombination;
     if (const auto request = GW::DecodeReleaseSparse(command)) {
         const std::scoped_lock lock{m_mutex, m_shared->mutex};
-        result = Kernel::ResultNotFound;
-        if (m_shared->events[request->notification] &&
+        result = m_quarantined_nv_session
+                    ? Kernel::ResultInvalidState : Kernel::ResultNotFound;
+        if (!m_quarantined_nv_session && m_shared->events[request->notification] &&
             m_shared->address_spaces.Owns(request->address_space)) {
             const auto preflight = m_mappings.CanReleaseSparse(
                 request->address_space, request->address, request->size);
@@ -1106,34 +1186,44 @@ void IGpuWorker::DestroySparseRegion(HLERequestContext& ctx) {
                     // those physical pages. Drain in-flight GPU work first
                     // for BOTH modes; only a previously completed dense
                     // release may skip the second drain on retry.
-                    if (!physical || !dense->second.gmmu_released)
-                        {
-                            BlockingBoundaryTrace trace{"215_wait_idle", request->address_space,
-                                                        request->address, request->size};
-                            system.GPU().WaitForIdle();
-                        }
+                    bool native_retired = true;
+                    if (!physical || !dense->second.gmmu_released) {
+                        BlockingBoundaryTrace trace{"215_wait_idle", request->address_space,
+                                                    request->address, request->size};
+#ifdef PS5_NATIVE
+                        // A CPU queue tick is not proof that the Vulkan backend
+                        // finished reading old PTEs or their NVMap backing.
+                        native_retired = system.GPU().TryRetireNativeMappings();
+#else
+                        system.GPU().WaitForIdle();
+#endif
+                    }
                     // The native GMMU release is destructive. If NVMap or
                     // CPU-alias retirement fails, retry only the latter.
                     // Native sparse release stages the retained pin table before
                     // unmapping GMMU. Its allocation can fail without changing
                     // ownership; expose a retryable resource error, not an
                     // invalid guest GPU state.
-                    const auto release_result =
-                        (physical && dense->second.gmmu_released)
-                            ? Nvidia::NvResult::Success
-                            : as->ReleaseNativeSparse4K(request->address, request->size);
-                    if (release_result == Nvidia::NvResult::InsufficientMemory)
-                        result = Kernel::ResultOutOfResource;
-                    if (release_result == Nvidia::NvResult::Success) {
-                        if (physical) dense->second.gmmu_released = true;
-                        const bool retired = !physical || RetireGpuOnlyRegion(
-                            request->address_space, request->address);
-                        if (retired) {
-                            m_mappings.RecordReleasedSparse(
-                                request->address_space, request->address, request->size);
-                            result = ResultSuccess;
-                            m_shared->events[request->notification]->Signal(kernel);
-                        }
+                    if (!native_retired) {
+                        result = Kernel::ResultBusy;
+                    } else {
+                        const auto release_result =
+                            (physical && dense->second.gmmu_released)
+                                ? Nvidia::NvResult::Success
+                                : as->ReleaseNativeSparse4K(request->address, request->size);
+                        if (release_result == Nvidia::NvResult::InsufficientMemory)
+                            result = Kernel::ResultOutOfResource;
+                        if (release_result == Nvidia::NvResult::Success) {
+                            if (physical) dense->second.gmmu_released = true;
+                            const bool retired = !physical || RetireGpuOnlyRegion(
+                                request->address_space, request->address);
+                            if (retired) {
+                                m_mappings.RecordReleasedSparse(
+                                    request->address_space, request->address, request->size);
+                                result = ResultSuccess;
+                                m_shared->events[request->notification]->Signal(kernel);
+                            }
+                    }
                     }
                 }
             }
@@ -1149,20 +1239,27 @@ void IGpuWorker::ExecuteSparseMapRequests(HLERequestContext& ctx) {
     std::copy_n(ctx.CommandBuffer(), command.size(), command.begin());
     u64 processed{};
     u64 physical_entries{};
+    u64 submitted_count{};
     Result result = Kernel::ResultInvalidCombination;
     const auto request = GW::DecodeSparseBatch(command);
     if (request) {
         result = Kernel::ResultInvalidSize;
-        const std::size_t bytes =
-            static_cast<std::size_t>(request->count) * sizeof(GpuSparseMapRequest);
-        // Bounds must be checked before reading untrusted guest memory.
-        if (ctx.GetReadBufferSize() == bytes &&
-            ctx.GetWriteBufferSize() >= request->count) {
-            const auto input = ctx.ReadBuffer();
+        const bool has_a = !ctx.BufferDescriptorA().empty();
+        const bool has_b = !ctx.BufferDescriptorB().empty();
+        // Lichii and EglantinePS5 derive count from A, not TIPC words 8-9;
+        // B is optional and X/C buffers must not impersonate this ABI.
+        const auto count = GW::DecodeSparseBufferCount(
+            *request, has_a, has_a ? ctx.BufferDescriptorA()[0].Size() : 0,
+            has_b, has_b ? ctx.BufferDescriptorB()[0].Size() : 0);
+        if (count) {
+            const std::size_t bytes = *count * sizeof(GpuSparseMapRequest);
+            const auto input = ctx.ReadBufferA(0);
             if (input.size() == bytes) {
+                submitted_count = *count;
                 const std::scoped_lock lock{m_mutex, m_shared->mutex};
-                result = Kernel::ResultNotFound;
-                if (m_shared->address_spaces.Owns(request->address_space) &&
+                result = m_quarantined_nv_session
+                    ? Kernel::ResultInvalidState : Kernel::ResultNotFound;
+                if (!m_quarantined_nv_session && m_shared->address_spaces.Owns(request->address_space) &&
                     m_shared->events[request->notification]) {
                     std::vector<Nvidia::Devices::NativeSparseRemapEntry> staged;
                     std::vector<u8> selected;
@@ -1172,9 +1269,9 @@ void IGpuWorker::ExecuteSparseMapRequests(HLERequestContext& ctx) {
                     // An untrusted batch must not unwind through the TIPC
                     // dispatcher if vector growth runs out of memory.
                     try {
-                    staged.reserve(request->count);
-                    selected.reserve(request->count);
-                    for (std::size_t i = 0; i < request->count; ++i) {
+                    staged.reserve(*count);
+                    selected.reserve(*count);
+                    for (std::size_t i = 0; i < *count; ++i) {
                         GpuSparseMapRequest element{};
                         std::memcpy(&element, input.data() + i * sizeof(element),
                                     sizeof(element));
@@ -1201,6 +1298,13 @@ void IGpuWorker::ExecuteSparseMapRequests(HLERequestContext& ctx) {
                         }
                         u8 effective = element.fallback_kind;
                         if (range->handle) {
+                            // A pending 102 owns final retirement. Do not
+                            // install new sparse PTEs/pins for this handle
+                            // after its unregister request was accepted.
+                            if (m_deferred_releases.contains(range->handle)) {
+                                result = Kernel::ResultBusy;
+                                break;
+                            }
                             if (std::find(m_memory.begin(), m_memory.end(),
                                           range->handle) == m_memory.end()) {
                                 result = Kernel::ResultNotFound;
@@ -1214,9 +1318,8 @@ void IGpuWorker::ExecuteSparseMapRequests(HLERequestContext& ctx) {
                             }
                             auto& nvmap = m_module->GetContainer().GetNvMapFile();
                             const auto handle = nvmap.GetHandle(range->handle);
-                            if (!handle || !handle->allocated ||
-                                range->source_offset > handle->orig_size ||
-                                range->size > handle->orig_size - range->source_offset) {
+                            if (!handle ||
+                                !handle->SnapshotNativeRange(range->source_offset, range->size)) {
                                 result = Kernel::ResultInvalidCurrentMemory;
                                 break;
                             }
@@ -1260,21 +1363,32 @@ void IGpuWorker::ExecuteSparseMapRequests(HLERequestContext& ctx) {
                         // Only a fully admitted batch reaches this point;
                         // complete all GPU reads/writes of its old PTEs
                         // before replacing those physical addresses.
+                        bool native_retired = true;
                         if (as) {
                             BlockingBoundaryTrace trace{"216_wait_idle", request->address_space,
-                                                        0, request->count};
+                                                        0, *count};
+#ifdef PS5_NATIVE
+                            // 216 may drop the last pin on the PREVIOUS sparse
+                            // backing. Require a native FIFO/backend retirement
+                            // receipt, not just a completed CPU sync marker.
+                            native_retired = system.GPU().TryRetireNativeMappings();
+#else
                             system.GPU().WaitForIdle();
+#endif
                         }
-                        const auto remapped = as
+                        const auto remapped = as && native_retired
                             ? as->RemapNativeSparse(staged)
                             : Nvidia::NvResult::InvalidState;
-                        if (remapped == Nvidia::NvResult::InsufficientMemory)
+                        if (as && !native_retired)
+                            result = Kernel::ResultBusy;
+                        else if (remapped == Nvidia::NvResult::InsufficientMemory)
                             result = Kernel::ResultOutOfResource;
                         if (remapped == Nvidia::NvResult::Success) {
-                            processed = request->count;
+                            processed = *count;
                             physical_entries = std::count_if(staged.begin(), staged.end(),
                                 [](const auto& entry) { return entry.handle != 0; });
-                            ctx.WriteBuffer(selected);
+                            if (has_b)
+                                (void)ctx.WriteBufferB(selected.data(), selected.size(), 0);
                             result = ResultSuccess;
                             m_shared->events[request->notification]->Signal(kernel);
                         }
@@ -1283,7 +1397,7 @@ void IGpuWorker::ExecuteSparseMapRequests(HLERequestContext& ctx) {
             }
         }
     }
-    TraceNs2GpuSparse216(request ? request->count : 0, processed, physical_entries, result.raw);
+    TraceNs2GpuSparse216(submitted_count, processed, physical_entries, result.raw);
     TraceNs2WorkerResult(static_cast<unsigned>(ctx.GetCommand()), result.raw);
     IPC::ResponseBuilder rb{ctx, 4};
     rb.Push(result.raw);
@@ -1600,9 +1714,28 @@ Result IGpuWorker::ReleaseMemory(u32 id, u32 notification) {
     auto identity_it = std::find_if(
         m_shared->identity_gpu_mappings.begin(), m_shared->identity_gpu_mappings.end(),
         [id](const IdentityGpuMapping& mapping) { return mapping.handle == id; });
-    if (!sparse_restore.empty() || !mapped_memory.empty() ||
-        (identity_it != m_shared->identity_gpu_mappings.end() && identity_it->mapped_count))
+    // Direct NVDRV MapBufferEx aliases are not represented in worker 211.
+    // They can keep a pin on a memory handle destroyed by GSV sub-102.
+    bool has_native_aliases{};
+    for (const auto owned : m_shared->address_spaces.OwnedIds()) {
+        if (!owned) continue;
+        const auto as = m_shared->FindOwnedAddressSpace(*owned);
+        if (as && as->HasNativeMappingsOfHandle(id)) {
+            has_native_aliases = true;
+            break;
+        }
+    }
+    if (!sparse_restore.empty() || !mapped_memory.empty() || has_native_aliases ||
+        (identity_it != m_shared->identity_gpu_mappings.end() && identity_it->mapped_count)) {
+#ifdef PS5_NATIVE
+        // 102 can restore sparse PTEs and drop multiple NVMap pins. A CPU
+        // sync marker is not a GPU/backend retirement receipt.
+        if (!system.GPU().TryRetireNativeMappings())
+            return Kernel::ResultBusy;
+#else
         system.GPU().WaitForIdle();
+#endif
+    }
 
     // All allocations completed before this point. Remap each address space
     // independently; a later failure is retryable because this memory handle
@@ -1656,6 +1789,22 @@ Result IGpuWorker::ReleaseMemory(u32 id, u32 notification) {
             identity_it->RemoveSpace(as_id);
         }
         m_shared->identity_gpu_mappings.erase(identity_it);
+    }
+
+    // The same retirement fence also protects raw NVDRV mappings. Do not
+    // return Success until their PTEs/pins are gone. Never touch another
+    // process' address space or discard an external unknown owner.
+    for (const auto owned : m_shared->address_spaces.OwnedIds()) {
+        if (!owned) continue;
+        const auto as = m_shared->FindOwnedAddressSpace(*owned);
+        if (!as) continue;
+        const auto status = as->RetireNativeHandleMappingsAfterFence(id);
+        if (status == Nvidia::NvResult::InsufficientMemory)
+            return Kernel::ResultOutOfResource;
+        if (status != Nvidia::NvResult::Success) {
+            m_quarantined_nv_session = true;
+            return Kernel::ResultInvalidState;
+        }
     }
 
     {
@@ -1729,13 +1878,100 @@ void IGpuWorker::CreateGpuAccessibleMemory(HLERequestContext& ctx) {
     rb.Push(id);
 }
 
+Result IGpuWorker::QueueDeferredRelease(u32 id, u32 notification) {
+    // The caller holds both worker/shared locks; ReleaseMemory has already
+    // validated the handle/event but could not yet retire in-flight backing.
+    if (m_deferred_releases.contains(id))
+        return Kernel::ResultBusy;
+    try {
+        const auto [it, inserted] = m_deferred_releases.try_emplace(id, notification);
+        if (!inserted)
+            return Kernel::ResultBusy;
+        try {
+            if (!m_release_thread.joinable()) {
+                m_release_thread = std::jthread([this](std::stop_token stop) {
+                    ProcessDeferredReleases(stop);
+                });
+            }
+        } catch (const std::exception&) {
+            m_deferred_releases.erase(it);
+            return Kernel::ResultOutOfResource;
+        }
+    } catch (const std::bad_alloc&) {
+        return Kernel::ResultOutOfResource;
+    }
+    m_release_cv.notify_one();
+    // Do not signal notification here; only ReleaseMemory's successful
+    // final unlock is allowed to signal GPU retirement completion.
+    return ResultSuccess;
+}
+
+void IGpuWorker::ProcessDeferredReleases(std::stop_token stop) {
+    while (!stop.stop_requested()) {
+        {
+            std::unique_lock lock{m_mutex};
+            m_release_cv.wait(lock, [this, &stop] {
+                return stop.stop_requested() || !m_deferred_releases.empty();
+            });
+            if (stop.stop_requested())
+                return;
+        }
+        {
+            const std::scoped_lock lock{m_mutex, m_shared->mutex};
+            if (stop.stop_requested() || !system.IsPoweredOn() ||
+                system.IsShuttingDown())
+                return;
+            if (m_deferred_releases.empty())
+                continue;
+            auto selected = m_deferred_releases.upper_bound(m_last_deferred_release_id);
+            if (selected == m_deferred_releases.end())
+                selected = m_deferred_releases.begin();
+            const auto [id, notification] = *selected;
+            m_last_deferred_release_id = id;
+            Result result = Kernel::ResultInvalidState;
+            try {
+                result = ReleaseMemory(id, notification);
+            } catch (...) {
+                m_quarantined_nv_session = true;
+#ifdef PS5_NATIVE
+                ::Eden::RecordGpuFailure(std::current_exception());
+#endif
+                return;
+            }
+            if (result.IsSuccess()) {
+                m_deferred_releases.erase(id);
+            } else if (result.raw != Kernel::ResultBusy.raw &&
+                       result.raw != Kernel::ResultOutOfResource.raw) {
+                // Unexpected GPU retirement error: fail closed; never
+                // complete the event or force-free externally pinned RAM.
+                m_quarantined_nv_session = true;
+                LOG_ERROR(Service_AM, "NS2 GSV-102 deferred release failed id={} result={:#x}",
+                          id, result.raw);
+                return;
+            }
+        }
+        // A parked GPFIFO semaphore may need CPU progress before its
+        // backing is releasable. Do not block the caller's IPC thread.
+        std::unique_lock lock{m_mutex};
+        m_release_cv.wait_for(lock, std::chrono::milliseconds{8},
+                              [&stop] { return stop.stop_requested(); });
+    }
+}
+
 void IGpuWorker::DestroyGpuAccessibleMemory(HLERequestContext& ctx) {
     const auto* packet = ctx.CommandBuffer();
     const std::array<u32, 4> command{packet[0], packet[1], packet[2], packet[3]};
     Result result = Kernel::ResultInvalidCombination;
     if (const auto release = DecodeGpuMemoryRelease(command)) {
         const std::scoped_lock lock{m_mutex, m_shared->mutex};
-        result = ReleaseMemory(release->id, release->notification);
+        if (m_deferred_releases.contains(release->id)) {
+            // An accepted asynchronous release must never double-free.
+            result = Kernel::ResultBusy;
+        } else {
+            result = ReleaseMemory(release->id, release->notification);
+            if (result.raw == Kernel::ResultBusy.raw)
+                result = QueueDeferredRelease(release->id, release->notification);
+        }
     }
     TraceNs2WorkerResult(static_cast<unsigned>(ctx.GetCommand()), result.raw);
     IPC::ResponseBuilder rb{ctx, 2};

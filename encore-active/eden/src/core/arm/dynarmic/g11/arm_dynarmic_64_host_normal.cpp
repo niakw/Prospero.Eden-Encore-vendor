@@ -1,4 +1,6 @@
 #include <bit>
+#include <atomic>
+#include <limits>
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -27,23 +29,63 @@ DynarmicCallbacks64::DynarmicCallbacks64(ArmDynarmic64& parent, Kernel::KProcess
 {}
 
 u8 DynarmicCallbacks64::MemoryRead8(u64 vaddr) {
-    CheckMemoryAccess(vaddr, 1, Kernel::DebugWatchpointType::Read);
+    if (!CheckMemoryAccess(vaddr, 1, Kernel::DebugWatchpointType::Read)) {
+        return 0;
+    }
     return m_memory.Read8(vaddr);
 }
 u16 DynarmicCallbacks64::MemoryRead16(u64 vaddr) {
-    CheckMemoryAccess(vaddr, 2, Kernel::DebugWatchpointType::Read);
+    if (!CheckMemoryAccess(vaddr, 2, Kernel::DebugWatchpointType::Read)) {
+        return 0;
+    }
     return m_memory.Read16(vaddr);
 }
 u32 DynarmicCallbacks64::MemoryRead32(u64 vaddr) {
-    CheckMemoryAccess(vaddr, 4, Kernel::DebugWatchpointType::Read);
+    if (!CheckMemoryAccess(vaddr, 4, Kernel::DebugWatchpointType::Read)) {
+        return 0;
+    }
     return m_memory.Read32(vaddr);
 }
 u64 DynarmicCallbacks64::MemoryRead64(u64 vaddr) {
-    CheckMemoryAccess(vaddr, 8, Kernel::DebugWatchpointType::Read);
-    return m_memory.Read64(vaddr);
+    if (vaddr < 0x1000 && !m_memory.IsValidVirtualAddressRange(vaddr, 8)) {
+        // First real guest fault, before the generic memory fallback returns
+        // zero. The normal native G11 JIT already checks the returned
+        // memory-access admission; retain its semantics on the Linux owner.
+        static std::atomic_flag first_fault = ATOMIC_FLAG_INIT;
+        if (!first_fault.test_and_set(std::memory_order_relaxed)) {
+            LOG_ERROR(Core_ARM,
+                      "EDEN_GUEST_FIRST_UNMAPPED_READ core={} pc={:#016x} lr={:#016x} sp={:#016x} address={:#x} bytes=8",
+                      m_parent.m_core_index, m_parent.m_jit->GetPC(),
+                      m_parent.m_jit->GetRegister(30), m_parent.m_jit->GetSP(), vaddr);
+        }
+    }
+    if (!CheckMemoryAccess(vaddr, 8, Kernel::DebugWatchpointType::Read)) {
+        return 0;
+    }
+    const u64 result = m_memory.Read64(vaddr);
+#ifndef PS5_NATIVE
+    // Record the *reader* of libnx's legacy slot, not just the later NULL
+    // crash. This is the only guest VA needed for this NS1 experiment.
+    const u64 tls = m_parent.m_cb->m_tpidrro_el0;
+    if (tls && tls <= std::numeric_limits<u64>::max() - 0x108 &&
+        vaddr == tls + 0x108) {
+        static std::atomic_uint32_t reads{};
+        if (reads.fetch_add(1, std::memory_order_relaxed) < 4) {
+            LOG_ERROR(Core_ARM,
+                      "EDEN_NS1_TLS_SLOT_READ tls={:#x} slot={:#x} value={:#x} "
+                      "pc={:#x} w0={:#x} program={:#x} switch2={}",
+                      tls, vaddr, result, m_parent.m_jit->GetPC(),
+                      m_parent.m_jit->GetRegister(0) & 0xffffffff,
+                      m_process->GetProgramId(), m_process->IsSwitch2());
+        }
+    }
+#endif
+    return result;
 }
 Dynarmic::A64::Vector DynarmicCallbacks64::MemoryRead128(u64 vaddr) {
-    CheckMemoryAccess(vaddr, 16, Kernel::DebugWatchpointType::Read);
+    if (!CheckMemoryAccess(vaddr, 16, Kernel::DebugWatchpointType::Read)) {
+        return {};
+    }
     return {m_memory.Read64(vaddr), m_memory.Read64(vaddr + 8)};
 }
 
@@ -69,11 +111,110 @@ void DynarmicCallbacks64::MemoryWrite16(u64 vaddr, u16 value) {
     }
 }
 void DynarmicCallbacks64::MemoryWrite32(u64 vaddr, u32 value) {
+#ifndef PS5_NATIVE
+    const u64 tls = m_parent.m_cb->m_tpidrro_el0;
+    if (tls && tls <= std::numeric_limits<u64>::max() - 0x108 &&
+        vaddr == tls + 0x108) {
+        static std::atomic_uint32_t writes32{};
+        if (writes32.fetch_add(1, std::memory_order_relaxed) < 4) {
+            LOG_ERROR(Core_ARM, "EDEN_NS1_TLS_GUEST_WRITE32 slot={:#x} value={:#x} pc={:#x}",
+                      vaddr, value, m_parent.m_jit->GetPC());
+        }
+    }
+#endif
     if (CheckMemoryAccess(vaddr, 4, Kernel::DebugWatchpointType::Write)) {
         m_memory.Write32(vaddr, value);
     }
 }
 void DynarmicCallbacks64::MemoryWrite64(u64 vaddr, u64 value) {
+#ifndef PS5_NATIVE
+    const u64 tls_slot = m_parent.m_cb->m_tpidrro_el0;
+    if (tls_slot && tls_slot <= std::numeric_limits<u64>::max() - 0x108 &&
+        vaddr == tls_slot + 0x108) {
+        static std::atomic_uint32_t writes64{};
+        if (writes64.fetch_add(1, std::memory_order_relaxed) < 4) {
+            LOG_ERROR(Core_ARM, "EDEN_NS1_TLS_GUEST_WRITE64 slot={:#x} value={:#x} pc={:#x}",
+                      vaddr, value, m_parent.m_jit->GetPC());
+        }
+    }
+    // A real SwitchGDX/NRO can first corrupt its state by writing a
+    // low, unbacked pointer (0x1103f0) long before the later null-branch
+    // symptom. Capture the producer PC exactly once per process on Linux;
+    // do not manufacture a mapping or turn a missing page into success.
+    if (vaddr < 0x200000 && !m_memory.IsValidVirtualAddressRange(vaddr, 8)) {
+        static std::atomic_flag first_low_write = ATOMIC_FLAG_INIT;
+        if (!first_low_write.test_and_set(std::memory_order_relaxed)) {
+            LOG_ERROR(Core_ARM,
+                      "EDEN_GUEST_FIRST_UNMAPPED_WRITE core={} pc={:#016x} lr={:#016x} "
+                      "sp={:#016x} address={:#x} bytes=8 value={:#016x} "
+                      "x0={:#016x} x1={:#016x}",
+                      m_parent.m_core_index, m_parent.m_jit->GetPC(),
+                      m_parent.m_jit->GetRegister(30), m_parent.m_jit->GetSP(),
+                      vaddr, value, m_parent.m_jit->GetRegister(0),
+                      m_parent.m_jit->GetRegister(1));
+            // Preserve the actual AArch64 instruction neighborhood and the
+            // producer's registers. Three independent SwitchGDX guests store
+            // via x0=0x1103e0; the call-site address alone cannot distinguish
+            // an allocator/SVC contract fault from a guest pointer truncation.
+            // One snapshot per Linux process; never map an invalid guest page.
+            const u64 guest_pc = m_parent.m_jit->GetPC();
+            const u64 entry = GetInteger(m_process->GetEntryPoint());
+            const auto code = [&](u64 address) -> u32 {
+                return m_memory.IsValidVirtualAddressRange(address, sizeof(u32))
+                           ? m_memory.Read32(address)
+                           : 0;
+            };
+            LOG_ERROR(Core_ARM,
+                      "EDEN_GUEST_LOW_WRITE_CODE entry={:#016x} pc_offset={:#x} "
+                      "m16={:#010x} m12={:#010x} m8={:#010x} m4={:#010x} "
+                      "at={:#010x} p4={:#010x} p8={:#010x}",
+                      entry, guest_pc >= entry ? guest_pc - entry : 0,
+                      guest_pc >= 16 ? code(guest_pc - 16) : 0,
+                      guest_pc >= 12 ? code(guest_pc - 12) : 0,
+                      guest_pc >= 8 ? code(guest_pc - 8) : 0,
+                      guest_pc >= 4 ? code(guest_pc - 4) : 0,
+                      code(guest_pc), code(guest_pc + 4), code(guest_pc + 8));
+            LOG_ERROR(Core_ARM,
+                      "EDEN_GUEST_LOW_WRITE_REGS x2={:#016x} x3={:#016x} "
+                      "x4={:#016x} x5={:#016x} x6={:#016x} x7={:#016x} "
+                      "x8={:#016x} x9={:#016x} x10={:#016x} x11={:#016x} "
+                      "x12={:#016x} x13={:#016x} x14={:#016x} x15={:#016x} "
+                      "x19={:#016x} x20={:#016x} x21={:#016x}",
+                      m_parent.m_jit->GetRegister(2), m_parent.m_jit->GetRegister(3),
+                      m_parent.m_jit->GetRegister(4), m_parent.m_jit->GetRegister(5),
+                      m_parent.m_jit->GetRegister(6), m_parent.m_jit->GetRegister(7),
+                      m_parent.m_jit->GetRegister(8), m_parent.m_jit->GetRegister(9),
+                      m_parent.m_jit->GetRegister(10), m_parent.m_jit->GetRegister(11),
+                      m_parent.m_jit->GetRegister(12), m_parent.m_jit->GetRegister(13),
+                      m_parent.m_jit->GetRegister(14), m_parent.m_jit->GetRegister(15),
+                      m_parent.m_jit->GetRegister(19), m_parent.m_jit->GetRegister(20),
+                      m_parent.m_jit->GetRegister(21));
+            // libnx's ThreadVars is exactly TLS + 0x1e0. The repeated
+            // 0x1103e0 pointer is suspiciously that offset from 0x110200.
+            // Compare the actual live JIT system register with the guest
+            // pointer and page-table entry before attributing this to
+            // allocator corruption or creating any virtual memory.
+            const u64 tls = m_parent.m_cb->m_tpidrro_el0;
+            const bool tls_address_safe = tls <= std::numeric_limits<u64>::max() - 0x1e0;
+            LOG_ERROR(Core_ARM,
+                      "EDEN_GUEST_LOW_WRITE_TLS tpidrro={:#016x} threadvars={:#016x} "
+                      "tls_mapped={} threadvars_mapped={} x19_is_threadvars={}",
+                      tls, tls_address_safe ? tls + 0x1e0 : 0,
+                      m_memory.IsValidVirtualAddress(tls),
+                      tls_address_safe && m_memory.IsValidVirtualAddress(tls + 0x1e0),
+                      tls_address_safe && m_parent.m_jit->GetRegister(19) == tls + 0x1e0);
+            const bool slot108_mapped = tls_address_safe &&
+                m_memory.IsValidVirtualAddressRange(tls + 0x108, sizeof(u64));
+            LOG_ERROR(Core_ARM,
+                      "EDEN_NS1_TLS_FAULT_SLOT tls={:#x} slot108_mapped={} slot108={:#x} "
+                      "program={:#x} app={} switch2={}",
+                      tls, slot108_mapped,
+                      slot108_mapped ? m_memory.Read64(tls + 0x108) : 0,
+                      m_process->GetProgramId(), m_process->IsApplication(),
+                      m_process->IsSwitch2());
+        }
+    }
+#endif
     if (CheckMemoryAccess(vaddr, 8, Kernel::DebugWatchpointType::Write)) {
         m_memory.Write64(vaddr, value);
     }

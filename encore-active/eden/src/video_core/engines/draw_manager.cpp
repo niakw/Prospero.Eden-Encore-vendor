@@ -57,6 +57,32 @@ void Maxwell3D::DrawManager::ProcessMethodCall(Maxwell3D& maxwell3d, u32 method,
         DrawArrayInstanced(maxwell3d, maxwell3d.regs.vertex_array_instance_subsequent.topology.Value(), maxwell3d.regs.vertex_array_instance_subsequent.start.Value(), maxwell3d.regs.vertex_array_instance_subsequent.count.Value(), true);
         break;
     }
+    // Turing/Ampere inline draw triggers (0x026C index count, 0x0274 vertex
+    // count). mode bit 9 selects explicit instancing from inline_draw.
+    case MAXWELL3D_REG_INDEX(inline_draw.index_count): {
+        const u32 instances = (maxwell3d.regs.inline_draw.mode & 0x200) != 0
+                                  ? maxwell3d.regs.inline_draw.instance_count
+                                  : 1U;
+        if (argument != 0 && instances != 0) {
+            maxwell3d.dirty.flags[VideoCommon::Dirty::IndexBuffer] = true;
+            DrawIndex(maxwell3d, maxwell3d.regs.draw.topology,
+                      maxwell3d.regs.inline_draw.index_first, argument,
+                      maxwell3d.regs.global_base_vertex_index,
+                      maxwell3d.regs.global_base_instance_index, instances);
+        }
+        break;
+    }
+    case MAXWELL3D_REG_INDEX(inline_draw.vertex_count): {
+        const u32 instances = (maxwell3d.regs.inline_draw.mode & 0x200) != 0
+                                  ? maxwell3d.regs.inline_draw.instance_count
+                                  : 1U;
+        if (argument != 0 && instances != 0) {
+            DrawArray(maxwell3d, maxwell3d.regs.draw.topology,
+                      maxwell3d.regs.inline_draw.vertex_first, argument,
+                      maxwell3d.regs.global_base_instance_index, instances);
+        }
+        break;
+    }
     case MAXWELL3D_REG_INDEX(draw_texture.src_y0): {
         DrawTexture(maxwell3d);
         break;
@@ -230,6 +256,9 @@ void Maxwell3D::DrawManager::DrawEnd(Maxwell3D& maxwell3d, u32 instance_count, b
         maxwell3d.dirty.flags[VideoCommon::Dirty::IndexBuffer] = true;
         ProcessDraw(maxwell3d, true, instance_count);
         draw_state.inline_index_draw_indexes.clear();
+        // The next ordinary draw cannot reuse the host-only inline slot,
+        // even if its first/count registers happen to match this draw.
+        maxwell3d.dirty.flags[VideoCommon::Dirty::IndexBuffer] = true;
         break;
     }
 }

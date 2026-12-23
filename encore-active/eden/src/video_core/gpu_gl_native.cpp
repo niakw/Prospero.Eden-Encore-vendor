@@ -6,12 +6,14 @@
 // SPDX-FileCopyrightText: Copyright 2018 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <list>
 #include <memory>
+#include <mutex>
 #include <utility>
 
 #include "common/assert.h"
@@ -37,6 +39,7 @@
 #include "video_core/engines/maxwell_3d.h"
 #include "video_core/engines/maxwell_dma.h"
 #include "video_core/gpu.h"
+#include "video_core/due_composites.h"
 #include "video_core/gpu_thread.h"
 #include "video_core/host1x/host1x.h"
 #include "video_core/host1x/syncpoint_manager.h"
@@ -77,6 +80,10 @@ struct GPU::Impl {
         // still touch channel-owned Maxwell dirty flags. Keep them alive.
         NotifyShutdown();
         gpu_thread.Stop();
+        // Host1x outlives this GPU owner during PS5 teardown. Deregister
+        // every unresolved guest-fence callback, waiting for callbacks
+        // already executing, before any renderer or counter is destroyed.
+        CancelCompositeGuestActions();
         if (renderer && Settings::IsOpenGL()) {
             renderer->Context().MakeCurrent();
             glFinish();
@@ -257,6 +264,32 @@ struct GPU::Impl {
         WaitForSyncOperation(fence);
     }
 
+#ifdef PS5_NATIVE
+    bool TryRetireNativeMappings() {
+        // This synchronous IPC path must not join its own GPU worker.
+        if (VideoCommon::GPUThread::IsWorkerThread() ||
+            shutting_down.load(std::memory_order_acquire)) {
+            return false;
+        }
+        // A stopped queue can abandon a command without executing it.
+        // Own the receipt independently of the caller; never infer success
+        // from the return of the blocking queue operation alone.
+        auto retired = std::make_shared<std::atomic_bool>(false);
+        gpu_thread.RetireChannelAtBoundary([this, retired] {
+            if (shutting_down.load(std::memory_order_acquire) ||
+                scheduler.HasPendingNativeChannels()) {
+                return;
+            }
+            // Native Vulkan's forced fence is non-stubbed and waits for
+            // actual backend retirement, independent of guest fence policy.
+            renderer->ReadRasterizer()->ReleaseFences(true);
+            retired->store(true, std::memory_order_release);
+        }, is_async);
+        return retired->load(std::memory_order_acquire) &&
+               !shutting_down.load(std::memory_order_acquire);
+    }
+#endif
+
     /// Tick pending requests within the GPU.
     void TickWork() {
         // Skip the mutex on the common draw path with no queued sync work.
@@ -374,7 +407,82 @@ struct GPU::Impl {
         gpu_thread.FlushAndInvalidateRegion(addr, size, is_async);
     }
 
+    // Host1x may reach the final fence on a CDMA, NVDEC or service thread.
+    // These threads must only hand a present to the GPU scheduler owner;
+    // never execute RendererVulkan::Composite on the signaling thread.
+    void CompositeOnOwner(const VideoCommon::DueComposites::Layers& layers,
+                          const std::shared_ptr<std::atomic_bool>& submitted) {
+        if (shutting_down.load(std::memory_order_acquire)) return;
+        const auto composite = [this](const VideoCommon::DueComposites::Layers& ready) {
+            renderer->Composite(ready);
+        };
+        due_composites.Reached(
+            layers, VideoCommon::GPUThread::IsWorkerThread(), composite,
+            [this, composite] {
+                if (shutting_down.load(std::memory_order_acquire)) return;
+                (void)RequestSyncOperation([this, composite] {
+                    due_composites.Run(composite);
+                });
+                // A service-thread fence may be the only pending GPU work.
+                gpu_thread.TickGPU(true);
+            }, [submitted] {
+                submitted->store(true, std::memory_order_release);
+            });
+    }
+
+    struct GuestCompositeAction {
+        u32 syncpoint{};
+        Host1x::SyncpointManager::ActionHandle handle{};
+        std::shared_ptr<std::atomic_bool> completed;
+        // The GPU owner's completion can precede the Host1x signaling
+        // thread returning from its callback. Keep cancellation ownership
+        // until that thread no longer touches this Impl.
+        std::shared_ptr<std::atomic_bool> callback_returned;
+    };
+
+    // Do not retain completed registrations or their captured framebuffer
+    // references throughout a long NS1/NS2 session.
+    void PruneCompletedCompositeGuestActions() {
+        std::scoped_lock lk{composite_action_mutex};
+        std::erase_if(composite_actions, [](const GuestCompositeAction& action) {
+            return action.completed->load(std::memory_order_acquire) &&
+                   action.callback_returned->load(std::memory_order_acquire);
+        });
+    }
+
+    void CancelCompositeGuestActions() {
+        std::list<GuestCompositeAction> retired;
+        {
+            std::scoped_lock lk{composite_action_mutex};
+            retired.splice(retired.end(), composite_actions);
+        }
+        // Never hold the owner mutex while Host1x waits for a running
+        // callback; it can be the thread which finishes the composite.
+        auto& sync = system.Host1x().GetSyncpointManager();
+        for (const auto& action : retired) {
+            sync.DeregisterGuestAction(action.syncpoint, action.handle);
+        }
+    }
+
+    void TrackCompositeGuestAction(Host1x::SyncpointManager& sync,
+                                   u32 syncpoint, u64 handle,
+                                   const std::shared_ptr<std::atomic_bool>& submitted,
+                                   const std::shared_ptr<std::atomic_bool>& callback_returned) {
+        if (handle == 0) return; // action ran inline and has no outstanding owner
+        try {
+            std::scoped_lock lk{composite_action_mutex};
+            composite_actions.push_back({syncpoint, handle, submitted, callback_returned});
+        } catch (...) {
+            // Registration succeeded, but tracking could not allocate:
+            // cancel before propagating OOM or the callback would keep
+            // a dangling capture of this GPU owner.
+            sync.DeregisterGuestAction(syncpoint, handle);
+            throw;
+        }
+    }
+
     void RequestComposite(std::vector<Tegra::FramebufferConfig>&& layers, std::vector<Service::Nvidia::NvFence>&& fences) {
+        const auto submitted = std::make_shared<std::atomic_bool>(false);
         const size_t num_fences{fences.size()};
         size_t current_request_counter{};
         if (num_fences != 0) {
@@ -389,14 +497,14 @@ struct GPU::Impl {
             }
         }
         pending_composite_fence = RequestSyncOperation(
-            [this, current_request_counter, num_fences, composite_layers = std::move(layers),
+            [this, current_request_counter, num_fences, submitted, composite_layers = std::move(layers),
              composite_fences = std::move(fences)] {
                 if (num_fences == 0) {
-                    renderer->Composite(composite_layers);
+                    CompositeOnOwner(composite_layers, submitted);
                     return;
                 }
                 auto& syncpoint_manager = system.Host1x().GetSyncpointManager();
-                const auto executer = [this, current_request_counter, composite_layers]() {
+                const auto executer = [this, current_request_counter, submitted, composite_layers]() {
                     {
                         std::unique_lock<std::mutex> lk(request_swap_mutex);
                         if (--request_swap_counters[current_request_counter] != 0) {
@@ -404,14 +512,56 @@ struct GPU::Impl {
                         }
                         free_swap_counters.push_back(current_request_counter);
                     }
-                    renderer->Composite(composite_layers);
+                    CompositeOnOwner(composite_layers, submitted);
                 };
                 for (size_t i = 0; i < num_fences; i++) {
-                    syncpoint_manager.RegisterGuestAction(composite_fences[i].id,
-                                                          composite_fences[i].value, executer);
+                    const auto id = composite_fences[i].id;
+                    const auto callback_returned = std::make_shared<std::atomic_bool>(false);
+                    const auto handle = syncpoint_manager.RegisterGuestAction(
+                        id, composite_fences[i].value, [executer, callback_returned] {
+                            executer();
+                            // The final operation on the signaling thread:
+                            // only now may a nonblocking VSync drop the handle.
+                            callback_returned->store(true, std::memory_order_release);
+                        });
+                    TrackCompositeGuestAction(syncpoint_manager, id, handle, submitted,
+                                              callback_returned);
                 }
             });
+        pending_composite_completion = submitted;
         gpu_thread.TickGPU(is_async);
+    }
+
+    // Do not block VSync while a previous GPU composite is still executing.
+    // The pending fence remains owned by the GPU: callers must not release
+    // acquired GraphicBuffers or queue another composite until it completes.
+    bool TryWaitForComposite() {
+        const u64 fence = pending_composite_fence;
+        if (fence == 0) {
+            return true;
+        }
+        if (shutting_down.load(std::memory_order_relaxed)) {
+            pending_composite_completion.reset();
+            pending_composite_fence = 0;
+            return true;
+        }
+        if (CurrentSyncRequestFence() < fence) {
+            return false;
+        }
+        // Already completed; retain WaitForSyncOperation's native failure
+        // propagation contract without parking the VSync owner in a GPU wait.
+        WaitForSyncOperation(fence);
+        // Both the producer fence and the actual Vulkan blit must complete.
+        // Never block the VSync owner or manufacture GPU progress.
+        if (!pending_composite_completion ||
+            !pending_composite_completion->load(std::memory_order_acquire) ||
+            !renderer->IsCompositeGpuComplete()) {
+            return false;
+        }
+        pending_composite_completion.reset();
+        pending_composite_fence = 0;
+        PruneCompletedCompositeGuestActions();
+        return true;
     }
 
     void WaitForComposite() {
@@ -483,8 +633,12 @@ struct GPU::Impl {
     std::deque<size_t> free_swap_counters;
     std::deque<size_t> request_swap_counters;
     std::mutex request_swap_mutex;
+    std::mutex composite_action_mutex;
+    std::list<GuestCompositeAction> composite_actions;
+    VideoCommon::DueComposites due_composites;
     bool sync_requests_stopped{}; // Protected by sync_request_mutex.
     u64 pending_composite_fence{};
+    std::shared_ptr<std::atomic_bool> pending_composite_completion;
     VideoCommon::GPUThread::ThreadManager gpu_thread;
 };
 
@@ -607,6 +761,10 @@ void GPU::RequestComposite(std::vector<Tegra::FramebufferConfig>&& layers,
     impl->RequestComposite(std::move(layers), std::move(fences));
 }
 
+bool GPU::TryWaitForComposite() {
+    return impl->TryWaitForComposite();
+}
+
 void GPU::WaitForComposite() {
     impl->WaitForComposite();
 }
@@ -649,8 +807,7 @@ void GPU::WaitForIdle() {
 
 #ifdef PS5_NATIVE
 bool GPU::TryRetireNativeMappings() {
-    // Native image retirement requires the strict Vulkan fence owner.
-    return false;
+    return impl->TryRetireNativeMappings();
 }
 #endif
 

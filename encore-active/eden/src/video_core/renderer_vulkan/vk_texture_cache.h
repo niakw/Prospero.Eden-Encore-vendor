@@ -110,18 +110,22 @@ public:
         return false;
     }
 
+    bool CanAccelerateBcn3D() const noexcept {
+        return bl3d_unswizzle_pass.has_value();
+    }
+
     bool CanUploadMSAA() const noexcept {
         return true;
     }
 
     void AccelerateImageUpload(Image&, const StagingBufferRef&,
                                std::span<const VideoCommon::SwizzleParameters>,
-                               u32 z_start, u32 z_count);
+                               u32 z_start, u32 z_count, bool native_tiling = false);
 
 #ifdef EDEN_NS2_ASTC_LAYER_DECODE
     void AccelerateImageUploadLayers(Image&, const StagingBufferRef&,
                                      std::span<const VideoCommon::SwizzleParameters>,
-                                     std::span<const u32> layers);
+                                     std::span<const u32> layers, bool native_tiling);
 #endif
 
     void InsertUploadMemoryBarrier() {}
@@ -318,7 +322,13 @@ public:
     }
 
     [[nodiscard]] bool HasAspectColorBit(size_t index) const noexcept {
-        return (image_ranges.at(rt_map[index]).aspectMask & VK_IMAGE_ASPECT_COLOR_BIT) != 0;
+        // rt_map is zero-initialized for absent guest RT slots. Reading the
+        // packed attachment 0 would falsely accept such a slot whenever a
+        // different target is bound. Resolve the real per-slot view and range
+        // recorded by CreateFramebuffer instead (Lichii's sparse-RT rule).
+        return index < NUM_RT &&
+               color_attachment_views[index] != VK_NULL_HANDLE &&
+               (color_attachment_ranges[index].aspectMask & VK_IMAGE_ASPECT_COLOR_BIT) != 0;
     }
 
     [[nodiscard]] bool HasAspectDepthBit() const noexcept {
@@ -331,6 +341,12 @@ public:
 
     [[nodiscard]] bool IsRescaled() const noexcept {
         return is_rescaled;
+    }
+
+    /// The depth buffer was left out because its sample count is not the color targets'. A
+    /// framebuffer of it alone can still be cleared.
+    [[nodiscard]] bool LeavesOutDepth() const noexcept {
+        return leaves_out_depth;
     }
 
     [[nodiscard]] bool DiscardsMsaaColor() const noexcept {
@@ -380,6 +396,7 @@ private:
     bool has_depth{};
     bool has_stencil{};
     bool is_rescaled{};
+    bool leaves_out_depth{};
     std::array<VkImage, 9> resolve_shadow_images{};
     u32 num_resolve_shadows = 0;
     TextureCacheRuntime* runtime_ptr{nullptr};
@@ -451,12 +468,21 @@ public:
         return (this->*current_image).UsageFlags();
     }
 
+    // The base and scaled images are accounted separately by TextureCache.
+    [[nodiscard]] u64 OriginalAllocationSize() const noexcept {
+        return original_image.AllocationSize();
+    }
+
+    /// True once the initial layout transition has been accepted by the scheduler.
+    [[nodiscard]] bool IsInitialized() const noexcept { return initialized; }
+
     /// Returns true when the image is already initialized and mark it as initialized
     [[nodiscard]] bool ExchangeInitialization() noexcept {
         return std::exchange(initialized, true);
     }
 
     VkImageView StorageImageView(s32 level) noexcept;
+    VkImageView StorageImageRangeView(s32 level, u32 base_layer, u32 layer_count);
 #ifdef EDEN_NS2_ASTC_LAYER_DECODE
     VkImageView StorageImageLayerView(s32 level, u32 layer);
     [[nodiscard]] bool IsInitializedForLayerUpload() const noexcept { return initialized; }
@@ -497,6 +523,14 @@ private:
     vk::Image Image::*current_image{};
 
     std::vector<vk::ImageView> storage_image_views;
+    struct AstcStorageRangeView {
+        s32 level;
+        u32 base_layer;
+        u32 layer_count;
+        vk::ImageView view;
+    };
+    // These views refer to the original image and retire with its owner.
+    std::vector<AstcStorageRangeView> astc_storage_range_views;
 #ifdef EDEN_NS2_ASTC_LAYER_DECODE
     std::vector<vk::ImageView> storage_layer_views;
 #endif
@@ -601,7 +635,7 @@ public:
     }
 
     [[nodiscard]] u32 BufferSize() const noexcept {
-        return buffer_size;
+        return static_cast<u32>(buffer_size);
     }
 
 private:
@@ -621,6 +655,8 @@ private:
     const SlotVector<Image>* slot_images = nullptr;
 
     std::array<vk::ImageView, Shader::NUM_TEXTURE_TYPES> image_views;
+    // Host-only bounds for Vulkan views; never rewrite the guest texture range.
+    std::optional<VideoCommon::SubresourceRange> host_view_range;
     // Allocate only the format/dimension pairs actually used by storage
     // descriptors, not a full matrix for every texture view on PS5.
     std::vector<StorageViewEntry> storage_views;
@@ -631,8 +667,9 @@ private:
     VkImage image_handle = VK_NULL_HANDLE;
     VkImageView render_target = VK_NULL_HANDLE;
     VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
-    u32 buffer_size = 0;
+    u64 buffer_size = 0;
 
+    [[nodiscard]] VkFormat SwapRedBlueStorageFormat(VkFormat vk_format) const;
     VkComponentMapping swizzle_mapping{};
 
     bool supports_depth_comparison = false;

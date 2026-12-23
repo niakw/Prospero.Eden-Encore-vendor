@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2025 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <algorithm>
+#include <cstdio>
 #include "common/logging.h"
 #include "common/scope_exit.h"
 #include "video_core/host1x/syncpoint_manager.h"
@@ -52,7 +53,11 @@ void SyncpointManager::DeregisterAction(std::list<RegisteredAction>& action_stor
 
 SyncpointManager::ActionHandle SyncpointManager::RegisterWrappingGuestAction(
     u32 id, u32 target, std::function<void()>&& action) {
-    if (id >= NUM_MAX_SYNCPOINTS) return {};
+    if (id >= NUM_MAX_SYNCPOINTS) {
+        LOG_ERROR(HW_GPU, "Ignoring wrapping guest action on invalid syncpoint {:#x}", id);
+        action();
+        return {};
+    }
     {
         std::scoped_lock lk(guard);
         const u32 current = syncpoints_guest[id].load(std::memory_order_relaxed);
@@ -74,7 +79,11 @@ void SyncpointManager::DeregisterWrappingGuestAction(
 
 SyncpointManager::ActionHandle SyncpointManager::RegisterNativeGuestAction(
     u32 id, u64 target, bool wide, std::function<void()>&& action) {
-    if (id >= NativeSyncpointCount) return {};
+    if (id >= NativeSyncpointCount) {
+        LOG_ERROR(HW_GPU, "Ignoring native guest action on invalid syncpoint {:#x}", id);
+        action();
+        return {};
+    }
     {
         std::scoped_lock lk(guard);
         if (!IsNativeGuestActionReady(native_guest_counts[id].load(std::memory_order_relaxed),
@@ -139,6 +148,10 @@ std::optional<u32> SyncpointManager::TryAllocateNativeDisplayRelease() {
         if (!used && native_guest_actions[id].empty() &&
             native_guest_counts[id].load(std::memory_order_relaxed) < (~u64{0} - 1)) {
             used = true;
+            SetNativeShimReservation(id, true);
+#ifdef PS5_NATIVE
+            std::fprintf(stderr, "EDEN_NS2_SHIM_RESERVE id=0x%x source=display live=1\n", id);
+#endif
             return id;
         }
     }
@@ -150,8 +163,13 @@ void SyncpointManager::FreeNativeDisplayRelease(u32 id) {
     std::scoped_lock lk(guard);
     // Keep an ID quarantined if any unresolved wait remains. Completed
     // thresholds are never reset, including across clean client reuse.
-    if (native_guest_actions[id].empty())
+    if (native_guest_actions[id].empty()) {
+#ifdef PS5_NATIVE
+        std::fprintf(stderr, "EDEN_NS2_SHIM_RESERVE id=0x%x source=display live=0\n", id);
+#endif
+        SetNativeShimReservation(id, false);
         display_release_used[id - NativeDisplayReleaseBegin] = false;
+    }
 }
 
 void SyncpointManager::IncrementNativeDisplayRelease(u32 id) {

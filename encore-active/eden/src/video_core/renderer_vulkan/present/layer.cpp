@@ -9,6 +9,7 @@
 #include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <exception>
 #endif
 #include <variant>
 #include "video_core/present.h"
@@ -53,6 +54,10 @@ VkFormat GetFormat(const Tegra::FramebufferConfig& framebuffer) {
         return VK_FORMAT_R5G6B5_UNORM_PACK16;
     case Service::android::PixelFormat::Bgra8888:
         return VK_FORMAT_B8G8R8A8_UNORM;
+    case Service::android::PixelFormat::Rgba1010102:
+        return VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+    case Service::android::PixelFormat::RgbaFp16:
+        return VK_FORMAT_R16G16B16A16_SFLOAT;
     default:
         UNIMPLEMENTED_MSG("Unknown framebuffer pixel format: {}",
                           static_cast<u32>(framebuffer.pixel_format));
@@ -107,7 +112,7 @@ void Layer::ConfigureDraw(const Device& device, PresentPushConstants* out_push_c
     }
 #endif
 
-    RefreshResources(device, framebuffer);
+    RefreshResources(device, framebuffer, !use_accelerated);
     SetAntiAliasPass(device);
 
     // Finish any pending renderpass
@@ -116,6 +121,106 @@ void Layer::ConfigureDraw(const Device& device, PresentPushConstants* out_push_c
     SCOPE_EXIT {
         resource_ticks[image_index] = scheduler.CurrentTick();
     };
+
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+    // A real source-image readback, not a CPU GMMU sample or a copy of the
+    // FINAL screenshot. This one bounded probe distinguishes translated
+    // shaders/guest rasterization from VI2's layer sampling and readback.
+    // Probe startup, first post-draw turnover, and a sustained image. A game
+    // with only 4-5 compositions never reaches the old 30th-visit probe.
+    if (use_accelerated && framebuffer.native_tiling) {
+        static std::atomic<u32> source_visits{0};
+        const u32 visit = 1 + source_visits.fetch_add(1, std::memory_order_relaxed);
+        if (visit == 1 || visit == 4 || visit == 120) {
+            const auto format = framebuffer.pixel_format;
+            const bool rgba32 =
+                format == Service::android::PixelFormat::Rgba8888 ||
+                format == Service::android::PixelFormat::Rgbx8888 ||
+                format == Service::android::PixelFormat::Bgra8888 ||
+                format == Service::android::PixelFormat::Rgba1010102;
+            const u32 width = texture_info->scaled_width;
+            const u32 height = texture_info->scaled_height;
+            const u64 bytes = u64{width} * height * 4;
+            if (rgba32 && width && height && bytes <= 12 * 1024 * 1024) {
+                try {
+                    // Same Vulkan transfer-src layout/barriers as the existing
+                    // screenshot DownloadColorImage path. All scheduled guest
+                    // draws finish before the source is copied; layout is
+                    // restored to GENERAL before VI2's sampler runs.
+                    auto readback = CreateWrappedBuffer(
+                        memory_allocator, bytes, MemoryUsage::Download);
+                    const VkImage source = texture_info->image;
+                    const VkBuffer destination = *readback;
+                    scheduler.Record([source, destination, width, height](vk::CommandBuffer cmdbuf) {
+                        DownloadColorImage(cmdbuf, source, destination,
+                                           VkExtent3D{width, height, 1});
+                    });
+                    scheduler.Finish();
+                    readback.Invalidate();
+                    const auto mapped = readback.Mapped();
+                    if (mapped.size() >= bytes) {
+                        const u8* pixels = mapped.data();
+                        u64 different_pixels = 0;
+                        for (u64 byte = 4; byte < bytes; byte += 4) {
+                            if (std::memcmp(pixels, pixels + byte, 4) != 0)
+                                ++different_pixels;
+                        }
+                        // A varying RGBA source can still contain only black
+                        // RGB pixels with different alpha values. Do not call
+                        // that a colored NS2 frame or blame VI2 for hiding it.
+                        // RGBA1010102 is packed: its bytes cannot be treated
+                        // as independent RGB8/A8 channels.
+                        const bool rgb8 = format != Service::android::PixelFormat::Rgba1010102;
+                        const bool alpha8 =
+                            format == Service::android::PixelFormat::Rgba8888 ||
+                            format == Service::android::PixelFormat::Bgra8888;
+                        u64 rgb_different = 0;
+                        u64 alpha_different = 0;
+                        u64 rgb_nonzero = 0;
+                        u64 alpha_nonzero = 0;
+                        if (rgb8) {
+                            for (u64 byte = 0; byte < bytes; byte += 4) {
+                                const u8* pixel = pixels + byte;
+                                rgb_different += std::memcmp(pixels, pixel, 3) != 0;
+                                rgb_nonzero += (pixel[0] | pixel[1] | pixel[2]) != 0;
+                                if (alpha8) {
+                                    alpha_different += pixel[3] != pixels[3];
+                                    alpha_nonzero += pixel[3] != 0;
+                                }
+                            }
+                        }
+                        std::fprintf(stderr,
+                            "EDEN_HOST_GPU_SOURCE stage=pre_vi2_readback visit=%u"
+                            " width=%u height=%u pixels=%llu different=%llu"
+                            " first=%02x:%02x:%02x:%02x"
+                            " format=%u rgb_valid=%u alpha_valid=%u"
+                            " rgb_diff=%llu alpha_diff=%llu"
+                            " rgb_nonzero=%llu alpha_nonzero=%llu\n",
+                            visit, width, height,
+                            static_cast<unsigned long long>(bytes / 4),
+                            static_cast<unsigned long long>(different_pixels),
+                            unsigned(pixels[0]), unsigned(pixels[1]),
+                            unsigned(pixels[2]), unsigned(pixels[3]),
+                            unsigned(format), unsigned(rgb8), unsigned(alpha8),
+                            static_cast<unsigned long long>(rgb_different),
+                            static_cast<unsigned long long>(alpha_different),
+                            static_cast<unsigned long long>(rgb_nonzero),
+                            static_cast<unsigned long long>(alpha_nonzero));
+                    }
+                } catch (const std::exception& e) {
+                    std::fprintf(stderr,
+                        "EDEN_HOST_GPU_SOURCE stage=pre_vi2_error visit=%u reason=%s\n",
+                        visit, e.what());
+                }
+            } else {
+                std::fprintf(stderr,
+                    "EDEN_HOST_GPU_SOURCE stage=pre_vi2_skipped visit=%u"
+                    " format=%u width=%u height=%u\n",
+                    visit, static_cast<unsigned>(format), width, height);
+            }
+        }
+    }
+#endif
 
     if (!use_accelerated) {
         UpdateRawImage(rasterizer, framebuffer, image_index);
@@ -177,32 +282,50 @@ void Layer::CreateStagingBuffer(const Device& device, const Tegra::FramebufferCo
     buffer = memory_allocator.CreateBuffer(ci, MemoryUsage::Upload);
 }
 
-void Layer::CreateRawImages(const Device& device, const Tegra::FramebufferConfig& framebuffer) {
-    const auto format = GetFormat(framebuffer);
-    resource_ticks.resize(image_count);
+void Layer::CreateRawImages(const Device& device,
+                            const Tegra::FramebufferConfig& framebuffer, bool create_views) {
+    // When the source is accelerated, only initialize the presentation slots.
+    // Avoid creating raw VkImageViews which are never sampled (Lichii lazy
+    // raw images). If raw fallback is required later, keep earlier GPU ticks.
+    if (raw_images.empty()) {
+        resource_ticks.resize(image_count);
+    }
     raw_images.resize(image_count);
     raw_image_views.resize(image_count);
-
+    if (!create_views) {
+        return;
+    }
+    const auto format = GetFormat(framebuffer);
     for (size_t i = 0; i < image_count; ++i) {
-        raw_images[i] =
-            CreateWrappedImage(memory_allocator, {framebuffer.width, framebuffer.height}, format);
-        raw_image_views[i] = CreateWrappedImageView(device, raw_images[i], format);
+        if (!raw_images[i]) {
+            raw_images[i] = CreateWrappedImage(
+                memory_allocator, {framebuffer.width, framebuffer.height}, format);
+        }
+        if (!raw_image_views[i]) {
+            raw_image_views[i] = CreateWrappedImageView(device, raw_images[i], format);
+        }
     }
 }
 
-void Layer::RefreshResources(const Device& device, const Tegra::FramebufferConfig& framebuffer) {
+void Layer::RefreshResources(const Device& device,
+                             const Tegra::FramebufferConfig& framebuffer, bool need_raw) {
     if (framebuffer.width == raw_width && framebuffer.height == raw_height &&
         framebuffer.pixel_format == pixel_format && !raw_images.empty()) {
         if (buffer.Mapped().size() == CalculateBufferSize(framebuffer)) {
+            if (need_raw && !raw_images.front()) {
+                CreateRawImages(device, framebuffer, true);
+            }
             return;
         }
-        // A pitch change changes the staging slot size even when the image
-        // geometry is unchanged. Retire its previous users before replacement.
+        // Only the staging pitch changed. Retire its old GPU readers.
         const auto last_tick = std::max_element(resource_ticks.begin(), resource_ticks.end());
         if (last_tick != resource_ticks.end() && *last_tick != 0) {
             scheduler.Wait(*last_tick);
         }
         CreateStagingBuffer(device, framebuffer);
+        if (need_raw && !raw_images.front()) {
+            CreateRawImages(device, framebuffer, true);
+        }
         return;
     }
 
@@ -210,7 +333,6 @@ void Layer::RefreshResources(const Device& device, const Tegra::FramebufferConfi
     raw_height = framebuffer.height;
     pixel_format = framebuffer.pixel_format;
     if (!std::holds_alternative<std::monostate>(anti_alias)) {
-        // Match the native R328 retirement contract before destroying AA resources.
         scheduler.Finish();
         device.GetLogical().WaitIdle();
     }
@@ -218,7 +340,7 @@ void Layer::RefreshResources(const Device& device, const Tegra::FramebufferConfi
 
     ReleaseRawImages();
     CreateStagingBuffer(device, framebuffer);
-    CreateRawImages(device, framebuffer);
+    CreateRawImages(device, framebuffer, need_raw);
 }
 
 void Layer::SetAntiAliasPass(const Device& device) {
@@ -321,6 +443,10 @@ void Layer::UpdateRawImage(RasterizerVulkan& rasterizer,
     constexpr u32 block_height_log2 = 4;
     const u32 bytes_per_pixel = GetBytesPerPixel(framebuffer);
     const u64 linear_size{GetSizeInBytes(framebuffer)};
+    // Guest buffer fields size the copy. Never write outside the staging buffer.
+    if (image_offset > mapped_span.size() || linear_size > mapped_span.size() - image_offset) {
+        return;
+    }
     const u64 tiled_size{Tegra::Texture::CalculateSize(
         true, bytes_per_pixel, framebuffer.stride, framebuffer.height, 1, block_height_log2, 0)};
     const auto linear_span = mapped_span.subspan(image_offset, linear_size);

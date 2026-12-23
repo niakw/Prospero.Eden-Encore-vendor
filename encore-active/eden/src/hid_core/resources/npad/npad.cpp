@@ -8,6 +8,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 
@@ -105,6 +106,9 @@ Result NPad::Activate(u64 aruid) {
     }
 
     if (data == nullptr || !data->flag.is_assigned) {
+        LOG_WARNING(Service_HID,
+                    "EDEN_NPAD_ACTIVATE_SKIPPED aruid={:#x} registered={} assigned={}",
+                    aruid, data != nullptr, data != nullptr && data->flag.is_assigned);
         return ResultSuccess;
     }
 
@@ -519,6 +523,11 @@ void NPad::OnUpdate(Kernel::KernelCore& kernel, const Core::Timing::CoreTiming& 
     u64 eden_watchdog_sample = 0;
     u64 eden_watchdog_buttons = 0;
     bool eden_watchdog_wrote = false;
+#ifndef PS5_NATIVE
+    // All published applet/controller entries, not just the first one
+    // sampled by the slow periodic NPad watchdog below.
+    u64 eden_host_published_buttons = 0;
+#endif
     for (std::size_t aruid_index = 0; aruid_index < AruidIndexMax; ++aruid_index) {
         const auto* data = applet_resource_holder.applet_resource->GetAruidDataByIndex(aruid_index);
 
@@ -711,9 +720,48 @@ void NPad::OnUpdate(Kernel::KernelCore& kernel, const Core::Timing::CoreTiming& 
                 eden_watchdog_wrote = true;
             }
 
+#ifndef PS5_NATIVE
+            eden_host_published_buttons |= static_cast<u64>(pad_state.npad_buttons.raw);
+#endif
             press_state |= static_cast<u64>(pad_state.npad_buttons.raw);
         }
     }
+#ifndef PS5_NATIVE
+    // A 250 ms button press is invisible to the 2.4 s watchdog sample.
+    // Report ONLY the first four real nonzero rising edges written to
+    // guest HID shared memory, and ONLY during the opt-in host stimulus.
+    // The sample originates after WriteNextEntry, not from mock PadRead.
+    static const bool host_pad_probe = [] {
+        const char* const value = std::getenv("EDEN_HOST_PAD_STIMULUS");
+        // Both bounded Linux PadRead schedules use the same real guest
+        // NPad publication path. The post-title schedule must retain
+        // its HID edge receipts; PS5_NATIVE never compiles this witness.
+        return value &&
+               (std::strcmp(value, "confirm") == 0 ||
+                std::strcmp(value, "confirm-late") == 0);
+    }();
+    if (host_pad_probe) {
+        // The separate, bounded five-confirmation original-race witness
+        // needs its fifth guest edge. Every prior/production profile still
+        // emits the same four receipts, and PS5_NATIVE never compiles this.
+        static const bool five_confirmations = [] {
+            const char* const mode = std::getenv("EDEN_HOST_PAD_GAMEPLAY");
+            return mode && std::strcmp(mode, "menu-five") == 0;
+        }();
+        static std::atomic<u64> previous_buttons{0};
+        static std::atomic<u32> emitted_edges{0};
+        const u64 prior = previous_buttons.exchange(eden_host_published_buttons,
+                                                     std::memory_order_relaxed);
+        const u64 rising = eden_host_published_buttons & ~prior;
+        if (rising && emitted_edges.fetch_add(1, std::memory_order_relaxed) <
+                          (five_confirmations ? 5U : 4U)) {
+            LOG_INFO(Service_HID,
+                     "EDEN_HOST_GUEST_HID_EDGE buttons={:016X} rising={:016X} sample={} wrote={}",
+                     eden_host_published_buttons, rising, eden_watchdog_sample,
+                     eden_watchdog_wrote);
+        }
+    }
+#endif
     const u64 eden_watchdog_update = ++eden_watchdog_updates;
     if ((eden_watchdog_update % 600) == 0) {
         LOG_INFO(Service_HID, "EDEN_HID_NPAD update={} sample={} buttons={:016X} wrote={}",
@@ -809,7 +857,10 @@ bool NPad::SetNpadMode(Kernel::KernelCore& kernel, u64 aruid, Core::HID::NpadIdT
 
     auto& controller = GetControllerFromNpadIdType(aruid, npad_id);
     if (!controller.shared_memory) {
-        LOG_WARNING(Service_HID, "shared_memory is null for npad_id={}", npad_id);
+        const auto* data = applet_resource_holder.applet_resource->GetAruidData(aruid);
+        LOG_WARNING(Service_HID,
+                    "shared_memory is null aruid={:#x} npad_id={} registered={} assigned={}",
+                    aruid, npad_id, data != nullptr, data != nullptr && data->flag.is_assigned);
         return false;
     }
 

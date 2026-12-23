@@ -206,6 +206,15 @@ std::string SaveDataFactory::GetSaveDataSpaceIdPath(SaveDataSpaceId space) {
     switch (space) {
     case SaveDataSpaceId::System:
         return "/system/";
+    // ProperSystem and SafeMode are on system NAND but separate logical save
+    // spaces. Never alias them to User or legacy System, and never materialize
+    // an absent root merely because an info-reader queried its space.
+    case SaveDataSpaceId::ProperSystem:
+        return "/proper_system/";
+    case SaveDataSpaceId::SafeMode:
+        return "/safe_mode/";
+    case SaveDataSpaceId::SdSystem:
+        return "/sd_system/";
     case SaveDataSpaceId::User:
     case SaveDataSpaceId::SdUser:
         return "/user/";

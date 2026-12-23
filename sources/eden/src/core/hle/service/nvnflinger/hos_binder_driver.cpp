@@ -14,10 +14,10 @@ IHOSBinderDriver::IHOSBinderDriver(Core::System& system_,
     : ServiceFramework{system_, "IHOSBinderDriver"}, m_server(server),
       m_surface_flinger(surface_flinger) {
     static const FunctionInfo functions[] = {
-        {0, C<&IHOSBinderDriver::TransactParcel>, "TransactParcel"},
-        {1, C<&IHOSBinderDriver::AdjustRefcount>, "AdjustRefcount"},
-        {2, C<&IHOSBinderDriver::GetNativeHandle>, "GetNativeHandle"},
-        {3, C<&IHOSBinderDriver::TransactParcelAuto>, "TransactParcelAuto"},
+        {0, D<&IHOSBinderDriver::TransactParcel>, "TransactParcel"},
+        {1, D<&IHOSBinderDriver::AdjustRefcount>, "AdjustRefcount"},
+        {2, D<&IHOSBinderDriver::GetNativeHandle>, "GetNativeHandle"},
+        {3, D<&IHOSBinderDriver::TransactParcelAuto>, "TransactParcelAuto"},
     };
     RegisterHandlers(functions);
 }

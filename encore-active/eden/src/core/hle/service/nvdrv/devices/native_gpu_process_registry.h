@@ -511,7 +511,7 @@ public:
     }
 
     [[nodiscard]] bool HasPendingGpuSemaphoreRelease(
-        const Ticket& ticket, std::uint64_t /*gpu_address*/,
+        const Ticket& ticket, [[maybe_unused]] std::uint64_t gpu_address,
         std::uint64_t device_address) const {
         if (!ticket.process || !ticket.generation) return false;
         const std::scoped_lock lock{mutex};
@@ -520,6 +520,13 @@ public:
         if (owner == owners.end() ||
             owner->second.generation != ticket.generation)
             return false;
+        // This is a question about a *pending* physical GPU write, not
+        // retired value provenance. Two GPU VAs may alias the same backing
+        // semaphore word; a release through either VA can unblock an acquire
+        // on the other. Only count live producers in this process generation.
+        // Begin/End keep exact (GPU page, backing word) ownership so the
+        // correct producer alone retires its reservation; the recorded value
+        // provenance remains exact-page and fail-closed.
         const auto word = device_address & ~std::uint64_t{3};
         for (std::size_t i = 0; i < owner->second.gpu_semaphore_value_count; ++i) {
             const auto& published = owner->second.gpu_semaphore_values[i];

@@ -325,6 +325,28 @@ struct GPU::Impl {
         gpu_thread.TickGPU(is_async);
     }
 
+    // Do not block VSync while a previous GPU composite is still executing.
+    // The pending fence remains owned by the GPU: callers must not release
+    // acquired GraphicBuffers or queue another composite until it completes.
+    bool TryWaitForComposite() {
+        const u64 fence = pending_composite_fence;
+        if (fence == 0) {
+            return true;
+        }
+        if (shutting_down.load(std::memory_order_relaxed)) {
+            pending_composite_fence = 0;
+            return true;
+        }
+        if (CurrentSyncRequestFence() < fence) {
+            return false;
+        }
+        // Already completed; retain WaitForSyncOperation's native failure
+        // propagation contract without parking the VSync owner in a GPU wait.
+        WaitForSyncOperation(fence);
+        pending_composite_fence = 0;
+        return true;
+    }
+
     void WaitForComposite() {
         const u64 fence = pending_composite_fence;
         if (fence == 0) {
@@ -509,6 +531,10 @@ const VideoCore::ShaderNotify& GPU::ShaderNotify() const {
 void GPU::RequestComposite(std::vector<Tegra::FramebufferConfig>&& layers,
                            std::vector<Service::Nvidia::NvFence>&& fences) {
     impl->RequestComposite(std::move(layers), std::move(fences));
+}
+
+bool GPU::TryWaitForComposite() {
+    return impl->TryWaitForComposite();
 }
 
 void GPU::WaitForComposite() {

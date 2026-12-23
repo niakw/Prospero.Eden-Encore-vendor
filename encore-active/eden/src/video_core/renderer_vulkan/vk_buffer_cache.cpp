@@ -7,6 +7,8 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <limits>
+#include <utility>
 #include <span>
 #include <vector>
 
@@ -170,18 +172,30 @@ public:
     virtual ~QuadIndexBuffer() = default;
 
     void UpdateBuffer(u32 num_indices_) {
+        // Lichii #414: the old LUT can remain referenced by recorded GPU
+        // commands. Reclaim it only after its real submission tick completes,
+        // rather than stalling all GPU work on every index-buffer growth.
+        while (!retired_buffers.empty() && scheduler.IsFree(retired_buffers.front().first)) {
+            retired_buffers.erase(retired_buffers.begin());
+        }
         if (num_indices_ <= num_indices) {
             return;
         }
 
-        scheduler.Finish();
+        if (buffer) {
+            retired_buffers.emplace_back(scheduler.CurrentTick(), std::move(buffer));
+        }
 
-        num_indices = num_indices_;
+        // Geometric growth avoids repeatedly replacing the LUT for small
+        // draw-count increases. Do not overflow the guest-provided u32 count.
+        const u32 headroom = std::numeric_limits<u32>::max() - num_indices;
+        const u32 grown = num_indices + (std::min)(num_indices / 2, headroom);
+        num_indices = (std::max)(num_indices_, grown);
         index_type = IndexTypeFromNumElements(device, num_indices);
 
         const u32 num_quads = GetQuadsNum(num_indices);
-        const u32 num_triangle_indices = num_quads * 6;
-        const u32 num_first_offset_copies = 4;
+        const u64 num_triangle_indices = u64{num_quads} * 6;
+        const u32 num_first_offset_copies = VerticesPerStep();
         const size_t bytes_per_index = BytesPerIndex(index_type);
         const size_t size_bytes = num_triangle_indices * bytes_per_index * num_first_offset_copies;
         const VkBufferCreateInfo buffer_ci = {
@@ -248,15 +262,16 @@ public:
 
     void BindBuffer(u32 first) {
         const VkIndexType index_type_ = index_type;
-        const size_t sub_first_offset = static_cast<size_t>(first % 4) * GetQuadsNum(num_indices);
+        const size_t sub_first_offset = static_cast<size_t>(first % VerticesPerStep()) * GetQuadsNum(num_indices);
         const size_t offset =
-            (sub_first_offset + GetQuadsNum(first)) * 6ULL * BytesPerIndex(index_type);
+            (sub_first_offset + first / VerticesPerStep()) * 6ULL * BytesPerIndex(index_type);
         scheduler.Record([buffer_ = *buffer, index_type_, offset](vk::CommandBuffer cmdbuf) {
             cmdbuf.BindIndexBuffer(buffer_, offset, index_type_);
         });
     }
 
 protected:
+    virtual u32 VerticesPerStep() const = 0;
     virtual u32 GetQuadsNum(u32 num_indices) const = 0;
 
     virtual void MakeAndUpdateIndices(u8* staging_data, size_t quad_size, u32 quad, u32 first) = 0;
@@ -267,6 +282,7 @@ protected:
     StagingBufferPool& staging_pool;
 
     vk::Buffer buffer{};
+    std::vector<std::pair<u64, vk::Buffer>> retired_buffers;
     MemoryCommit memory_commit{};
     VkIndexType index_type{};
     u32 num_indices = 0;
@@ -281,6 +297,7 @@ public:
     ~QuadArrayIndexBuffer() = default;
 
 private:
+    u32 VerticesPerStep() const override { return 4; }
     u32 GetQuadsNum(u32 num_indices_) const override {
         return num_indices_ / 4;
     }
@@ -321,6 +338,7 @@ public:
     ~QuadStripIndexBuffer() = default;
 
 private:
+    u32 VerticesPerStep() const override { return 2; }
     u32 GetQuadsNum(u32 num_indices_) const override {
         return num_indices_ >= 4 ? (num_indices_ - 2) / 2 : 0;
     }
@@ -470,9 +488,24 @@ void BufferCacheRuntime::CopyBuffer(VkBuffer dst_buffer, VkBuffer src_buffer,
     };
 
     // Measuring a popular game, this number never exceeds the specified size once data is warmed up
-    boost::container::small_vector<VkBufferCopy, 8> vk_copies(copies.size());
-    std::ranges::transform(copies, vk_copies.begin(), MakeBufferCopy);
-    if (src_buffer == staging_pool.StreamBuf() && can_reorder_upload) {
+    boost::container::small_vector<VkBufferCopy, 8> vk_copies;
+    vk_copies.reserve(copies.size());
+    for (const auto& copy : copies) {
+        if (copy.size != 0) {
+            vk_copies.push_back(MakeBufferCopy(copy));
+        }
+    }
+    // Empty batches must never reach vkCmdCopyBuffer. Preserve an explicit
+    // synchronization request even when all regions were empty.
+    if (vk_copies.empty()) {
+        if (barrier) {
+            PreCopyBarrier();
+            PostCopyBarrier();
+        }
+        return;
+    }
+    // Explicit transfer dependencies must stay in the ordered stream.
+    if (src_buffer == staging_pool.StreamBuf() && can_reorder_upload && !barrier) {
         scheduler.RecordWithUploadBuffer([src_buffer, dst_buffer, vk_copies](
                                              vk::CommandBuffer, vk::CommandBuffer upload_cmdbuf) {
             upload_cmdbuf.CopyBuffer(src_buffer, dst_buffer, VideoCommon::FixSmallVectorADL(vk_copies));
@@ -489,7 +522,7 @@ void BufferCacheRuntime::CopyBuffer(VkBuffer dst_buffer, VkBuffer src_buffer,
         cmdbuf.CopyBuffer(src_buffer, dst_buffer, VideoCommon::FixSmallVectorADL(vk_copies));
         if (barrier) {
             cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT,
-                                   vk::PIPELINE_STAGE_GRAPHICS_COMPUTE, 0, WRITE_BARRIER);
+                                   vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER, 0, WRITE_BARRIER);
         }
     });
 }
@@ -517,13 +550,55 @@ void BufferCacheRuntime::PostCopyBarrier() {
     };
     scheduler.RequestOutsideRenderPassOperationContext();
     scheduler.Record([](vk::CommandBuffer cmdbuf) {
-        cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT, vk::PIPELINE_STAGE_GRAPHICS_COMPUTE,
+        cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT, vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER,
                                0, WRITE_BARRIER);
     });
 }
 
+void BufferCacheRuntime::BarrierBeforeIndirectRead() {
+        static constexpr VkMemoryBarrier barrier{
+            .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+            .pNext = nullptr,
+            .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT,
+        };
+        scheduler.RequestOutsideRenderPassOperationContext();
+        scheduler.Record([](vk::CommandBuffer command) {
+            command.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER,
+                                    VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, 0, barrier);
+        });
+    }
+
+void BufferCacheRuntime::BarrierBeforeIndexRead() {
+    static constexpr VkMemoryBarrier barrier{
+        .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+        .pNext = nullptr,
+        .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
+        .dstAccessMask = VK_ACCESS_INDEX_READ_BIT,
+    };
+    scheduler.RequestOutsideRenderPassOperationContext();
+    scheduler.Record([](vk::CommandBuffer command) {
+        command.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER,
+                                VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, 0, barrier);
+    });
+}
+
+void BufferCacheRuntime::BarrierBeforeVertexRead() {
+    static constexpr VkMemoryBarrier barrier{
+        .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+        .pNext = nullptr,
+        .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
+        .dstAccessMask = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT,
+    };
+    scheduler.RequestOutsideRenderPassOperationContext();
+    scheduler.Record([](vk::CommandBuffer command) {
+        command.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER,
+                                VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, 0, barrier);
+    });
+}
+
 void BufferCacheRuntime::ClearBuffer(VkBuffer dest_buffer, u32 offset, size_t size, u32 value) {
-    if (dest_buffer == VK_NULL_HANDLE) {
+    if (dest_buffer == VK_NULL_HANDLE || size == 0) {
         return;
     }
     static constexpr VkMemoryBarrier READ_BARRIER{
@@ -544,9 +619,36 @@ void BufferCacheRuntime::ClearBuffer(VkBuffer dest_buffer, u32 offset, size_t si
         cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER, VK_PIPELINE_STAGE_TRANSFER_BIT,
                                0, READ_BARRIER);
         cmdbuf.FillBuffer(dest_buffer, offset, size, value);
-        cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT, vk::PIPELINE_STAGE_GRAPHICS_COMPUTE,
+        cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT, vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER,
                                0, WRITE_BARRIER);
     });
+}
+
+VkBuffer BufferCacheRuntime::PrepareMultiRangeIndirectBuffer(u64 key) {
+    if (multi_range_sources.empty() || multi_range_total == 0) {
+        return VK_NULL_HANDLE;
+    }
+    const MultiRangeRef ref = multi_range_buffers.Get(device, scheduler, memory_allocator, key,
+                                                      multi_range_sources, multi_range_total, false, true);
+    if (ref.handle == VK_NULL_HANDLE) {
+        return VK_NULL_HANDLE;
+    }
+    if (ref.needs_gather) {
+        PreCopyBarrier();
+        VkDeviceSize dst_offset = 0;
+        for (const MultiRangeSource& source : multi_range_sources) {
+            const std::array<VideoCommon::BufferCopy, 1> copy{VideoCommon::BufferCopy{
+                .src_offset = u64(source.offset),
+                .dst_offset = u64(dst_offset),
+                .size = size_t(source.size),
+            }};
+            CopyBuffer(ref.handle, source.handle, copy, false);
+            dst_offset += source.size;
+        }
+        PostCopyBarrier();
+        multi_range_buffers.MarkGathered(key);
+    }
+    return ref.handle;
 }
 
 bool BufferCacheRuntime::BindMultiRangeStorageBuffer(u64 key, bool is_written) {
@@ -554,7 +656,7 @@ bool BufferCacheRuntime::BindMultiRangeStorageBuffer(u64 key, bool is_written) {
         return false;
     }
     const MultiRangeRef ref = multi_range_buffers.Get(device, scheduler, memory_allocator, key,
-                                                     multi_range_sources, multi_range_total);
+                                                     multi_range_sources, multi_range_total, is_written);
     if (ref.handle == VK_NULL_HANDLE) {
         return false;
     }
@@ -580,21 +682,53 @@ bool BufferCacheRuntime::BindMultiRangeStorageBuffer(u64 key, bool is_written) {
     return true;
 }
 
+bool BufferCacheRuntime::CanBindIndexBuffer(PrimitiveTopology topology, IndexFormat format,
+                                           u64 offset, u32 size, u32 first,
+                                           u32 count, u64 backing_size) const {
+    const bool quads = topology == PrimitiveTopology::Quads ||
+                       topology == PrimitiveTopology::QuadStrip;
+    const bool widen = format == IndexFormat::UnsignedByte &&
+                       !device.IsExtIndexTypeUint8Supported();
+    if (quads) {
+        if (count < 4) return true;
+        const auto plan = PlanQuadIndexConversion(format, offset, size, first, count,
+            topology == PrimitiveTopology::QuadStrip, device.GetStorageBufferAlignment(),
+            device.GetMaxStorageBufferRange(), device.GetMaxComputeWorkGroupCount()[0]);
+        return plan && plan->input_offset <= backing_size &&
+               plan->input_size <= backing_size - plan->input_offset;
+    }
+    if (!widen) return true;
+    // Host compute descriptors are storage-buffer ranges. A conversion
+    // must not wrap a size, exceed the device range or dispatch limit.
+    return uint8_pass && PlanUint8IndexConversion(
+        offset, size, device.GetStorageBufferAlignment(),
+        device.GetMaxStorageBufferRange(), device.GetMaxComputeWorkGroupCount()[0]).has_value();
+}
+
 void BufferCacheRuntime::BindIndexBuffer(PrimitiveTopology topology, IndexFormat index_format,
-                                         u32 base_vertex, u32 num_indices, VkBuffer buffer,
-                                         u32 offset, [[maybe_unused]] u32 size) {
+                                         u32 first, u32 num_indices, VkBuffer buffer,
+                                         u64 offset, u32 size) {
     VkIndexType vk_index_type = MaxwellToVK::IndexFormat(index_format);
     VkDeviceSize vk_offset = offset;
     VkBuffer vk_buffer = buffer;
     if (topology == PrimitiveTopology::Quads || topology == PrimitiveTopology::QuadStrip) {
         vk_index_type = VK_INDEX_TYPE_UINT32;
-        std::tie(vk_buffer, vk_offset) =
-            quad_index_pass.Assemble(index_format, num_indices, base_vertex, buffer, offset,
-                                     topology == PrimitiveTopology::QuadStrip);
+        const bool strip = topology == PrimitiveTopology::QuadStrip;
+        const auto plan = PlanQuadIndexConversion(index_format, offset, size, first, num_indices,
+            strip, device.GetStorageBufferAlignment(), device.GetMaxStorageBufferRange(),
+            device.GetMaxComputeWorkGroupCount()[0]);
+        if (plan) {
+            std::tie(vk_buffer, vk_offset) = quad_index_pass.Assemble(*plan, buffer, strip);
+        } else {
+            // Incomplete primitive: no conversion and no stale index binding.
+            ReserveNullBuffer();
+            vk_buffer = *null_buffer;
+            vk_offset = 0;
+        }
     } else if (vk_index_type == VK_INDEX_TYPE_UINT8_EXT && !device.IsExtIndexTypeUint8Supported()) {
         vk_index_type = VK_INDEX_TYPE_UINT16;
         if (uint8_pass) {
-            std::tie(vk_buffer, vk_offset) = uint8_pass->Assemble(num_indices, buffer, offset);
+            std::tie(vk_buffer, vk_offset) = uint8_pass->Assemble(size, buffer, offset);
         } else if (device.GetDriverID() == VK_DRIVER_ID_QUALCOMM_PROPRIETARY) {
             ReserveNullBuffer();
             vk_buffer = *null_buffer;
@@ -603,8 +737,10 @@ void BufferCacheRuntime::BindIndexBuffer(PrimitiveTopology topology, IndexFormat
     }
     if (vk_buffer == VK_NULL_HANDLE) {
         // Vulkan doesn't support null index buffers. Replace it with our own null buffer.
+        // Its allocation cannot inherit the guest offset of the failed index source.
         ReserveNullBuffer();
         vk_buffer = *null_buffer;
+        vk_offset = 0;
     }
     scheduler.Record([vk_buffer, vk_offset, vk_index_type](vk::CommandBuffer cmdbuf) {
         cmdbuf.BindIndexBuffer(vk_buffer, vk_offset, vk_index_type);
@@ -612,7 +748,8 @@ void BufferCacheRuntime::BindIndexBuffer(PrimitiveTopology topology, IndexFormat
 }
 
 void BufferCacheRuntime::BindQuadIndexBuffer(PrimitiveTopology topology, u32 first, u32 count) {
-    if (count == 0) {
+    if (count < 4 || u64{first} + count > ~u32{0} ||
+        QuadTriangleIndexCount(count, topology == PrimitiveTopology::QuadStrip) > ~u32{0}) {
         ReserveNullBuffer();
         scheduler.Record([this](vk::CommandBuffer cmdbuf) {
             cmdbuf.BindIndexBuffer(*null_buffer, 0, VK_INDEX_TYPE_UINT32);
@@ -629,7 +766,7 @@ void BufferCacheRuntime::BindQuadIndexBuffer(PrimitiveTopology topology, u32 fir
     }
 }
 
-void BufferCacheRuntime::BindVertexBuffer(u32 index, VkBuffer buffer, u32 offset, u32 size, u32 stride) {
+void BufferCacheRuntime::BindVertexBuffer(u32 index, VkBuffer buffer, u64 offset, u32 size, u32 stride) {
     if (index >= device.GetMaxVertexInputBindings()) {
         return;
     }
@@ -684,7 +821,7 @@ void BufferCacheRuntime::BindVertexBuffers(VideoCommon::HostBindings<Buffer>& bi
     }
 }
 
-void BufferCacheRuntime::BindTransformFeedbackBuffer(u32 index, VkBuffer buffer, u32 offset,
+void BufferCacheRuntime::BindTransformFeedbackBuffer(u32 index, VkBuffer buffer, u64 offset,
                                                      u32 size) {
     if (!device.IsExtTransformFeedbackSupported()) {
         // Already logged in the rasterizer

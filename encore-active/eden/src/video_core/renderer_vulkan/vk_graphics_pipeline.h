@@ -91,6 +91,7 @@ public:
         const std::array<const Shader::Info*, NUM_STAGES>& infos);
 
     bool HasDynamicVertexInput() const noexcept { return key.state.dynamic_vertex_input; }
+    [[nodiscard]] const Framebuffer* DrawFramebuffer() const;
     // Only queried once Configure() has completed/published the pipeline.
     [[nodiscard]] VkRenderPass NativeRenderPass() const noexcept {
         return native_render_pass;
@@ -273,6 +274,7 @@ private:
     void Validate();
 
     const GraphicsPipelineCacheKey key;
+    u8 color_slots{0xff};
     Tegra::Engines::Maxwell3D* maxwell3d;
     Tegra::MemoryManager* gpu_memory;
     const Device& device;
@@ -349,6 +351,17 @@ private:
 
     std::function<void()> build_task;
     std::atomic_bool build_claimed{false};
+#ifdef PS5_NATIVE
+    // A FIFO GPU callback can finish the initial build before the queued
+    // shader-worker ticket runs. Keep its cancellation test alive after the
+    // owning pipeline is destroyed; never dereference a stale 'this'.
+    struct BuildQueueLifetime {
+        std::mutex mutex;
+        bool destroyed{};
+    };
+    std::shared_ptr<BuildQueueLifetime> build_queue_lifetime =
+        std::make_shared<BuildQueueLifetime>();
+#endif
     ::Eden::StripedCondition build_condvar;
     ::Eden::StripedMutex build_mutex;
     std::atomic_bool is_built{false};

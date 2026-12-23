@@ -322,15 +322,18 @@ Result AppletResource::RegisterCoreAppletResource() {
             }
         }
 
-        Result result = ResultSuccess;
-
         if (data_index == AruidIndexMax) {
-            result = CreateAppletResource(0);
-        } else {
-            registration_list.flag[data_index] = RegistrationStatus::Initialized;
-            registration_list.aruid[data_index] = 0;
+            // No registration slot: never leave a phantom initialized ARUID.
+            aruid_data.flag.raw = 0;
+            aruid_data.aruid = 0;
+            return ResultAruidNoAvailableEntries;
         }
 
+        // The ARUID must be registered before its shared memory can be created:
+        // CreateAppletResource looks it up through GetIndexFromAruid().
+        registration_list.flag[data_index] = RegistrationStatus::Initialized;
+        registration_list.aruid[data_index] = 0;
+        const Result result = CreateAppletResource(0);
         if (result.IsError()) {
             UnregisterAppletResourceUserId(0);
             return result;

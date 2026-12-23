@@ -34,6 +34,9 @@ InfoUpdater::InfoUpdater(std::span<const u8> input_, std::span<u8> output_,
 
 Result InfoUpdater::UpdateVoiceChannelResources(VoiceContext& voice_context) {
     const auto voice_count{voice_context.GetCount()};
+    if (!Fits(u64{voice_count} * sizeof(VoiceChannelResource::InParameter), 0)) {
+        return Service::Audio::ResultInvalidUpdateInfo;
+    }
     std::span<const VoiceChannelResource::InParameter> in_params{
         reinterpret_cast<const VoiceChannelResource::InParameter*>(input), voice_count};
 
@@ -64,6 +67,13 @@ Result InfoUpdater::UpdateVoices(VoiceContext& voice_context,
     const PoolMapper pool_mapper(process_handle, memory_pools, memory_pool_count,
                                  behaviour.IsMemoryForceMappingEnabled());
     const auto voice_count{voice_context.GetCount()};
+    const u32 voice_in_stride =
+        behaviour.IsVoiceInParameterV2Supported() ? 0x188u
+                                                  : static_cast<u32>(sizeof(VoiceInfo::InParameter));
+    if (!Fits(u64{voice_count} * voice_in_stride,
+              u64{voice_count} * sizeof(VoiceInfo::OutStatus))) {
+        return Service::Audio::ResultInvalidUpdateInfo;
+    }
     std::span<VoiceInfo::OutStatus> out_params{reinterpret_cast<VoiceInfo::OutStatus*>(output),
                                                voice_count};
 
@@ -178,9 +188,30 @@ Result InfoUpdater::UpdateVoices(VoiceContext& voice_context,
             continue;
         }
 
+        // The guest supplies the voice id, the channel count and the channel resource ids,
+        // and each one indexes a renderer array: the context holds its own voices and states,
+        // and voice_states above holds only MaxChannels entries. Reject an update that steps
+        // outside them instead of reading or writing out of bounds.
+        if (in_param.id >= voice_count || in_param.channel_count == 0 ||
+            in_param.channel_count > MaxChannels ||
+            in_param.wave_buffer_index >= MaxWaveBuffers ||
+            in_param.wave_buffer_count > MaxWaveBuffers) {
+            LOG_ERROR(Service_Audio,
+                      "Invalid voice update: voice id={}, channel count={}, wave_buffer_index={}, "
+                      "wave_buffer_count={}",
+                      in_param.id, in_param.channel_count, in_param.wave_buffer_index,
+                      in_param.wave_buffer_count);
+            return Service::Audio::ResultInvalidUpdateInfo;
+        }
+
         auto& voice_info{voice_context.GetInfo(in_param.id)};
 
         for (u32 channel = 0; channel < in_param.channel_count; channel++) {
+            if (in_param.channel_resource_ids[channel] >= voice_context.GetStateCount()) {
+                LOG_ERROR(Service_Audio, "Invalid voice update: channel resource id={}",
+                          in_param.channel_resource_ids[channel]);
+                return Service::Audio::ResultInvalidUpdateInfo;
+            }
             voice_states[channel] = &voice_context.GetState(in_param.channel_resource_ids[channel]);
         }
 
@@ -260,6 +291,10 @@ Result InfoUpdater::UpdateEffectsVersion1(EffectContext& effect_context, const b
                            behaviour.IsMemoryForceMappingEnabled());
 
     const auto effect_count{effect_context.GetCount()};
+    if (!Fits(u64{effect_count} * sizeof(EffectInfoBase::InParameterVersion1),
+              u64{effect_count} * sizeof(EffectInfoBase::OutStatusVersion1))) {
+        return Service::Audio::ResultInvalidUpdateInfo;
+    }
 
     std::span<const EffectInfoBase::InParameterVersion1> in_params{
         reinterpret_cast<const EffectInfoBase::InParameterVersion1*>(input), effect_count};
@@ -307,6 +342,10 @@ Result InfoUpdater::UpdateEffectsVersion2(EffectContext& effect_context, const b
                            behaviour.IsMemoryForceMappingEnabled());
 
     const auto effect_count{effect_context.GetCount()};
+    if (!Fits(u64{effect_count} * sizeof(EffectInfoBase::InParameterVersion2),
+              u64{effect_count} * sizeof(EffectInfoBase::OutStatusVersion2))) {
+        return Service::Audio::ResultInvalidUpdateInfo;
+    }
 
     std::span<const EffectInfoBase::InParameterVersion2> in_params{
         reinterpret_cast<const EffectInfoBase::InParameterVersion2*>(input), effect_count};
@@ -362,6 +401,9 @@ Result InfoUpdater::UpdateMixes(MixContext& mix_context, const u32 mix_buffer_co
     u32 input_mix_size{0};
 
     if (behaviour.IsMixInParameterDirtyOnlyUpdateSupported()) {
+        if (!Fits(sizeof(MixInfo::InDirtyParameter), 0)) {
+            return Service::Audio::ResultInvalidUpdateInfo;
+        }
         auto in_dirty_params{reinterpret_cast<const MixInfo::InDirtyParameter*>(input)};
         mix_count = in_dirty_params->count;
 
@@ -387,18 +429,65 @@ Result InfoUpdater::UpdateMixes(MixContext& mix_context, const u32 mix_buffer_co
     if (mix_buffer_count == 0) {
         return Service::Audio::ResultInvalidUpdateInfo;
     }
+    if (!Fits(u64{static_cast<u32>(mix_count)} * sizeof(MixInfo::InParameter), 0)) {
+        return Service::Audio::ResultInvalidUpdateInfo;
+    }
 
     std::span<const MixInfo::InParameter> in_params{
         reinterpret_cast<const MixInfo::InParameter*>(input), static_cast<size_t>(mix_count)};
 
-    u32 total_buffer_count{0};
+    u64 total_buffer_count{0};
     for (s32 i = 0; i < mix_count; i++) {
         const auto& params{in_params[i]};
 
+        // A dirty record's mix_id comes from the guest and is used to index the mix
+        // context below; keep it inside the context's array.
+        if (behaviour.IsMixInParameterDirtyOnlyUpdateSupported() &&
+            (params.mix_id < 0 || params.mix_id >= mix_context.GetCount())) {
+            LOG_ERROR(Service_Audio, "Invalid mix id in dirty mix update: id={}, count={}",
+                      params.mix_id, mix_context.GetCount());
+            return Service::Audio::ResultInvalidUpdateInfo;
+        }
+
         if (params.in_use) {
+            if (params.buffer_count > MaxMixBuffers) {
+                LOG_ERROR(Service_Audio, "Invalid mix buffer_count in mix update: count={}",
+                          params.buffer_count);
+                return Service::Audio::ResultInvalidUpdateInfo;
+            }
             total_buffer_count += params.buffer_count;
-            if (params.dest_mix_id > static_cast<s32>(mix_context.GetCount()) &&
-                params.dest_mix_id != UnusedMixId && params.mix_id != FinalMixId) {
+
+            // A non-dirty record's mix_id is stored on the mix and later indexes the mix
+            // array (UpdateDistancesFromFinalMix) and the edge matrix, so keep it in range.
+            if (!behaviour.IsMixInParameterDirtyOnlyUpdateSupported() &&
+                (params.mix_id < 0 ||
+                 params.mix_id >= static_cast<s32>(mix_context.GetCount()))) {
+                LOG_ERROR(Service_Audio, "Invalid mix id in mix update: id={}, count={}",
+                          params.mix_id, mix_context.GetCount());
+                return Service::Audio::ResultInvalidUpdateInfo;
+            }
+
+            // dest_mix_id is stored on the mix and later indexes the mix array and the
+            // edge matrix; UnusedMixId is the only out-of-range value allowed. This must
+            // hold for the final mix too.
+            if (params.dest_mix_id != UnusedMixId &&
+                (params.dest_mix_id < 0 ||
+                 params.dest_mix_id >= static_cast<s32>(mix_context.GetCount()))) {
+                LOG_ERROR(Service_Audio,
+                          "Invalid destination mix id in mix update: id={}, count={}",
+                          params.dest_mix_id, mix_context.GetCount());
+                return Service::Audio::ResultInvalidUpdateInfo;
+            }
+
+            // dest_splitter_id indexes the splitter context in UpdateConnection; keep it
+            // in range where splitters are supported.
+            if (behaviour.IsSplitterSupported() &&
+                params.dest_splitter_id != UnusedSplitterId &&
+                (params.dest_splitter_id < 0 ||
+                 params.dest_splitter_id >= static_cast<s32>(splitter_context.GetInfoCount()))) {
+                LOG_ERROR(Service_Audio,
+                          "Invalid destination splitter id in mix update: id={}, count={}",
+                          params.dest_splitter_id, splitter_context.GetInfoCount());
                 return Service::Audio::ResultInvalidUpdateInfo;
             }
         }
@@ -457,6 +546,11 @@ Result InfoUpdater::UpdateSinks(SinkContext& sink_context, std::span<MemoryPoolI
                                 const u32 memory_pool_count) {
     PoolMapper pool_mapper(process_handle, memory_pools, memory_pool_count,
                            behaviour.IsMemoryForceMappingEnabled());
+
+    if (!Fits(u64{sink_context.GetCount()} * sizeof(SinkInfoBase::InParameter),
+              u64{sink_context.GetCount()} * sizeof(SinkInfoBase::OutStatus))) {
+        return Service::Audio::ResultInvalidUpdateInfo;
+    }
 
     std::span<const SinkInfoBase::InParameter> in_params{
         reinterpret_cast<const SinkInfoBase::InParameter*>(input), memory_pool_count};
@@ -517,6 +611,10 @@ Result InfoUpdater::UpdateMemoryPools(std::span<MemoryPoolInfo> memory_pools,
                                       const u32 memory_pool_count) {
     PoolMapper pool_mapper(process_handle, memory_pools, memory_pool_count,
                            behaviour.IsMemoryForceMappingEnabled());
+    if (!Fits(u64{memory_pool_count} * sizeof(MemoryPoolInfo::InParameter),
+              u64{memory_pool_count} * sizeof(MemoryPoolInfo::OutStatus))) {
+        return Service::Audio::ResultInvalidUpdateInfo;
+    }
     std::span<const MemoryPoolInfo::InParameter> in_params{
         reinterpret_cast<const MemoryPoolInfo::InParameter*>(input), memory_pool_count};
     std::span<MemoryPoolInfo::OutStatus> out_params{
@@ -554,6 +652,9 @@ Result InfoUpdater::UpdateMemoryPools(std::span<MemoryPoolInfo> memory_pools,
 Result InfoUpdater::UpdatePerformanceBuffer(std::span<u8> performance_output,
                                             const u64 performance_output_size,
                                             PerformanceManager* performance_manager) {
+    if (!Fits(sizeof(PerformanceManager::InParameter), sizeof(PerformanceManager::OutStatus))) {
+        return Service::Audio::ResultInvalidUpdateInfo;
+    }
     auto in_params{reinterpret_cast<const PerformanceManager::InParameter*>(input)};
     auto out_params{reinterpret_cast<PerformanceManager::OutStatus*>(output)};
 
@@ -582,6 +683,9 @@ Result InfoUpdater::UpdatePerformanceBuffer(std::span<u8> performance_output,
 }
 
 Result InfoUpdater::UpdateBehaviorInfo(BehaviorInfo& behaviour_) {
+    if (!Fits(sizeof(BehaviorInfo::InParameter), 0)) {
+        return Service::Audio::ResultInvalidUpdateInfo;
+    }
     const auto in_params{reinterpret_cast<const BehaviorInfo::InParameter*>(input)};
 
     if (!CheckValidRevision(in_params->revision)) {
@@ -609,6 +713,9 @@ Result InfoUpdater::UpdateBehaviorInfo(BehaviorInfo& behaviour_) {
 }
 
 Result InfoUpdater::UpdateErrorInfo(const BehaviorInfo& behaviour_) {
+    if (!Fits(0, sizeof(BehaviorInfo::OutStatus))) {
+        return Service::Audio::ResultInvalidUpdateInfo;
+    }
     auto out_params{reinterpret_cast<BehaviorInfo::OutStatus*>(output)};
     behaviour_.CopyErrorInfo(out_params->errors, out_params->error_count);
 
@@ -621,7 +728,19 @@ Result InfoUpdater::UpdateErrorInfo(const BehaviorInfo& behaviour_) {
 }
 
 Result InfoUpdater::UpdateSplitterInfo(SplitterContext& splitter_context) {
-    if (!splitter_context.Update(input)) {
+    if (!Fits(in_header->splitter_size, 0)) {
+        return Service::Audio::ResultInvalidUpdateInfo;
+    }
+    if (!splitter_context.Update(input, in_header->splitter_size)) {
+        return Service::Audio::ResultInvalidUpdateInfo;
+    }
+
+    // The splitter section advances the input cursor by the guest-supplied header
+    // size rather than a computed one; reject a size past the end of the buffer
+    // instead of parsing the remaining sections out of bounds.
+    const auto consumed{static_cast<u64>(input - input_origin.data())};
+    if (in_header->splitter_size > expected_input_size - consumed) {
+        LOG_ERROR(Service_Audio, "Invalid splitter size {:X}", in_header->splitter_size);
         return Service::Audio::ResultInvalidUpdateInfo;
     }
 
@@ -637,6 +756,9 @@ Result InfoUpdater::UpdateRendererInfo(const u64 elapsed_frames) {
     };
     static_assert(sizeof(RenderInfo) == 0x10, "RenderInfo has the wrong size!");
 
+    if (!Fits(0, sizeof(RenderInfo))) {
+        return Service::Audio::ResultInvalidUpdateInfo;
+    }
     auto out_params{reinterpret_cast<RenderInfo*>(output)};
     out_params->frames_elapsed = elapsed_frames;
 
@@ -647,6 +769,15 @@ Result InfoUpdater::UpdateRendererInfo(const u64 elapsed_frames) {
     out_header->size += consumed_output_size;
 
     return ResultSuccess;
+}
+
+bool InfoUpdater::Fits(const u64 input_bytes, const u64 output_bytes) const {
+    // Section sizes come from guest counts and the guest's header, and are only compared with the
+    // header after the section is parsed. Make sure the section is inside both buffers first.
+    const u64 input_used = static_cast<u64>(input - input_origin.data());
+    const u64 output_used = static_cast<u64>(output - output_origin.data());
+    return input_used <= input_origin.size() && input_bytes <= input_origin.size() - input_used &&
+           output_used <= output_origin.size() && output_bytes <= output_origin.size() - output_used;
 }
 
 Result InfoUpdater::CheckConsumedSize() {

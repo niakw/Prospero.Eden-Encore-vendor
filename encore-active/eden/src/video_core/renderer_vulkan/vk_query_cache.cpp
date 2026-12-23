@@ -4,11 +4,13 @@
 // SPDX-FileCopyrightText: Copyright 2023 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <algorithm>
 #include <cstddef>
 #include <limits>
 #include <map>
 #include <memory>
 #include <span>
+#include <stdexcept>
 #include <type_traits>
 #include "common/container/unordered_map.h"
 #include <utility>
@@ -16,6 +18,8 @@
 #include "video_core/renderer_vulkan/vk_texture_cache.h"
 #include "common/bit_util.h"
 #include "common/common_types.h"
+// Query SyncValues instantiates RangeSet::Subtract; range_sets.h only declares it.
+#include "common/range_sets.inc"
 #include "video_core/engines/maxwell_3d.h"
 #include "video_core/host1x/gpu_device_memory_manager.h"
 #include "video_core/query_cache/query_cache.h"
@@ -24,6 +28,7 @@
 #include "video_core/renderer_vulkan/vk_buffer_cache.h"
 #include "video_core/renderer_vulkan/vk_compute_pass.h"
 #include "video_core/renderer_vulkan/vk_query_cache.h"
+#include "video_core/renderer_vulkan/vk_query_copy.h"
 #include "video_core/renderer_vulkan/vk_resource_pool.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_staging_buffer_pool.h"
@@ -62,8 +67,9 @@ public:
         ASSERT(references == 0);
         VideoCommon::BankBase::Reset();
         if (device.IsHostQueryResetSupported()) {
-            const auto& dev = device.GetLogical();
-            dev.ResetQueryPool(*query_pool, 0, BANK_SIZE);
+            scheduler.Record([dev = &device.GetLogical(), pool = *query_pool](vk::CommandBuffer) {
+                dev->ResetQueryPool(pool, 0, BANK_SIZE);
+            });
         } else {
             scheduler.RequestOutsideRenderPassOperationContext();
             scheduler.Record([pool = *query_pool](vk::CommandBuffer cmdbuf) {
@@ -251,6 +257,45 @@ public:
         const size_t resolve_buffer_index = ObtainBuffer<true>(num_slots_used);
         resolve_buffers.push_back(resolve_buffer_index);
         const VkBuffer resolve_buffer = *buffers[resolve_buffer_index];
+        // Consecutive guest counter windows can share a host query pool.
+        // Merge only contiguous source slots AND contiguous packed output.
+        // Keep WAIT_BIT for every query, including on RADV, and retain each
+        // reset's independent scan range and carry semantics.
+        struct QueryCopyRange {
+            VkQueryPool query_pool;
+            size_t start;
+            size_t count;
+            size_t offset;
+        };
+        std::optional<QueryCopyRange> pending_copy;
+        const auto flush_copy = [&] {
+            if (!pending_copy) {
+                return;
+            }
+            const auto [query_pool, start, count, copy_offset] = *pending_copy;
+            scheduler.RequestOutsideRenderPassOperationContext();
+            scheduler.Record([start, count, copy_offset, query_pool,
+                              resolve_buffer](vk::CommandBuffer cmdbuf) {
+                const VkBufferMemoryBarrier barrier{
+                    .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+                    .pNext = nullptr,
+                    .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+                    .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+                    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .buffer = resolve_buffer,
+                    .offset = copy_offset,
+                    .size = count * SamplesQueryBank::QUERY_SIZE,
+                };
+                cmdbuf.CopyQueryPoolResults(
+                    query_pool, static_cast<u32>(start), static_cast<u32>(count),
+                    resolve_buffer, copy_offset, SamplesQueryBank::QUERY_SIZE,
+                    VK_QUERY_RESULT_WAIT_BIT | VK_QUERY_RESULT_64_BIT);
+                cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                       VK_PIPELINE_STAGE_TRANSFER_BIT, 0, barrier);
+            });
+            pending_copy.reset();
+        };
         scan_ranges.clear();
 
         // Each reset ends a guest counter window. Pack the longest reported
@@ -264,27 +309,15 @@ public:
                 size_t copy_offset = packed_offset * SamplesQueryBank::QUERY_SIZE;
                 ApplyBankOp(&coverage, [&](SamplesQueryBank* bank, size_t start, size_t count) {
                     const VkQueryPool query_pool = bank->GetInnerPool();
-                    scheduler.RequestOutsideRenderPassOperationContext();
-                    scheduler.Record([start, count, copy_offset, query_pool,
-                                      resolve_buffer](vk::CommandBuffer cmdbuf) {
-                        const VkBufferMemoryBarrier barrier{
-                            .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
-                            .pNext = nullptr,
-                            .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
-                            .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
-                            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                            .buffer = resolve_buffer,
-                            .offset = copy_offset,
-                            .size = count * SamplesQueryBank::QUERY_SIZE,
-                        };
-                        cmdbuf.CopyQueryPoolResults(
-                            query_pool, static_cast<u32>(start), static_cast<u32>(count),
-                            resolve_buffer, copy_offset, SamplesQueryBank::QUERY_SIZE,
-                            VK_QUERY_RESULT_WAIT_BIT | VK_QUERY_RESULT_64_BIT);
-                        cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT,
-                                               VK_PIPELINE_STAGE_TRANSFER_BIT, 0, barrier);
-                    });
+                    if (pending_copy && pending_copy->query_pool == query_pool &&
+                        pending_copy->start + pending_copy->count == start &&
+                        pending_copy->offset + pending_copy->count * SamplesQueryBank::QUERY_SIZE ==
+                            copy_offset) {
+                        pending_copy->count += count;
+                    } else {
+                        flush_copy();
+                        pending_copy = QueryCopyRange{query_pool, start, count, copy_offset};
+                    }
                     copy_offset += count * SamplesQueryBank::QUERY_SIZE;
                 });
 
@@ -311,6 +344,7 @@ public:
                     });
                 }
             });
+        flush_copy();
         for (const auto& range : scan_ranges) {
             queries_prefix_scan_pass->Run(*accumulation_buffer, *buffers[resolve_buffers[1]],
                                           resolve_buffer, range.start, range.count,
@@ -364,6 +398,12 @@ public:
         {
             std::scoped_lock lk(flush_guard);
             pending_flush_sets.emplace_back(std::move(pending_flush_queries));
+            if (!spare_flush_queries.empty()) {
+                pending_flush_queries = std::move(spare_flush_queries.back());
+                spare_flush_queries.pop_back();
+            } else {
+                pending_flush_queries = {};
+            }
         }
     }
 
@@ -388,6 +428,11 @@ public:
             });
             query->value = total;
             query->flags |= VideoCommon::QueryFlagBits::IsFinalValueSynced;
+        }
+        current_flush_queries.clear();
+        std::scoped_lock lk(flush_guard);
+        if (spare_flush_queries.size() < MaxSpareFlushQueries) {
+            spare_flush_queries.push_back(std::move(current_flush_queries));
         }
     }
 
@@ -587,6 +632,8 @@ private:
     // flush levels
     std::vector<size_t> pending_flush_queries;
     std::deque<std::vector<size_t>> pending_flush_sets;
+    static constexpr size_t MaxSpareFlushQueries = 16;
+    std::vector<std::vector<size_t>> spare_flush_queries;
 
     // State Machine
     size_t current_bank_slot;
@@ -1397,7 +1444,7 @@ void QueryCacheRuntime::ResumeHostConditionalRendering() {
     impl->is_hcr_running = true;
 }
 
-void QueryCacheRuntime::HostConditionalRenderingCompareValueImpl(VideoCommon::LookupData object,
+bool QueryCacheRuntime::HostConditionalRenderingCompareValueImpl(VideoCommon::LookupData object,
                                                                  bool is_equal) {
     {
         std::scoped_lock lk(impl->buffer_cache.mutex);
@@ -1405,13 +1452,23 @@ void QueryCacheRuntime::HostConditionalRenderingCompareValueImpl(VideoCommon::Lo
         const auto post_op = VideoCommon::ObtainBufferOperation::DoNothing;
         const auto [buffer, offset] =
             impl->buffer_cache.ObtainCPUBuffer(object.address, 8, sync_info, post_op);
+        if (!buffer || buffer->IsFallback() || buffer->Handle() == VK_NULL_HANDLE ||
+            !buffer->IsInBounds(object.address, 8) || offset % sizeof(u32) != 0 ||
+            offset != object.address - buffer->CpuAddr()) {
+            EndHostConditionalRendering();
+            return false;
+        }
+        buffer->MarkUsage(offset, 8);
         impl->hcr_buffer = buffer->Handle();
         impl->hcr_offset = offset;
     }
+    const VkConditionalRenderingFlagsEXT flags =
+        is_equal ? VK_CONDITIONAL_RENDERING_INVERTED_BIT_EXT : 0;
     if (impl->hcr_is_set) {
         if (impl->hcr_setup.buffer == impl->hcr_buffer &&
-            impl->hcr_setup.offset == impl->hcr_offset) {
-            return;
+            impl->hcr_setup.offset == impl->hcr_offset &&
+            impl->hcr_setup.flags == flags) {
+            return true;
         }
     }
     bool was_running = impl->is_hcr_running;
@@ -1420,18 +1477,19 @@ void QueryCacheRuntime::HostConditionalRenderingCompareValueImpl(VideoCommon::Lo
     }
     impl->hcr_setup.buffer = impl->hcr_buffer;
     impl->hcr_setup.offset = impl->hcr_offset;
-    impl->hcr_setup.flags = is_equal ? VK_CONDITIONAL_RENDERING_INVERTED_BIT_EXT : 0;
+    impl->hcr_setup.flags = flags;
     impl->hcr_is_set = true;
     impl->is_hcr_running = false;
     if (was_running) {
         ResumeHostConditionalRendering();
     }
+    return true;
 }
 
-void QueryCacheRuntime::HostConditionalRenderingCompareBCImpl(DAddr address, bool is_equal,
+bool QueryCacheRuntime::HostConditionalRenderingCompareBCImpl(DAddr address, bool is_equal,
                                                               bool compare_to_zero) {
     VkBuffer to_resolve;
-    u32 to_resolve_offset;
+    VkDeviceSize to_resolve_offset;
     const u32 resolve_size = compare_to_zero ? 8 : 24;
     {
         std::scoped_lock lk(impl->buffer_cache.mutex);
@@ -1439,8 +1497,15 @@ void QueryCacheRuntime::HostConditionalRenderingCompareBCImpl(DAddr address, boo
         const auto post_op = VideoCommon::ObtainBufferOperation::DoNothing;
         const auto [buffer, offset] =
             impl->buffer_cache.ObtainCPUBuffer(address, resolve_size, sync_info, post_op);
+        if (!buffer || buffer->IsFallback() || buffer->Handle() == VK_NULL_HANDLE ||
+            !buffer->IsInBounds(address, resolve_size) || offset % sizeof(u32) != 0 ||
+            offset != address - buffer->CpuAddr()) {
+            EndHostConditionalRendering();
+            return false;
+        }
+        buffer->MarkUsage(offset, resolve_size);
         to_resolve = buffer->Handle();
-        to_resolve_offset = static_cast<u32>(offset);
+        to_resolve_offset = offset;
     }
     bool was_running = impl->is_hcr_running;
     if (was_running) {
@@ -1456,6 +1521,7 @@ void QueryCacheRuntime::HostConditionalRenderingCompareBCImpl(DAddr address, boo
     if (was_running) {
         ResumeHostConditionalRendering();
     }
+    return true;
 }
 
 bool QueryCacheRuntime::HostConditionalRenderingCompareValue(VideoCommon::LookupData object_1,
@@ -1463,8 +1529,7 @@ bool QueryCacheRuntime::HostConditionalRenderingCompareValue(VideoCommon::Lookup
     if (!impl->device.IsExtConditionalRendering()) {
         return false;
     }
-    HostConditionalRenderingCompareBCImpl(object_1.address, true, true);
-    return true;
+    return HostConditionalRenderingCompareBCImpl(object_1.address, true, true);
 }
 
 bool QueryCacheRuntime::HostConditionalRenderingCompareValues(VideoCommon::LookupData object_1,
@@ -1524,8 +1589,7 @@ bool QueryCacheRuntime::HostConditionalRenderingCompareValues(VideoCommon::Looku
     for (size_t i = 0; i < 2; i++) {
         if (is_null[i]) {
             size_t j = (i + 1) % 2;
-            HostConditionalRenderingCompareValueImpl(*objects[j], equal_check);
-            return true;
+            return HostConditionalRenderingCompareValueImpl(*objects[j], equal_check);
         }
     }
 
@@ -1538,8 +1602,7 @@ bool QueryCacheRuntime::HostConditionalRenderingCompareValues(VideoCommon::Looku
         EndHostConditionalRendering();
         return true;
     }
-    HostConditionalRenderingCompareBCImpl(object_1.address, equal_check);
-    return true;
+    return HostConditionalRenderingCompareBCImpl(object_1.address, equal_check);
 }
 
 QueryCacheRuntime::~QueryCacheRuntime() = default;
@@ -1596,37 +1659,55 @@ void QueryCacheRuntime::SyncValues(std::span<SyncValuesType> values, VkBuffer ba
         return;
     }
     impl->redirect_cache.clear();
+    impl->redirect_cache.resize(values.size());
     impl->little_cache.clear();
+    std::vector<size_t> sync_order(values.size());
     size_t total_size = 0;
-    for (auto& sync_val : values) {
-        total_size += sync_val.size;
-        bool found = false;
-        DAddr base = Common::AlignDown(sync_val.address, Core::DEVICE_PAGESIZE);
-        DAddr base_end = base + Core::DEVICE_PAGESIZE;
-        for (size_t i = 0; i < impl->little_cache.size(); i++) {
-            const auto set_found = [&] {
-                impl->redirect_cache.push_back(i);
-                found = true;
-            };
-            auto& loc = impl->little_cache[i];
-            if (base < loc.second && loc.first < base_end) {
-                set_found();
-                break;
-            }
-            if (loc.first == base_end) {
-                loc.first = base;
-                set_found();
-                break;
-            }
-            if (loc.second == base) {
-                loc.second = base_end;
-                set_found();
-                break;
-            }
+    for (size_t i = 0; i < values.size(); ++i) {
+        const auto& sync_val = values[i];
+        if (sync_val.size == 0 ||
+            sync_val.size > std::numeric_limits<DAddr>::max() - sync_val.address ||
+            sync_val.size > std::numeric_limits<size_t>::max() - total_size) {
+            throw std::overflow_error("Query sync value range overflow");
         }
-        if (!found) {
-            impl->redirect_cache.push_back(impl->little_cache.size());
+        total_size += sync_val.size;
+        sync_order[i] = i;
+    }
+    // Sort indices, not values: copies retain the original query order.
+    // Separated pages otherwise require a quadratic scan of earlier groups.
+    const auto by_page = [&](size_t a, size_t b) {
+        return Common::AlignDown(values[a].address, Core::DEVICE_PAGESIZE) <
+               Common::AlignDown(values[b].address, Core::DEVICE_PAGESIZE);
+    };
+    // Monotonic pages, including arbitrary addresses within one page, need
+    // only a linear scan. Sort only batches whose page order differs.
+    if (!std::is_sorted(sync_order.begin(), sync_order.end(), by_page)) {
+        std::sort(sync_order.begin(), sync_order.end(), by_page);
+    }
+    for (const size_t i : sync_order) {
+        const auto& sync_val = values[i];
+        const DAddr base = Common::AlignDown(sync_val.address, Core::DEVICE_PAGESIZE);
+        const DAddr last_page = Common::AlignDown(
+            sync_val.address + sync_val.size - 1, Core::DEVICE_PAGESIZE);
+        if (last_page > std::numeric_limits<DAddr>::max() - Core::DEVICE_PAGESIZE) {
+            throw std::overflow_error("Query sync page end overflow");
+        }
+        const DAddr base_end = last_page + Core::DEVICE_PAGESIZE;
+        if (impl->little_cache.empty() || impl->little_cache.back().second < base) {
             impl->little_cache.emplace_back(base, base_end);
+        } else {
+            // Sorted starts make the last group the only possible match,
+            // including a result connecting two formerly separate groups.
+            auto& loc = impl->little_cache.back();
+            loc.second = (std::max)(loc.second, base_end);
+        }
+        impl->redirect_cache[i] = impl->little_cache.size() - 1;
+    }
+    // ObtainCPUBuffer takes a u32 length. Never truncate a combined page
+    // span to a shorter buffer and then record copies beyond its end.
+    for (const auto& range : impl->little_cache) {
+        if (range.second - range.first > std::numeric_limits<u32>::max()) {
+            throw std::overflow_error("Query sync buffer span exceeds u32");
         }
     }
 
@@ -1637,8 +1718,15 @@ void QueryCacheRuntime::SyncValues(std::span<SyncValuesType> values, VkBuffer ba
         for (auto& pair : impl->little_cache) {
             static constexpr auto sync_info = VideoCommon::ObtainBufferSynchronize::FullSynchronize;
             const auto post_op = VideoCommon::ObtainBufferOperation::DoNothing;
+            const auto bytes = static_cast<u32>(pair.second - pair.first);
             const auto [buffer, offset] = impl->buffer_cache.ObtainCPUBuffer(
-                pair.first, static_cast<u32>(pair.second - pair.first), sync_info, post_op);
+                pair.first, bytes, sync_info, post_op);
+            if (!buffer || buffer->IsFallback() || buffer->Handle() == VK_NULL_HANDLE ||
+                !buffer->IsInBounds(pair.first, bytes) ||
+                offset != pair.first - buffer->CpuAddr()) {
+                throw std::runtime_error("Query sync destination owner rejected");
+            }
+            buffer->MarkUsage(offset, bytes);
             impl->buffers_to_upload_to.emplace_back(buffer->Handle(), offset);
         }
     });
@@ -1681,9 +1769,19 @@ void QueryCacheRuntime::SyncValues(std::span<SyncValuesType> values, VkBuffer ba
     impl->scheduler.Record([src_buffer, dst_buffers = std::move(impl->buffers_to_upload_to), vk_copies = std::move(impl->copies_setup)](vk::CommandBuffer cmdbuf) {
         size_t size = dst_buffers.size();
         for (size_t i = 0; i < size; i++) {
-            cmdbuf.CopyBuffer(src_buffer, dst_buffers[i].first, vk_copies[i]);
+            const auto& group = vk_copies[i];
+            if (group.size() == 1) {
+                cmdbuf.CopyBuffer(src_buffer, dst_buffers[i].first, group);
+            } else if (!group.empty()) {
+                const auto normalized = NonOverlappingQueryCopies(group);
+                cmdbuf.CopyBuffer(src_buffer, dst_buffers[i].first, normalized);
+            }
         }
     });
+    // Only an accepted copy supersedes an older readback of these bytes.
+    for (const auto& value : values) {
+        impl->buffer_cache.OutdateQueryDownloads(value.address, value.size);
+    }
 }
 
 } // namespace Vulkan

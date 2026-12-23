@@ -384,6 +384,9 @@ u64 Scheduler::SubmitExecution(VkSemaphore signal_semaphore, VkSemaphore wait_se
     });
     chunk->MarkSubmit();
     DispatchWork();
+    // The submission marker covers all recorded uploads, clears and draws.
+    // Do not mistake already-submitted work for a new GPFIFO flush request.
+    submitted_command_serial = recorded_command_serial;
     return signal_value;
 }
 

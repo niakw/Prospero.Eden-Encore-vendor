@@ -134,6 +134,7 @@ public:
     bool SignalNativeSyncPoint(u32 value) override;
     bool SignalNativeFence(std::function<void()>&& func) override;
     void SignalReference() override;
+    size_t CommitSyncOperations() override;
     void ReleaseFences(bool force = true) override;
     void FlushAndInvalidateRegion(
         DAddr addr, u64 size, VideoCommon::CacheType which = VideoCommon::CacheType::All) override;
@@ -191,6 +192,11 @@ private:
     bool split_attribute_handles{};
 
     void FlushWork();
+
+    /// Records the parts of a clear asked for on `framebuffer`, one of the bound render targets'.
+    void ClearFramebuffer(Tegra::Engines::Maxwell3D::Regs& regs, u32 layer_count,
+                          const Framebuffer* framebuffer, bool use_color, bool use_depth,
+                          bool use_stencil);
 
     void UpdateDynamicStates(const GraphicsPipeline* prepared_pipeline = nullptr);
 
@@ -287,6 +293,10 @@ private:
 
     u32 draw_counter = 0;
     u32 last_color_output_mask{};
+    // Integer RTs cannot blend. Rebind the effective enables when the
+    // render-target format class changes without a new blend register write.
+    u64 last_target_formats{~u64{0}};
+    u32 last_integer_targets{};
     bool mesh_draw{}; ///< the draw being prepared uses a task/mesh pipeline
 };
 

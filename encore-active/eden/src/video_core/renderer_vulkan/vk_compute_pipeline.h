@@ -44,10 +44,19 @@ class Scheduler;
 // Raw TIC/TSC IDs never cross the Vulkan descriptor publication boundary.
 // A 1D TIC buffer is a BufferCache allocation, not a VkImage. The renderer
 // authenticates its complete physical backing before and after staging.
+struct NativeComputeBufferBinding {
+    VkBuffer handle{};
+    VkDeviceAddress address{};
+    VkDeviceSize offset{};
+    u32 bytes{};
+    u64 gpu{};
+    DAddr physical{};
+    bool is_written{};
+};
 struct NativeComputeTexelBinding {
     u64 guest_gpu_address{};
     u64 guest_cpu_address{};
-    u32 guest_bytes{};
+    u64 guest_bytes{};
     VideoCore::Surface::PixelFormat format{VideoCore::Surface::PixelFormat::Invalid};
     bool storage{};
     bool is_written{};
@@ -62,7 +71,7 @@ struct NativeComputeImageBinding {
     // Metadata is revalidated after Vulkan descriptor staging.
     u64 guest_gpu_address{};
     u64 guest_cpu_address{};
-    u32 guest_bytes{};
+    u64 guest_bytes{};
     std::shared_ptr<u8> image_pin;
     std::shared_ptr<u8> view_pin;
     std::shared_ptr<u8> sampler_pin;
@@ -79,6 +88,8 @@ public:
                              PipelineStatistics* pipeline_statistics,
                              VideoCore::ShaderNotify* shader_notify, const Shader::Info& info,
                              vk::ShaderModule spv_module, u64 shader_hash);
+
+    ~ComputePipeline();
 
     ComputePipeline& operator=(ComputePipeline&&) noexcept = delete;
     ComputePipeline(ComputePipeline&&) noexcept = delete;
@@ -121,7 +132,8 @@ public:
         Tegra::MemoryManager& gpu_memory, Scheduler& scheduler,
         BufferCache& buffer_cache,
         std::span<const NativeComputeImageBinding> images,
-        std::span<const NativeComputeTexelBinding> texels);
+        std::span<const NativeComputeTexelBinding> texels,
+        std::vector<NativeComputeBufferBinding>& buffer_bindings);
 #endif
     bool IsBound() const noexcept {
         return static_cast<bool>(pipeline);
@@ -167,6 +179,17 @@ private:
 
     std::function<void()> build_task;
     std::atomic_bool build_claimed{false};
+#ifdef PS5_NATIVE
+    // A FIFO GPU callback can finish the initial build before the queued
+    // shader-worker ticket runs. Keep its cancellation test alive after the
+    // owning pipeline is destroyed; never dereference a stale 'this'.
+    struct BuildQueueLifetime {
+        std::mutex mutex;
+        bool destroyed{};
+    };
+    std::shared_ptr<BuildQueueLifetime> build_queue_lifetime =
+        std::make_shared<BuildQueueLifetime>();
+#endif
     ::Eden::StripedCondition build_condvar;
     ::Eden::StripedMutex build_mutex;
     std::atomic_bool is_built{false};

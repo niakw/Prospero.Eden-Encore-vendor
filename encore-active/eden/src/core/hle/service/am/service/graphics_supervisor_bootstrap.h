@@ -114,26 +114,26 @@ public:
         gpu_ready=false;
         return Status::Success;
     }
-    // The SDK initializes this process-owned context during graphics boot,
-    // before creating any GPU session. It has no image/remote-memory handle.
-    // Track context lifetime separately from actual native image backing;
-    // admission does not grant cross-process access or allocate guest RAM.
-    Status InitializeInterModuleImageContext(std::span<const U32> packet, U32 command) {
-        if ((command != 1501 && command != 1502) || packet.size() < 2 ||
-            packet[0] != 16 + command || packet[1] != 0)
+    // Lichii nx2 and EglantinePS5 dispatch 1501-1503 to CheckPermission
+    // with an empty success reply; libounce calls 1501 then 1502 after 101
+    // and 126, without any memory/image handle or payload. These are
+    // idempotent permission probes, NOT a Create->Initialize lifecycle.
+    // Retain Encore's authenticated root bootstrap, TIPC header checks and
+    // real backing/ownership guards for subsequent image commands.
+    [[nodiscard]] Status CheckInterModuleImagePermission(
+        std::span<const U32> packet, U32 command) const {
+        if ((command != 1501 && command != 1502 && command != 1503) ||
+            packet.size() < 2 || packet[0] != 16 + command || packet[1] != 0)
             return Status::InvalidPacket;
-        if (phase != Phase::Ready) return Status::InvalidState;
-        if (command == 1501 && !inter_module_image_created) {
-            inter_module_image_created = true;
-            return Status::Success;
-        }
-        if (command == 1502 && inter_module_image_created && !inter_module_image_ready) {
-            inter_module_image_ready = true;
-            return Status::Success;
-        }
-        return Status::InvalidState;
+        return phase == Phase::Ready ? Status::Success : Status::InvalidState;
     }
-    [[nodiscard]] bool InterModuleImageReady() const { return inter_module_image_ready; }
+    // Lichii and EglantinePS5 dispatch 494 as a resource-free GPU permission
+    // query. This grants no device, worker, address space or GPU submission.
+    [[nodiscard]] Status CheckGpuPermission494(std::span<const U32> packet) const {
+        if (packet.size() < 2 || packet[0] != 16 + 494 || packet[1] != 0)
+            return Status::InvalidPacket;
+        return phase == Phase::Ready ? Status::Success : Status::InvalidState;
+    }
     Status CanOpenGpuSession(std::span<const U32> packet, bool module_available) const {
         // Remote-memory 497 is the native SDK20+ form. The firmware-19
         // 496 carries a COPY TransferMemory handle and an additional size.
@@ -155,7 +155,5 @@ private:
     U32 profile{};
     bool gpu_initialized{};
     bool gpu_ready{};
-    bool inter_module_image_created{};
-    bool inter_module_image_ready{};
 };
 } // namespace Service::AM::GraphicsSupervisorBootstrap

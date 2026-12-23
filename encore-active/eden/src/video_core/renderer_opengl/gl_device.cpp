@@ -35,9 +35,15 @@ constexpr std::array LIMIT_UBOS = {
     GL_MAX_FRAGMENT_UNIFORM_BLOCKS,        GL_MAX_COMPUTE_UNIFORM_BLOCKS,
 };
 
+constexpr std::array LIMIT_SSBOS = {
+    GL_MAX_VERTEX_SHADER_STORAGE_BLOCKS,          GL_MAX_TESS_CONTROL_SHADER_STORAGE_BLOCKS,
+    GL_MAX_TESS_EVALUATION_SHADER_STORAGE_BLOCKS, GL_MAX_GEOMETRY_SHADER_STORAGE_BLOCKS,
+    GL_MAX_FRAGMENT_SHADER_STORAGE_BLOCKS,        GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS,
+};
+
 template <typename T>
 T GetInteger(GLenum pname) {
-    GLint temporary;
+    GLint temporary{};
     glGetIntegerv(pname, &temporary);
     return static_cast<T>(temporary);
 }
@@ -197,6 +203,13 @@ Device::Device(Core::Frontend::EmuWindow& emu_window) {
         disable_fast_buffer_sub_data = true;
     }
     max_uniform_buffers = BuildMaxUniformBuffers();
+    const auto storage_limit = [](GLenum name) -> u32 {
+        return static_cast<u32>((std::max)(GetInteger<GLint>(name), 0));
+    };
+    std::ranges::transform(LIMIT_SSBOS, max_storage_buffers.begin(), storage_limit);
+    max_combined_storage_buffers = (std::min)(
+        storage_limit(GL_MAX_COMBINED_SHADER_STORAGE_BLOCKS),
+        storage_limit(GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS));
     uniform_buffer_alignment = GetInteger<size_t>(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT);
     shader_storage_alignment = GetInteger<size_t>(GL_SHADER_STORAGE_BUFFER_OFFSET_ALIGNMENT);
     max_vertex_attributes = GetInteger<u32>(GL_MAX_VERTEX_ATTRIBS);

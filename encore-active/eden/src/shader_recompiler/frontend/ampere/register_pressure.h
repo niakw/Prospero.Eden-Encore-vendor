@@ -44,7 +44,11 @@ inline bool NativeVectorCrossesScratch(const Instruction& input, u32 reserved) {
     case 0x381: return crosses(16, count) || crosses(24, 2);
     case 0x386: return crosses(32, count) || crosses(24, 2);
     case 0x3a8: return crosses(24, 2); // Global ATOMG uses an implicit 64-bit address pair.
-    case 0x98e: return input.Bits(24, 8) != 255 && crosses(24, 2);
+    case 0x59f: return crosses(24, input.Bits(61, 3) == 1 ? 1 :
+                                       input.Bits(61, 3) >= 4 ? 3 : 2);
+    case 0x98e: return crosses(32, input.Bits(73, 3) == 2 ||
+                                                  input.Bits(73, 3) == 5 ? 2 : 1) ||
+                       (input.Bits(24, 8) != 255 && crosses(24, 2));
     case 0x981: return crosses(16, count) ||
                        (input.Bits(90, 1) && crosses(24, 2));
     case 0x986: return crosses(32, count) ||
@@ -68,9 +72,12 @@ inline RegisterPressure PrepareRegisterPressure(const Instruction& input, u32 re
         operand(16); operand(24); operand(32); break;
     case 0x223: // FFMA uses a third real source register at bit 64.
         operand(16); operand(24); operand(32); operand(64); break;
+    // The 0xc08 FSEL B operand is a uniform register, not a GPR.
+    // Preserve only the genuine destination and A GPRs under spilling.
+    case 0xc08: operand(16); operand(24); break;
     case 0x80b: operand(24); break;
     case 0x20b: operand(24); operand(32); break;
-    case 0x820: case 0x421: case 0x817:
+    case 0x820: case 0x421: case 0x817: case 0x920:
         operand(16); operand(24); break;
     case 0x812: case 0x823: case 0x824: case 0x831: case 0x424: case 0x624:
         operand(16); operand(24); operand(64); break;
@@ -102,15 +109,18 @@ inline RegisterPressure PrepareRegisterPressure(const Instruction& input, u32 re
         operand(24); break;
     case 0x3a8: // ATOMG with a genuine GPR address pair + GPR data.
         operand(16); operand(24, 2); operand(32); break;
+    case 0x59f: // SURED: data GPR plus two or three contiguous coordinate GPRs.
+        operand(24, input.Bits(61, 3) == 1 ? 1 : input.Bits(61, 3) >= 4 ? 3 : 2);
+        operand(32); break;
     case 0x3c4: // REDUX consumes a real GPR and writes the separate U bank.
         operand(24); break;
     case 0x9a8: // ATOMG with a uniform pointer but GPR destination/data.
         // Bits 64..69 select the virtual uniform bank, not a guest GPR.
         operand(16); operand(32); break;
-    case 0x98e: // RED: 32-bit data register, optional 64-bit GPR address.
+    case 0x98e: // RED: 32-bit scalar or 64-bit data pair, 64-bit address.
         // Uniform-address mode (R255) derives its pointer from U registers
         // and must NEVER shadow the U bank as a guest GPR.
-        operand(32);
+        operand(32, input.Bits(73, 3) == 2 || input.Bits(73, 3) == 5 ? 2 : 1);
         if (input.Bits(24, 8) != 255) operand(24, 2);
         break;
     case 0x381: case 0x386: case 0x981: case 0x986: {

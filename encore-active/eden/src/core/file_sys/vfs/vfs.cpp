@@ -13,6 +13,12 @@
 // Backport VFS/PFS0 guards from Lichii #947 (c1a61d4943); preserve pinned Eden.
 namespace FileSys {
 
+bool IsArchivePathComponent(std::string_view name) {
+    return !name.empty() && name != "." && name != ".." &&
+           name.find_first_of("/\\:") == std::string_view::npos &&
+           name.find('\0') == std::string_view::npos;
+}
+
 VfsFilesystem::VfsFilesystem(VirtualDir root_) : root(std::move(root_)) {}
 
 VfsFilesystem::~VfsFilesystem() = default;
@@ -106,6 +112,10 @@ VirtualDir VfsFilesystem::CreateDirectory(std::string_view path_, OpenMode perms
     return root->CreateDirectoryRelative(path);
 }
 
+VirtualDir VfsFilesystem::CreateExtractionDirectory(std::string_view, std::string_view) {
+    return nullptr;
+}
+
 VirtualDir VfsFilesystem::CopyDirectory(std::string_view old_path_, std::string_view new_path_) {
     const auto old_path = Common::FS::SanitizePath(old_path_);
     const auto new_path = Common::FS::SanitizePath(new_path_);
@@ -189,6 +199,28 @@ std::vector<u8> VfsFile::ReadBytes(std::size_t size, std::size_t offset) const {
 
 std::vector<u8> VfsFile::ReadAllBytes() const {
     return ReadBytes(GetSize());
+}
+
+std::vector<u8> ReadDeliveredBytes(const VfsFile& file, std::size_t size, std::size_t offset) {
+    const std::size_t file_size = file.GetSize();
+    if (offset >= file_size || size == 0) {
+        return {};
+    }
+    size = (std::min)(size, file_size - offset);
+    std::vector<u8> out;
+    std::size_t step = 0x10000;
+    while (out.size() < size) {
+        const std::size_t at = out.size();
+        const std::size_t want = (std::min)(step, size - at);
+        out.resize(at + want);
+        const std::size_t got = file.Read(out.data() + at, want, offset + at);
+        if (got < want) {
+            out.resize(at + got);
+            break;
+        }
+        step *= 2;
+    }
+    return out;
 }
 
 bool VfsFile::WriteByte(u8 data, std::size_t offset) {

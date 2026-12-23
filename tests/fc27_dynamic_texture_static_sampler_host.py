@@ -10,8 +10,9 @@ This test proves the selected Encore owners implement only that behavior.
 It is source/host proof, not a PS5 visual pass.
 """
 from pathlib import Path
-from native_msaa_handle_receipt import verified_depth_compare_sha, restore_packed_r16, restore_dynamic_pair, restore_mesh_draw_limits
+from native_msaa_handle_receipt import restore_fc27_texture_snapshot, verified_depth_compare_sha, restore_packed_r16, restore_dynamic_pair, restore_mesh_draw_limits
 import hashlib
+import json
 import os
 import subprocess
 import tempfile
@@ -23,17 +24,176 @@ GFX_HEADER=ROOT/"encore-active/eden/src/video_core/renderer_vulkan/vk_graphics_p
 CMP=ROOT/"encore-active/eden/src/video_core/renderer_vulkan/vk_compute_pipeline_cost.cpp"
 CACHE=ROOT/"encore-active/eden/src/video_core/renderer_vulkan/vk_pipeline_cache_cost.cpp"
 
-def blob(path: Path)->str:
-    raw=restore_packed_r16(path.name, path.read_text()).encode()
+def git_blob(text: str)->str:
+    raw=text.encode()
     return hashlib.sha1(b"blob "+str(len(raw)).encode()+bytes([0])+raw).hexdigest()
+
+successors=json.loads((ROOT/"tests/fc27_dynamic_pipeline_successors.json").read_text())
+assert successors["schema"]==1
+
+def audited_source(path: Path)->str:
+    # First replay the shared descriptor ABI receipts; then recover the
+    # precise historical FC27 pipeline-owner snapshot. Do not waive hashes.
+    source=restore_packed_r16(path.name, path.read_text())
+    record=successors["owners"][path.name]
+    if git_blob(source)!=record["current"]:
+        return source
+    lines=source.split("\n")
+    for h in reversed(record["hunks"]):
+        i=h["current_line"]
+        end=i+len(h["after"])
+        assert lines[i:end]==h["after"], ("FC27 successor hunk drift",path.name,i)
+        lines[i:end]=h["before"]
+    restored="\n".join(lines)
+    assert git_blob(restored)==record["previous"], ("FC27 exact predecessor drift",path.name)
+    # Verify both directions; no unreviewed byte may disappear from the audit.
+    for h in reversed(record["hunks"]):
+        i=h["previous_line"]
+        end=i+len(h["before"])
+        assert lines[i:end]==h["before"], ("FC27 inverse hunk drift",path.name,i)
+        lines[i:end]=h["after"]
+    assert "\n".join(lines)==source, ("FC27 inverse owner drift",path.name)
+    return restored
+
+def method(text,marker):
+    start=text.index(marker)
+    brace=text.index("{",start)
+    depth=0
+    for i in range(brace,len(text)):
+        if text[i]=="{": depth+=1
+        elif text[i]=="}":
+            depth-=1
+            if depth==0:return text[start:i+1]
+    raise AssertionError(marker)
+
+live_texture = TEX.read_text()
+
+# Compile the actual capped-layout helper and the actual reflected descriptor
+# definition, not a second implementation. This is a host helper qualification;
+# IR remapping and GPU fidelity still need the integrated runtime.
+info_source=(TEX.parent.parent/"shader_info.h").read_text()
+type_begin=info_source.index("enum class TextureType : u32 {")
+type_end=info_source.index("};",type_begin)+2
+desc_begin=info_source.index("struct TextureDescriptor {")
+alias="using TextureDescriptors = boost::container::small_vector<TextureDescriptor, 12>;"
+desc_end=info_source.index(alias,desc_begin)+len(alias)
+cap_helper=method(live_texture,"TextureDescriptors CappedSampledDescriptors(")
+assert live_texture.count("CappedSampledDescriptors(textures, cap)")==1
+assert live_texture.count("CappedSampledDescriptors(descs, cap, &indices.textures)")==1
+assert "RemapTextureDescriptors(program, indices);" in live_texture
+cap_cpp=r"""
+#include <algorithm>
+#include <cassert>
+#include <compare>
+#include <cstdint>
+#include <iterator>
+#include <vector>
+#include <boost/container/small_vector.hpp>
+using u32=std::uint32_t;
+""" + info_source[type_begin:type_end] + "\n" + info_source[desc_begin:desc_end] + "\n" + cap_helper + r"""
+int main() {
+    TextureDescriptor a{};
+    a.type=TextureType::Color2D; a.cbuf_index=2; a.cbuf_offset=0x168; a.count=64;
+    a.size_shift=3; a.has_secondary=true; a.secondary_cbuf_index=2; a.secondary_cbuf_offset=0x570;
+    auto b=a; b.count=128;
+    auto c=a; c.secondary_is_dynamic=true;
+    auto d=a; d.primary_mask=0xffff;
+    auto e=a; e.is_integer=true;
+    auto f=a; f.cbuf_offset+=8;
+    auto g=a; g.type=TextureType::ColorArray2D;
+    auto h=a; h.literal_bits=1;
+    auto i=a; i.is_depth=true;
+    auto j=a; j.is_multisample=true;
+    auto k=a; k.secondary_mask=0xffff;
+    auto l=a; l.secondary_shift_left=1;
+    auto m=a; m.size_shift=2;
+    TextureDescriptors input{a,b,c,d,e,f,g,h,i,j,k,l,m};
+    std::vector<u32> remap{99};
+    auto full=CappedSampledDescriptors(input,128,&remap);
+    assert(full.size()==input.size());
+    for (u32 n=0;n<input.size();++n) assert(remap[n]==n);
+    auto capped=CappedSampledDescriptors(input,64,&remap);
+    assert(capped.size()==input.size()-1);
+    assert(remap[0]==0&&remap[1]==0);
+    for(u32 n=2;n<input.size();++n) assert(remap[n]==n-1);
+    assert(input[1].count==128);
+    for (u32 cap=1;cap<=128;++cap) {
+        auto layout=CappedSampledDescriptors(input,cap,&remap);
+        assert(layout.size()==input.size()-(cap<=64?1:0));
+        for (u32 n=0;n<input.size();++n) {
+            auto expect=input[n];expect.count=std::min(expect.count,cap);
+            assert(layout[remap[n]]==expect);
+        }
+    }
+    assert(CappedSampledDescriptors({},1,&remap).empty()&&remap.empty());
+}
+"""
+boost_includes=["-I"+str(p) for p in sorted((ROOT/"sources/eden-cpm/boost/boost-1.90.0").glob("libs/*/include"))]
+with tempfile.TemporaryDirectory(prefix="encore-sampled-cap-") as tmp:
+    p=Path(tmp)
+    (p/"cap.cpp").write_text(cap_cpp)
+    subprocess.run([os.getenv("CXX","clang++"),"-std=c++20","-O1","-g",
+        "-Wall","-Wextra","-Werror","-fsanitize=address,undefined","-fno-sanitize-recover=all",
+        *boost_includes,str(p/"cap.cpp"),"-o",str(p/"cap")],check=True,timeout=60)
+    subprocess.run([str(p/"cap")],check=True,timeout=20)
+print("SAMPLED_CAP_LAYOUT_HOST_PASS caps=128 exact_identity=1 stable_remap=1 GPU_IR_integration=unverified")
+
+
+# Test the active min/max ordering helper against every value in a small
+# exhaustive bit domain that includes the signed sign bit. Forced-one
+# bits, unknown signs, ties and overlapping ranges must remain exact.
+ordered_helper=method(live_texture,"std::optional<bool> ChooseOrderedHandle(")
+for opcode in ("UMin32","UMax32","SMin32","SMax32"):
+    assert f"case IR::Opcode::{opcode}:" in live_texture
+assert "Bindless handle min/max needs a general program" in live_texture
+ordered_cpp=r"""
+#include <cassert>
+#include <cstdint>
+#include <optional>
+#include <utility>
+#include <algorithm>
+#include <cstdio>
+using u32=std::uint32_t;
+using s32=std::int32_t;
+""" + ordered_helper + r"""
+int main() {
+    const auto word=[](u32 x) { return (x & 7U) | ((x & 8U) << 28); };
+    unsigned cases=0, selected=0;
+    for (u32 a=0;a<16;++a) for (u32 av=0;av<16;++av)
+    for (u32 b=0;b<16;++b) for (u32 bv=0;bv<16;++bv)
+    for (bool sign : {false,true}) for (bool minimum : {false,true}) {
+        const auto le=[&](u32 x,u32 y) { return sign ? static_cast<s32>(x)<=static_cast<s32>(y) : x<=y; };
+        bool left=true,right=true;
+        for (u32 x=0;x<16;++x) for (u32 y=0;y<16;++y) {
+            const u32 l=word(a)|(word(x)&word(av)), r=word(b)|(word(y)&word(bv));
+            left &= minimum?le(l,r):le(r,l);
+            right &= minimum?le(r,l):le(l,r);
+        }
+        const auto result=ChooseOrderedHandle(word(a),word(av),word(b),word(bv),minimum,sign);
+        assert(result.has_value()==(left||right));
+        if(result) {assert(*result?left:right);++selected;}
+        ++cases;
+    }
+    assert(cases==262144 && selected==153148);
+    std::printf("ORDERED_HANDLE_PASS cases=%u exact=%u\n",cases,selected);
+}
+"""
+with tempfile.TemporaryDirectory(prefix="encore-ordered-handle-") as tmp:
+    p=Path(tmp)
+    (p/"ordered.cpp").write_text(ordered_cpp)
+    subprocess.run([os.getenv("CXX","clang++"),"-std=c++20","-O2","-g",
+        "-Wall","-Wextra","-Werror","-fsanitize=address,undefined","-fno-sanitize-recover=all",
+        str(p/"ordered.cpp"),"-o",str(p/"ordered")],check=True,timeout=60)
+    subprocess.run([str(p/"ordered")],check=True,timeout=30)
 
 # Known successor of the original FC27 texture-table owner: vendor cb10b809
 # adds only Lichii #1914's found-bit descriptor bound. Its dedicated host test
 # validates that helper; retain the FC27 fixed-sampler contract below.
 assert verified_depth_compare_sha(TEX)=="30c9a612a88fa6cd832a40ad0f717b4944db45a1"
-gfx_blob=blob(GFX)
+gfx_source=audited_source(GFX)
+gfx_blob=git_blob(gfx_source)
 if gfx_blob=="df36d210d04411b87e1fdad7fbd0689b1e4d3488":
-    selected=restore_dynamic_pair(GFX.name, GFX.read_text())
+    selected=gfx_source
     reverse = (
         ("    // Maxwell leaves render-target components not written by the fragment shader untouched.\n    // Vulkan otherwise permits undefined values there, which is visible on AMD/RADV.\n    for (size_t rt = 0; rt < Maxwell::NumRenderTargets; ++rt) {\n        color_output_mask |= u32{stage_infos[NUM_STAGES - 1].frag_color_components[rt]}\n                             << (rt * 4);\n    }\n", ""),
         ("        write_mask &= ColorOutputMask(index);\n", ""),
@@ -47,11 +207,11 @@ if gfx_blob=="df36d210d04411b87e1fdad7fbd0689b1e4d3488":
     gfx_blob="f3c82781675b6979a8be96a333184e048ef57f81"
 assert gfx_blob in {"efa8fd4d73c111655fced67fe7dd1e6b7c0178ba","526aa16b22ba3918c29ce85c884d606dcfd185a1","2834a18fe7638749ec83cc8f5feb1fcde6c71a9a",
                     "bae8f3c36fc4e595e9b630ca55cc50496468e173","f3c82781675b6979a8be96a333184e048ef57f81"} 
-cmp_blob=blob(CMP)
+cmp_blob=git_blob(audited_source(CMP))
 assert cmp_blob in {"7d9fa72ce2afff5a7b1b75a05fc894b1d99ce6a2","7122e9ad2d0d5e8af812223c85d0d9cdb6ae5600","bb9552866e26e502839eed646be9af6ea0a0db0a"} 
-cache_blob=blob(CACHE)
+cache_source=audited_source(CACHE)
+cache_blob=git_blob(cache_source)
 # Verify the complete deduplicated prewarm successor before replaying the frozen shader proof.
-cache_source = restore_packed_r16(CACHE.name, CACHE.read_text())
 # The only change to the selected Vulkan prewarm owner is authenticated by
 # its whole source blob and inverted ONLY on an in-memory historical copy.
 if cache_blob == "61450e8b8c5e76a59660649ed13941eb50e089cb":
@@ -146,7 +306,7 @@ if cache_blob in {"52470b6160f6049801d963960adf6952c79a45cf",
                   "d222fb5565cdf8db30c6d3d464f107ff26a042c8",
                   "79660c5cc4ff046f24e7ffa50ab066a86857698c"}:
     from ps5_recent_prewarm_receipt import reverse_adaptive_prewarm
-    source_cache_pre_admission = reverse_adaptive_prewarm(CACHE.read_text())
+    source_cache_pre_admission = reverse_adaptive_prewarm(cache_source)
     cache_blob = "a0e2a45b9b0f080b739d97abb92e9485a0063f73"
 else:
     source_cache_pre_admission = CACHE.read_text()
@@ -188,12 +348,16 @@ if cache_blob in {"cfac496d574010b8121611c8616d38bf7cdcbc41","ad07512d129667a617
     assert "recent_cache_builds.pop_front();" in selected
     assert "prefer_recent_cache ? stop_loading : startup_reader.get_token()" in selected
     assert "workers.WaitForRequests();" in selected
-tex=restore_dynamic_pair(TEX.name, TEX.read_text())
+tex=restore_fc27_texture_snapshot(restore_packed_r16(TEX.name, TEX.read_text()))
 assert "Upstream Lichii 5e33a765 / #1914" in tex
 assert "DynamicDescriptorIndexLimit(dynamic_offset, size_shift)" in tex
 gfx=restore_dynamic_pair(GFX.name, GFX.read_text())
 cmp=restore_dynamic_pair(CMP.name, CMP.read_text())
 cache=CACHE.read_text()
+# Live owners must still claim a first-use build exactly once, independently
+# of the immutable historical texture-table proof.
+for owner,signature in ((GFX,"void GraphicsPipeline::RunBuild()"),(CMP,"void ComputePipeline::RunBuild()")):
+    assert "build_claimed.exchange(true, std::memory_order_acq_rel)" in method(owner.read_text(),signature)
 if gfx_blob=="526aa16b22ba3918c29ce85c884d606dcfd185a1":
     assert "void GraphicsPipeline::RunBuild()" in gfx
     assert "build_claimed.exchange(true, std::memory_order_acq_rel)" in gfx
@@ -207,8 +371,8 @@ if cache_blob in {"e3910d11f33376097a90858118ba276f7e02cb70","cfac496d574010b812
 live_texture = TEX.read_text()
 assert "SameDynamicTextureIndex(lhs->dynamic_offset, rhs->dynamic_offset)" in live_texture
 assert "Independent dynamic texture handle tables" in live_texture
-assert live_texture.count(".secondary_is_dynamic = cbuf.secondary_is_dynamic,") == 2
-assert live_texture.count("desc.secondary_is_dynamic == existing.secondary_is_dynamic") == 2
+assert live_texture.count(".secondary_is_dynamic = cbuf.secondary_is_dynamic,") == 4
+assert live_texture.count("desc.secondary_is_dynamic == existing.secondary_is_dynamic") == 4
 for owner in (GFX, CMP):
     assert owner.read_text().count("Shader::SecondaryTextureHandleOffset(desc, index_offset)") == 1
 
@@ -236,7 +400,8 @@ assert gfx.count("const u32 second_offset{desc.secondary_cbuf_offset};")==1
 assert "desc.secondary_cbuf_offset + index_offset" not in gfx
 assert cmp.count("const u32 secondary_offset{desc.secondary_cbuf_offset};")==1
 assert "desc.secondary_cbuf_offset + index_offset" not in cmp
-assert "constexpr u32 CACHE_VERSION = 21;" in cache
+assert "constexpr u32 CACHE_VERSION = 22;" in cache
+assert "constexpr u32 CACHE_VERSION = 21;" not in cache
 
 # Existing descriptor budgeting stays active; this patch does not blindly pull
 # Lichii's later NS2 handle-table machinery into NS1.
@@ -248,22 +413,12 @@ assert "HandleOp::Index" not in tex
 # The selected GPU-owner transition graph must stay bounded. Evicted
 # transition hints reenter the canonical graphics_cache; no draw/pipeline is
 # dropped and two frequently alternating HUD edges remain reachable.
-def method(text,marker):
-    start=text.index(marker)
-    brace=text.index("{",start)
-    depth=0
-    for i in range(brace,len(text)):
-        if text[i]=="{": depth+=1
-        elif text[i]=="}":
-            depth-=1
-            if depth==0:return text[start:i+1]
-    raise AssertionError(marker)
 
 if gfx_blob in {"bae8f3c36fc4e595e9b630ca55cc50496468e173","f3c82781675b6979a8be96a333184e048ef57f81"}:
-    selected_header=restore_mesh_draw_limits(GFX_HEADER.name, GFX_HEADER.read_text())
-    header_blob=blob(GFX_HEADER)
+    selected_header=audited_source(GFX_HEADER)
+    header_blob=git_blob(selected_header)
     if header_blob=="c1ed0200afd3666056dfe0ef60705015a923dac7":
-        selected=restore_mesh_draw_limits(GFX_HEADER.name, GFX_HEADER.read_text())
+        selected=selected_header
         reverse = (
             ("    [[nodiscard]] VkColorComponentFlags ColorOutputMask(size_t render_target) const noexcept {\n        return (color_output_mask >> (render_target * 4)) & 0xF;\n    }\n\n    [[nodiscard]] u32 ColorOutputMask() const noexcept {\n        return color_output_mask;\n    }\n\n", ""),
             ("    u32 color_output_mask{};\n", ""),
@@ -276,10 +431,12 @@ if gfx_blob in {"bae8f3c36fc4e595e9b630ca55cc50496468e173","f3c82781675b6979a8be
         assert previous=="cc53133dd516e2d1d245326866ab3ce0c852b36b", ("Unexpected source predecessor",previous)
         header_blob="cc53133dd516e2d1d245326866ab3ce0c852b36b"
     assert header_blob=="cc53133dd516e2d1d245326866ab3ce0c852b36b"
-    transition_next=method(selected_header,
+    # Exercise the actual current transition owners, not the reversed snapshot.
+    live_header=GFX_HEADER.read_text()
+    transition_next=method(live_header,
         "GraphicsPipeline* Next(const GraphicsPipelineCacheKey& current_key) noexcept")
-    transition_add=method(gfx,"void GraphicsPipeline::AddTransition(")
-    transition_members=selected_header.split(
+    transition_add=method(GFX.read_text(),"void GraphicsPipeline::AddTransition(")
+    transition_members=live_header.split(
         "    std::vector<GraphicsPipelineCacheKey> transition_keys;",1)[1].split(
         "    std::array<vk::ShaderModule, NUM_STAGES> spv_modules;",1)[0]
     transition_cpp=r"""
@@ -415,120 +572,3 @@ with tempfile.TemporaryDirectory(prefix="fc27-dyn-tex-") as tmp:
 print("FC27_DYNAMIC_TEXTURE_STATIC_SAMPLER_PASS table_gt32=1 sampler_fixed=1 zero_base_shift=1 cache=21 ps5_visual=unverified")
 
 
-# Compile the actual capped-layout helper and the actual reflected descriptor
-# definition, not a second implementation. This is a host helper qualification;
-# IR remapping and GPU fidelity still need the integrated runtime.
-info_source=(TEX.parent.parent/"shader_info.h").read_text()
-type_begin=info_source.index("enum class TextureType : u32 {")
-type_end=info_source.index("};",type_begin)+2
-desc_begin=info_source.index("struct TextureDescriptor {")
-alias="using TextureDescriptors = boost::container::small_vector<TextureDescriptor, 12>;"
-desc_end=info_source.index(alias,desc_begin)+len(alias)
-cap_helper=method(live_texture,"TextureDescriptors CappedSampledDescriptors(")
-assert live_texture.count("CappedSampledDescriptors(textures, cap)")==1
-assert live_texture.count("CappedSampledDescriptors(descs, cap, &indices.textures)")==1
-assert "RemapTextureDescriptors(program, indices);" in live_texture
-cap_cpp=r"""
-#include <algorithm>
-#include <cassert>
-#include <compare>
-#include <cstdint>
-#include <iterator>
-#include <vector>
-#include <boost/container/small_vector.hpp>
-using u32=std::uint32_t;
-""" + info_source[type_begin:type_end] + "\n" + info_source[desc_begin:desc_end] + "\n" + cap_helper + r"""
-int main() {
-    TextureDescriptor a{};
-    a.type=TextureType::Color2D; a.cbuf_index=2; a.cbuf_offset=0x168; a.count=64;
-    a.size_shift=3; a.has_secondary=true; a.secondary_cbuf_index=2; a.secondary_cbuf_offset=0x570;
-    auto b=a; b.count=128;
-    auto c=a; c.secondary_is_dynamic=true;
-    auto d=a; d.primary_mask=0xffff;
-    auto e=a; e.is_integer=true;
-    auto f=a; f.cbuf_offset+=8;
-    auto g=a; g.type=TextureType::ColorArray2D;
-    auto h=a; h.literal_bits=1;
-    auto i=a; i.is_depth=true;
-    auto j=a; j.is_multisample=true;
-    auto k=a; k.secondary_mask=0xffff;
-    auto l=a; l.secondary_shift_left=1;
-    auto m=a; m.size_shift=2;
-    TextureDescriptors input{a,b,c,d,e,f,g,h,i,j,k,l,m};
-    std::vector<u32> remap{99};
-    auto full=CappedSampledDescriptors(input,128,&remap);
-    assert(full.size()==input.size());
-    for (u32 n=0;n<input.size();++n) assert(remap[n]==n);
-    auto capped=CappedSampledDescriptors(input,64,&remap);
-    assert(capped.size()==input.size()-1);
-    assert(remap[0]==0&&remap[1]==0);
-    for(u32 n=2;n<input.size();++n) assert(remap[n]==n-1);
-    assert(input[1].count==128);
-    for (u32 cap=1;cap<=128;++cap) {
-        auto layout=CappedSampledDescriptors(input,cap,&remap);
-        assert(layout.size()==input.size()-(cap<=64?1:0));
-        for (u32 n=0;n<input.size();++n) {
-            auto expect=input[n];expect.count=std::min(expect.count,cap);
-            assert(layout[remap[n]]==expect);
-        }
-    }
-    assert(CappedSampledDescriptors({},1,&remap).empty()&&remap.empty());
-}
-"""
-boost_includes=["-I"+str(p) for p in sorted((ROOT/"sources/eden-cpm/boost/boost-1.90.0").glob("libs/*/include"))]
-with tempfile.TemporaryDirectory(prefix="encore-sampled-cap-") as tmp:
-    p=Path(tmp)
-    (p/"cap.cpp").write_text(cap_cpp)
-    subprocess.run([os.getenv("CXX","clang++"),"-std=c++20","-O1","-g",
-        "-Wall","-Wextra","-Werror","-fsanitize=address,undefined","-fno-sanitize-recover=all",
-        *boost_includes,str(p/"cap.cpp"),"-o",str(p/"cap")],check=True,timeout=60)
-    subprocess.run([str(p/"cap")],check=True,timeout=20)
-print("SAMPLED_CAP_LAYOUT_HOST_PASS caps=128 exact_identity=1 stable_remap=1 GPU_IR_integration=unverified")
-
-
-# Test the active min/max ordering helper against every value in a small
-# exhaustive bit domain that includes the signed sign bit. Forced-one
-# bits, unknown signs, ties and overlapping ranges must remain exact.
-ordered_helper=method(live_texture,"std::optional<bool> ChooseOrderedHandle(")
-for opcode in ("UMin32","UMax32","SMin32","SMax32"):
-    assert f"case IR::Opcode::{opcode}:" in live_texture
-assert "Bindless handle min/max needs a general program" in live_texture
-ordered_cpp=r"""
-#include <cassert>
-#include <cstdint>
-#include <optional>
-#include <utility>
-#include <algorithm>
-#include <cstdio>
-using u32=std::uint32_t;
-using s32=std::int32_t;
-""" + ordered_helper + r"""
-int main() {
-    const auto word=[](u32 x) { return (x & 7U) | ((x & 8U) << 28); };
-    unsigned cases=0, selected=0;
-    for (u32 a=0;a<16;++a) for (u32 av=0;av<16;++av)
-    for (u32 b=0;b<16;++b) for (u32 bv=0;bv<16;++bv)
-    for (bool sign : {false,true}) for (bool minimum : {false,true}) {
-        const auto le=[&](u32 x,u32 y) { return sign ? static_cast<s32>(x)<=static_cast<s32>(y) : x<=y; };
-        bool left=true,right=true;
-        for (u32 x=0;x<16;++x) for (u32 y=0;y<16;++y) {
-            const u32 l=word(a)|(word(x)&word(av)), r=word(b)|(word(y)&word(bv));
-            left &= minimum?le(l,r):le(r,l);
-            right &= minimum?le(r,l):le(l,r);
-        }
-        const auto result=ChooseOrderedHandle(word(a),word(av),word(b),word(bv),minimum,sign);
-        assert(result.has_value()==(left||right));
-        if(result) {assert(*result?left:right);++selected;}
-        ++cases;
-    }
-    assert(cases==262144 && selected==153148);
-    std::printf("ORDERED_HANDLE_PASS cases=%u exact=%u\n",cases,selected);
-}
-"""
-with tempfile.TemporaryDirectory(prefix="encore-ordered-handle-") as tmp:
-    p=Path(tmp)
-    (p/"ordered.cpp").write_text(ordered_cpp)
-    subprocess.run([os.getenv("CXX","clang++"),"-std=c++20","-O2","-g",
-        "-Wall","-Wextra","-Werror","-fsanitize=address,undefined","-fno-sanitize-recover=all",
-        str(p/"ordered.cpp"),"-o",str(p/"ordered")],check=True,timeout=60)
-    subprocess.run([str(p/"ordered")],check=True,timeout=30)

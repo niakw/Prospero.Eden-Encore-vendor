@@ -246,7 +246,10 @@ void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebu
     }
 #endif
 
-    scheduler.Flush(*frame->render_ready);
+    // Vulkan submits asynchronously; the guest image remains owned until
+    // this exact graphics queue tick retires, not just until Composite ends.
+    last_composite_tick.store(scheduler.Flush(*frame->render_ready),
+                              std::memory_order_release);
 
 #if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
     std::fputs("EDEN_HOST_FRAME stage=renderer_present_enter\n", stderr);
@@ -290,8 +293,8 @@ vk::Buffer RendererVulkan::RenderToBuffer(std::span<const Tegra::FramebufferConf
         f.width = layout.width;
         f.height = layout.height;
         f.image =
-            CreateWrappedImage(memory_allocator, VkExtent2D{layout.width, layout.height}, format,
-                               VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+            CreateColorReadbackImage(memory_allocator,
+                                     VkExtent2D{layout.width, layout.height}, format);
         f.image_view = CreateWrappedImageView(device, f.image, format);
         f.framebuffer = blit_capture.CreateFramebuffer(device, layout, *f.image_view, format);
         return f;
@@ -383,8 +386,7 @@ void RendererVulkan::RenderAppletCaptureLayer(
         Frame capture{};
         capture.width = CaptureImageSize.width;
         capture.height = CaptureImageSize.height;
-        capture.image = CreateWrappedImage(memory_allocator, CaptureImageSize, CaptureFormat,
-                                             VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+        capture.image = CreateColorReadbackImage(memory_allocator, CaptureImageSize, CaptureFormat);
         capture.image_view = CreateWrappedImageView(device, capture.image, CaptureFormat);
         capture.framebuffer = blit_applet.CreateFramebuffer(device,
             VideoCore::Capture::Layout, *capture.image_view, CaptureFormat);

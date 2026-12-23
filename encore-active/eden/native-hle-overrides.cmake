@@ -57,6 +57,40 @@ endfunction()
 # string(REPLACE). Preserve that fix for the same targets as before.
 encore_replace_core_source(
     "hle/kernel/k_thread.cpp" "core/hle/kernel/k_thread.cpp")
+# The Linux and PS5 runtimes must consume the same guarded CreateThread
+# TLS ABI. Older NS1 libnx NROs use TLS+0x110 as a pointer slot; the
+# pinned upstream SVC instead inserts the worker's kernel handle there.
+# Select the maintained process-generation guard whenever its matching
+# threading ABI is enabled, preserving the existing native selection.
+if(EDEN_BLOCKING_GUEST_CONTEXT_LOCKS OR PS5_NATIVE)
+    encore_replace_core_source(
+        "hle/kernel/svc/svc_thread.cpp" "core/hle/kernel/svc/svc_thread.cpp")
+endif()
+# A condition-variable waiter must publish the guest key's waiter flag
+# while still owning its mutex. The pinned legacy KConditionVariable publishes
+# it *after* detaching mutex ownership, permitting a lost wake between those
+# operations. The reviewed native owner already fixes the ordering and bounds
+# invalid CV keys. Both Ounce NS2 witnesses stall with all guest workers
+# waiting in the same HLE condition-variable path after their first frames.
+# Exercise that exact owner on Linux's blocking scheduler as on PS5; keep
+# blocking-OFF Linux unchanged. Pair with the safe overflow-bounded SVC
+# conversion to avoid diverging native and host timeouts.
+if(EDEN_BLOCKING_GUEST_CONTEXT_LOCKS OR PS5_NATIVE)
+    encore_replace_core_source(
+        "hle/kernel/k_condition_variable.cpp"
+        "core/hle/kernel/k_condition_variable.cpp")
+    encore_replace_core_source(
+        "hle/kernel/svc/svc_condition_variable.cpp"
+        "core/hle/kernel/svc/svc_condition_variable.cpp")
+endif()
+# The shared NVDRV event-wait owner must reject guest fences whose
+# syncpoint was never reserved, before the host syncpoint manager reads it.
+# Linux SwitchGDX teardown reaches the same unreserved fence as the PS5
+# runtime. Selecting the pinned upstream owner on Linux made it assert
+# three times; the maintained owner already rejects that invalid ioctl.
+encore_replace_core_source(
+    "hle/service/nvdrv/devices/nvhost_ctrl.cpp"
+    "core/hle/service/nvdrv/devices/nvhost_ctrl.cpp")
 # Process exit must leave the calling guest thread on both runtime graphs.
 encore_replace_core_source(
     "hle/kernel/svc/svc_process.cpp" "core/hle/kernel/svc/svc_process.cpp")
@@ -150,9 +184,6 @@ if(PS5_NATIVE)
     # nvhost_ctrl validates event-table ownership/indices; H264 validates the
     # guest picture index before indexing fixed surface arrays. Do not widen
     # this into presence-based source selection.
-    encore_replace_core_source(
-        "hle/service/nvdrv/devices/nvhost_ctrl.cpp"
-        "core/hle/service/nvdrv/devices/nvhost_ctrl.cpp")
     encore_replace_video_source(
         "host1x/codecs/h264.cpp"
         "video_core/host1x/codecs/h264.cpp")
@@ -211,15 +242,13 @@ if(PS5_NATIVE)
     encore_replace_core_source(
         "hle/service/hle_ipc.cpp" "core/hle/service/hle_ipc.cpp")
 
-    foreach(name IN ITEMS k_condition_variable.cpp k_address_arbiter.cpp)
+    foreach(name IN ITEMS k_address_arbiter.cpp)
         encore_replace_core_source(
             "hle/kernel/${name}" "core/hle/kernel/${name}")
     endforeach()
     foreach(name IN ITEMS
-            svc_condition_variable.cpp
             svc_address_arbiter.cpp
-            svc_synchronization.cpp
-            svc_thread.cpp)
+            svc_synchronization.cpp)
         encore_replace_core_source(
             "hle/kernel/svc/${name}" "core/hle/kernel/svc/${name}")
     endforeach()

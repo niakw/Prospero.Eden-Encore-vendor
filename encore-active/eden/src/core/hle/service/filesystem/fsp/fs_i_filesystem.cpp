@@ -47,6 +47,7 @@ IFileSystem::IFileSystem(Core::System& system_, FileSys::VirtualDir dir_, SizeGe
 
 Result IFileSystem::CreateFile(const InLargeData<FileSys::Sf::Path, BufferAttr_HipcPointer> path,
                                s32 option, s64 size) {
+    R_UNLESS(FileSys::Sf::Path::IsTerminated(*path), FileSys::ResultTooLongPath);
     LOG_DEBUG(Service_FS, "called. file={}, option={:#x}, size={:#08x}", path->str, option, size);
     R_UNLESS(!read_only, FileSys::ResultWriteNotPermitted);
 
@@ -54,6 +55,7 @@ Result IFileSystem::CreateFile(const InLargeData<FileSys::Sf::Path, BufferAttr_H
 }
 
 Result IFileSystem::DeleteFile(const InLargeData<FileSys::Sf::Path, BufferAttr_HipcPointer> path) {
+    R_UNLESS(FileSys::Sf::Path::IsTerminated(*path), FileSys::ResultTooLongPath);
     LOG_DEBUG(Service_FS, "called. file={}", path->str);
     R_UNLESS(!read_only, FileSys::ResultWriteNotPermitted);
 
@@ -62,6 +64,7 @@ Result IFileSystem::DeleteFile(const InLargeData<FileSys::Sf::Path, BufferAttr_H
 
 Result IFileSystem::CreateDirectory(
     const InLargeData<FileSys::Sf::Path, BufferAttr_HipcPointer> path) {
+    R_UNLESS(FileSys::Sf::Path::IsTerminated(*path), FileSys::ResultTooLongPath);
     LOG_DEBUG(Service_FS, "called. directory={}", path->str);
     R_UNLESS(!read_only, FileSys::ResultWriteNotPermitted);
 
@@ -70,6 +73,7 @@ Result IFileSystem::CreateDirectory(
 
 Result IFileSystem::DeleteDirectory(
     const InLargeData<FileSys::Sf::Path, BufferAttr_HipcPointer> path) {
+    R_UNLESS(FileSys::Sf::Path::IsTerminated(*path), FileSys::ResultTooLongPath);
     LOG_DEBUG(Service_FS, "called. directory={}", path->str);
     R_UNLESS(!read_only, FileSys::ResultWriteNotPermitted);
 
@@ -78,6 +82,7 @@ Result IFileSystem::DeleteDirectory(
 
 Result IFileSystem::DeleteDirectoryRecursively(
     const InLargeData<FileSys::Sf::Path, BufferAttr_HipcPointer> path) {
+    R_UNLESS(FileSys::Sf::Path::IsTerminated(*path), FileSys::ResultTooLongPath);
     LOG_DEBUG(Service_FS, "called. directory={}", path->str);
     R_UNLESS(!read_only, FileSys::ResultWriteNotPermitted);
 
@@ -86,6 +91,7 @@ Result IFileSystem::DeleteDirectoryRecursively(
 
 Result IFileSystem::CleanDirectoryRecursively(
     const InLargeData<FileSys::Sf::Path, BufferAttr_HipcPointer> path) {
+    R_UNLESS(FileSys::Sf::Path::IsTerminated(*path), FileSys::ResultTooLongPath);
     LOG_DEBUG(Service_FS, "called. Directory: {}", path->str);
     R_UNLESS(!read_only, FileSys::ResultWriteNotPermitted);
 
@@ -95,6 +101,8 @@ Result IFileSystem::CleanDirectoryRecursively(
 Result IFileSystem::RenameFile(
     const InLargeData<FileSys::Sf::Path, BufferAttr_HipcPointer> old_path,
     const InLargeData<FileSys::Sf::Path, BufferAttr_HipcPointer> new_path) {
+    R_UNLESS(FileSys::Sf::Path::IsTerminated(*old_path), FileSys::ResultTooLongPath);
+    R_UNLESS(FileSys::Sf::Path::IsTerminated(*new_path), FileSys::ResultTooLongPath);
     LOG_DEBUG(Service_FS, "called. file '{}' to file '{}'", old_path->str, new_path->str);
     R_UNLESS(!read_only, FileSys::ResultWriteNotPermitted);
 
@@ -104,6 +112,8 @@ Result IFileSystem::RenameFile(
 Result IFileSystem::RenameDirectory(
     const InLargeData<FileSys::Sf::Path, BufferAttr_HipcPointer> old_path,
     const InLargeData<FileSys::Sf::Path, BufferAttr_HipcPointer> new_path) {
+    R_UNLESS(FileSys::Sf::Path::IsTerminated(*old_path), FileSys::ResultTooLongPath);
+    R_UNLESS(FileSys::Sf::Path::IsTerminated(*new_path), FileSys::ResultTooLongPath);
     LOG_DEBUG(Service_FS, "called. directory '{}' to directory '{}'", old_path->str, new_path->str);
     R_UNLESS(!read_only, FileSys::ResultWriteNotPermitted);
 
@@ -113,6 +123,7 @@ Result IFileSystem::RenameDirectory(
 Result IFileSystem::OpenFile(OutInterface<IFile> out_interface,
                              const InLargeData<FileSys::Sf::Path, BufferAttr_HipcPointer> path,
                              u32 mode) {
+    R_UNLESS(FileSys::Sf::Path::IsTerminated(*path), FileSys::ResultTooLongPath);
     LOG_DEBUG(Service_FS, "called. file={}, mode={}", path->str, mode);
 
     const auto open_mode = static_cast<FileSys::OpenMode>(mode);
@@ -134,6 +145,7 @@ Result IFileSystem::OpenFile(OutInterface<IFile> out_interface,
 Result IFileSystem::OpenDirectory(OutInterface<IDirectory> out_interface,
                                   const InLargeData<FileSys::Sf::Path, BufferAttr_HipcPointer> path,
                                   u32 mode) {
+    R_UNLESS(FileSys::Sf::Path::IsTerminated(*path), FileSys::ResultTooLongPath);
     LOG_DEBUG(Service_FS, "called. directory={}, mode={}", path->str, mode);
 
     FileSys::VirtualDir vfs_dir{};
@@ -150,6 +162,7 @@ Result IFileSystem::OpenDirectory(OutInterface<IDirectory> out_interface,
 
 Result IFileSystem::GetEntryType(
     Out<u32> out_type, const InLargeData<FileSys::Sf::Path, BufferAttr_HipcPointer> path) {
+    R_UNLESS(FileSys::Sf::Path::IsTerminated(*path), FileSys::ResultTooLongPath);
     LOG_DEBUG(Service_FS, "called. file={}", path->str);
 
     FileSys::DirectoryEntryType vfs_entry_type{};
@@ -219,6 +232,7 @@ Result IFileSystem::GetTotalSpaceSize(
 Result IFileSystem::GetFileTimeStampRaw(
     Out<FileSys::FileTimeStampRaw> out_timestamp,
     const InLargeData<FileSys::Sf::Path, BufferAttr_HipcPointer> path) {
+    R_UNLESS(FileSys::Sf::Path::IsTerminated(*path), FileSys::ResultTooLongPath);
     LOG_DEBUG(Service_FS, "(Partial Implementation) called. file={}", path->str);
 
     FileSys::FileTimeStampRaw vfs_timestamp{};
@@ -234,6 +248,7 @@ Result IFileSystem::QueryEntry(
     const InBuffer<BufferAttr_HipcMapAlias | BufferAttr_HipcMapTransferAllowsNonSecure> in_buffer,
     FileSys::Fsa::QueryId query_id,
     const InLargeData<FileSys::Sf::Path, BufferAttr_HipcPointer> path) {
+    R_UNLESS(FileSys::Sf::Path::IsTerminated(*path), FileSys::ResultTooLongPath);
     LOG_DEBUG(Service_FS, "called, query_id={}, path={}, in={}, out={}",
               static_cast<u32>(query_id), path->str, in_buffer.size(), out_buffer.size());
 

@@ -8,15 +8,18 @@
 #pragma once
 
 #include <atomic>
+#include <cstddef>
 #include <list>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <vector>
 #include "common/container/unordered_map.h"
 #include <assert.h>
 
 #include "common/bit_field.h"
 #include "common/common_types.h"
+#include "core/hle/kernel/k_auto_object.h"
 #include "core/hle/service/nvdrv/core/container.h"
 #include "core/hle/service/nvdrv/nvdata.h"
 
@@ -58,6 +61,9 @@ public:
         // Set only by exclusive NS2 worker retirement under mutex. A stale
         // shared_ptr must never re-pin or duplicate an already retired handle.
         bool native_retired{};
+        // Only nvmap::IocAlloc locks guest pages for device access;
+        // native GPU-only worker aliases use MapPageGroup instead.
+        bool device_locked{};
         u32 pin_virt_address{};
         std::optional<typename std::list<std::shared_ptr<Handle>>::iterator> unmap_queue_entry{};
 
@@ -83,7 +89,13 @@ public:
         DAddr d_address{}; //!< The memory location in the device's AS that this handle corresponds
                            //!< to, this can also be in the nvdrv tmem
 
-        Handle(u64 size, Id id);
+        // One successful nvmap::IocAlloc shares the guest pages exactly once.
+        // Unlike the guest FD, an external shared_ptr can outlive the last
+        // duplicate, so the exact owner must release the device share.
+        Kernel::KScopedAutoObject<Kernel::KProcess> device_share_owner;
+
+        Handle(Kernel::KernelCore& kernel, u64 size, Id id);
+        ~Handle();
 
         /**
          * @brief Sets up the handle with the given memory config, can allocate memory from the tmem
@@ -96,6 +108,26 @@ public:
          * @brief Increases the dupe counter of the handle for the given session
          */
         [[nodiscard]] NvResult Duplicate(bool internal_session);
+
+        // GSV worker 211/216 and NVDRV mapping readers must observe the
+        // allocated/retired generation and the declared extent atomically
+        // with FreeHandle/Alloc/Duplicate. Do not retain this mutex while
+        // acquiring AS/GMMU locks or pinning: PinHandle revalidates liveness.
+        struct NativeRangeSnapshot {
+            NvCore::SessionId session_id{};
+            u64 orig_size{};
+            u8 kind{};
+            u64 size{};
+        };
+        [[nodiscard]] std::optional<NativeRangeSnapshot> SnapshotNativeRange(
+            u64 offset, u64 length) {
+            const std::scoped_lock lock{mutex};
+            if (!allocated || native_retired ||
+                (dupes <= 0 && internal_dupes <= 0 && pins <= 0) ||
+                offset > orig_size || length > orig_size - offset)
+                return std::nullopt;
+            return NativeRangeSnapshot{session_id, orig_size, kind, size};
+        }
 
         /**
          * @brief Obtains a pointer to the handle's memory and marks the handle it as having been
@@ -118,6 +150,7 @@ public:
         u64 address;       //!< Address the handle referred to before deletion
         u64 size;          //!< Page-aligned handle size
         bool was_uncached; //!< If the handle was allocated as uncached
+        bool was_device_locked; //!< Diagnostic: IocAlloc acquired a guest page lock
         bool can_unlock;   //!< If the address region is ready to be unlocked
     };
 
@@ -139,6 +172,11 @@ public:
      * @return The SMMU virtual address that the handle has been mapped to
      */
     DAddr PinHandle(Handle::Id handle, bool low_area_pin);
+
+    // Keep the original application ASID and locked pages alive across VI/VI2
+    // presentation, including after the last guest NVDRV FD is closed.
+    [[nodiscard]] std::optional<std::size_t> RetainHandleSession(Handle::Id handle);
+    void ReleaseHandleSession(std::size_t session_id);
 
     /**
      * @brief When this has been called an equal number of times to `PinHandle` for the supplied
@@ -162,7 +200,13 @@ public:
     // pins/duplicates, rather than letting the legacy final free force-unmap.
     std::optional<FreeInfo> FreeHandleIfUnpinned(Handle::Id handle);
 
-    void UnmapAllHandles(NvCore::SessionId session_id);
+    /**
+     * @brief Unmaps the session's handles and drops every guest reference to them
+     * @return The handles released: each may be the last owner of its process, so the caller
+     * destroys them once it is done with the session.
+     */
+    [[nodiscard]] std::vector<std::shared_ptr<Handle>> UnmapAllHandles(
+        NvCore::SessionId session_id);
 
 private:
     std::optional<FreeInfo> FreeHandleImpl(Handle::Id handle, bool internal_session,

@@ -61,6 +61,44 @@ IR::U32 SmallAbs(TranslatorVisitor& v, const IR::U32& value, int bitsize) {
     return IR::U32{v.ir.Select(is_least, value, absolute)};
 }
 
+// Lichii and EglantinePS5 normalize U64 before rounding. SPIR-V integer-to-float
+// conversion alone does not preserve directed rounding. Signed magnitude uses the
+// same one-round path, with the directed modes reversed for negative inputs.
+IR::F32 ConvertUnsigned64ToFloat(TranslatorVisitor& v, const IR::U64& source, FpRounding rounding, const IR::U1& negative) {
+    auto& ir = v.ir;
+    const auto word = [&](const IR::U64& value, size_t index) {
+        return IR::U32{ir.CompositeExtract(ir.UnpackUint2x32(value), index)};
+    };
+    const IR::U32 low{word(source, 0)};
+    const IR::U32 high{word(source, 1)};
+    const IR::U32 msb{ir.Select(
+        ir.INotEqual(high, ir.Imm32(0)), ir.IAdd(ir.FindUMsb(high), ir.Imm32(32)),
+        ir.Select(ir.INotEqual(low, ir.Imm32(0)), ir.FindUMsb(low), ir.Imm32(0)))};
+    const IR::U32 shift{ir.ISub(ir.UMax(msb, ir.Imm32(23)), ir.Imm32(23))};
+    const IR::U64 retained{ir.ShiftRightLogical(source, shift)};
+    const IR::U32 top{word(retained, 0)};
+    IR::U32 bits{ir.BitwiseOr(ir.ShiftLeftLogical(ir.IAdd(msb, ir.Imm32(127)), ir.Imm32(23)),
+                            ir.BitwiseAnd(top, ir.Imm32(0x7fffff)))};
+    IR::U1 increment{ir.Imm1(false)};
+    if (rounding == FpRounding::RP || rounding == FpRounding::RM) {
+        const IR::U1 discarded{ir.LogicalNot(ir.IEqual(source, ir.ShiftLeftLogical(retained, shift)))};
+        increment = ir.LogicalAnd(discarded, rounding == FpRounding::RP ? ir.LogicalNot(negative) : negative);
+    } else if (rounding == FpRounding::RN) {
+        const IR::U32 guard_shift{ir.ISub(ir.UMax(shift, ir.Imm32(1)), ir.Imm32(1))};
+        const IR::U64 guarded{ir.ShiftRightLogical(source, guard_shift)};
+        const IR::U1 guard{ir.INotEqual(ir.BitwiseAnd(word(guarded, 0), ir.Imm32(1)), ir.Imm32(0))};
+        const IR::U1 sticky{
+            ir.LogicalNot(ir.IEqual(source, ir.ShiftLeftLogical(guarded, guard_shift)))};
+        const IR::U1 odd{ir.INotEqual(ir.BitwiseAnd(top, ir.Imm32(1)), ir.Imm32(0))};
+        increment = ir.LogicalAnd(guard, ir.LogicalOr(sticky, odd));
+    }
+    bits = ir.IAdd(bits, IR::U32{ir.Select(increment, ir.Imm32(1), ir.Imm32(0))});
+    const IR::F32 exact{ir.ConvertIToF(32, 32, false, ir.BitwiseAnd(low, ir.Imm32(0xffffff)))};
+    const IR::F32 magnitude{ir.Select(ir.IGreaterThan(msb, ir.Imm32(23), false),
+                                      ir.BitCast<IR::F32>(bits), exact)};
+    return IR::F32{ir.Select(negative, ir.FPNeg(magnitude), magnitude)};
+}
+
 void I2F(TranslatorVisitor& v, u64 insn, IR::U32U64 src) {
     const Encoding i2f{insn};
     if (i2f.cc != 0) {
@@ -99,7 +137,24 @@ void I2F(TranslatorVisitor& v, u64 insn, IR::U32U64 src) {
         .rounding = CastFpRounding(i2f.fp_rounding),
         .fmz_mode = IR::FmzMode::DontCare,
     };
-    auto value{v.ir.ConvertIToF(size_t(dst_bitsize), size_t(conversion_src_bitsize), is_signed, src, fp_control)};
+    IR::F16F32F64 value;
+    if (conversion_src_bitsize == 64 && dst_bitsize == 32 &&
+        (!is_signed || (!i2f.abs && !i2f.neg))) {
+        auto& ir = v.ir;
+        const IR::U64 source{src};
+        IR::U1 negative{ir.Imm1(false)};
+        IR::U64 magnitude{source};
+        if (is_signed) {
+            const IR::U32 high{ir.CompositeExtract(ir.UnpackUint2x32(source), 1)};
+            negative = ir.ILessThan(high, ir.Imm32(0), true);
+            // Modular negation also represents INT64_MIN's magnitude exactly.
+            magnitude = IR::U64{ir.Select(negative, ir.INeg(source), source)};
+        }
+        value = ConvertUnsigned64ToFloat(v, magnitude, i2f.fp_rounding, negative);
+    } else {
+        value = v.ir.ConvertIToF(size_t(dst_bitsize), size_t(conversion_src_bitsize), is_signed,
+                                 src, fp_control);
+    }
     if (i2f.neg != 0) {
         if (i2f.abs != 0 || !is_signed) {
             // We know the value is positive

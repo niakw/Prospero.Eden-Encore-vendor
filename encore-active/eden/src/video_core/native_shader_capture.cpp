@@ -98,6 +98,12 @@ std::optional<u32> ReadNs2GraphicsCbuf(void* context, u32 bank, u32 offset) {
     if (!owner || !owner->memory || !owner->engine || (offset & 3U) ||
         owner->stage_index >= owner->engine->state.shader_stages.size())
         return {};
+    // Ampere's native NVN2 jump-table loads name bank 24..31. These are
+    // register-owned root words, NOT physical CBUF allocations. Capture
+    // authenticates the words a second time before publishing the shader.
+    if (bank >= 24 && bank <= 31) {
+        return NativeRootBankWord(owner->engine->root_tables, bank, offset);
+    }
     const auto& buffers = owner->engine->state
                               .shader_stages[owner->stage_index].const_buffers;
     if (bank >= buffers.size()) return {};

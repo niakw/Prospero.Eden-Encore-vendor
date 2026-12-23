@@ -1,0 +1,24 @@
+name: NS2 TU104 MME staging long macro - source host
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'encore-active/eden/src/video_core/native_ampere_macro_state.h'
+      - 'encore-active/eden/src/video_core/engines/puller.cpp'
+      - 'encore-active/eden/src/video_core/macro_turing.h'
+      - 'tests/ns2_mme_staging_budget_host.py'
+      - '.github/workflows/ns2-mme-staging-budget.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-mme-atomic-staging:
+    name: Real TU104 MME long-loop staging and rollback host regression
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Compile real header, long-loop valid stream, late invalid emit, legacy mutant
+        run: python3 -B tests/ns2_mme_staging_budget_host.py

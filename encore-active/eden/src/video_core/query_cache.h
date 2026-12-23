@@ -130,6 +130,37 @@ public:
         FlushAndRemoveRegion(addr, size);
     }
 
+    // OpenGL uses this legacy query cache rather than Vulkan's QueryCacheBase.
+    // A native GPFIFO CPU snapshot must not overtake a query report whose
+    // counter is still cached OR whose asynchronous write is still queued.
+    // Check device-memory byte ranges, including the 16-byte timestamp form.
+    [[nodiscard]] bool IsRegionGpuModified(VAddr addr, std::size_t size) {
+        if (size == 0) return false;
+        std::unique_lock lock{mutex};
+        const u64 begin = addr;
+        const u64 end = begin + static_cast<u64>(size);
+        if (end < begin) return true; // Refuse to treat overflow as clean memory.
+        const auto overlaps = [&](u64 query_addr, u64 query_size) {
+            const u64 query_end = query_addr + query_size;
+            return query_end < query_addr ||
+                   (query_addr < end && begin < query_end);
+        };
+        for (const auto& [page, queries] : cached_queries) {
+            for (const auto& query : queries) {
+                if (overlaps(query.GetCpuAddr(), query.SizeInBytes()))
+                    return true;
+            }
+        }
+        // AsyncFlushQuery can remove a query from cached_queries before its
+        // deferred GPU result has been written to device memory. The live
+        // async-job slots continue to own those reports until completion.
+        for (const auto [id, job] : slot_async_jobs) {
+            if (overlaps(job->query_location, 16))
+                return true;
+        }
+        return false;
+    }
+
     /**
      * Records a query in GPU mapped memory, potentially marked with a timestamp.
      * @param gpu_addr  GPU address to flush to when the mapped memory is read.

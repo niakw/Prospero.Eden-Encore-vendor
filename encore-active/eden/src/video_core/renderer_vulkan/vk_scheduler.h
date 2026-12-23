@@ -76,6 +76,13 @@ public:
         return recorded_command_serial;
     }
 
+    // GPFIFO completion must submit transfer/compute work even when no draw
+    // incremented the rasterizer counter. Deferred clears are GPU work too.
+    [[nodiscard]] bool RecordedSinceSubmit() const noexcept {
+        return recorded_command_serial != submitted_command_serial ||
+               deferred_clear.framebuffer != nullptr;
+    }
+
 
     /// Requests to begin a renderpass.
     void RequestRenderpass(const Framebuffer* framebuffer);
@@ -248,6 +255,14 @@ public:
 
     /// Returns true when a tick has been triggered by the GPU.
     [[nodiscard]] bool IsFree(u64 tick) const noexcept {
+        return master_semaphore->IsFree(tick);
+    }
+
+    // IsFree is only a cached completion sample. VI2 needs current GPU
+    // progress before recycling an image, but may not block on Vulkan waits.
+    [[nodiscard]] bool IsRetired(u64 tick) {
+        if (master_semaphore->IsFree(tick)) return true;
+        master_semaphore->Refresh();
         return master_semaphore->IsFree(tick);
     }
 
@@ -437,6 +452,8 @@ private:
 
     State state;
     u64 recorded_command_serial{};
+    // Updated only when SubmitExecution publishes its command chunk.
+    u64 submitted_command_serial{};
 #if defined(PS5_NATIVE) && defined(EDEN_NS2_STAGE_BACKING)
     // Producer-thread command chunk rollover identity (NOT a GPU queue fence).
     u64 r2_dispatched_chunks{};

@@ -3,6 +3,8 @@
 #include "guest_fault.h"
 #include "performance.h"
 #include "core/hle/kernel/k_process.h"
+#include "core/hle/kernel/guest_a64_callsite.h"
+#include "core/hle/kernel/guest_fault_dump.h"
 #include "core/arm/debug.h"
 #if defined(__PROSPERO__)
 extern "C" void eden_ns2_dump_recent_svc(
@@ -187,6 +189,48 @@ void PhysicalCore::RunThread(KernelCore& kernel, Kernel::KThread* thread) {
                         static_cast<unsigned long long>(fault_context.r[5]),
                         static_cast<unsigned long long>(fault_context.r[6]),
                         static_cast<unsigned long long>(fault_context.r[7]));
+                    // Fatal path only: the remaining general registers include
+                    // the branch register of an unmapped indirect jump (for
+                    // example a PLT stub that loads x17 from a GOT slot).
+                    std::fprintf(stderr,
+                        "EDEN_GUEST_FAULT_REGS_HI x8=0x%llx x9=0x%llx x10=0x%llx x11=0x%llx "
+                        "x12=0x%llx x13=0x%llx x14=0x%llx x15=0x%llx\n",
+                        static_cast<unsigned long long>(fault_context.r[8]),
+                        static_cast<unsigned long long>(fault_context.r[9]),
+                        static_cast<unsigned long long>(fault_context.r[10]),
+                        static_cast<unsigned long long>(fault_context.r[11]),
+                        static_cast<unsigned long long>(fault_context.r[12]),
+                        static_cast<unsigned long long>(fault_context.r[13]),
+                        static_cast<unsigned long long>(fault_context.r[14]),
+                        static_cast<unsigned long long>(fault_context.r[15]));
+                    std::fprintf(stderr,
+                        "EDEN_GUEST_FAULT_REGS_HI2 x16=0x%llx x17=0x%llx x18=0x%llx x19=0x%llx "
+                        "x20=0x%llx x21=0x%llx x22=0x%llx x23=0x%llx\n",
+                        static_cast<unsigned long long>(fault_context.r[16]),
+                        static_cast<unsigned long long>(fault_context.r[17]),
+                        static_cast<unsigned long long>(fault_context.r[18]),
+                        static_cast<unsigned long long>(fault_context.r[19]),
+                        static_cast<unsigned long long>(fault_context.r[20]),
+                        static_cast<unsigned long long>(fault_context.r[21]),
+                        static_cast<unsigned long long>(fault_context.r[22]),
+                        static_cast<unsigned long long>(fault_context.r[23]));
+                    std::fprintf(stderr,
+                        "EDEN_GUEST_FAULT_REGS_HI3 x24=0x%llx x25=0x%llx x26=0x%llx x27=0x%llx "
+                        "x28=0x%llx fp=0x%llx lr=0x%llx sp=0x%llx\n",
+                        static_cast<unsigned long long>(fault_context.r[24]),
+                        static_cast<unsigned long long>(fault_context.r[25]),
+                        static_cast<unsigned long long>(fault_context.r[26]),
+                        static_cast<unsigned long long>(fault_context.r[27]),
+                        static_cast<unsigned long long>(fault_context.r[28]),
+                        static_cast<unsigned long long>(fault_context.fp),
+                        static_cast<unsigned long long>(fault_context.lr),
+                        static_cast<unsigned long long>(fault_context.sp));
+#if defined(__PROSPERO__)
+                    Eden::GuestFaultDump::DumpObjects(process, fault_context.r[0],
+                                                      fault_context.r[19], fault_context.r[21],
+                                                      fault_context.r[22], fault_context.r[24],
+                                                      fault_context.r[25], fault_context.sp);
+#endif
 #if defined(__PROSPERO__)
                     if (process && eden_ns2_dump_recent_svc) {
                         eden_ns2_dump_recent_svc(process->GetProcessId(),
@@ -208,6 +252,82 @@ void PhysicalCore::RunThread(KernelCore& kernel, Kernel::KThread* thread) {
                         static_cast<unsigned long long>(lr_info.m_address),
                         static_cast<unsigned long long>(lr_info.m_size),
                         static_cast<unsigned>(lr_info.m_state));
+#if defined(__PROSPERO__)
+                    Eden::GuestFaultDump::DumpStackMargin(
+                        process, GetInteger(thread->GetUserStackTop()), fault_context.sp,
+                        sp_query, sp_query ? static_cast<u64>(sp_info.m_address) : 0,
+                        sp_query ? static_cast<u64>(sp_info.m_size) : 0,
+                        sp_query ? static_cast<u32>(sp_info.m_state) : 0);
+#endif
+#if defined(__PROSPERO__)
+                    Eden::GuestFaultDump::DumpStackScan(
+                        process, GetInteger(thread->GetUserStackTop()), fault_context.sp,
+                        sp_query ? static_cast<u64>(sp_info.m_address) : 0,
+                        sp_query ? static_cast<u64>(sp_info.m_size) : 0);
+#endif
+#if defined(__PROSPERO__)
+                    // A PC on the unmapped first guest page can result from
+                    // BLR/BR/RET or a stale JIT return. Decode ONLY LR - 4
+                    // on this existing fatal path: one checked 4-byte read,
+                    // no continuous tracing and no modification of guest PC.
+                    if (process && process->IsSwitch2() &&
+                        fault_context.pc < 0x1000 && fault_context.lr >= sizeof(u32) &&
+                        (fault_context.lr & 3U) == 0) {
+                        const u64 candidate = fault_context.lr - sizeof(u32);
+                        const bool same_mapping =
+                            lr_query && candidate >= lr_info.m_address &&
+                            fault_context.lr >= lr_info.m_address &&
+                            fault_context.lr - lr_info.m_address <= lr_info.m_size;
+                        u32 opcode{};
+                        bool readable = false;
+                        if (same_mapping) {
+                            try {
+                                readable = process->GetMemory().ReadBlock(
+                                    candidate, &opcode, sizeof(opcode));
+                            } catch (...) {
+                                // Already fatal. Do not mask the guest fault
+                                // with a diagnostic memory exception.
+                            }
+                        }
+                        if (readable) {
+                            const auto branch = ::Eden::GuestA64::Decode(opcode);
+                            const u32 rn = branch.source_register;
+                            if (branch.kind == ::Eden::GuestA64::BranchKind::DirectCall) {
+                                // LR - 4 identifies a preceding BL, not necessarily
+                                // the jump that led to the unmapped guest PC. Report
+                                // the BL's actual signed PC-relative destination,
+                                // separately from the observed faulting PC.
+                                std::fprintf(stderr,
+                                    "EDEN_GUEST_FAULT_CALLSITE addr=0x%llx kind=bl rn=none bl_target=0x%llx fault_pc=0x%llx\n",
+                                    static_cast<unsigned long long>(candidate),
+                                    static_cast<unsigned long long>(
+                                        ::Eden::GuestA64::DirectCallTarget(opcode, candidate)),
+                                    static_cast<unsigned long long>(fault_context.pc));
+                            } else if (rn <= 30) {
+                                const u64 value = rn < 29 ? fault_context.r[rn] :
+                                                  rn == 29 ? fault_context.fp :
+                                                             fault_context.lr;
+                                std::fprintf(stderr,
+                                    "EDEN_GUEST_FAULT_CALLSITE addr=0x%llx kind=%s rn=%u current=0x%llx fault_pc=0x%llx\n",
+                                    static_cast<unsigned long long>(candidate),
+                                    ::Eden::GuestA64::Name(branch.kind),
+                                    static_cast<unsigned>(rn),
+                                    static_cast<unsigned long long>(value),
+                                    static_cast<unsigned long long>(fault_context.pc));
+                            } else {
+                                std::fprintf(stderr,
+                                    "EDEN_GUEST_FAULT_CALLSITE addr=0x%llx kind=%s rn=none fault_pc=0x%llx\n",
+                                    static_cast<unsigned long long>(candidate),
+                                    ::Eden::GuestA64::Name(branch.kind),
+                                    static_cast<unsigned long long>(fault_context.pc));
+                            }
+                        } else {
+                            std::fprintf(stderr,
+                                "EDEN_GUEST_FAULT_CALLSITE addr=0x%llx kind=unavailable\n",
+                                static_cast<unsigned long long>(candidate));
+                        }
+                    }
+#endif
                     char eden_fault[320]{};
                     std::snprintf(eden_fault, sizeof(eden_fault),
                         "guest thread %.64s tid=%llu pc=0x%llx lr=0x%llx sp=0x%llx fp=0x%llx jumped to an unmapped address",

@@ -5,10 +5,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <algorithm>
+#include <bit>
+#include <limits>
+#include <new>
 #include <utility>
 #include <vector>
 #if defined(PS5_NATIVE) && defined(EDEN_NS2_STAGE_BACKING)
-#include <limits>
 #include <stdexcept>
 #endif
 
@@ -28,6 +30,20 @@ namespace Vulkan {
 namespace {
 
 using namespace Common::Literals;
+
+// The cache index and VkBuffer capacity must be derived from the same full-width
+// request. Reject sizes whose rounded power of two cannot be represented.
+constexpr u32 CheckedStagingLevel(size_t size) {
+    if (size == 0) {
+        throw std::bad_alloc{};
+    }
+    const auto level = std::bit_width(size - 1);
+    if (level >= std::numeric_limits<size_t>::digits ||
+        level >= std::numeric_limits<VkDeviceSize>::digits) {
+        throw std::bad_alloc{};
+    }
+    return static_cast<u32>(level);
+}
 
 // Maximum potential alignment of a Vulkan buffer
 constexpr VkDeviceSize MAX_ALIGNMENT = 256;
@@ -330,7 +346,7 @@ StagingBufferRef StagingBufferPool::GetStagingBuffer(size_t size, MemoryUsage us
 std::optional<StagingBufferRef> StagingBufferPool::TryGetReservedBuffer(size_t size,
                                                                         MemoryUsage usage,
                                                                         bool deferred) {
-    StagingBuffers& cache_level = GetCache(usage)[Common::Log2Ceil(size)];
+    StagingBuffers& cache_level = GetCache(usage)[CheckedStagingLevel(size)];
 
     const auto is_free = [this](const StagingBuffer& entry) {
         return !entry.deferred && scheduler.IsFree(entry.tick);
@@ -352,12 +368,12 @@ std::optional<StagingBufferRef> StagingBufferPool::TryGetReservedBuffer(size_t s
 }
 
 StagingBufferRef StagingBufferPool::CreateStagingBuffer(size_t size, MemoryUsage usage, bool deferred) {
-    auto const log2_size = Common::Log2Ceil<u32>(u32(size));
+    const u32 log2_size = CheckedStagingLevel(size);
     VkBufferCreateInfo buffer_ci = {
         .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
         .pNext = nullptr,
         .flags = 0,
-        .size = 1ULL << log2_size,
+        .size = VkDeviceSize{1} << log2_size,
         .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
                  VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
                  VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,

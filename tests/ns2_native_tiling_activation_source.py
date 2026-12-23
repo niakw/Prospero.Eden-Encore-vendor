@@ -165,7 +165,22 @@ assert "if (needs_destination)" in tiled_remap
 swizzle = texture_util.split("void SwizzleBlockLinearImage(", 1)[1].split("\n} // Anonymous namespace", 1)[0]
 unswizzle = texture_util.split("UnswizzleImage(Tegra::MemoryManager& gpu_memory,", 1)[1].split("\nvoid ConvertImage(", 1)[0]
 assert swizzle.count("gpu_memory.UsesNativeTiling()") == 1
+# Catch the symmetric bug: the image writeback also used to fall back to
+# Maxwell GOB on Linux despite the already-authenticated Ampere channel.
+writeback_calls = re.findall(r"(?m)^\s*SwizzleTexture\(dst, src,[\s\S]*?\);", swizzle)
+assert len(writeback_calls) == 1, len(writeback_calls)
+assert "gpu_memory.UsesNativeTiling()" in writeback_calls[0]
+assert "#ifdef" not in writeback_calls[0] and "#if " not in writeback_calls[0]
+assert "#endif" not in writeback_calls[0]
 assert unswizzle.count("gpu_memory.UsesNativeTiling()") == 1
+# Important: the old source already mentioned UsesNativeTiling(), but only
+# beneath PS5_NATIVE. Linux Vulkan then silently used the default NS1 GOB
+# layout. Authenticate the active call site, not just token presence.
+upload_calls = re.findall(r"(?m)^\s*UnswizzleTexture\(dst, src,[\s\S]*?\);", unswizzle)
+assert len(upload_calls) == 1, len(upload_calls)
+assert "gpu_memory.UsesNativeTiling()" in upload_calls[0]
+assert "#ifdef" not in upload_calls[0] and "#if " not in upload_calls[0]
+assert "#endif" not in upload_calls[0]
 assert texture_util.count("gpu_memory.UsesNativeTiling()") == 2
 # VI2 presentation must preserve the same native GOB identity through the
 # BufferQueue/NvDisp path. The frozen framebuffer ABI defaults to Maxwell;
@@ -183,11 +198,24 @@ assert framebuffer_active == framebuffer_pinned.replace(fb_old, fb_new, 1)
 for marker in (
     '#include "core/hle/service/nvdrv/devices/native_gpu_process_registry.h"',
     "nvmap.GetHandle(layer.buffer_handle)",
-    "container.GetSession(handle->session_id)",
+    "container.GetSession(session_id)",
+    "std::scoped_lock lock{handle->mutex};",
+    "handle->allocated && !handle->native_retired",
+    "session_id = handle->session_id;",
+    "if (!buffer_address)",
+    ".address = buffer_address,",
     "NativeGpuProcessRegistry::Instance().Contains(session->process)",
     ".native_tiling = native_tiling",
 ):
     assert marker in nvdisp, marker
+# The session identity must come from the same locked, live NvMap handle as
+# the presented SMMU address. No NS1 fallback or zero-address admission.
+assert nvdisp.index("std::scoped_lock lock{handle->mutex};") < nvdisp.index(
+    "session_id = handle->session_id;") < nvdisp.index(
+    "container.GetSession(session_id)") < nvdisp.index(
+    ".native_tiling = native_tiling")
+assert nvdisp.index("if (!buffer_address)") < nvdisp.index(
+    "container.GetSession(session_id)")
 assert "framebuffer.native_tiling" in present
 raw_upload = present.split("void Layer::UpdateRawImage(", 1)[1]
 assert raw_upload.index("framebuffer.native_tiling") > raw_upload.index("Tegra::Texture::UnswizzleTexture(")

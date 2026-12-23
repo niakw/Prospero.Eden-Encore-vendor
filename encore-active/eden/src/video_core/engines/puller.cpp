@@ -20,6 +20,7 @@
 #include "video_core/engines/maxwell_dma.h"
 #include "video_core/engines/puller.h"
 #include <span>
+#include <string_view>
 #include <functional>
 #include <memory>
 #include <new>
@@ -29,12 +30,14 @@
 #include <limits>
 #include <cstdio>
 #include <stdexcept>
+#include <unordered_map>
 #include "native_ampere_semaphore.h"
 #include "core/hle/service/nvdrv/devices/native_gpu_channel_registry.h"
 #include "video_core/gpu.h"
 #include "video_core/host1x/host1x.h"
 #include "video_core/memory_manager.h"
 #include "video_core/rasterizer_interface.h"
+#include "video_core/renderer_base.h"
 #include "video_core/native_qmd.h"
 #include "video_core/native_combined_draw.h"
 #ifdef PS5_NATIVE
@@ -66,6 +69,30 @@ NativeGpuChannelRegistry::AcquireNativeQmdSession(
         auto session = std::make_shared<Tegra::NativeQmdSession>();
         qmd_sessions[ticket.process] = {ticket.generation, session};
         return session;
+    } catch (const std::bad_alloc&) {
+        return {};
+    }
+}
+std::shared_ptr<Tegra::NativeAmpereMacroBanks>
+NativeGpuChannelRegistry::AcquireNativeMacroBanks(
+    const Tegra::Control::ChannelState* channel) {
+    if (!channel) return {};
+    const std::scoped_lock lock{mutex};
+    const auto owner = channels.find(channel);
+    if (owner == channels.end()) return {};
+    const auto ticket = owner->second;
+    if (!NativeGpuProcessRegistry::Instance().IsCurrent(
+            {ticket.process, ticket.generation})) return {};
+    const auto existing = macro_banks.find(ticket.process);
+    if (existing != macro_banks.end() &&
+        existing->second.generation == ticket.generation)
+        return existing->second.banks;
+    if (existing == macro_banks.end() && macro_banks.size() >= 256)
+        return {};
+    try {
+        auto banks = std::make_shared<Tegra::NativeAmpereMacroBanks>();
+        macro_banks[ticket.process] = {ticket.generation, banks};
+        return banks;
     } catch (const std::bad_alloc&) {
         return {};
     }
@@ -213,8 +240,14 @@ void Puller::ProcessBindMethod(DmaPusher& dma_pusher, const MethodCall& method_c
             UNIMPLEMENTED_MSG("Native 3D macro channel requires a fresh session");
             return;
         }
-        if (!native_3d)
-            native_3d = std::make_unique<Tegra::NativeAmpereMacroState>(&native_mme_dram);
+        if (!native_3d) {
+            const auto banks = Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance()
+                                   .AcquireNativeMacroBanks(&dma_pusher.channel_state);
+            if (!banks)
+                dma_pusher.FailNativeSubmission("Native MME process code bank unavailable");
+            native_3d = std::make_unique<Tegra::NativeAmpereMacroState>(
+                &native_mme_dram, banks->graphics);
+        }
         // Register the engine BEFORE exposing the binding to GPFIFO dispatch.
         // Only this authenticated 0xC797 path may opt in to native shader
         // capture; an ordinary Maxwell engine can never inherit its identity.
@@ -489,6 +522,23 @@ static CoherentNativeSemaphoreValue ReadCoherentNativeSemaphore(
 // release for the same process/page/word is already in flight. This is the
 // generic distinction VI2 needs between "Present must return so the CPU can
 // release it" and GPU->GPU channel dependencies.
+// The advertised shim is a read-only GPU virtual aperture, not a GMMU
+// allocation. Recognize padding as well so it cannot fall through to RAM.
+static bool NativeShimContains(const DmaPusher& pusher, GPUVAddr address) {
+    const auto base = pusher.memory_manager.GetNativeSyncpointShim();
+    const auto stride = pusher.memory_manager.GetNativeSyncpointShimStride();
+    return base != 0 && stride >= sizeof(u32) && address >= base &&
+           (address - base) / stride < Tegra::Host1x::SyncpointManager::NativeSyncpointCount;
+}
+
+static std::optional<u32> NativeShimId(const DmaPusher& pusher, GPUVAddr address) {
+    if (!NativeShimContains(pusher, address)) return {};
+    const auto offset = address - pusher.memory_manager.GetNativeSyncpointShim();
+    const auto stride = pusher.memory_manager.GetNativeSyncpointShimStride();
+    if (offset % stride != 0) return {};
+    return static_cast<u32>(offset / stride);
+}
+
 bool Puller::PendingNativeAcquireHasGpuProducer(
     const DmaPusher& dma_pusher) const {
     if (!pending_native_acquire) return false;
@@ -500,6 +550,12 @@ bool Puller::PendingNativeAcquireHasGpuProducer(
         ticket->generation != pending.process_generation ||
         ticket->channel_generation != pending.channel_generation)
         return false;
+    if (pending.shim_epoch) {
+        // Display releases can depend on the VI2 caller returning to Present.
+        // Do not block that caller on a presumed in-flight producer.
+        return dma_pusher.system.Host1x().GetSyncpointManager()
+            .HasPendingGpuRetirement(pending.shim_id);
+    }
     return Service::Nvidia::Devices::NativeGpuProcessRegistry::Instance()
         .HasPendingGpuSemaphoreRelease(
             ProcessTicket(*ticket), pending.address, pending.cpu_address);
@@ -526,6 +582,23 @@ bool Puller::ResumeNativeAcquire(DmaPusher& dma_pusher) {
         ticket->channel_generation != pending.channel_generation ||
         !registry.IsCurrent(&dma_pusher.channel_state, *ticket)) {
         dma_pusher.FailNativeSubmission("Ampere SEM_EXECUTE: parked acquire channel epoch retired");
+    }
+    if (pending.shim_epoch) {
+        const auto id = NativeShimId(dma_pusher, pending.address);
+        auto& counters = dma_pusher.system.Host1x().GetSyncpointManager();
+        if (!id || *id != pending.shim_id ||
+            counters.GetNativeShimEpoch(*id) != pending.shim_epoch) {
+            dma_pusher.FailNativeSubmission("Ampere SEM_EXECUTE: parked shim reservation retired");
+        }
+        const u32 observed = counters.GetNativeRetiredShimValue(*id);
+        if (counters.GetNativeShimEpoch(*id) != pending.shim_epoch)
+            dma_pusher.FailNativeSubmission("Ampere SEM_EXECUTE: shim reservation changed during read");
+        const auto ready = NativeSemaphore::AcquireReady(pending.operation, observed, pending.value);
+        if (!ready) dma_pusher.FailNativeSubmission("Ampere SEM_EXECUTE: invalid shim acquire");
+        if (!*ready) return false;
+        dma_pusher.NoteNativeAcquireResolved(false);
+        pending_native_acquire.reset();
+        return true;
     }
     const auto cpu_before = dma_pusher.memory_manager.GpuToCpuAddress(
         pending.address, sizeof(u32));
@@ -564,8 +637,9 @@ bool Puller::ResumeNativeAcquire(DmaPusher& dma_pusher) {
     process_registry.RemoveSemaphoreWaiter(
         process_ticket, &dma_pusher.channel_state,
         ticket->channel_generation);
-    // GPU-produced semaphore values preserve the submit-time command image.
-    // CPU/unknown releases invalidate it before this parked channel resumes.
+    // CPU and GPU semaphore producers may both fill command lists after
+    // submission. The fence authenticates the release, not the old image:
+    // invalidate unread snapshots before this parked channel resumes.
     dma_pusher.NoteNativeAcquireResolved(observed.gpu_produced);
     pending_native_acquire.reset();
     return true;
@@ -639,17 +713,80 @@ template <typename Completion>
 // 0xC797 Ampere host SEM_EXECUTE (0x1b) uses registers 0x17/0x18
 // for the address and 0x19 for payload. Never send the method argument
 // through the Maxwell/NS1 semaphore-release path as a fake payload.
-void Puller::ProcessNativeSemaphoreExecute(DmaPusher& dma_pusher, u32 control) {
-    const GPUVAddr address = NativeSemaphore::Address(
-        regs.reg_array[0x18], regs.reg_array[0x17]);
-    const u32 value = regs.reg_array[0x19];
-    const u32 operation = control & 7U;
+void Puller::ProcessNativeSemaphoreExecute(DmaPusher& dma_pusher, u32 control,
+                                           bool legacy_trigger) {
+    // C76F exposes BOTH SEMAPHORED (0x7) and SEM_EXECUTE (0x1b).
+    // Keep their register banks independent; both use the same coherent
+    // wait/retirement owner, not the NS1 synchronous trigger fallback.
+    const auto legacy_operation = legacy_trigger
+        ? NativeSemaphore::DecodeLegacyControl(control) : std::optional<u32>{};
+    if (legacy_trigger && !legacy_operation) {
+        char detail[96];
+        std::snprintf(detail, sizeof(detail),
+                      "Ampere SEMAPHORED: unsupported control=0x%x", control);
+        dma_pusher.FailNativeSubmission(detail);
+    }
+    const GPUVAddr address = legacy_trigger
+        ? NativeSemaphore::LegacyAddress(regs.reg_array[4], regs.reg_array[5])
+        : NativeSemaphore::Address(regs.reg_array[0x18], regs.reg_array[0x17]);
+    const u32 value = regs.reg_array[legacy_trigger ? 6 : 0x19];
+    const u32 operation = legacy_trigger ? *legacy_operation : control & 7U;
+    const bool legacy_16byte = legacy_trigger &&
+        NativeSemaphore::IsLegacyRelease16Byte(control);
+    const size_t access_size = legacy_16byte ? 16U : sizeof(u32);
+    if (NativeShimContains(dma_pusher, address)) {
+        const auto id = NativeShimId(dma_pusher, address);
+        if (!id || !NativeSemaphore::AcquireReady(operation, 0, value).has_value())
+            dma_pusher.FailNativeSubmission("Ampere SEM_EXECUTE: invalid or writable shim access");
+        auto& registry = Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance();
+        const auto ticket = registry.CaptureTicket(&dma_pusher.channel_state);
+        if (!ticket || !registry.IsCurrent(&dma_pusher.channel_state, *ticket))
+            dma_pusher.FailNativeSubmission("Ampere SEM_EXECUTE: shim channel epoch retired");
+        auto& counters = dma_pusher.system.Host1x().GetSyncpointManager();
+        const auto epoch = counters.GetNativeShimEpoch(*id);
+        if (!(epoch & 1U)) {
+            char detail[256];
+            std::snprintf(detail, sizeof(detail),
+                          "Ampere SEM_EXECUTE: shim counter not reserved "
+                          "address=0x%llx id=0x%x epoch=0x%llx operation=0x%x control=0x%x "
+                          "shim=0x%llx stride=0x%x",
+                          static_cast<unsigned long long>(address), *id,
+                          static_cast<unsigned long long>(epoch), operation, control,
+                          static_cast<unsigned long long>(
+                              dma_pusher.memory_manager.GetNativeSyncpointShim()),
+                          static_cast<unsigned>(dma_pusher.memory_manager.GetNativeSyncpointShimStride()));
+            dma_pusher.FailNativeSubmission(detail);
+        }
+        const u32 observed = counters.GetNativeRetiredShimValue(*id);
+        if (counters.GetNativeShimEpoch(*id) != epoch)
+            dma_pusher.FailNativeSubmission("Ampere SEM_EXECUTE: shim reservation changed during read");
+        if (*NativeSemaphore::AcquireReady(operation, observed, value)) {
+            dma_pusher.NoteNativeAcquireResolved(false);
+        } else {
+            pending_native_acquire = PendingNativeAcquire{
+                address, value, operation, 0, ticket->process, ticket->generation,
+                ticket->channel_generation, epoch, *id};
+        }
+        return;
+    }
     // A valid 49-bit number is not necessarily a mapped GMMU word. Do not
     // queue a RELEASE or acknowledge a pending ACQUIRE against a freed VA.
-    // GPU-only pages are allowed: this checks GMMU residency, not a CPU alias.
-    if (!NativeSemaphore::IsAddressAdmissible(address) ||
-        !dma_pusher.memory_manager.IsFullyMappedRange(address, sizeof(u32))) {
-        dma_pusher.FailNativeSubmission("Ampere SEM_EXECUTE: invalid/unmapped GPU address");
+    // A 16-byte release needs its full payload/timestamp span resident and
+    // inside the 49-bit GMMU range. GPU-only pages are allowed: this checks
+    // GMMU residency, not a CPU alias.
+    constexpr u64 native_limit = u64{1} << 49;
+    const bool address_admissible =
+        NativeSemaphore::IsAddressAdmissible(address) &&
+        access_size <= native_limit - address;
+    if (!address_admissible ||
+        !dma_pusher.memory_manager.IsFullyMappedRange(address, access_size)) {
+        char detail[192];
+        std::snprintf(detail, sizeof(detail),
+                      "Ampere SEM_EXECUTE: invalid/unmapped GPU address=0x%llx method=0x%x control=0x%x shim=0x%llx stride=0x%x",
+                      static_cast<unsigned long long>(address), legacy_trigger ? 7U : 0x1bU,
+                      control, static_cast<unsigned long long>(dma_pusher.memory_manager.GetNativeSyncpointShim()),
+                      static_cast<unsigned>(dma_pusher.memory_manager.GetNativeSyncpointShimStride()));
+        dma_pusher.FailNativeSubmission(detail);
     }
     if (operation == 1) { // RELEASE: schedule a genuine GPU fence write.
         // QueryCacheBase::CounterReport needs a CPU backing address to
@@ -657,7 +794,7 @@ void Puller::ProcessNativeSemaphoreExecute(DmaPusher& dma_pusher, u32 control) {
         // alone is insufficient: without an alias that owner silently
         // drops the report. Fail the native channel instead of pretending
         // a guest semaphore RELEASE was submitted.
-        if (!dma_pusher.memory_manager.GpuToCpuAddress(address, sizeof(u32))) {
+        if (!dma_pusher.memory_manager.GpuToCpuAddress(address, access_size)) {
             dma_pusher.FailNativeSubmission("Ampere SEM_EXECUTE: release has no CPU backing");
         }
         // QueryCacheBase retains a raw CPU pointer until fence retirement.
@@ -668,8 +805,11 @@ void Puller::ProcessNativeSemaphoreExecute(DmaPusher& dma_pusher, u32 control) {
         auto& registry = Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance();
         const auto ticket = registry.CaptureTicket(&dma_pusher.channel_state);
         const auto* const backing = dma_pusher.memory_manager.GetPointer(address);
+        const auto* const timestamp_backing = legacy_16byte
+            ? dma_pusher.memory_manager.GetPointer(address + sizeof(u64)) : nullptr;
         if (!ticket || !ticket->process || !ticket->generation ||
-            !ticket->channel_generation || !backing) {
+            !ticket->channel_generation || !backing ||
+            (legacy_16byte && !timestamp_backing)) {
             dma_pusher.FailNativeSubmission("Ampere SEM_EXECUTE: release owner unavailable");
         }
         const auto* const channel = &dma_pusher.channel_state;
@@ -690,7 +830,7 @@ void Puller::ProcessNativeSemaphoreExecute(DmaPusher& dma_pusher, u32 control) {
         auto& process_registry =
             Service::Nvidia::Devices::NativeGpuProcessRegistry::Instance();
         const auto release_device =
-            dma_pusher.memory_manager.GpuToCpuAddress(address, sizeof(u32));
+            dma_pusher.memory_manager.GpuToCpuAddress(address, access_size);
         if (!release_device ||
             !process_registry.BeginGpuSemaphoreRelease(
                 process_ticket, address, *release_device)) {
@@ -699,7 +839,8 @@ void Puller::ProcessNativeSemaphoreExecute(DmaPusher& dma_pusher, u32 control) {
         }
         if (!QueueNativeSemaphoreRelease(dma_pusher, process_ticket, address, *release_device,
             [channel, memory, ticket = *ticket, process_ticket, address,
-             value, backing, mirror, mirror_backing,
+             value, backing, timestamp_backing, mirror, mirror_backing,
+             legacy_16byte, access_size, core = &dma_pusher.system,
              release_device = *release_device] {
                 auto& process_registry =
                     Service::Nvidia::Devices::NativeGpuProcessRegistry::Instance();
@@ -713,13 +854,24 @@ void Puller::ProcessNativeSemaphoreExecute(DmaPusher& dma_pusher, u32 control) {
                     // Retired channels are not permitted to publish a
                     // completion into the replacement process's guest RAM.
                     if (!current.IsCurrent(channel, ticket)) return;
-                    if (!memory->IsFullyMappedRange(address, sizeof(u32)) ||
+                    if (!memory->IsFullyMappedRange(address, access_size) ||
                         memory->GetPointer(address) != backing ||
+                        (legacy_16byte &&
+                         memory->GetPointer(address + sizeof(u64)) !=
+                             timestamp_backing) ||
                         (mirror &&
                          (!memory->IsFullyMappedRange(*mirror, sizeof(u32)) ||
                           memory->GetPointer(*mirror) != mirror_backing))) {
                         throw std::runtime_error(
                             "Ampere SEM_EXECUTE: release backing changed after GPU submit");
+                    }
+                    if (legacy_16byte) {
+                        // C76F 16-byte release: timestamp u64 at +8, then the
+                        // payload u64 at +0 (high word cleared), matching the
+                        // validated HasTimeout layout and Turing ordering.
+                        const u64 timestamp = core->GPU().GetTicks();
+                        memory->Write<u64>(address + sizeof(u64), timestamp);
+                        memory->Write<u64>(address, static_cast<u64>(value));
                     }
                     if (!PublishNativeSemaphoreWord(
                             *memory, process_ticket, address, mirror, false,
@@ -807,8 +959,8 @@ void Puller::ProcessNativeSemaphoreExecute(DmaPusher& dma_pusher, u32 control) {
         return;
     }
     // Even an acquire already satisfied when parsed can separate a command
-    // list submitted before the guest CPU filled its later words. If that
-    // value is not proven GPU-produced, invalidate/restart a snapshot read.
+    // list submitted before CPU or GPU filled its later words. Invalidate
+    // the old snapshot regardless of semaphore producer provenance.
     dma_pusher.NoteNativeAcquireResolved(observed.gpu_produced);
 }
 
@@ -841,15 +993,31 @@ void Puller::ProcessSemaphoreAcquire(DmaPusher& dma_pusher) {
 void Puller::CallPullerMethod(DmaPusher& dma_pusher, const MethodCall& method_call) {
     regs.reg_array[method_call.method] = method_call.argument;
     const auto method = static_cast<BufferMethods>(method_call.method);
+    // Ampere C76F host SEM_ADDR_LO/HI and SEM_PAYLOAD_LO are ordinary
+    // register writes (byte methods 0x5c/0x60/0x64, word methods 0x17..0x19).
+    // SEM_EXECUTE (0x1b) consumes these stored words; treating them as
+    // unsupported host methods prevents the semaphore from ever executing.
+    // Lichii stores these words before its legacy default log. Admit only
+    // these three verified state writes on authenticated native channels.
+    if (method_call.method >= 0x17 && method_call.method <= 0x19 &&
+        Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance().IsNative(
+            &dma_pusher.channel_state)) {
+        return;
+    }
     // A native GPFIFO must not finish a command it only logged as
     // unimplemented. NS1 retains the historical Maxwell puller policy.
     const auto reject_unsupported_native = [&] {
-#ifdef PS5_NATIVE
+        // Guest-method admission is portable. Linux must reproduce the
+        // same invalid native packet as PS5, not silently consume it.
         if (Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance().IsNative(
                 &dma_pusher.channel_state)) {
-            dma_pusher.FailNativeSubmission("Native GPFIFO puller method unsupported");
+            std::array<char, 112> detail{};
+            std::snprintf(detail.data(), detail.size(),
+                          "Native GPFIFO puller method unsupported: method=0x%x sub=%u",
+                          static_cast<unsigned>(method_call.method),
+                          static_cast<unsigned>(method_call.subchannel));
+            dma_pusher.FailNativeSubmission(detail.data());
         }
-#endif
     };
 
     switch (method) {
@@ -874,12 +1042,13 @@ void Puller::CallPullerMethod(DmaPusher& dma_pusher, const MethodCall& method_ca
         dma_pusher.rasterizer->WaitForIdle();
         break;
     case BufferMethods::SemaphoreOperation: {
-        // The legacy Maxwell trigger only releases fences and returns after
-        // an unmet acquire; it does not park the native GPFIFO. Ampere native
-        // semaphore operations use the verified SEM_EXECUTE (0x1b) route.
-        // Never acknowledge an unreviewed 0x7 command as completed.
-        reject_unsupported_native();
-        ProcessSemaphoreTriggerMethod(dma_pusher);
+        // A native channel can issue the C76F legacy-format semaphore
+        // as well as SEM_EXECUTE. Never use the NS1 non-parking wait path.
+        if (Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance()
+                .IsNative(&dma_pusher.channel_state))
+            ProcessNativeSemaphoreExecute(dma_pusher, method_call.argument, true);
+        else
+            ProcessSemaphoreTriggerMethod(dma_pusher);
         break;
     }
     case BufferMethods::NonStallInterrupt: {
@@ -888,6 +1057,13 @@ void Puller::CallPullerMethod(DmaPusher& dma_pusher, const MethodCall& method_ca
         break;
     }
     case BufferMethods::MemOpA: {
+        // C76F MEM_OP_A carries the low address and cancel controls for a
+        // following MEM_OP_C/D. It has no immediate effect of its own; the
+        // cache and TLB maintenance runs when MEM_OP_D is executed.
+        if (Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance().IsNative(
+                &dma_pusher.channel_state)) {
+            break;
+        }
         LOG_ERROR(HW_GPU, "Memory Operation A");
         reject_unsupported_native();
         break;
@@ -899,8 +1075,38 @@ void Puller::CallPullerMethod(DmaPusher& dma_pusher, const MethodCall& method_ca
     }
     case BufferMethods::MemOpC:
     case BufferMethods::MemOpD: {
-        LOG_ERROR(HW_GPU, "Memory Operation C,D");
-        reject_unsupported_native();
+        if (!Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance().IsNative(
+                &dma_pusher.channel_state)) {
+            LOG_ERROR(HW_GPU, "Memory Operation C,D");
+            break;
+        }
+        // C76F MEM_OP_C stores the MEMBAR type and TLB invalidate controls;
+        // MEM_OP_D executes the operation selected in bits 31:27. The
+        // emulator owns no guest-visible GPU L2 or TLB, so every documented
+        // cache or TLB operation maps to the same barrier: publish pending
+        // guest writes to the host caches, then retire prior GPU work so
+        // every later command observes the barrier. Unknown operations stay
+        // refused and report the exact argument for the next diagnosis.
+        if (method == BufferMethods::MemOpC) {
+            break;
+        }
+        const u32 operation = method_call.argument >> 27;
+        const bool known_operation =
+            operation == 0x05 || operation == 0x09 || operation == 0x0a ||
+            operation == 0x0b || operation == 0x0d || operation == 0x0e ||
+            operation == 0x0f || operation == 0x10 || operation == 0x15 ||
+            operation == 0x16;
+        if (!known_operation) {
+            std::array<char, 144> detail{};
+            std::snprintf(detail.data(), detail.size(),
+                          "Native GPFIFO puller method unsupported: method=0x%x sub=%u arg=0x%08x",
+                          static_cast<unsigned>(method_call.method),
+                          static_cast<unsigned>(method_call.subchannel),
+                          method_call.argument);
+            dma_pusher.FailNativeSubmission(detail.data());
+        }
+        dma_pusher.rasterizer->InvalidateGPUCache();
+        dma_pusher.rasterizer->ReleaseFences();
         break;
     }
     case BufferMethods::SemaphoreAcquire: {
@@ -992,33 +1198,50 @@ void Puller::CallNative3D(DmaPusher& pusher, u32 method,
                               draw.base_instance, draw.instances);
         }
     };
-    if (!native_macro_method) {
-        if (method==MAXWELL3D_REG_INDEX(load_mme.instruction_ptr)) {
-            if (values.size()!=1 || !native_3d->SetCodePointer(values[0]))
+    // One C797 code/position RAM owner for BOTH GPFIFO uploads and method
+    // writes emitted by a guest MME macro. Upstream Maxwell3D::ProcessMethodCall
+    // dispatches those writes through its native macro owner, not the NS1
+    // Maxwell uploader. Keep shadow replay and visible cursor increments.
+    const auto upload_native = [&](u32 address, u32 raw) {
+        using Shadow = Tegra::Engines::Maxwell3D::Regs::ShadowRamControl;
+        const auto mode = engine.shadow_state.shadow_ram_control;
+        u32 value = raw;
+        if (mode == Shadow::Track || mode == Shadow::TrackWithFilter)
+            engine.shadow_state.reg_array[address] = raw;
+        else if (mode == Shadow::Replay)
+            value = engine.shadow_state.reg_array[address];
+        engine.regs.reg_array[address] = value;
+
+        if (address == MAXWELL3D_REG_INDEX(load_mme.instruction_ptr)) {
+            if (!native_3d->SetCodePointer(value))
                 fail("instruction pointer outside 96-bit code RAM");
-            return;
-        }
-        if (method==MAXWELL3D_REG_INDEX(load_mme.instruction)) {
-            for (u32 value:values)
-                if (!native_3d->PushCode(value)) {
-                    fail("native MME upload outside code RAM");
-                    return;
-                }
-            return;
-        }
-        if (method==MAXWELL3D_REG_INDEX(load_mme.start_address_ptr)) {
-            if (values.size()!=1 || !native_3d->SetPositionPointer(values[0]))
+        } else if (address == MAXWELL3D_REG_INDEX(load_mme.instruction)) {
+            if (!native_3d->PushCodeAndAdvanceGuestCursor(
+                    value, engine.regs.reg_array[MAXWELL3D_REG_INDEX(load_mme.instruction_ptr)]))
+                fail("native MME upload outside code RAM");
+            // Match Lichii/Eglantine Maxwell3D::ProcessMacroUpload:
+            // guest-visible instruction_ptr++ is distinct from the process-
+            // shared 96-bit code RAM cursor. This also applies to code words
+            // emitted by a guest MME macro after its transaction validates.
+        } else if (address == MAXWELL3D_REG_INDEX(load_mme.start_address_ptr)) {
+            if (!native_3d->SetPositionPointer(value))
                 fail("invalid native macro bind pointer");
-            return;
+        } else if (address == MAXWELL3D_REG_INDEX(load_mme.start_address)) {
+            if (!native_3d->BindPosition(value))
+                fail("invalid 96-bit macro entry");
+            ++engine.regs.reg_array[MAXWELL3D_REG_INDEX(load_mme.start_address_ptr)];
         }
-        if (method==MAXWELL3D_REG_INDEX(load_mme.start_address)) {
-            for (u32 value:values)
-                if (!native_3d->BindPosition(value)) {
-                    fail("invalid 96-bit macro entry");
-                    return;
-                }
-            return;
-        }
+    };
+    if (!native_macro_method &&
+        method >= MAXWELL3D_REG_INDEX(load_mme.instruction_ptr) &&
+        method <= MAXWELL3D_REG_INDEX(load_mme.start_address)) {
+        // GPFIFO non-incrementing packets may repeat a pointer register.
+        // Lichii Maxwell3D::CallMultiMethod forwards every argument through
+        // CallMethod, so each guest-selected upload cursor takes effect in
+        // sequence; the final register readback is the last written value.
+        for (u32 raw : values)
+            upload_native(method, raw);
+        return;
     }
     if (method>=0xe00) {
         if (method>=0x1000 || values.empty()) {
@@ -1031,10 +1254,11 @@ void Puller::CallNative3D(DmaPusher& pusher, u32 method,
                 return;
             }
             native_macro_method=method;
-        } else if (method!=native_macro_method+1u) {
-            fail("macro FIFO must continue on next method");
-            return;
         }
+        // Maxwell3D::ProcessMacro upstream keeps the first trigger as the
+        // active program while ALL later 0xe00..0xfff writes are its FIFO,
+        // including packets addressed to another macro pair. The last-call
+        // boundary, not the continuation method number, ends that invocation.
         if (values.size() > Tegra::NativeAmpereMacroState::MaxFifo -
                              native_parameters.size()) {
             fail("native macro FIFO capacity exceeded");
@@ -1045,83 +1269,422 @@ void Puller::CallNative3D(DmaPusher& pusher, u32 method,
         engine.ConsumeSink(pusher.system);
         bool bad_read{};
         const auto read=[&](u32 addr)->u32 {
-            if (addr>=Tegra::Engines::Maxwell3D::Regs::NUM_REGS) {
+            // Native C797 exposes 0xe00..0xfff as macro invocation
+            // methods, not ordinary readable registers. As in Lichii
+            // and Eglantine, MME_READ of that window yields zero rather
+            // than aborting the current guest macro. Keep the explicit
+            // out-of-range fault beyond the 0x1000 native method space.
+            if (addr >= 0x1000) {
                 bad_read=true;
                 return 0;
             }
+            if (addr >= Tegra::Engines::Maxwell3D::Regs::NUM_REGS)
+                return 0;
             return engine.regs.reg_array[addr];
         };
-        const auto allowed = [](u32 addr, u32) {
-            return addr >= 0x40 && addr < Tegra::Engines::Maxwell3D::Regs::NUM_REGS;
+        u32 rejected_emitted_method = ~u32{0};
+        const auto allowed = [&](u32 addr, u32) {
+            // TU104 MME outputs target the bound 3D engine, NOT GPFIFO
+            // puller methods. The engine's 0x00..0x3f registers are part
+            // of that address space (Lichii native MacroEngine::Execute).
+            // Preserve the hard stop before recursive 0xe00+ macro calls.
+            const bool valid = addr < Tegra::Engines::Maxwell3D::Regs::NUM_REGS;
+            if (!valid) rejected_emitted_method = addr;
+            return valid;
         };
         const auto commit = [&](u32 addr, u32 value) {
-            write_native_register(addr, value, true);
+            if (addr >= MAXWELL3D_REG_INDEX(load_mme.instruction_ptr) &&
+                addr <= MAXWELL3D_REG_INDEX(load_mme.start_address)) {
+                // Commit validated MME-generated uploads to the same TU104
+                // code/position RAM as direct GPFIFO uploads. The legacy
+                // Maxwell3D::CallMethod would update only NS1 macro state.
+                upload_native(addr, value);
+            } else {
+                write_native_register(addr, value, true);
+            }
         };
+        // The TU104 interpreter reports any failed emit callback as
+        // "unsupported emitted method", whether the rejected operation
+        // was a method address or a guest DMA transfer. Preserve its
+        // already-fatal one-line receipt but identify the first DMA fault
+        // without exposing guest addresses or dumping macro code.
+        const char* native_dma_rejection = nullptr;
+        Tegra::NativeMmeCbufWriteOverlay staged_cbuf_writes;
+        // TU104/Ampere MME_DMA_WRITE and MME_DMA_REDUCTION write guest memory.
+        // Stage those spans until the whole macro validates, like register
+        // methods, so a late rejection never publishes partial guest writes.
+        struct StagedGuestWrite {
+            GPUVAddr address{};
+            std::vector<u32> words;
+        };
+        std::vector<StagedGuestWrite> staged_guest_writes;
         const auto mme_dma_effect =
             [&](u32 address, u32 count, std::vector<u32>& fifo,
                 Tegra::NativeAmpereMacroState::DataRam& dram,
-                const auto& staged_read) -> bool {
+                const auto& staged_read, const auto& before_dram_write,
+                const auto& staged_register_write) -> bool {
+                // In Lichii, MME EMIT calls Maxwell3D::CallMethod right
+                // away. Staging must preserve subsequent MME_READ values
+                // for methods which advance a *different* GPU register.
+                using NativeMME = Tegra::NativeAmpereMacroState;
+                static constexpr NativeMME::Native3DReadbackMethods readback{
+                    MAXWELL3D_REG_INDEX(load_mme.start_address),
+                    MAXWELL3D_REG_INDEX(load_mme.start_address_ptr),
+                    MAXWELL3D_REG_INDEX(load_mme.instruction),
+                    MAXWELL3D_REG_INDEX(load_mme.instruction_ptr),
+                    MAXWELL3D_REG_INDEX(falcon[4]),
+                    // shadow_scratch is std::array: offsetof on [0] calls overloaded
+                    // operator[] and is invalid in GCC's offsetof builtin.
+                    // Its first word is the member's base offset (0x3400).
+                    MAXWELL3D_REG_INDEX(shadow_scratch),
+                    MAXWELL3D_REG_INDEX(const_buffer.buffer),
+                    MAXWELL3D_REG_INDEX(const_buffer.offset),
+                };
+                // Maxwell3D::ProcessCBData writes the guest CBUF before a
+                // subsequent TU104 DMA_READ. GPU methods remain atomic until
+                // the entire macro validates; stage only an address/byte
+                // overlay, BEFORE projecting the CBUF cursor's +4 side effect.
+                staged_cbuf_writes.StageIfCbufData(
+                    address, count, readback.cb_data_start,
+                    MAXWELL3D_REG_INDEX(const_buffer.size),
+                    MAXWELL3D_REG_INDEX(const_buffer.address_high),
+                    MAXWELL3D_REG_INDEX(const_buffer.address_low),
+                    readback.cb_data_offset, staged_read);
+                NativeMME::ProjectNative3DRegisterEffects(
+                    readback, address, staged_read, staged_register_write);
                 constexpr u32 MemAddressA = 0x154;
                 constexpr u32 MemAddressB = 0x155;
                 constexpr u32 DataRamAddress = 0x156;
                 constexpr u32 DmaRead = 0x157;
                 constexpr u32 DmaReadFifoed = 0x158;
-                if (address != DmaRead && address != DmaReadFifoed)
+                constexpr u32 DmaWrite = 0x159;
+                constexpr u32 DmaReduction = 0x15a;
+                constexpr u32 DmaSync = 0x15c;
+                if (address != DmaRead && address != DmaReadFifoed &&
+                    address != DmaWrite && address != DmaReduction &&
+                    address != DmaSync)
                     return true;
-
-                // C7xx Ampere MME uses a 17-bit upper address field. Bound the
-                // transfer to the interpreter's FIFO limit and reject holes;
-                // ReadBlock performs the required cache flush before CPU reads.
-                if (count > Tegra::NativeAmpereMacroState::MaxFifo)
-                    return false;
-                const GPUVAddr source =
-                    (GPUVAddr{staged_read(MemAddressA) & 0x1ffffU} << 32) |
+                if (address == DmaSync) {
+                    // MME_DMA_SYNC writes the method argument into data RAM.
+                    const std::size_t ram = staged_read(DataRamAddress);
+                    if (ram < dram.size()) {
+                        before_dram_write();
+                        dram[ram] = count;
+                    }
+                    return true;
+                }
+                const GPUVAddr dest =
+                    (GPUVAddr{staged_read(MemAddressA) & 0x1ffffffU} << 32) |
                     staged_read(MemAddressB);
-                const std::size_t words = count;
+                if (address == DmaWrite) {
+                    constexpr u32 MaxDmaWords = 0x1000;
+                    const std::size_t words =
+                        (std::min)(std::size_t{count}, std::size_t{MaxDmaWords});
+                    const std::size_t bytes = words * sizeof(u32);
+                    if (bytes == 0)
+                        return true;
+                    if (!pusher.memory_manager.IsFullyMappedRange(dest, bytes)) {
+                        native_dma_rejection = "MME DMA write guest range unmapped";
+                        return false;
+                    }
+                    const std::size_t ram = staged_read(DataRamAddress);
+                    StagedGuestWrite write{dest, std::vector<u32>(words, 0)};
+                    for (std::size_t i = 0; i < words; ++i) {
+                        write.words[i] = ram + i < dram.size() ? dram[ram + i] : 0U;
+                    }
+                    staged_guest_writes.emplace_back(std::move(write));
+                    return true;
+                }
+                if (address == DmaReduction) {
+                    const bool is_64 = ((count >> 8) & 1U) != 0;
+                    const std::size_t bytes = is_64 ? sizeof(u64) : sizeof(u32);
+                    if (!pusher.memory_manager.IsFullyMappedRange(dest, bytes)) {
+                        native_dma_rejection = "MME DMA reduction guest range unmapped";
+                        return false;
+                    }
+                    // Retire queued query/conditional writes and any GPU-dirty
+                    // buffer covering the scalar before read-modify-write.
+                    const GPUVAddr probe_start =
+                        dest - (std::min)(dest, GPUVAddr{15});
+                    const std::size_t probe_bytes =
+                        bytes + static_cast<std::size_t>(dest - probe_start);
+                    if (pusher.memory_manager.IsMemoryDirty(
+                            probe_start, probe_bytes, VideoCommon::CacheType::QueryCache)) {
+                        pusher.memory_manager.FlushRegion(
+                            probe_start, probe_bytes, VideoCommon::CacheType::QueryCache);
+                        pusher.system.GPU().Renderer().ReadRasterizer()->ReleaseFences(true);
+                    }
+                    if (pusher.memory_manager.IsMemoryDirty(
+                            dest, bytes, VideoCommon::CacheType::BufferCache)) {
+                        pusher.memory_manager.FlushRegion(
+                            dest, bytes, VideoCommon::CacheType::BufferCache);
+                    }
+                    std::array<u32, 2> current{};
+                    pusher.memory_manager.ReadBlock(dest, current.data(), bytes);
+                    // Preserve same-macro read-after-write against DMA writes
+                    // staged earlier in this invocation.
+                    auto* const current_bytes = reinterpret_cast<u8*>(current.data());
+                    for (const auto& staged : staged_guest_writes) {
+                        for (std::size_t i = 0; i < staged.words.size(); ++i) {
+                            const GPUVAddr word_address =
+                                staged.address + GPUVAddr{i} * sizeof(u32);
+                            for (std::size_t b = 0; b < sizeof(u32); ++b) {
+                                const GPUVAddr at = word_address + GPUVAddr{b};
+                                if (at < dest || at >= dest + GPUVAddr{bytes})
+                                    continue;
+                                current_bytes[static_cast<std::size_t>(at - dest)] =
+                                    static_cast<u8>(staged.words[i] >> (b * 8));
+                            }
+                        }
+                    }
+                    const u32 ram = staged_read(DataRamAddress);
+                    StagedGuestWrite write{dest, {}};
+                    if (is_64) {
+                        const u64 lo = ram < dram.size() ? dram[ram] : 0U;
+                        const u64 hi = ram + 1 < dram.size() ? dram[ram + 1] : 0U;
+                        const u64 operand = lo | (hi << 32);
+                        const u64 cur = u64{current[0]} | (u64{current[1]} << 32);
+                        const u64 updated =
+                            Tegra::TuringMacroInterpreter::ApplyDmaReduction<u64, s64>(
+                                count, cur, operand);
+                        write.words = {static_cast<u32>(updated), static_cast<u32>(updated >> 32)};
+                    } else {
+                        const u32 operand = ram < dram.size() ? dram[ram] : 0U;
+                        const u32 updated =
+                            Tegra::TuringMacroInterpreter::ApplyDmaReduction<u32, s32>(
+                                count, current[0], operand);
+                        write.words = {updated};
+                    }
+                    staged_guest_writes.emplace_back(std::move(write));
+                    return true;
+                }
+
+                // TU104 MME_MEM_ADDRESS_A encodes the high GPU VA bits
+                // through bit 24 (Lichii/Mesa). Do not truncate to the
+                // 49-bit GMMU width HERE: a noncanonical guest address must
+                // fail the fully-mapped-range check below, never alias into
+                // a valid low GPU page and read unrelated guest memory.
+                // ReadBlock flushes GPU-dirty buffers before CPU access.
+                // Lichii/Eglantine cap TU104 MME_DMA_READ transfer size
+                // at 0x1000 words even when the guest writes a larger count.
+                // The native macro's initial parameters and DMA-loaded
+                // words share a vector but not the *input argument* limit.
+                // Lichii/Eglantine cap EACH DMA at 0x1000 words; a caller
+                // with even one original parameter must still be able to
+                // append all 0x1000 words. Bound only aggregate memory.
+
+                const GPUVAddr source =
+                    (GPUVAddr{staged_read(MemAddressA) & 0x1ffffffU} << 32) |
+                    staged_read(MemAddressB);
+                const std::size_t words =
+                    (std::min)(std::size_t{count},
+                               Tegra::NativeAmpereMacroState::MaxFifo);
                 const std::size_t bytes = words * sizeof(u32);
                 const std::size_t ram = staged_read(DataRamAddress);
-                if (address == DmaReadFifoed) {
-                    if (words > Tegra::NativeAmpereMacroState::MaxFifo - fifo.size())
-                        return false;
-                } else if (ram > dram.size() || words > dram.size() - ram) {
+                if (address == DmaReadFifoed &&
+                    (fifo.size() > Tegra::NativeAmpereMacroState::MaxDynamicFifo ||
+                     words > Tegra::NativeAmpereMacroState::MaxDynamicFifo - fifo.size())) {
+                    native_dma_rejection = "MME DMA load FIFO exhausted";
                     return false;
                 }
+                // TU104 MME_DMA_READ writes only in-range DRAM words. Lichii
+                // and Eglantine ignore the tail past 0xc00 instead of
+                // terminating the macro; the FIFOED variant still has its
+                // independent, strict bounded FIFO admission above.
                 if (bytes == 0)
                     return true;
-                if (!pusher.memory_manager.IsFullyMappedRange(source, bytes))
+                if (!pusher.memory_manager.IsFullyMappedRange(source, bytes)) {
+                    native_dma_rejection = "MME DMA guest range unmapped";
                     return false;
+                }
 
+                // Guest conditional-render/query counters can still be queued
+                // for fence retirement even though their GPU VA is mapped.
+                // Lichii's NS2 QueryDma::FlushPending synchronizes these reports
+                // before MME_DMA_READ. In Encore, QueryCache::FlushRegion calls
+                // ReleaseFences(false), which is a no-op on async Vulkan. Force
+                // backend retirement only for a DIRTY query-backed DMA span,
+                // never for ordinary buffers or NS1 shader/texture reads.
+                // A timestamped TU104 query report spans up to 16 bytes.
+                // Its timestamp can overlap this DMA read even when the
+                // report begins before source (QueryDma::HoldsReports upstream).
+                // Probe only this native-MME read; NS1/ordinary buffers stay
+                // on their existing memory and fence paths.
+                constexpr GPUVAddr QueryReportOverlap = 15;
+                const GPUVAddr query_probe_start =
+                    source - (std::min)(source, QueryReportOverlap);
+                const std::size_t query_probe_bytes =
+                    bytes + static_cast<std::size_t>(source - query_probe_start);
+                const bool query_pending = pusher.memory_manager.IsMemoryDirty(
+                    query_probe_start, query_probe_bytes, VideoCommon::CacheType::QueryCache);
+                if (query_pending) {
+                    pusher.memory_manager.FlushRegion(
+                        query_probe_start, query_probe_bytes, VideoCommon::CacheType::QueryCache);
+                    pusher.system.GPU().Renderer().ReadRasterizer()->ReleaseFences(true);
+                }
                 std::array<u32, Tegra::NativeAmpereMacroState::MaxFifo> data{};
                 pusher.memory_manager.ReadBlock(source, data.data(), bytes);
                 // A concurrent unmap/remap must not turn a validated native MME
                 // read into a silent zero/foreign-page fetch.
-                if (!pusher.memory_manager.IsFullyMappedRange(source, bytes))
+                if (!pusher.memory_manager.IsFullyMappedRange(source, bytes)) {
+                    native_dma_rejection = "MME DMA guest mapping changed";
                     return false;
+                }
+                // Preserve same-macro read-after-write: the guest DMA sees
+                // CBUF words emitted earlier in this invocation, without
+                // exposing any of them to actual GPU memory before commit.
+                staged_cbuf_writes.Apply(source, std::span<u32>{data.data(), words});
                 if (address == DmaReadFifoed) {
                     fifo.insert(fifo.end(), data.begin(), data.begin() + words);
-                } else {
-                    std::copy_n(data.begin(), words, dram.begin() + ram);
+                } else if (ram < dram.size()) {
+                    // DMA_READ changes DRAM; FIFOED modifies only the load FIFO.
+                    // Snapshot after the guest span is authenticated but before
+                    // the first RAM write, preserving rollback on late failure.
+                    before_dram_write();
+                    // Clip at the DRAM boundary without ever forming an
+                    // out-of-range iterator or wrapping a guest u32 cursor.
+                    // ReadBlock above still authenticates the full GPU span
+                    // and flushes its cache-backed contents before copying.
+                    std::copy_n(data.begin(), (std::min)(words, dram.size() - ram),
+                                dram.begin() + ram);
                 }
                 return true;
+            };
+        // MME register reads must observe the value that Maxwell3D will
+        // actually publish. Shadow RAM Replay replaces an emitted argument
+        // with the previously tracked register, including the DMA address,
+        // word count, and any register read later in the same macro.
+        // Reconstruct tracked shadow writes lazily only if Replay is used:
+        // the normal Track/Passthrough hot path allocates no second map.
+        using ShadowMode = Tegra::Engines::Maxwell3D::Regs::ShadowRamControl;
+        constexpr u32 ShadowControlMethod = MAXWELL3D_REG_INDEX(shadow_ram_control);
+        const ShadowMode initial_shadow_mode = engine.shadow_state.shadow_ram_control;
+        ShadowMode staged_shadow_mode = initial_shadow_mode;
+        std::unordered_map<u32, u32> staged_shadow_ram;
+        bool shadow_replay_materialized = false;
+        const auto project_shadow_value =
+            [&](u32 address, u32 value,
+                std::span<const std::pair<u32, u32>> preceding) -> u32 {
+                if (staged_shadow_mode == ShadowMode::Replay &&
+                    !shadow_replay_materialized) {
+                    ShadowMode earlier_mode = initial_shadow_mode;
+                    for (const auto& [reg, raw] : preceding) {
+                        if (earlier_mode == ShadowMode::Track ||
+                            earlier_mode == ShadowMode::TrackWithFilter)
+                            staged_shadow_ram[reg] = raw;
+                        if (reg == ShadowControlMethod)
+                            earlier_mode = static_cast<ShadowMode>(raw);
+                    }
+                    shadow_replay_materialized = true;
+                }
+                u32 applied = value;
+                if (staged_shadow_mode == ShadowMode::Replay) {
+                    const auto found = staged_shadow_ram.find(address);
+                    applied = found == staged_shadow_ram.end()
+                                  ? engine.shadow_state.reg_array[address]
+                                  : found->second;
+                } else if (shadow_replay_materialized &&
+                           (staged_shadow_mode == ShadowMode::Track ||
+                            staged_shadow_mode == ShadowMode::TrackWithFilter)) {
+                    staged_shadow_ram[address] = value;
+                }
+                // ProcessMethodCall uses the non-shadow argument here, even
+                // if the old mode replayed this control register's value.
+                if (address == ShadowControlMethod)
+                    staged_shadow_mode = static_cast<ShadowMode>(value);
+                return applied;
             };
         Tegra::NativeAmpereMacroState::Result outcome{};
         try {
             outcome = native_3d->ExecuteStagedWithEffects(
                 native_macro_method, std::span<const u32>{native_parameters},
                 read, allowed, mme_dma_effect, commit,
-                [&] { return !bad_read; });
+                [&] { return !bad_read; }, project_shadow_value);
         } catch (...) {
             // A method commit may already have reached the GPU. Retire
             // this native channel, never resume its partially applied MME.
             fail("native 3D MME staging/commit exception");
             return;
         }
-        native_macro_method=0;
-        native_parameters.clear();
         if (!outcome.success || bad_read) {
-            fail("native MME interpreter or register access failure");
+            // The PS5 crash path must retain the FIRST interpreter rejection.
+            // A generic error loses whether the failure was a FIFO underflow,
+            // MME register read, invalid opcode, or unsupported method. This
+            // message is bounded, emitted only on the already-fatal path and
+            // contains no guest instructions, addresses or parameter values.
+            const std::string_view cause =
+                bad_read ? std::string_view{"invalid guest MME register read"}
+                         : native_dma_rejection
+                               ? std::string_view{native_dma_rejection}
+                         : outcome.error.empty()
+                               ? std::string_view{"unspecified MME rejection"}
+                               : outcome.error;
+            std::array<char, 256> detail{};
+            const int written = std::snprintf(
+                detail.data(), detail.size(),
+                "native MME interpreter or register access failure: "
+                "cause=%.*s macro=0x%x pc=0x%x consumed=%zu/%zu",
+                static_cast<int>((std::min)(cause.size(), std::size_t{96})),
+                cause.data(), native_macro_method, outcome.pc,
+                outcome.consumed, native_parameters.size());
+            // One fatal-only discriminator for a native SDK macro which
+            // consumed all arguments but kept running at the instruction
+            // ceiling. No proprietary code or guest-memory words are logged.
+            if (cause == "instruction limit exceeded" && written >= 0 &&
+                static_cast<std::size_t>(written) < detail.size()) {
+                std::snprintf(detail.data() + written, detail.size() - written,
+                              " loop_rem=%u loop=%x-%x pc_op=%u,%u pc_imm=%x,%x",
+                              outcome.loop_remaining, outcome.loop_first,
+                              outcome.loop_last, outcome.pc_ops[0],
+                              outcome.pc_ops[1], outcome.pc_immediates[0],
+                              outcome.pc_immediates[1]);
+            }
+            // Only on a rejected GPU-method output: report its register
+            // index once in the existing fatal message. The invoked macro
+            // number (e.g. 0xe18) is NOT necessarily the emitted method.
+            // No instruction words or guest memory contents are logged.
+            if (cause == "data RAM read out of bounds" ||
+                cause == "data RAM write out of bounds") {
+                if (written >= 0 && static_cast<std::size_t>(written) < detail.size()) {
+                    std::snprintf(detail.data() + written, detail.size() - written,
+                                  " op=%u lane=%u x=%x y=%x sa=%u sb=%u imm=%x",
+                                  outcome.failure_op, outcome.failure_lane,
+                                  outcome.failure_x, outcome.failure_y,
+                                  outcome.failure_src_a, outcome.failure_src_b,
+                                  outcome.failure_imm);
+                }
+            }
+            if (rejected_emitted_method != ~u32{0} && written >= 0 &&
+                static_cast<std::size_t>(written) < detail.size()) {
+                std::snprintf(detail.data() + written, detail.size() - written,
+                              " emitted=0x%x", rejected_emitted_method);
+            }
+            fail(detail.data());
             return;
         }
+        if (!staged_guest_writes.empty()) {
+            try {
+                for (const auto& staged : staged_guest_writes) {
+                    const std::size_t bytes = staged.words.size() * sizeof(u32);
+                    if (bytes && !pusher.memory_manager.IsFullyMappedRange(
+                                     staged.address, bytes)) {
+                        fail("MME DMA write guest mapping changed");
+                        return;
+                    }
+                }
+                for (const auto& staged : staged_guest_writes) {
+                    const std::size_t bytes = staged.words.size() * sizeof(u32);
+                    if (bytes)
+                        pusher.memory_manager.WriteBlock(
+                            staged.address, staged.words.data(), bytes);
+                }
+            } catch (...) {
+                fail("MME DMA guest write commit exception");
+                return;
+            }
+        }
+        native_macro_method=0;
+        native_parameters.clear();
         engine.draw_manager.DrawDeferred(engine);
         return;
     }
@@ -1146,8 +1709,35 @@ void Puller::CallNativeCompute(DmaPusher& pusher, u32 method,
             &pusher.channel_state)) return; // Preserve NS1 Maxwell routing.
     if (native_compute_failed)
         pusher.FailNativeSubmission("Native Ampere Compute macro channel unavailable");
-    if (!native_compute)
-        native_compute = std::make_unique<Tegra::NativeAmpereMacroState>(&native_mme_dram);
+    // NX2 uses the graphics MME code/position RAM for Compute until the
+    // guest explicitly selects a Compute upload via 0x45/0x47. Do not
+    // manufacture an empty Compute macro bank for a 3D-shared invocation.
+    // The chosen bank remains channel-local and both share the same DRAM.
+    // Uploads issued by the Compute MME itself can first select the
+    // Compute-only TU104 bank, just like direct GPFIFO writes. Lichii's
+    // ProcessNativeMethod switches the active macro owner on 0x45/0x47.
+    const auto select_compute_upload_bank = [&]() -> Tegra::NativeAmpereMacroState* {
+        if (!native_compute) {
+            const auto banks = Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance()
+                                   .AcquireNativeMacroBanks(&pusher.channel_state);
+            if (!banks)
+                pusher.FailNativeSubmission("Native Compute process code bank unavailable");
+            native_compute = std::make_unique<Tegra::NativeAmpereMacroState>(
+                &native_mme_dram, banks->compute);
+        }
+        return native_compute.get();
+    };
+    if (method == 0x45 || method == 0x47)
+        select_compute_upload_bank();
+    if (!native_compute && !native_3d) {
+        const auto banks = Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance()
+                               .AcquireNativeMacroBanks(&pusher.channel_state);
+        if (!banks)
+            pusher.FailNativeSubmission("Native graphics process code bank unavailable");
+        native_3d = std::make_unique<Tegra::NativeAmpereMacroState>(
+            &native_mme_dram, banks->graphics);
+    }
+    auto* const compute_macro = native_compute ? native_compute.get() : native_3d.get();
     const auto fail = [&](const char* reason) {
         native_compute_failed = true;
         native_compute_macro_method = 0;
@@ -1158,26 +1748,34 @@ void Puller::CallNativeCompute(DmaPusher& pusher, u32 method,
         // and silently ignoring all future methods on this guest channel.
         pusher.FailNativeSubmission(reason);
     };
-    if (!native_compute_macro_method && method >= 0x45 && method <= 0x48) {
-        if (method == 0x45) {
-            if (values.size() != 1 || !native_compute->SetCodePointer(values[0]))
+    // Publish native Compute uploads through the SAME owner whether
+    // they arrive from the GPFIFO or from a staged MME-generated method.
+    // The Kepler NS1 CallMethod must never receive TU104 code words.
+    const auto upload_native = [&](u32 reg, u32 value) {
+        auto* const bank = (reg == 0x45 || reg == 0x47)
+                               ? select_compute_upload_bank()
+                               : (native_compute ? native_compute.get() : native_3d.get());
+        if (reg == 0x45) {
+            if (!bank->SetCodePointer(value))
                 fail("compute MME code pointer invalid");
-        } else if (method == 0x46) {
-            for (u32 value : values)
-                if (!native_compute->PushCode(value)) {
-                    fail("compute MME upload exceeded code RAM");
-                    break;
-                }
-        } else if (method == 0x47) {
-            if (values.size() != 1 || !native_compute->SetPositionPointer(values[0]))
+        } else if (reg == 0x46) {
+            if (!bank->PushCode(value))
+                fail("compute MME upload exceeded code RAM");
+        } else if (reg == 0x47) {
+            if (!bank->SetPositionPointer(value))
                 fail("compute MME position pointer invalid");
-        } else {
-            for (u32 value : values)
-                if (!native_compute->BindPosition(value)) {
-                    fail("compute MME entry not uploaded");
-                    break;
-                }
+        } else if (reg == 0x48) {
+            if (!bank->BindPosition(value, false))
+                fail("compute MME entry not uploaded");
         }
+        pusher.channel_state.payload->kepler_compute.regs.reg_array[reg] = value;
+    };
+    if (!native_compute_macro_method && method >= 0x45 && method <= 0x48) {
+        // As in Lichii KeplerCompute::CallMultiMethod, a non-incrementing
+        // GPFIFO packet can write the same MME upload pointer repeatedly.
+        // Replay each guest word rather than retiring a valid GPU channel.
+        for (u32 value : values)
+            upload_native(method, value);
         return;
     }
     if (method >= 0xe00) {
@@ -1191,10 +1789,10 @@ void Puller::CallNativeCompute(DmaPusher& pusher, u32 method,
                 return;
             }
             native_compute_macro_method = method;
-        } else if (method != native_compute_macro_method + 1u) {
-            fail("compute MME FIFO did not continue on argument method");
-            return;
         }
+        // As for C797, C7C0 macro FIFO continuations may target any
+        // 0xe00..0xfff method. Preserve the initial program/position until
+        // the final packet; do not reinterpret a continuation as a new call.
         if (values.size() > Tegra::NativeAmpereMacroState::MaxFifo -
                                  native_compute_parameters.size()) {
             fail("compute MME FIFO limit");
@@ -1208,24 +1806,50 @@ void Puller::CallNativeCompute(DmaPusher& pusher, u32 method,
         // for an out-of-range read used to make malformed scripts appear
         // successful, potentially issuing later QMD work with fake state.
         bool invalid_compute_register_read = false;
+        static_assert(Tegra::Engines::KeplerCompute::Regs::NUM_REGS ==
+                          NativeComputeLegacyEnd,
+                      "Native Compute upper method window must not alter NS1 Kepler ABI");
+        // C7C0's native register array in Lichii/Eglantine has 0x1000
+        // entries. Macro invocation methods 0xe00..0xfff are handled
+        // before any register publication and therefore read as zero;
+        // they are NOT ordinary writable methods. Reject only an actual
+        // out-of-range MME_READ (>= 0x1000), keeping emitted methods
+        // constrained to the separate 0x000..0xdff window below.
+        constexpr u32 NativeComputeReadRegisterEnd = 0x1000;
         const auto read = [&](u32 index) -> u32 {
-            if (index >= Tegra::Engines::KeplerCompute::Regs::NUM_REGS) {
+            if (index >= NativeComputeReadRegisterEnd) {
                 invalid_compute_register_read = true;
                 return 0;
             }
+            if (index >= NativeComputeRegisterEnd)
+                return 0;
+            if (index >= NativeComputeLegacyEnd)
+                return native_compute_upper_registers[index - NativeComputeLegacyEnd];
             return engine.regs.reg_array[index];
         };
         const auto allowed = [&](u32 reg, u32) {
-            return !invalid_compute_register_read &&
-                   reg < 0xe00 &&
-                   reg < Tegra::Engines::KeplerCompute::Regs::NUM_REGS;
+            return !invalid_compute_register_read && reg < NativeComputeRegisterEnd;
         };
         const auto commit = [&](u32 reg, u32 value) {
             if (reg == 0xae || reg == 0xaf || reg == 0xb0) {
+                // The native PCAS/launch trigger is also a readable 3D/Compute
+                // register. Lichii and Eglantine publish the argument before
+                // executing the trigger; a later MME_READ must see that value.
+                // Do not call legacy KeplerCompute::CallMethod here: the
+                // specialized native QMD owner already dispatches it.
+                engine.regs.reg_array[reg] = value;
                 ProcessNativeComputeQmd(pusher, reg, value, subchannel);
+            } else if (reg >= 0x45 && reg <= 0x48) {
+                // Native MME uploads can be generated by another macro.
+                // Direct and emitted writes must share the same TU104
+                // code/position owner, not the legacy Kepler uploader.
+                upload_native(reg, value);
             } else if (Tegra::NativeComputePlainRegister(reg)) {
                 // Commit the validated register snapshot in emission order.
-                engine.regs.reg_array[reg] = value;
+                if (reg >= NativeComputeLegacyEnd)
+                    native_compute_upper_registers[reg - NativeComputeLegacyEnd] = value;
+                else
+                    engine.regs.reg_array[reg] = value;
             } else {
                 engine.CallMethod(pusher.system, reg, value, true);
                 if (reg == 0x6c3)
@@ -1236,7 +1860,7 @@ void Puller::CallNativeCompute(DmaPusher& pusher, u32 method,
         };
         Tegra::NativeAmpereMacroState::Result result{};
         try {
-            result = native_compute->ExecuteStaged(
+            result = compute_macro->ExecuteStaged(
                 native_compute_macro_method, native_compute_parameters,
                 read, allowed, commit,
                 [&] { return !invalid_compute_register_read; });
@@ -1246,17 +1870,46 @@ void Puller::CallNativeCompute(DmaPusher& pusher, u32 method,
             fail("native Compute MME staging/commit exception");
             return;
         }
+        if (!result.success || invalid_compute_register_read) {
+            // Retain the FIRST C7C0 interpreter failure before fail() clears
+            // this invocation. This is emitted only on the fatal guest path:
+            // no per-method logging and no guest memory/instruction dump.
+            const std::string_view cause =
+                invalid_compute_register_read
+                    ? std::string_view{"invalid guest MME register read"}
+                    : result.error.empty()
+                          ? std::string_view{"unspecified MME rejection"}
+                          : result.error;
+            std::array<char, 256> detail{};
+            const int written = std::snprintf(
+                detail.data(), detail.size(),
+                "compute MME interpreter or register access rejected: "
+                "cause=%.*s macro=0x%x pc=0x%x consumed=%zu/%zu",
+                static_cast<int>((std::min)(cause.size(), std::size_t{96})),
+                cause.data(), native_compute_macro_method, result.pc,
+                result.consumed, native_compute_parameters.size());
+            if ((cause == "data RAM read out of bounds" ||
+                 cause == "data RAM write out of bounds") &&
+                written >= 0 && static_cast<std::size_t>(written) < detail.size()) {
+                std::snprintf(detail.data() + written, detail.size() - written,
+                              " op=%u lane=%u x=%x y=%x sa=%u sb=%u imm=%x",
+                              result.failure_op, result.failure_lane,
+                              result.failure_x, result.failure_y,
+                              result.failure_src_a, result.failure_src_b,
+                              result.failure_imm);
+            }
+            fail(detail.data());
+            return;
+        }
         native_compute_macro_method = 0;
         native_compute_parameters.clear();
-        if (!result.success || invalid_compute_register_read)
-            fail("compute MME interpreter or register access rejected");
         return;
     }
     if (native_compute_macro_method) {
         fail("compute MME FIFO interrupted");
         return;
     }
-    if (method >= Tegra::Engines::KeplerCompute::Regs::NUM_REGS) {
+    if (method >= NativeComputeRegisterEnd) {
         fail("compute method outside declared register file");
         return;
     }
@@ -1265,12 +1918,18 @@ void Puller::CallNativeCompute(DmaPusher& pusher, u32 method,
         // The native bulk method writes one register repeatedly. No trigger
         // observes intermediate values for plain registers, so one final
         // assignment is identical to calling KeplerCompute for every word.
-        if (!values.empty())
-            engine.regs.reg_array[method] = values.back();
+        if (!values.empty()) {
+            if (method >= NativeComputeLegacyEnd)
+                native_compute_upper_registers[method - NativeComputeLegacyEnd] = values.back();
+            else
+                engine.regs.reg_array[method] = values.back();
+        }
         return;
     }
     for (u32 value : values) {
         if (method == 0xae || method == 0xaf || method == 0xb0) {
+            // Mirror the same register publication on direct GPFIFO writes.
+            engine.regs.reg_array[method] = value;
             ProcessNativeComputeQmd(pusher, method, value, subchannel);
         } else {
             engine.CallMethod(pusher.system, method, value, true);
@@ -1362,6 +2021,20 @@ void Puller::ProcessNativeComputeReportSemaphore(DmaPusher& pusher, u32 control)
     const bool reduction_enabled = (control & (1U << 3)) != 0;
     const std::size_t write_bytes =
         (reduction_enabled || one_word) ? sizeof(u32) : 16U;
+    // Donkey Kong Bananza programs SET_REPORT_SEMAPHORE_A-D with a cleared
+    // address and operation=0 (release) at startup: operation=0 address=0x0.
+    // A cleared address cannot name guest memory, so the report has no
+    // observable destination. Lichii/EglantinePS5 do not fail the channel on
+    // this encoding; aborting the submission leaves the title stuck. Ignore
+    // only this exact no-op encoding; any nonzero address or other operation
+    // keeps the strict admission below.
+    if (address == 0 && operation == 0) {
+        LOG_WARNING(HW_GPU,
+                    "Native Compute report semaphore ignored: null address no-op "
+                    "control={:#x} regs={:#x},{:#x},{:#x}",
+                    control, regs[0x6c0], regs[0x6c1], regs[0x6c2]);
+        return;
+    }
     if ((operation != 0 && operation != 2) ||
         !Tegra::NativeComputeSemaphoreSpanValid(address, write_bytes) ||
         !memory->IsFullyMappedRange(address, write_bytes)) {
@@ -1556,6 +2229,10 @@ void Puller::ProcessNativeComputeQmdAt(DmaPusher& pusher, GPUVAddr address,
         !session || !pusher.rasterizer) {
         pusher.FailNativeSubmission("Native QMD3 has no authenticated GPU process or engine");
     }
+    // Both PCAS and inline QMD3 reach this authenticated native launch.
+    // Neither calls KeplerCompute's legacy launch; drop its upload history
+    // without touching the actual DMA upload state or NS1 dispatch.
+    pusher.channel_state.payload->kepler_compute.RetireNativeUploads();
     auto read = [&](u64 addr, Tegra::NativeQmdScheduler::Descriptor& data) {
         // Avoid passing an overflowing or non-49-bit GPU range to the
         // page-table walker, including dependent guest-supplied QMD VAs.
@@ -1574,14 +2251,27 @@ void Puller::ProcessNativeComputeQmdAt(DmaPusher& pusher, GPUVAddr address,
     };
     auto release = [&](u64 addr, u32 payload, u32 flags) {
         constexpr u64 native_limit = u64{1} << 49;
+        // QMD V03_00 size 0 releases four words: payload plus a GPU timestamp.
+        const bool four_words = (flags >> 30) == 0;
+        const u64 span = four_words ? 16 : sizeof(u32);
         if (!addr || (addr & 3U) || addr >= native_limit ||
-            sizeof(u32) > native_limit - addr ||
-            !pusher.memory_manager.IsFullyMappedRange(addr, sizeof(u32)))
+            span > native_limit - addr ||
+            !pusher.memory_manager.IsFullyMappedRange(addr, span))
             return false;
         // A GMMU VA may be unmapped and reused for a different backing while
         // this dispatch is in flight. Pin its identity, not just VA residency.
         const auto* const backing = pusher.memory_manager.GetPointer(addr);
         if (!backing) return false;
+        if (four_words) {
+            if (!registry.IsCurrent(&pusher.channel_state, *ticket) || !pusher.rasterizer)
+                return false;
+            pusher.rasterizer->Query(
+                addr, VideoCommon::QueryType::Payload,
+                VideoCommon::QueryPropertiesFlags::IsAFence |
+                    VideoCommon::QueryPropertiesFlags::HasTimeout,
+                payload, 0);
+            return true;
+        }
         const auto* channel = &pusher.channel_state;
         auto* memory = &pusher.memory_manager;
         const auto process_ticket = ProcessTicket(*ticket);
@@ -1742,6 +2432,21 @@ void Puller::ProcessNativeComputeQmdAt(DmaPusher& pusher, GPUVAddr address,
             });
     }
     if (!error.empty()) {
+        if (error == "unsupported QMD release format") {
+            // Upstream Eglantine skips only this release slot: the shader was
+            // dispatched, the other slots and the dependent QMD ran. Do not
+            // retire the whole native worker for a skipped slot (Orbitals #400).
+            LOG_WARNING(HW_GPU, "Native QMD3 release slot skipped: {}", error);
+#ifdef PS5_NATIVE
+            static std::atomic<unsigned> skipped{0};
+            const auto n = skipped.fetch_add(1, std::memory_order_relaxed) + 1;
+            if (n <= 16 || (n & (n - 1)) == 0)
+                std::fprintf(stderr,
+                             "EDEN_NS2_COMPUTE_QMD_RELEASE_SKIPPED count=%u address=%llx\n",
+                             n, static_cast<unsigned long long>(address));
+#endif
+            return;
+        }
 #ifdef PS5_NATIVE
         static std::atomic<unsigned> refused{0};
         const auto n = refused.fetch_add(1, std::memory_order_relaxed) + 1;
@@ -1834,11 +2539,14 @@ void Puller::CallEngineMultiMethod(DmaPusher& dma_pusher, u32 method, u32 subcha
             UNIMPLEMENTED_MSG("Ampere compute multimethod on non-native channel");
             return;
         }
-        if ((amount && !base_start) || amount > 4096) {
-            // The GPFIFO worker must never acknowledge a malformed native
-            // multiword command as executed. ASSERT_MSG/UNIMPLEMENTED_MSG
-            // may be compiled out in release builds, and returning here
-            // would advance the guest completion fence without a dispatch.
+        // GPFIFO CommandHeader::arg_count is 13 bits (up to 0x1fff words).
+        // A 4096-word cap rejected legal larger C7C0 MME code uploads before
+        // PushCode could validate their actual code-RAM bounds. Keep a hard
+        // packet-size/null-data stop here; the separate macro execution FIFO
+        // and 96-bit code RAM retain their own stricter bounds.
+        constexpr u32 MaxNativeGpMethodWords = (1u << 13) - 1u;
+        if ((amount && !base_start) || amount > MaxNativeGpMethodWords) {
+            // Malformed native submissions must never publish a guest fence.
             dma_pusher.FailNativeSubmission("Native Ampere Compute multiword payload invalid");
         }
         CallNativeCompute(dma_pusher, method,

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <algorithm>
+#include <limits>
 #include <mutex>
 #include <utility>
 
@@ -72,6 +73,9 @@ u64 MultiRangeBufferCache::HashSources(std::span<const MultiRangeSource> sources
     };
     for (const MultiRangeSource& source : sources) {
         mix(u64(source.handle));
+        mix(u64(source.memory));
+        mix(u64(source.memory_offset));
+        mix(u64(source.memory_type));
         mix(u64(source.offset));
         mix(u64(source.size));
     }
@@ -91,9 +95,18 @@ bool MultiRangeBufferCache::CanBindSparse(std::span<const MultiRangeSource> sour
     return use_sparse &&
            std::none_of(sources.begin(), sources.end(),
                         [block = block_size, bits = sparse_memory_type_bits](auto const& e) {
+                            constexpr VkDeviceSize max_offset =
+                                (std::numeric_limits<VkDeviceSize>::max)();
+                            // The allocation offset and the source buffer offset are
+                            // independent 64-bit values. Validate their sum before
+                            // constructing VkSparseMemoryBind::memoryOffset.
+                            if (e.memory == VK_NULL_HANDLE || e.memory_type >= 32 ||
+                                ((bits >> e.memory_type) & 1) == 0 ||
+                                e.memory_offset > max_offset - e.offset) {
+                                return true;
+                            }
                             const VkDeviceSize memory_offset = e.memory_offset + e.offset;
-                            return e.memory == VK_NULL_HANDLE || e.memory_type >= 32 ||
-                                   ((bits >> e.memory_type) & 1) == 0 ||
+                            return e.size > max_offset - memory_offset ||
                                    (memory_offset % block) != 0 || (e.size % block) != 0;
                         });
 }
@@ -209,18 +222,58 @@ void MultiRangeBufferCache::DrainRetired(Scheduler& scheduler) {
 MultiRangeRef MultiRangeBufferCache::Get(const Device& device, Scheduler& scheduler,
                                          MemoryAllocator& memory_allocator, u64 key,
                                          std::span<const MultiRangeSource> sources,
-                                         VkDeviceSize total) {
+                                         VkDeviceSize total, bool require_sparse, bool force_gather) {
     if (sources.empty() || total == 0) {
+        return MultiRangeRef{};
+    }
+    // Reject invalid sources before allocating or recording a gathered copy.
+    VkDeviceSize covered = 0;
+    for (const MultiRangeSource& source : sources) {
+        if (source.handle == VK_NULL_HANDLE || source.size == 0 ||
+            source.size > total - covered ||
+            source.offset > (std::numeric_limits<VkDeviceSize>::max)() - source.size) {
+            return MultiRangeRef{};
+        }
+        covered += source.size;
+    }
+    // The logical binding is an exact concatenation of source ranges.
+    // A trailing hole would expose uninitialized gathered bytes or unbound sparse pages.
+    if (covered != total) {
         return MultiRangeRef{};
     }
     if (!retired.empty()) {
         DrainRetired(scheduler);
     }
+    // A writable SSBO cannot use a gathered copy: it would lose GPU
+    // writes to the original guest pages. Refuse an incompatible sparse
+    // layout before hashing, allocating or evicting cached owners.
+    if ((require_sparse && force_gather) ||
+        (require_sparse && !CanBindSparse(sources))) {
+        return MultiRangeRef{};
+    }
     const u64 geometry = HashSources(sources);
     const u64 content = HashContent(sources);
     const auto it = entries.find(key);
-    if (it != entries.end() && it->second.geometry == geometry && it->second.size == total) {
+    if (it != entries.end() && it->second.geometry == geometry && it->second.size == total &&
+        it->second.indirect_usage == force_gather) {
         Entry& entry = it->second;
+        // An earlier read-only bind may have cached a gather when sparse
+        // creation failed temporarily. Upgrade to a real sparse alias on a
+        // later writable bind. The old gather stays live if CreateSparse
+        // fails, and is retired under the scheduler's GPU tick only AFTER
+        // the replacement has been successfully bound.
+        if (require_sparse && !entry.sparse_handle) {
+            SparseBuffer replacement = CreateSparse(device, scheduler, sources, total);
+            if (!replacement) {
+                return MultiRangeRef{};
+            }
+            RetireEntry(scheduler, entry);
+            entry.sparse_handle = std::move(replacement);
+            entry.address = device.IsBufferDeviceAddressSupported()
+                                ? device.GetLogical().GetBufferDeviceAddress(*entry.sparse_handle)
+                                : 0;
+            entry.dirty = false;
+        }
         if (entry.content != content) {
             entry.content = content;
             entry.dirty = true;
@@ -247,20 +300,35 @@ MultiRangeRef MultiRangeBufferCache::Get(const Device& device, Scheduler& schedu
     Entry entry{};
     entry.geometry = geometry;
     entry.content = content;
+    entry.indirect_usage = force_gather;
     entry.size = total;
-    if (CanBindSparse(sources)) {
-        entry.sparse_handle = CreateSparse(device, scheduler, sources, total);
-        if (entry.sparse_handle) {
-            entry.owners.reserve(sources.size());
-            for (const MultiRangeSource& source : sources) {
-                entry.owners.push_back(source.handle);
-            }
+    // Both sparse aliases and gathered copies must be invalidated when
+    // a source owner is deleted. Otherwise a recycled handle can reuse stale data.
+    entry.owners.reserve(sources.size());
+    for (const MultiRangeSource& source : sources) {
+        if (entry.owners.empty() || entry.owners.back() != source.handle) {
+            entry.owners.push_back(source.handle);
         }
+    }
+    if (!force_gather && CanBindSparse(sources)) {
+        entry.sparse_handle = CreateSparse(device, scheduler, sources, total);
+    }
+    // Sparse device-memory binding can fail even with compatible sources.
+    // The usual gathered fallback is read-only and MUST NOT be allocated or
+    // inserted for a writable descriptor that cannot scatter back.
+    if (require_sparse && !entry.sparse_handle) {
+        return MultiRangeRef{};
     }
     if (!entry.sparse_handle) {
         VkBufferUsageFlags flags = VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
                                    VK_BUFFER_USAGE_TRANSFER_DST_BIT |
                                    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+        if (force_gather) {
+            // Explicitly gathered buffers also back fragmented guest index
+            // streams, which Vulkan consumes at VERTEX_INPUT.
+            flags |= VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
+                     VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
+        }
         if (device.IsBufferDeviceAddressSupported()) {
             flags |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
         }
@@ -276,6 +344,11 @@ MultiRangeRef MultiRangeBufferCache::Get(const Device& device, Scheduler& schedu
         };
         entry.gathered = memory_allocator.CreateBuffer(gather_ci, MemoryUsage::DeviceLocal);
         entry.dirty = true;
+    }
+    // A failed gathered allocation must not query a null buffer address
+    // or insert an invalid entry into the portable reuse cache.
+    if (!entry.sparse_handle && !entry.gathered) {
+        return MultiRangeRef{};
     }
     if (device.IsBufferDeviceAddressSupported()) {
         VkBuffer address_handle = *entry.sparse_handle;

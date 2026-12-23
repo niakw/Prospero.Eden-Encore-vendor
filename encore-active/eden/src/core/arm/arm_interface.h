@@ -4,6 +4,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <span>
 #include <string>
 #include <vector>
@@ -44,6 +45,10 @@ enum class Architecture {
     AArch32,
 };
 
+struct StallGate {
+    std::atomic<u32> stalls{0};
+};
+
 /// Generic ARMv8 CPU interface
 class ArmInterface {
 public:
@@ -55,6 +60,8 @@ public:
 
     // Perform any backend-specific initialization.
     virtual void Initialize() {}
+
+    virtual void RequestStallHalt() {}
 
     // Runs the CPU until an event happens.
     virtual HaltReason RunThread(Kernel::KThread* thread) = 0;

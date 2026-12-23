@@ -19,7 +19,8 @@ assert blob(PINNED)=="4ce1ff6c19c4937855d4460a515aec6a8a1e07e0"
 assert blob(BFS)=="fa5e7572ef99bba3db17154c63f60dddba7a87c6"
 # Preserve the exact historical pruning owner while admitting the reviewed
 # LDG.CG and loaded-pointer provenance deltas. Check the live resolver below.
-historical=ACTIVE.read_bytes()
+from native_msaa_handle_receipt import restore_stage_storage_budget
+historical=restore_stage_storage_budget(ACTIVE.name, ACTIVE.read_text()).encode()
 for current, previous in (
     (b"    const IR::Value value{&*block.PrependNewInst(it, new_opcode, {storage_index, offset},\n"
      b"                                               inst.Flags<u32>())};",
@@ -51,8 +52,8 @@ for needle in (
     assert bfs.count(needle)==1, needle
 for needle in (
     "biased_tracks", "unbiased_tracks", "biased_exhausted", "unbiased_exhausted",
-    "BreadthFirstSearchPruned(value, pred, exhausted, stop_at_memory)",
-    "if (!operand.IsImmediate() && IsGlobalMemory(*operand.InstRecursive())) {",
+    "BreadthFirstSearchPruned(value, pred, exhausted, stop_at_memory_or_bool)",
+    "if (!operand.IsImmediate() &&\n            (IsGlobalMemory(*operand.InstRecursive()) || operand.Type() == IR::Type::U1)) {",
     "cached_track(&nvn_bias, info.biased_tracks, info.biased_exhausted)",
     "cached_track(nullptr, info.unbiased_tracks, info.unbiased_exhausted)",
 ):

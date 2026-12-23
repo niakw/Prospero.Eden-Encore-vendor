@@ -28,6 +28,8 @@ struct MaxwellShaderImage {
     u64 diagnostic_cache_key{};
     // Concrete Shader::Stage index, not merely a cache hash input.
     u32 native_stage{};
+    // Explicit native texture descriptor CBUF, or ~0 when none is required.
+    u32 required_texture_buffer{~0U};
     std::vector<u64> code{};
     [[nodiscard]] bool Ready() const { return status == MaxwellImageStatus::Ready; }
     // Ensure copied/movable images have an intact CFG-executable layout.

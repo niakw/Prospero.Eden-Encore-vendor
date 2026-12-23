@@ -7,6 +7,7 @@
 
 #include <cstring>
 #include <fstream>
+#include <limits>
 #include <optional>
 #include <span>
 
@@ -40,6 +41,17 @@ using Maxwell3D = Engines::Maxwell3D;
 
 namespace {
 
+// Both indexed HLE macro paths pass a 32-bit index extent to DrawManager.
+// A wide guest estimate must saturate at that ABI, never wrap to a short draw.
+constexpr u32 SaturateIndexEstimate(size_t elements) noexcept {
+    constexpr size_t limit = static_cast<size_t>((std::numeric_limits<u32>::max)());
+    return static_cast<u32>(elements > limit ? limit : elements);
+}
+static_assert(SaturateIndexEstimate(size_t{0}) == 0);
+static_assert(SaturateIndexEstimate(size_t{42}) == 42);
+static_assert(SaturateIndexEstimate((std::numeric_limits<size_t>::max)()) ==
+              (std::numeric_limits<u32>::max)());
+
 bool IsTopologySafe(Maxwell3D::Regs::PrimitiveTopology topology) {
     switch (topology) {
     case Maxwell3D::Regs::PrimitiveTopology::Points:
@@ -66,6 +78,9 @@ bool IsTopologySafe(Maxwell3D::Regs::PrimitiveTopology topology) {
 } // Anonymous namespace
 
 void HLE_DrawArraysIndirect::Execute(Core::System& system, Engines::Maxwell3D& maxwell3d, std::span<const u32> parameters, [[maybe_unused]] u32 method) {
+    if (parameters.size() < 5) {
+        return;
+    }
     auto topology = static_cast<Maxwell3D::Regs::PrimitiveTopology>(parameters[0]);
     if (!maxwell3d.AnyParametersDirty() || !IsTopologySafe(topology)) {
         Fallback(system, maxwell3d, parameters);
@@ -95,6 +110,9 @@ void HLE_DrawArraysIndirect::Execute(Core::System& system, Engines::Maxwell3D& m
     }
 }
 void HLE_DrawArraysIndirect::Fallback(Core::System& system, Engines::Maxwell3D& maxwell3d, std::span<const u32> parameters) {
+    if (parameters.size() < 5) {
+        return;
+    }
     SCOPE_EXIT {
         if (extended) {
             maxwell3d.engine_state = Maxwell3D::EngineHint::None;
@@ -125,13 +143,16 @@ void HLE_DrawArraysIndirect::Fallback(Core::System& system, Engines::Maxwell3D& 
 }
 
 void HLE_DrawIndexedIndirect::Execute(Core::System& system, Engines::Maxwell3D& maxwell3d, std::span<const u32> parameters, [[maybe_unused]] u32 method) {
+    if (parameters.size() < 6) {
+        return;
+    }
     auto topology = static_cast<Maxwell3D::Regs::PrimitiveTopology>(parameters[0]);
     if (!maxwell3d.AnyParametersDirty() || !IsTopologySafe(topology)) {
         Fallback(system, maxwell3d, parameters);
         return;
     }
 
-    const u32 estimate = u32(maxwell3d.EstimateIndexBufferSize());
+    const u32 estimate = SaturateIndexEstimate(maxwell3d.EstimateIndexBufferSize());
     const u32 element_base = parameters[4];
     const u32 base_instance = parameters[5];
     maxwell3d.regs.vertex_id_base = element_base;
@@ -163,6 +184,9 @@ void HLE_DrawIndexedIndirect::Execute(Core::System& system, Engines::Maxwell3D& 
     }
 }
 void HLE_DrawIndexedIndirect::Fallback(Core::System& system, Engines::Maxwell3D& maxwell3d, std::span<const u32> parameters) {
+    if (parameters.size() < 6) {
+        return;
+    }
     maxwell3d.RefreshParameters();
     const u32 instance_count = (maxwell3d.GetRegisterValue(0xD1B) & parameters[2]);
     const u32 element_base = parameters[4];
@@ -186,6 +210,10 @@ void HLE_DrawIndexedIndirect::Fallback(Core::System& system, Engines::Maxwell3D&
     }
 }
 void HLE_MultiLayerClear::Execute(Core::System& system, Engines::Maxwell3D& maxwell3d, std::span<const u32> parameters, [[maybe_unused]] u32 method) {
+    // An assertion alone does not protect the parameter read in release builds.
+    if (parameters.size() != 1) {
+        return;
+    }
     maxwell3d.RefreshParameters();
     ASSERT(parameters.size() == 1);
 
@@ -198,6 +226,9 @@ void HLE_MultiLayerClear::Execute(Core::System& system, Engines::Maxwell3D& maxw
     maxwell3d.draw_manager.Clear(maxwell3d, num_layers);
 }
 void HLE_MultiDrawIndexedIndirectCount::Execute(Core::System& system, Engines::Maxwell3D& maxwell3d, std::span<const u32> parameters, [[maybe_unused]] u32 method) {
+    if (parameters.size() < 5) {
+        return;
+    }
     const auto topology = Maxwell3D::Regs::PrimitiveTopology(parameters[2]);
     if (IsTopologySafe(topology)) {
         const u32 start_indirect = parameters[0];
@@ -206,12 +237,30 @@ void HLE_MultiDrawIndexedIndirectCount::Execute(Core::System& system, Engines::M
             // Nothing to do.
             return;
         }
+        // The indirect backend starts DrawID at zero and consumes the first
+        // command address. Nonzero starts require the existing indexed
+        // fallback, which preserves the absolute command index and DrawID.
+        if (start_indirect != 0) {
+            Fallback(system, maxwell3d, parameters);
+            return;
+        }
         const u32 padding = parameters[3]; // padding is in words
-        // size of each indirect segment
-        const u32 indirect_words = 5 + padding;
-        const u32 stride = indirect_words * sizeof(u32);
-        const std::size_t draw_count = end_indirect - start_indirect;
-        const u32 estimate = u32(maxwell3d.EstimateIndexBufferSize());
+        // Both Vulkan's stride and BufferCache's byte span have a 32-bit
+        // ABI. Widen before either addition or multiplication and reject
+        // an unrepresentable command before mutating draw state.
+        const u64 stride = (u64{5} + padding) * sizeof(u32);
+        const u64 draw_count = u64{end_indirect} - start_indirect;
+        constexpr u64 max_indirect_bytes = (std::numeric_limits<u32>::max)();
+        // Only the last complete command must be mapped. Padding between
+        // records is part of the span, but the final record has no trailing
+        // stride requirement (VkDrawIndexedIndirectCommand is five words).
+        constexpr u64 command_bytes = 5 * sizeof(u32);
+        if (stride > max_indirect_bytes ||
+            draw_count - 1 > (max_indirect_bytes - command_bytes) / stride) {
+            return;
+        }
+        const u64 buffer_size = (draw_count - 1) * stride + command_bytes;
+        const u32 estimate = SaturateIndexEstimate(maxwell3d.EstimateIndexBufferSize());
         maxwell3d.dirty.flags[VideoCommon::Dirty::IndexBuffer] = true;
         auto& params = maxwell3d.draw_manager.indirect_state;
         params.is_byte_count = false;
@@ -219,7 +268,7 @@ void HLE_MultiDrawIndexedIndirectCount::Execute(Core::System& system, Engines::M
         params.include_count = true;
         params.count_start_address = maxwell3d.GetMacroAddress(4);
         params.indirect_start_address = maxwell3d.GetMacroAddress(5);
-        params.buffer_size = stride * draw_count;
+        params.buffer_size = buffer_size;
         params.max_draw_counts = draw_count;
         params.stride = stride;
         maxwell3d.dirty.flags[VideoCommon::Dirty::IndexBuffer] = true;
@@ -242,6 +291,9 @@ void HLE_MultiDrawIndexedIndirectCount::Fallback(Core::System& system, Engines::
         maxwell3d.replace_table.clear();
     };
     maxwell3d.RefreshParameters();
+    if (parameters.size() < 5) {
+        return;
+    }
     const u32 start_indirect = parameters[0];
     const u32 end_indirect = parameters[1];
     if (start_indirect >= end_indirect) {
@@ -251,12 +303,22 @@ void HLE_MultiDrawIndexedIndirectCount::Fallback(Core::System& system, Engines::
     const auto topology = Maxwell3D::Regs::PrimitiveTopology(parameters[2]);
     const u32 padding = parameters[3];
     const std::size_t max_draws = parameters[4];
-    const u32 indirect_words = 5 + padding;
+    const u64 indirect_words = u64{5} + padding;
     const std::size_t first_draw = start_indirect;
     const std::size_t effective_draws = end_indirect - start_indirect;
     const std::size_t last_draw = start_indirect + (std::min)(effective_draws, max_draws);
+    if (first_draw == last_draw) {
+        return;
+    }
+    // Five header words followed by five command words and optional
+    // padding. Check the last complete record without multiplying an
+    // unchecked guest index by the guest-supplied word stride.
+    if (parameters.size() < 10 ||
+        last_draw - 1 > (parameters.size() - 10) / indirect_words) {
+        return;
+    }
     for (std::size_t index = first_draw; index < last_draw; index++) {
-        const std::size_t base = index * indirect_words + 5;
+        const std::size_t base = static_cast<std::size_t>(index * indirect_words + 5);
         const u32 base_vertex = parameters[base + 3];
         const u32 base_instance = parameters[base + 4];
         maxwell3d.regs.vertex_id_base = base_vertex;
@@ -270,9 +332,23 @@ void HLE_MultiDrawIndexedIndirectCount::Fallback(Core::System& system, Engines::
     }
 }
 void HLE_DrawIndirectByteCount::Execute(Core::System& system, Engines::Maxwell3D& maxwell3d, std::span<const u32> parameters, [[maybe_unused]] u32 method) {
+    if (parameters.size() < 3) {
+        return;
+    }
     const bool force = maxwell3d.Rasterizer().HasDrawTransformFeedback();
     if (force) {
+        if (parameters[1] == 0) {
+            return;
+        }
         auto topology = Maxwell3D::Regs::PrimitiveTopology(parameters[0] & 0xFFFFU);
+        // Byte-count indirect execution bypasses the index expansion required
+        // by Quads/QuadStrip (and other non-native topologies). Reuse the
+        // existing direct-draw fallback instead of silently dropping them in
+        // the Vulkan rasterizer, before publishing any indirect draw state.
+        if (!IsTopologySafe(topology)) {
+            Fallback(system, maxwell3d, parameters);
+            return;
+        }
         auto& params = maxwell3d.draw_manager.indirect_state;
         params.is_byte_count = true;
         params.is_indexed = false;
@@ -292,12 +368,18 @@ void HLE_DrawIndirectByteCount::Execute(Core::System& system, Engines::Maxwell3D
 }
 void HLE_DrawIndirectByteCount::Fallback(Core::System& system, Engines::Maxwell3D& maxwell3d, std::span<const u32> parameters) {
     maxwell3d.RefreshParameters();
+    if (parameters.size() < 3 || parameters[1] == 0) {
+        return;
+    }
     maxwell3d.regs.draw.begin = parameters[0];
     maxwell3d.regs.draw_auto_stride = parameters[1];
     maxwell3d.regs.draw_auto_byte_count = parameters[2];
     maxwell3d.draw_manager.DrawArray(maxwell3d, maxwell3d.regs.draw.topology, 0, maxwell3d.regs.draw_auto_byte_count / maxwell3d.regs.draw_auto_stride, 0, 1);
 }
 void HLE_C713C83D8F63CCF3::Execute(Core::System& system, Engines::Maxwell3D& maxwell3d, std::span<const u32> parameters, [[maybe_unused]] u32 method) {
+    if (parameters.empty()) {
+        return;
+    }
     maxwell3d.RefreshParameters();
     const u32 offset = (parameters[0] & 0x3FFFFFFF) << 2;
     const u32 address = maxwell3d.regs.shadow_scratch[24];
@@ -308,6 +390,11 @@ void HLE_C713C83D8F63CCF3::Execute(Core::System& system, Engines::Maxwell3D& max
     const_buffer.offset = offset;
 }
 void HLE_D7333D26E0A93EDE::Execute(Core::System& system, Engines::Maxwell3D& maxwell3d, std::span<const u32> parameters, [[maybe_unused]] u32 method) {
+    // Scratch entries [42..46] hold addresses, [47..51] hold sizes.
+    // Index five would read a size as an address (and 0xffffffff is OOB).
+    if (parameters.empty() || parameters[0] >= 5) {
+        return;
+    }
     maxwell3d.RefreshParameters();
     const size_t index = parameters[0];
     const u32 address = maxwell3d.regs.shadow_scratch[42 + index];
@@ -318,14 +405,25 @@ void HLE_D7333D26E0A93EDE::Execute(Core::System& system, Engines::Maxwell3D& max
     const_buffer.address_low = address << 8;
 }
 void HLE_BindShader::Execute(Core::System& system, Engines::Maxwell3D& maxwell3d, std::span<const u32> parameters, [[maybe_unused]] u32 method) {
-    maxwell3d.RefreshParameters();
+    if (parameters.size() < 5) {
+        return;
+    }
     auto& regs = maxwell3d.regs;
     const u32 index = parameters[0];
+    const size_t bind_group_id = parameters[3] & 0x7F;
+    // The guest index selects both a pipeline program and scratch keys.
+    // CBUF bind groups have five stages.
+    if (index >= regs.pipelines.size() ||
+        34 + size_t{index} >= regs.shadow_scratch.size() ||
+        bind_group_id >= Maxwell3D::Regs::MaxShaderStage) {
+        return;
+    }
+    maxwell3d.RefreshParameters();
     if ((parameters[1] - regs.shadow_scratch[28 + index]) == 0) {
         return;
     }
 
-    regs.pipelines[index & 0xF].offset = parameters[2];
+    regs.pipelines[index].offset = parameters[2];
     maxwell3d.dirty.flags[VideoCommon::Dirty::Shaders] = true;
     regs.shadow_scratch[28 + index] = parameters[1];
     regs.shadow_scratch[34 + index] = parameters[2];
@@ -336,12 +434,14 @@ void HLE_BindShader::Execute(Core::System& system, Engines::Maxwell3D& maxwell3d
     const_buffer.address_high = (address >> 24) & 0xFF;
     const_buffer.address_low = address << 8;
 
-    const size_t bind_group_id = parameters[3] & 0x7F;
     auto& bind_group = regs.bind_groups[bind_group_id];
     bind_group.raw_config = 0x11;
     maxwell3d.ProcessCBBind(bind_group_id);
 }
 void HLE_SetRasterBoundingBox::Execute(Core::System& system, Engines::Maxwell3D& maxwell3d, std::span<const u32> parameters, [[maybe_unused]] u32 method) {
+    if (parameters.empty()) {
+        return;
+    }
     maxwell3d.RefreshParameters();
     const u32 raster_mode = parameters[0];
     auto& regs = maxwell3d.regs;
@@ -352,17 +452,42 @@ void HLE_SetRasterBoundingBox::Execute(Core::System& system, Engines::Maxwell3D&
 }
 void HLE_ClearConstBuffer::Execute(Core::System& system, Engines::Maxwell3D& maxwell3d, std::span<const u32> parameters, [[maybe_unused]] u32 method) {
     static constexpr std::array<u32, 0x7000> zeroes{}; //must be bigger than either 7000 or 5F00
+    if (parameters.size() < 3) {
+        return;
+    }
+    // ProcessCBMultiData interprets amount as u32 WORDS. The macro's
+    // third parameter is a count of 16-byte blocks, not u32 words.
+    // Bound both the zero source and the actual target CBUF size.
+    const u64 clear_words = u64{parameters[2]} * 4;
+    if (clear_words > zeroes.size() || clear_words > base_size / sizeof(u32)) {
+        return;
+    }
     maxwell3d.RefreshParameters();
     auto& regs = maxwell3d.regs;
     regs.const_buffer.size = u32(base_size);
     regs.const_buffer.address_high = parameters[0];
     regs.const_buffer.address_low = parameters[1];
     regs.const_buffer.offset = 0;
-    maxwell3d.ProcessCBMultiData(zeroes.data(), parameters[2] * 4);
+    maxwell3d.ProcessCBMultiData(zeroes.data(), static_cast<u32>(clear_words));
 }
 void HLE_ClearMemory::Execute(Core::System& system, Engines::Maxwell3D& maxwell3d, std::span<const u32> parameters, [[maybe_unused]] u32 method) {
+    if (parameters.size() < 3) {
+        return;
+    }
+    // EngineUpload::State::ProcessExec rejects empty uploads and any transfer
+    // above its 64 MiB staging limit. Enforce that same contract BEFORE
+    // allocating the macro's zero source (otherwise malformed guest sizes
+    // could reserve ~1 GiB for an upload the engine will discard).
+    constexpr u32 MaxInlineUploadBytes = 64U << 20;
+    const u32 upload_bytes = parameters[2];
+    if (upload_bytes == 0 || upload_bytes > MaxInlineUploadBytes) {
+        return;
+    }
+    // ProcessData consumes full u32 words but clips the final packet to the
+    // requested byte length. Round UP so a 1..3-byte tail is also zeroed.
+    const u32 needed_memory =
+        (upload_bytes / sizeof(u32)) + u32{upload_bytes % sizeof(u32) != 0};
     maxwell3d.RefreshParameters();
-    const u32 needed_memory = parameters[2] / sizeof(u32);
     if (needed_memory > zero_memory.size()) {
         zero_memory.resize(needed_memory, 0);
     }
@@ -375,6 +500,9 @@ void HLE_ClearMemory::Execute(Core::System& system, Engines::Maxwell3D& maxwell3
     maxwell3d.CallMultiMethod(system, size_t(MAXWELL3D_REG_INDEX(inline_data)), zero_memory.data(), needed_memory, needed_memory);
 }
 void HLE_TransformFeedbackSetup::Execute(Core::System& system, Engines::Maxwell3D& maxwell3d, std::span<const u32> parameters, [[maybe_unused]] u32 method) {
+    if (parameters.size() < 2) {
+        return;
+    }
     maxwell3d.RefreshParameters();
     auto& regs = maxwell3d.regs;
     regs.transform_feedback_enabled = 1;
@@ -421,6 +549,9 @@ void HLE_TransformFeedbackSetup::Execute(Core::System& system, Engines::Maxwell3
 
 void MacroInterpreterImpl::Execute(Core::System& system, Engines::Maxwell3D& maxwell3d, std::span<const u32> params, u32 method) {
     Reset();
+    if (params.empty()) {
+        return;
+    }
 
     registers[1] = params[0];
     parameters.resize(params.size());
@@ -432,8 +563,10 @@ void MacroInterpreterImpl::Execute(Core::System& system, Engines::Maxwell3D& max
         keep_executing = Step(system, maxwell3d, false);
     }
 
-    // Assert the the macro used all the input parameters
-    ASSERT(next_parameter_index == parameters.size());
+    // Well-formed macros must consume the complete argument stream. A
+    // malformed code or exhausted argument stream aborts via the PC sentinel.
+    ASSERT(pc == (std::numeric_limits<u32>::max)() ||
+           next_parameter_index == parameters.size());
 }
 
 /// Resets the execution engine state, zeroing registers, etc.
@@ -453,6 +586,12 @@ void MacroInterpreterImpl::Reset() {
 /// the interpreter should keep running.
 /// @param is_delay_slot Whether the current step is being executed due to a delay slot in a previous instruction.
 bool MacroInterpreterImpl::Step(Core::System& system, Engines::Maxwell3D& maxwell3d, bool is_delay_slot) {
+    // MME code is guest-provided. An ASSERT alone cannot prevent an opcode
+    // read outside the uploaded program on release PS5 builds.
+    if ((pc % sizeof(u32)) != 0 || static_cast<size_t>(pc / sizeof(u32)) >= code.size()) {
+        pc = (std::numeric_limits<u32>::max)();
+        return false;
+    }
     u32 base_address = pc;
 
     Macro::Opcode opcode = GetOpcode();
@@ -504,7 +643,15 @@ bool MacroInterpreterImpl::Step(Core::System& system, Engines::Maxwell3D& maxwel
         break;
     }
     case Macro::Operation::Read: {
-        u32 result = Read(maxwell3d, GetRegister(opcode.src_a) + opcode.immediate);
+        const u32 method = GetRegister(opcode.src_a) + opcode.immediate;
+        // The helper's register assertion is not active in release builds.
+        // Abort before indexing the Maxwell register array or publishing a
+        // fabricated result from invalid guest MME code.
+        if (method >= Engines::Maxwell3D::Regs::NUM_REGS) {
+            pc = (std::numeric_limits<u32>::max)();
+            return false;
+        }
+        u32 result = Read(maxwell3d, method);
         ProcessResult(system, maxwell3d, opcode.result_operation, opcode.dst, result);
         break;
     }
@@ -537,9 +684,8 @@ bool MacroInterpreterImpl::Step(Core::System& system, Engines::Maxwell3D& maxwel
         Step(system, maxwell3d, true);
         return false;
     }
-    return true;
+    return pc != (std::numeric_limits<u32>::max)();
 }
-
 /// Calculates the result of an ALU operation. src_a OP src_b;
 u32 MacroInterpreterImpl::GetALUResult(Macro::ALUOperation operation, u32 src_a, u32 src_b) {
     switch (operation) {
@@ -663,6 +809,11 @@ void MacroInterpreterImpl::SetRegister(u32 register_id, u32 value) {
 
 /// Calls a GPU Engine method with the input parameter.
 void MacroInterpreterImpl::Send(Core::System& system, Engines::Maxwell3D& maxwell3d, u32 value) {
+    // A previous FetchParameter failure must never send a fabricated zero
+    // or other partially derived value to guest GPU engine methods.
+    if (pc == (std::numeric_limits<u32>::max)()) {
+        return;
+    }
     maxwell3d.CallMethod(system, method_address.address, value, true);
     // Increment the method address by the method increment.
     method_address.address.Assign(method_address.address.Value() + method_address.increment.Value());
@@ -675,7 +826,13 @@ u32 MacroInterpreterImpl::Read(Engines::Maxwell3D& maxwell3d, u32 method) const 
 
 /// Returns the next parameter in the parameter queue.
 u32 MacroInterpreterImpl::FetchParameter() {
-    ASSERT(next_parameter_index < parameters.size());
+    // The guest may provide fewer parameters than its MME program consumes.
+    // Abort the interpreter instead of reading beyond the parameter vector.
+    // Step and Send recognize this invalid PC sentinel before the next write.
+    if (next_parameter_index >= parameters.size()) {
+        pc = (std::numeric_limits<u32>::max)();
+        return 0;
+    }
     return parameters[next_parameter_index++];
 }
 
@@ -772,6 +929,11 @@ struct MacroJITx64Impl final : public Xbyak::CodeGenerator, public DynamicCached
 
 void MacroJITx64Impl::Execute(Core::System& system, Engines::Maxwell3D& maxwell3d, std::span<const u32> parameters, u32 method) {
     ASSERT_OR_EXECUTE(program != nullptr, { return; });
+    // Avoid null pointer arithmetic for an empty guest parameter packet.
+    // The JIT prologue otherwise tries to fetch its first word regardless.
+    if (parameters.empty()) {
+        return;
+    }
     JITState state{};
     state.maxwell3d = &maxwell3d;
     state.system = &system;
@@ -992,13 +1154,18 @@ void MacroJITx64Impl::Compile_Read(Core::System& system, Macro::Opcode opcode) {
         }
     }
 
-    // Equivalent to Engines::Maxwell3D::GetRegisterValue:
+    // Validate the guest register index in ALL JIT configurations. The
+    // old check only ran when enable_asserts was true (normally false);
+    // the following indexed load could read beyond Maxwell's register bank.
+    cmp(RESULT, static_cast<u32>(Engines::Maxwell3D::Regs::NUM_REGS));
     if (optimizer.enable_asserts) {
         Xbyak::Label pass_range_check;
-        cmp(RESULT, static_cast<u32>(Engines::Maxwell3D::Regs::NUM_REGS));
         jb(pass_range_check);
         int3();
+        jmp(end_of_code, T_NEAR);
         L(pass_range_check);
+    } else {
+        jae(end_of_code, T_NEAR);
     }
     mov(rax, qword[STATE + offsetof(JITState, maxwell3d)]);
     mov(RESULT, dword[rax + offsetof(Engines::Maxwell3D, regs) + offsetof(Engines::Maxwell3D::Regs, reg_array) + RESULT.cvt64() * sizeof(u32)]);
@@ -1046,6 +1213,14 @@ void MacroJITx64Impl::Compile_Send(Core::System& system, Xbyak::Reg32 value) {
 void MacroJITx64Impl::Compile_Branch(Macro::Opcode opcode) {
     ASSERT(!is_delay_slot && "Executing a branch in a delay slot is not valid");
     const s32 jump_address = s32(pc) + s32(opcode.GetBranchTarget() / sizeof(s32));
+    // The target may be negative or outside uploaded guest code. Point
+    // TAKEN invalid branches to the existing end-of-code label, preserving
+    // normal fall-through when the condition is false.
+    const size_t target_index =
+        jump_address < 0 ? labels.size() : static_cast<size_t>(jump_address);
+    Xbyak::Label& target_label =
+        target_index < code.size() && target_index < labels.size()
+            ? labels[target_index] : end_of_code;
 
     Xbyak::Label end;
     auto value = Compile_GetRegister(opcode.src_a, eax);
@@ -1062,7 +1237,7 @@ void MacroJITx64Impl::Compile_Branch(Macro::Opcode opcode) {
 
         if (opcode.branch_annul) {
             xor_(BRANCH_HOLDER, BRANCH_HOLDER);
-            jmp(labels[jump_address], T_NEAR);
+            jmp(target_label, T_NEAR);
         } else {
             Xbyak::Label handle_post_exit{};
             Xbyak::Label skip{};
@@ -1070,7 +1245,7 @@ void MacroJITx64Impl::Compile_Branch(Macro::Opcode opcode) {
 
             L(handle_post_exit);
             xor_(BRANCH_HOLDER, BRANCH_HOLDER);
-            jmp(labels[jump_address], T_NEAR);
+            jmp(target_label, T_NEAR);
 
             L(skip);
             mov(BRANCH_HOLDER, handle_post_exit);
@@ -1079,10 +1254,10 @@ void MacroJITx64Impl::Compile_Branch(Macro::Opcode opcode) {
     } else {
         switch (opcode.branch_condition) {
         case Macro::BranchCondition::Zero:
-            je(labels[jump_address], T_NEAR);
+            je(target_label, T_NEAR);
             break;
         case Macro::BranchCondition::NotZero:
-            jne(labels[jump_address], T_NEAR);
+            jne(target_label, T_NEAR);
             break;
         }
     }
@@ -1208,8 +1383,15 @@ bool MacroJITx64Impl::Compile_NextInstruction(Core::System& system) {
             mov(rax, end_of_code);
             test(BRANCH_HOLDER, BRANCH_HOLDER);
             cmove(BRANCH_HOLDER, rax);
-            // Jump to next instruction to skip delay slot check
-            je(labels[pc + 1], T_NEAR);
+            // An exit on the final guest opcode has no delay slot.
+            // Never reference an unbound labels[code.size()] during JIT
+            // linking; finish the program instead.
+            if (static_cast<size_t>(pc) + 1 < code.size() &&
+                static_cast<size_t>(pc) + 1 < labels.size()) {
+                je(labels[pc + 1], T_NEAR);
+            } else {
+                je(end_of_code, T_NEAR);
+            }
         } else {
             // TODO(ogniK): Optimize delay slot branching
             Xbyak::Label no_delay_slot{};
@@ -1248,6 +1430,10 @@ Xbyak::Reg32 MacroJITx64Impl::Compile_FetchParameter() {
     mov(Common::X64::ABI_PARAM2, MAX_PARAMETER);
     Common::X64::CallFarFunction(*this, &MacroJIT_ErrorThunk);
     Common::X64::ABI_PopRegistersAndAdjustStack(*this, PersistentCallerSavedRegs(), 0);
+    // Logging is not a guard: the old path fell through and dereferenced
+    // PARAMETERS even when PARAMETERS >= MAX_PARAMETER. Leave the generated
+    // program after restoring all caller-saved registers.
+    jmp(end_of_code, T_NEAR);
     L(parameter_ok);
     mov(eax, dword[PARAMETERS]);
     add(PARAMETERS, sizeof(u32));
@@ -1438,7 +1624,10 @@ void MacroEngine::Execute(Core::System& system, Engines::Maxwell3D& maxwell3d, u
 
 AnyCachedMacro MacroEngine::Compile(Core::System& system, Engines::Maxwell3D& maxwell3d, std::span<const u32> code) {
 #ifdef ARCHITECTURE_x86_64
-    if (!is_interpreted)
+    // Native x64 uses fixed-capacity labels/delay slots. Oversized guest
+    // programs must use the existing interpreter, not index beyond the JIT
+    // arrays while emitting code.
+    if (!is_interpreted && code.size() <= MAX_CODE_SIZE)
         return std::make_unique<MacroJITx64Impl>(system, code);
 #endif
     return MacroInterpreterImpl(code);

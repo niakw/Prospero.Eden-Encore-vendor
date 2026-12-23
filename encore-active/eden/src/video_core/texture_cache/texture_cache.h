@@ -11,6 +11,8 @@
 #include <cstdint>
 #include <exception>
 #include <new>
+#include <mutex>
+#include <stdexcept>
 #include <iterator>
 #include <limits>
 #include <span>
@@ -24,6 +26,7 @@
 #include <boost/container/small_vector.hpp>
 
 #include "common/alignment.h"
+#include "common/logging.h"
 #include "common/scope_exit.h"
 #include "common/settings.h"
 #include "common/slot_vector.h"
@@ -79,6 +82,28 @@ using VideoCore::Surface::GetFormatType;
 using VideoCore::Surface::PixelFormat;
 using VideoCore::Surface::SurfaceType;
 using namespace Common::Literals;
+
+// Use the actual dense Vulkan ASTC allocation rather than inferring it from
+// padded guest bytes and the current recompression setting. Keep the existing
+// estimate for other formats/backends and separately tracked scaled images.
+template <typename Image>
+[[nodiscard]] u64 UnscaledImageMemoryBytes(const Image& image) {
+    if constexpr (requires { image.OriginalAllocationSize(); }) {
+        if (IsPixelFormatASTC(image.info.format) &&
+            True(image.flags & (ImageFlagBits::AcceleratedUpload | ImageFlagBits::Converted))) {
+            if (const u64 allocated = image.OriginalAllocationSize(); allocated != 0) {
+                return allocated;
+            }
+        }
+    }
+    u64 tentative_size = (std::max)(image.guest_size_bytes, image.unswizzled_size_bytes);
+    if ((IsPixelFormatASTC(image.info.format) &&
+         True(image.flags & ImageFlagBits::AcceleratedUpload)) ||
+        True(image.flags & ImageFlagBits::Converted)) {
+        tentative_size = TranscodedAstcSize(tentative_size, image.info.format);
+    }
+    return Common::AlignUp(tentative_size, 1024);
+}
 
 template <class P>
 TextureCache<P>::TextureCache(Runtime& runtime_, Tegra::MaxwellDeviceMemoryManager& device_memory_)
@@ -241,13 +266,7 @@ void TextureCache<P>::RunGarbageCollector() {
                 --remaining;
                 candidates.push_back(id);
                 capacity += rounded;
-                u64 reclaimed = (std::max)(image.guest_size_bytes, image.unswizzled_size_bytes);
-                if ((IsPixelFormatASTC(image.info.format) &&
-                     True(image.flags & ImageFlagBits::AcceleratedUpload)) ||
-                    True(image.flags & ImageFlagBits::Converted)) {
-                    reclaimed = TranscodedAstcSize(reclaimed, image.info.format);
-                }
-                reclaimed = Common::AlignUp(reclaimed, 1024);
+                const u64 reclaimed = UnscaledImageMemoryBytes(image);
                 projected_usage -= (std::min)(projected_usage, reclaimed);
                 return projected_usage < stop_usage;
             });
@@ -819,6 +838,15 @@ bool TextureCache<P>::RescaleRenderTargets() {
             BindRenderTarget(&render_targets.depth_buffer_id, FindDepthBuffer());
         }
         check_rescale(render_targets.depth_buffer_id, tmp_depth_image);
+        // A square depth target with no color target is a shadow map. Scaling it does not sharpen
+        // the picture: it multiplies the map by the square of the resolution, and the sun map
+        // (12288x12288) then samples as if it still had the guest size, so its edge sits at the
+        // middle of the screen. A full-screen depth prepass is not square, so it still scales.
+        if (can_rescale && tmp_depth_image != CORRUPT_ID &&
+            std::ranges::all_of(tmp_color_images, [](ImageId id) { return id == CORRUPT_ID; })) {
+            const Extent3D& size = slot_images[tmp_depth_image].info.size;
+            can_rescale = size.width != size.height;
+        }
 
         if (can_rescale) {
             rescaled = any_rescaled || scale_rating >= 2;
@@ -963,13 +991,16 @@ void TextureCache<P>::UpdateRenderTargets(bool is_clear, u32 clear_layers) {
 }
 
 template <class P>
-typename P::Framebuffer* TextureCache<P>::GetFramebuffer() {
-    if (last_framebuffer_id && last_framebuffer_serial == render_targets_serial) {
+typename P::Framebuffer* TextureCache<P>::GetFramebuffer(u8 color_slots) {
+    if (last_framebuffer_id && last_framebuffer_serial == render_targets_serial &&
+        last_framebuffer_color_slots == color_slots) {
         return &slot_framebuffers[last_framebuffer_id];
     }
-    const FramebufferId framebuffer_id = GetFramebufferId(render_targets);
+    const FramebufferId framebuffer_id =
+        GetFramebufferId(render_targets.WithColorSlots(color_slots));
     last_framebuffer_id = framebuffer_id;
     last_framebuffer_serial = render_targets_serial;
+    last_framebuffer_color_slots = color_slots;
     return &slot_framebuffers[framebuffer_id];
 }
 
@@ -1167,8 +1198,10 @@ ImageViewId TextureCache<P>::VisitImageView(u32 index, bool compute) {
     auto const map_index = index | (compute ? Common::SlotId::TAGGED_VALUE : 0);
     // Is new (on the tegra engine side)?
     auto const [descriptor, is_new] = table.Read(*gpu_memory, index);
-#ifdef PS5_NATIVE
+#if defined(PS5_NATIVE) || defined(EDEN_NS2_GPU_RANGE_BATCH)
     // A GPU remap can retire an image without changing the TIC bytes.
+    // Revalidate cached NULL/remapped descriptors on the canonical Linux Vulkan
+    // graph too: its NS2 GMMU may map a TIC's image after its first lookup.
     // Only check valid cached views; never reuse a remapped backing image.
     const auto is_remapped_view = [this](ImageViewId id) {
         if (id == NULL_IMAGE_VIEW_ID) {
@@ -1183,7 +1216,7 @@ ImageViewId TextureCache<P>::VisitImageView(u32 index, bool compute) {
         if (IsValidEntry(*gpu_memory, descriptor)) {
             // Is new (registered view) on the texture cache side?
             const auto [pair, is_new_tc] = channel_state->image_views.try_emplace(descriptor);
-#ifdef PS5_NATIVE
+#if defined(PS5_NATIVE) || defined(EDEN_NS2_GPU_RANGE_BATCH)
             // The descriptor may be new to this slot but share a cached NULL
             // view with another slot whose first creation failed transiently.
             if (is_new_tc || pair->second == NULL_IMAGE_VIEW_ID ||
@@ -1200,7 +1233,7 @@ ImageViewId TextureCache<P>::VisitImageView(u32 index, bool compute) {
         return NULL_IMAGE_VIEW_ID;
     }
     auto const it = channel_state->image_view_ids.find(map_index);
-#ifdef PS5_NATIVE
+#if defined(PS5_NATIVE) || defined(EDEN_NS2_GPU_RANGE_BATCH)
     // A null image-view lookup was cached when the TIC had no valid GPU
     // backing. Remapping a GPU virtual address does NOT rewrite the TIC bytes,
     // so DescriptorTable::Read returns is_new=false forever and the texture
@@ -1263,7 +1296,7 @@ void TextureCache<P>::WriteMemory(DAddr cpu_addr, size_t size) {
 #ifdef EDEN_NS2_ASTC_CACHE_BRIDGE
     ForEachImageInRegion(cpu_addr, size, [this, cpu_addr, size](ImageId image_id, Image& image) {
         if (image.ns2_astc_dirty) {
-            if (image.ns2_astc_dirty->MarkWrite(cpu_addr, size)) {
+            if (Ns2AstcEligible(image) && image.ns2_astc_dirty->MarkWrite(cpu_addr, size)) {
                 image.flags |= ImageFlagBits::CpuModified;
                 return;
             }
@@ -1355,7 +1388,7 @@ void TextureCache<P>::WriteDmaCopy(
         }
 #ifdef EDEN_NS2_ASTC_CACHE_BRIDGE
         if (image.ns2_astc_dirty) {
-            if (image.ns2_astc_dirty->MarkWrite(*dest, size)) {
+            if (Ns2AstcEligible(image) && image.ns2_astc_dirty->MarkWrite(*dest, size)) {
                 image.flags |= ImageFlagBits::CpuModified;
                 return;
             }
@@ -1697,7 +1730,7 @@ bool TextureCache<P>::BlitImage(const Tegra::Engines::Fermi2D::Surface& dst,
                     image.slice_offsets.size() != image.slice_subresources.size()) {
                     return false;
                 }
-                const auto it = std::ranges::find(image.slice_offsets, static_cast<u32>(relative));
+                const auto it = std::ranges::find(image.slice_offsets, relative);
                 if (it == image.slice_offsets.end()) {
                     return false;
                 }
@@ -1883,8 +1916,7 @@ bool TextureCache<P>::BlitImage(const Tegra::Engines::Fermi2D::Surface& dst,
                         image.slice_offsets.size() != image.slice_subresources.size()) {
                         return false;
                     }
-                    const auto it =
-                        std::ranges::find(image.slice_offsets, static_cast<u32>(relative));
+                    const auto it = std::ranges::find(image.slice_offsets, relative);
                     if (it == image.slice_offsets.end()) {
                         return false;
                     }
@@ -1995,6 +2027,15 @@ bool TextureCache<P>::BlitImage(const Tegra::Engines::Fermi2D::Surface& dst,
     const ImageId dst_id = images.dst_id;
     const ImageId src_id = images.src_id;
 
+    // Resolve both guest addresses before marking the destination modified or
+    // creating framebuffers. A missing subresource must use the existing
+    // Fermi2D software fallback instead of throwing on the GPU worker.
+    const auto src_base = slot_images[src_id].TryFindBase(src.Address());
+    const auto dst_base = slot_images[dst_id].TryFindBase(dst.Address());
+    if (!src_base || !dst_base) {
+        return false;
+    }
+
     PrepareImage(src_id, false, false);
     PrepareImage(dst_id, true, false);
 
@@ -2037,8 +2078,7 @@ bool TextureCache<P>::BlitImage(const Tegra::Engines::Fermi2D::Surface& dst,
     };
 
     // TODO: Deduplicate
-    const std::optional src_base = src_image.TryFindBase(src.Address());
-    const SubresourceRange src_range{.base = src_base.value(), .extent = {1, 1}};
+    const SubresourceRange src_range{.base = *src_base, .extent = {1, 1}};
     const ImageViewInfo src_view_info(ImageViewType::e2D, images.src_format, src_range);
     const auto [src_framebuffer_id, src_view_id] = RenderTargetFromImage(src_id, src_view_info);
     const auto [src_samples_x, src_samples_y] = SamplesLog2(src_image.info.num_samples);
@@ -2050,8 +2090,7 @@ bool TextureCache<P>::BlitImage(const Tegra::Engines::Fermi2D::Surface& dst,
         scale_region(src_region);
     }
 
-    const std::optional dst_base = dst_image.TryFindBase(dst.Address());
-    const SubresourceRange dst_range{.base = dst_base.value(), .extent = {1, 1}};
+    const SubresourceRange dst_range{.base = *dst_base, .extent = {1, 1}};
     const ImageViewInfo dst_view_info(ImageViewType::e2D, images.dst_format, dst_range);
     const auto [dst_framebuffer_id, dst_view_id] = RenderTargetFromImage(dst_id, dst_view_info);
     const auto [dst_samples_x, dst_samples_y] = SamplesLog2(dst_image.info.num_samples);
@@ -2134,6 +2173,10 @@ std::pair<typename P::ImageView*, bool> TextureCache<P>::TryFindFramebufferImage
             return PixelFormat::R5G6B5_UNORM;
         case Service::android::PixelFormat::Bgra8888:
             return PixelFormat::B8G8R8A8_UNORM;
+        case Service::android::PixelFormat::Rgba1010102:
+            return PixelFormat::A2B10G10R10_UNORM;
+        case Service::android::PixelFormat::RgbaFp16:
+            return PixelFormat::R16G16B16A16_FLOAT;
         default:
             return PixelFormat::A8B8G8R8_UNORM;
         }
@@ -2499,13 +2542,13 @@ std::pair<typename TextureCache<P>::Image*, BufferImageCopy> TextureCache<P>::Dm
     const Tegra::DMA::ImageOperand& image_operand, ImageId image_id, bool modifies_image) {
     const auto [level, base] = PrepareDmaImage(image_id, image_operand.address, modifies_image);
     auto* image = &slot_images[image_id];
-    const u32 buffer_size = static_cast<u32>(buffer_operand.pitch * buffer_operand.height);
+    const size_t buffer_size = static_cast<size_t>(buffer_operand.SizeBytes());
     const u32 bpp = VideoCore::Surface::BytesPerBlock(image->info.format);
     const auto convert = [old_bpp = image_operand.bytes_per_pixel, bpp](u32 value) {
         return (old_bpp * value) / bpp;
     };
-    const u32 base_x = convert(image_operand.params.origin.x.Value());
-    const u32 base_y = image_operand.params.origin.y.Value();
+    const u32 base_x = convert(image_operand.OriginX());
+    const u32 base_y = image_operand.OriginY();
     const u32 length_x = convert(copy_info.length_x);
     const u32 length_y = copy_info.length_y;
 
@@ -2604,15 +2647,18 @@ void TextureCache<P>::RefreshContents(Image& image, ImageId image_id) {
         return;
     }
 
-#ifdef PS5_NATIVE
     // An older decode still owns the image. Preserve the newer guest
     // revision until its owner retires, otherwise HUD/texture pixels go stale.
     if (True(image.flags & ImageFlagBits::IsDecoding)) {
         return;
     }
+#ifdef PS5_NATIVE
+    // Restore the existing sampled F07 texture-CPU refresh phase on the
+    // shipping owner. Quiet frames take no clock reading.
+    ::Eden::Performance::CachePhaseTimer upload_phase{
+        ::Eden::Performance::CachePhase::TextureCpuRefresh};
 #endif
     image.flags &= ~ImageFlagBits::CpuModified;
-#ifdef PS5_NATIVE
     bool upload_completed = false;
     SCOPE_EXIT {
         if (!upload_completed) {
@@ -2622,7 +2668,6 @@ void TextureCache<P>::RefreshContents(Image& image, ImageId image_id) {
             image.flags |= ImageFlagBits::CpuModified;
         }
     };
-#endif
 
 #ifdef EDEN_NS2_ASTC_CACHE_BRIDGE
     if (image.ns2_astc_dirty && Ns2AstcEligible(image)) {
@@ -2631,9 +2676,7 @@ void TextureCache<P>::RefreshContents(Image& image, ImageId image_id) {
                 if (False(image.flags & ImageFlagBits::Tracked))
                     TrackImage(image, image_id);
                 runtime.InsertUploadMemoryBarrier();
-#ifdef PS5_NATIVE
                 upload_completed = true;
-#endif
                 return;
             }
         } catch (...) {
@@ -2650,16 +2693,12 @@ void TextureCache<P>::RefreshContents(Image& image, ImageId image_id) {
     if (image.info.num_samples > 1 && !runtime.CanUploadMSAA()) {
         LOG_WARNING(HW_GPU, "MSAA image uploads are not implemented");
         runtime.TransitionImageLayout(image);
-#ifdef PS5_NATIVE
         upload_completed = true;
-#endif
         return;
     }
     if (True(image.flags & ImageFlagBits::AsynchronousDecode)) {
         QueueAsyncDecode(image, image_id);
-#ifdef PS5_NATIVE
         upload_completed = true;
-#endif
         return;
     }
 
@@ -2668,6 +2707,13 @@ void TextureCache<P>::RefreshContents(Image& image, ImageId image_id) {
     if (gpu_unswizzle_enabled &&
 #ifdef PS5_NATIVE
         swizzle_chunk_size != 0 && swizzle_slices_per_batch != 0 &&
+        False(image.flags & ImageFlagBits::Converted) &&
+        [&] {
+            if constexpr (requires { runtime.CanAccelerateBcn3D(); }) {
+                return runtime.CanAccelerateBcn3D();
+            }
+            return false;
+        }() &&
 #endif
         IsPixelFormatBCn(image.info.format) &&
         image.info.type == ImageType::e3D &&
@@ -2677,41 +2723,101 @@ void TextureCache<P>::RefreshContents(Image& image, ImageId image_id) {
         False(image.flags & ImageFlagBits::GpuModified)) {
 
         QueueAsyncUnswizzle(image, image_id);
-#ifdef PS5_NATIVE
         upload_completed = true;
-#endif
         return;
     }
-#ifdef PS5_NATIVE
     try {
+#ifdef EDEN_NS2_ASTC_CACHE_BRIDGE
+        bool bounded_astc_upload = false;
+        if constexpr (requires { &Runtime::AccelerateImageUploadLayers; }) {
+            // Large dense ASTC arrays already use the native grouped decoder.
+            // Bound the *allocation* as well as dispatches, without dropping mips.
+            constexpr u64 batch_budget = u64{64} << 20;
+            if (Ns2AstcEligible(image) && image.guest_size_bytes > batch_budget &&
+                image.gpu_addr <= (std::numeric_limits<u64>::max)() - image.guest_size_bytes) {
+                const u32 layers = static_cast<u32>(image.info.resources.layers);
+                const u64 stride = image.info.layer_stride;
+                const u32 per_batch = static_cast<u32>(batch_budget / stride);
+                const auto swizzles = FullUploadSwizzles(image.info);
+                const auto revision = image.modification_tick;
+                const auto still_current = [&] {
+                    return Ns2AstcEligible(image) && False(image.flags & ImageFlagBits::CpuModified) &&
+                           image.modification_tick == revision;
+                };
+                for (u32 first = 0; first < layers;) {
+                    const u32 count = (std::min)(per_batch, layers - first);
+                    const size_t bytes = static_cast<size_t>(stride * count);
+                    auto staging = runtime.UploadStagingBuffer(bytes);
+                    if (!staging.buffer || staging.mapped_span.size_bytes() < bytes || !still_current()) {
+                        return;
+                    }
+                    gpu_memory->ReadBlock(image.gpu_addr + stride * first, staging.mapped_span.data(),
+                                          bytes, VideoCommon::CacheType::NoTextureCache);
+                    if (!still_current()) return;
+                    runtime.AccelerateImageUpload(image, staging, FixSmallVectorADL(swizzles), first,
+                                                  count, gpu_memory->UsesNativeTiling());
+                    // A submitted batch still owns its staging bytes. Retire it
+                    // before allocating the next one, including the final batch.
+                    runtime.Finish();
+                    if (!still_current()) return;
+                    first += count;
+                }
+                bounded_astc_upload = true;
+            }
+        }
+        if (!bounded_astc_upload)
+#endif
+        {
         const size_t upload_size = MapSizeBytes(image);
+#ifdef PS5_NATIVE
+        ::Eden::Performance::CachePhaseTimer staging_phase{
+            ::Eden::Performance::CachePhase::TextureUploadStaging};
+#endif
         auto staging = runtime.UploadStagingBuffer(upload_size);
+#ifdef PS5_NATIVE
+        staging_phase.Stop();
+#endif
         if (!staging.buffer || staging.mapped_span.size_bytes() < upload_size) {
             return; // Dirty state and tracking restored by the scope guard.
         }
-#else
-    auto staging = runtime.UploadStagingBuffer(MapSizeBytes(image));
-#endif
-    UploadImageContents(image, staging);
-    runtime.InsertUploadMemoryBarrier();
 #ifdef PS5_NATIVE
+        ::Eden::Performance::CachePhaseTimer contents_phase{
+            ::Eden::Performance::CachePhase::TextureUploadContents};
+#endif
+        UploadImageContents(image, staging);
+#ifdef PS5_NATIVE
+        contents_phase.Stop();
+#endif
+        }
+#ifdef PS5_NATIVE
+        ::Eden::Performance::CachePhaseTimer barrier_phase{
+            ::Eden::Performance::CachePhase::TextureUploadBarrier};
+#endif
+        runtime.InsertUploadMemoryBarrier();
+#ifdef PS5_NATIVE
+        barrier_phase.Stop();
+#endif
     } catch (const std::bad_alloc&) {
         // Transient memory pressure is retryable; never advertise stale pixels.
         return;
     }
-#endif
 #ifdef EDEN_NS2_ASTC_CACHE_BRIDGE
-    if (Ns2AstcEligible(image)) {
-        image.ns2_astc_dirty.emplace(
-            image.cpu_addr, image.guest_size_bytes, image.info.layer_stride,
-            static_cast<u32>(image.info.resources.layers), 0, u64{64} << 20);
-        if (!image.ns2_astc_dirty->ResetAfterFullUpload())
+    // A reentrant guest write during full staging leaves CpuModified set.
+    // Do not seed a clean layer history for that newer guest revision.
+    if (False(image.flags & ImageFlagBits::CpuModified) && Ns2AstcEligible(image)) {
+        try {
+            image.ns2_astc_dirty.emplace(
+                image.cpu_addr, image.guest_size_bytes, image.info.layer_stride,
+                static_cast<u32>(image.info.resources.layers), 0, u64{64} << 20);
+            if (!image.ns2_astc_dirty->ResetAfterFullUpload())
+                image.ns2_astc_dirty.reset();
+        } catch (const std::bad_alloc&) {
+            // Layer tracking is optional metadata; pixels already uploaded.
             image.ns2_astc_dirty.reset();
+        }
     }
 #endif
-#ifdef PS5_NATIVE
     upload_completed = true;
-#endif
 }
 
 #ifdef EDEN_NS2_ASTC_CACHE_BRIDGE
@@ -2727,18 +2833,18 @@ void TextureCache<P>::UploadImageContents(Image& image, StagingBuffer& staging) 
     const GPUVAddr gpu_addr = image.gpu_addr;
 
     if (True(image.flags & ImageFlagBits::AcceleratedUpload)) {
-#ifdef PS5_NATIVE
-        // A pooled staging buffer may be power-of-two rounded and expose
-        // more mapped bytes than the image requested. Do not read unrelated
-        // guest memory or waste CPU DMA time filling the unused tail.
+        // Pooled staging can expose more mapped bytes than the image owns.
+        // Read the guest image payload, not the allocator's rounded capacity.
         gpu_memory->ReadBlock(gpu_addr, mapped_span.data(), MapSizeBytes(image),
                               VideoCommon::CacheType::NoTextureCache);
-#else
-        gpu_memory->ReadBlock(gpu_addr, mapped_span.data(), mapped_span.size_bytes(),
-                              VideoCommon::CacheType::NoTextureCache);
-#endif
         const auto uploads = FullUploadSwizzles(image.info);
-        runtime.AccelerateImageUpload(image, staging, FixSmallVectorADL(uploads), 0, 0);
+        if constexpr (std::is_same_v<Runtime, Vulkan::TextureCacheRuntime>) {
+            // Carry the bound guest channel's layout to the ASTC GPU decoder.
+            runtime.AccelerateImageUpload(image, staging, FixSmallVectorADL(uploads), 0, 0,
+                                          gpu_memory->UsesNativeTiling());
+        } else {
+            runtime.AccelerateImageUpload(image, staging, FixSmallVectorADL(uploads), 0, 0);
+        }
         return;
     }
 
@@ -2977,6 +3083,9 @@ void TextureCache<P>::QueueAsyncDecode(Image& image, ImageId image_id) {
     if (::Eden::Performance::detailed_gpu_profile.load(std::memory_order_relaxed)) {
         LOG_INFO(HW_GPU, "Queuing async texture decode");
     }
+#else
+    LOG_INFO(HW_GPU, "Queuing async texture decode");
+#endif
     // Roll back a task whose allocation or queue admission fails.
     const bool was_decoding = True(image.flags & ImageFlagBits::IsDecoding);
     AsyncDecodeContext* incomplete_decode{};
@@ -2992,16 +3101,11 @@ void TextureCache<P>::QueueAsyncDecode(Image& image, ImageId image_id) {
             }
         }
     };
-#else
-    LOG_INFO(HW_GPU, "Queuing async texture decode");
-#endif
 
     image.flags |= ImageFlagBits::IsDecoding;
     auto decode = std::make_unique<AsyncDecodeContext>();
     auto* decode_ptr = decode.get();
-#ifdef PS5_NATIVE
     incomplete_decode = decode_ptr;
-#endif
     decode->image_id = image_id;
     async_decodes.push_back(std::move(decode));
 
@@ -3021,28 +3125,22 @@ void TextureCache<P>::QueueAsyncDecode(Image& image, ImageId image_id) {
     auto func = [out_size, copies, info = image.info,
                  input = std::move(local_unswizzle_data_buffer),
                  async_decode = decode_ptr]() mutable {
-#ifdef PS5_NATIVE
         try {
-#endif
             async_decode->decoded_data.resize_destructive(out_size);
             std::span copies_span{copies.data(), copies.size()};
             ConvertImage(input, info, async_decode->decoded_data, copies_span);
             std::unique_lock lock{async_decode->mutex};
             async_decode->copies = std::move(copies);
             async_decode->complete = true;
-#ifdef PS5_NATIVE
         } catch (...) {
             // Keep worker alive; the consumer retries the guest revision.
             std::unique_lock lock{async_decode->mutex};
             async_decode->decoded_data.resize_destructive(0);
             async_decode->complete = true;
         }
-#endif
     };
     texture_decode_worker.QueueWork(std::move(func));
-#ifdef PS5_NATIVE
     decode_admitted = true;
-#endif
 }
 
 template <class P>
@@ -3051,18 +3149,17 @@ void TextureCache<P>::QueueAsyncUnswizzle(Image& image, ImageId image_id) {
         return;
     }
 
-#ifndef PS5_NATIVE
-    image.flags |= ImageFlagBits::IsDecoding;
-#endif
-    // Native: commit IsDecoding only after successful queue admission.
+    // Commit IsDecoding only after successful queue admission.
     // A throwing allocation must not leave a permanently pending image.
     unswizzle_queue.push_back({
         .image_id = image_id,
-        .info = image.info
-    });
+        .info = image.info,
 #ifdef PS5_NATIVE
-    image.flags |= ImageFlagBits::IsDecoding;
+        .address_space = gpu_memory->GetID(),
+        .native_tiling = gpu_memory->UsesNativeTiling(),
 #endif
+    });
+    image.flags |= ImageFlagBits::IsDecoding;
 }
 
 template <class P>
@@ -3089,6 +3186,11 @@ void TextureCache<P>::TickAsyncDecode() {
     // a rejected visibility barrier must invalidate the whole upload batch.
     std::array<ImageId, kMaxCompletedDecodesPerTick> submitted_images{};
     size_t submitted_count = 0;
+#else
+    // Reserve before consuming any contexts, so tracking the already queued
+    // uploads cannot fail after their worker contexts have been retired.
+    std::vector<ImageId> submitted_images;
+    submitted_images.reserve(async_decodes.size());
 #endif
     auto i = async_decodes.begin();
     while (i != async_decodes.end()) {
@@ -3132,7 +3234,6 @@ void TextureCache<P>::TickAsyncDecode() {
             continue;
         }
         Image& image = slot_images[async_decode->image_id];
-#ifdef PS5_NATIVE
         // A texture may have been remapped or resized while decode was queued.
         // Do not copy the old revision beyond its current staging allocation.
         const size_t expected_size = MapSizeBytes(image);
@@ -3172,19 +3273,13 @@ void TextureCache<P>::TickAsyncDecode() {
             i = async_decodes.erase(i);
             continue;
         }
-#else
-        auto staging = runtime.UploadStagingBuffer(MapSizeBytes(image));
-#endif
         std::memcpy(staging.mapped_span.data(), async_decode->decoded_data.data(),
                     async_decode->decoded_data.size());
-#ifdef PS5_NATIVE
         // A failed GPU submission must not strand a completed worker decode.
         // Staging here is non-deferred; the pool owns its lifetime. Keep the
         // source image dirty so a later refresh can upload a fresh revision.
         try {
-#endif
-        image.UploadMemory(staging, FixSmallVectorADL(async_decode->copies));
-#ifdef PS5_NATIVE
+            image.UploadMemory(staging, FixSmallVectorADL(async_decode->copies));
         } catch (...) {
             image.flags &= ~ImageFlagBits::IsDecoding;
             image.flags |= ImageFlagBits::CpuModified;
@@ -3195,28 +3290,30 @@ void TextureCache<P>::TickAsyncDecode() {
             i = async_decodes.erase(i);
             continue;
         }
-#endif
         image.flags &= ~ImageFlagBits::IsDecoding;
         has_uploads = true;
 #ifdef PS5_NATIVE
         submitted_images[submitted_count++] = async_decode->image_id;
         ++completed_decodes;
+#else
+        submitted_images.push_back(async_decode->image_id);
 #endif
         // The context owns async_decode->mutex. Unlock before destroying it.
         lock.unlock();
         i = async_decodes.erase(i);
     }
     if (has_uploads) {
-#ifdef PS5_NATIVE
         try {
-#endif
             runtime.InsertUploadMemoryBarrier();
-#ifdef PS5_NATIVE
         } catch (...) {
             // Re-upload current guest revisions after a rejected visibility
             // barrier. All decoder contexts were unlocked/erased above.
+#ifdef PS5_NATIVE
             for (size_t j = 0; j < submitted_count; ++j) {
                 const ImageId id = submitted_images[j];
+#else
+            for (const ImageId id : submitted_images) {
+#endif
                 Image& image = slot_images[id];
                 image.flags |= ImageFlagBits::CpuModified;
                 if (True(image.flags & ImageFlagBits::Tracked)) {
@@ -3224,7 +3321,6 @@ void TextureCache<P>::TickAsyncDecode() {
                 }
             }
         }
-#endif
     }
 }
 
@@ -3248,12 +3344,14 @@ void TextureCache<P>::TickAsyncUnswizzle() {
 
     PendingUnswizzle& task = unswizzle_queue.front();
     Image& image = slot_images[task.image_id];
-#ifdef PS5_NATIVE
     // This task may span several frames. A new CPU write or guest remap
     // invalidates its staged bytes even when texture dimensions do not change.
     // Abandon the old content before dispatching another GPU upload batch.
-    if (True(image.flags & (ImageFlagBits::CpuModified | ImageFlagBits::Remapped)) ||
-        swizzle_chunk_size == 0 || swizzle_slices_per_batch == 0) {
+    if (True(image.flags & (ImageFlagBits::CpuModified | ImageFlagBits::Remapped))
+#ifdef PS5_NATIVE
+        || swizzle_chunk_size == 0 || swizzle_slices_per_batch == 0
+#endif
+    ) {
         if (task.initialized) {
             // Previously submitted batches may still be on the GPU worker.
             // Return their source buffer using the EXISTING deferred free.
@@ -3270,7 +3368,6 @@ void TextureCache<P>::TickAsyncUnswizzle() {
         // as soon as RefreshContents observes the retained CPU modification.
         return;
     }
-#endif
 
 #ifdef PS5_NATIVE
     if(current_unswizzle_frame > 0) {
@@ -3281,7 +3378,11 @@ void TextureCache<P>::TickAsyncUnswizzle() {
 
     if (!task.initialized) {
         task.total_size = MapSizeBytes(image);
-#ifndef PS5_NATIVE
+#ifdef PS5_NATIVE
+        // The compute input is the full block-linear guest allocation, not
+        // the linear BCn output size. Padding and depth groups are real bytes.
+        task.total_size = image.guest_size_bytes;
+#else
         task.staging_buffer = runtime.UploadStagingBuffer(task.total_size, true);
 #endif
 
@@ -3305,13 +3406,15 @@ void TextureCache<P>::TickAsyncUnswizzle() {
         // The current staging allocation must hold complete 3D slices.
         // Reject zero, overflow and misaligned guest sizes before ANY read or
         // accelerated upload; an incomplete final slice can overrun staging.
+        const size_t linear_size = image.unswizzled_size_bytes;
         const bool invalid_slices =
-            task.bytes_per_slice == 0 || task.bytes_per_slice > task.total_size ||
-            task.total_size % task.bytes_per_slice != 0 ||
+            task.bytes_per_slice == 0 || task.bytes_per_slice > linear_size ||
+            task.total_size < linear_size ||
+            linear_size % task.bytes_per_slice != 0 ||
             // This accelerated path admits one layer/level of 3D BCn;
             // extra slices are as invalid as missing ones. Otherwise
             // depth - z_start can underflow in the last upload batch.
-            task.total_size / task.bytes_per_slice != static_cast<size_t>(info.size.depth);
+            linear_size / task.bytes_per_slice != static_cast<size_t>(info.size.depth);
         if (invalid_slices) {
             // No GPU staging exists yet; reject invalid geometry without
             // reserving a potentially huge upload buffer.
@@ -3385,6 +3488,13 @@ void TextureCache<P>::TickAsyncUnswizzle() {
 
 #ifdef PS5_NATIVE
         try {
+            // Channel binding and erasure use config_mutex, independently of
+            // texture_cache.mutex. Never stage bytes from a different owner.
+            std::scoped_lock channel_lock{config_mutex};
+            if (!gpu_memory || gpu_memory->GetID() != task.address_space ||
+                gpu_memory->UsesNativeTiling() != task.native_tiling) {
+                throw std::runtime_error("BCn staging address space changed");
+            }
 #endif
         gpu_memory->ReadBlock(image.gpu_addr + task.current_offset,
                               task.staging_buffer.mapped_span.data() + task.current_offset,
@@ -3408,8 +3518,16 @@ void TextureCache<P>::TickAsyncUnswizzle() {
     }
 
     const bool is_final_batch = task.current_offset >= task.total_size;
+#ifdef PS5_NATIVE
+    // A linear slice is not a contiguous swizzled input slice. Finish all
+    // bounded guest reads before any dispatch, then batch the linear output.
+    const u32 complete_slices = is_final_batch
+        ? image.info.size.depth - static_cast<u32>(task.last_submitted_offset / task.bytes_per_slice)
+        : 0U;
+#else
     const size_t bytes_ready = task.current_offset - task.last_submitted_offset;
     const u32 complete_slices = static_cast<u32>(bytes_ready / task.bytes_per_slice);
+#endif
 
     if (complete_slices >= swizzle_slices_per_batch || (is_final_batch && complete_slices > 0)) {
         const u32 z_start = static_cast<u32>(task.last_submitted_offset / task.bytes_per_slice);
@@ -3421,7 +3539,15 @@ void TextureCache<P>::TickAsyncUnswizzle() {
             try {
 #endif
             const auto uploads = FullUploadSwizzles(task.info);
-            runtime.AccelerateImageUpload(image, task.staging_buffer, FixSmallVectorADL(uploads), z_start, z_count);
+#ifdef PS5_NATIVE
+            if constexpr (std::is_same_v<Runtime, Vulkan::TextureCacheRuntime>) {
+                runtime.AccelerateImageUpload(image, task.staging_buffer, FixSmallVectorADL(uploads),
+                                              z_start, z_count, task.native_tiling);
+            } else
+#endif
+            {
+                runtime.AccelerateImageUpload(image, task.staging_buffer, FixSmallVectorADL(uploads), z_start, z_count);
+            }
 #ifdef PS5_NATIVE
             } catch (...) {
                 // Upload setup/recording may reject a batch. Submitted GPU
@@ -3489,6 +3615,17 @@ bool TextureCache<P>::ScaleDown(Image& image) {
 template <class P>
 ImageId TextureCache<P>::InsertImage(const ImageInfo& info, GPUVAddr gpu_addr,
                                      RelaxedOptions options) {
+    if (!IsImageSizeSupported(info)) {
+        // The image's true footprint exceeds the u32 domain staging, upload copies and the
+        // conversion passes address bytes in. Track nothing rather than process it wrapped.
+        LOG_ERROR(HW_GPU,
+                  "Dropping image at {:#x}: type={} format={} {}x{}x{} levels={} layers={} "
+                  "exceeds the processable size domain",
+                  gpu_addr, static_cast<u32>(info.type), static_cast<u32>(info.format),
+                  info.size.width, info.size.height, info.size.depth, info.resources.levels,
+                  info.resources.layers);
+        return ImageId{};
+    }
     std::optional<DAddr> cpu_addr = gpu_memory->GpuToCpuAddress(gpu_addr);
     if (!cpu_addr) {
         const auto size = CalculateGuestSizeInBytes(info);
@@ -3727,6 +3864,10 @@ ImageId TextureCache<P>::JoinImages(const ImageInfo& info, GPUVAddr gpu_addr, DA
         ImageBase& aliased = slot_images[aliased_id];
         aliased.overlapping_images.push_back(new_image_id);
         new_image.overlapping_images.push_back(aliased_id);
+#ifdef EDEN_NS2_ASTC_CACHE_BRIDGE
+        aliased.ns2_astc_dirty.reset();
+        new_image.ns2_astc_dirty.reset();
+#endif
         if (aliased.info.resources.levels == 1 && aliased.info.block.depth == 0 &&
             aliased.overlapping_images.size() > 1) {
             aliased.flags |= ImageFlagBits::BadOverlap;
@@ -4237,13 +4378,7 @@ void TextureCache<P>::RegisterImage(ImageId image_id) {
     ASSERT_MSG(False(image.flags & ImageFlagBits::Registered),
                "Trying to register an already registered image");
     image.flags |= ImageFlagBits::Registered;
-    u64 tentative_size = (std::max)(image.guest_size_bytes, image.unswizzled_size_bytes);
-    if ((IsPixelFormatASTC(image.info.format) &&
-         True(image.flags & ImageFlagBits::AcceleratedUpload)) ||
-        True(image.flags & ImageFlagBits::Converted)) {
-        tentative_size = TranscodedAstcSize(tentative_size, image.info.format);
-    }
-    total_used_memory += Common::AlignUp(tentative_size, 1024);
+    total_used_memory += UnscaledImageMemoryBytes(slot_images[image_id]);
     image.lru_index = lru_cache.Insert(image_id, frame_tick);
 
     ForEachGPUPage(image.gpu_addr, image.guest_size_bytes, [this, image_id](u64 page) {
@@ -4392,6 +4527,10 @@ void TextureCache<P>::TrackImage(ImageBase& image, ImageId image_id) {
 
 template <class P>
 void TextureCache<P>::UntrackImage(ImageBase& image, ImageId image_id) {
+#ifdef EDEN_NS2_ASTC_CACHE_BRIDGE
+    // Without page tracking, later guest writes cannot prove dirty layers.
+    image.ns2_astc_dirty.reset();
+#endif
     ASSERT(True(image.flags & ImageFlagBits::Tracked));
     image.flags &= ~ImageFlagBits::Tracked;
     if (False(image.flags & ImageFlagBits::Sparse)) {
@@ -4447,17 +4586,11 @@ void TextureCache<P>::DeleteImage(ImageId image_id, bool immediate_delete) {
         total_used_memory -= GetScaledImageSizeBytes(image);
 #endif
     }
-    u64 tentative_size = (std::max)(image.guest_size_bytes, image.unswizzled_size_bytes);
-    if ((IsPixelFormatASTC(image.info.format) &&
-         True(image.flags & ImageFlagBits::AcceleratedUpload)) ||
-        True(image.flags & ImageFlagBits::Converted)) {
-        tentative_size = TranscodedAstcSize(tentative_size, image.info.format);
-    }
+    const u64 reclaimed_bytes = UnscaledImageMemoryBytes(slot_images[image_id]);
 #ifdef PS5_NATIVE
-    const u64 reclaimed_bytes = Common::AlignUp(tentative_size, 1024);
     total_used_memory -= (std::min)(total_used_memory, reclaimed_bytes);
 #else
-    total_used_memory -= Common::AlignUp(tentative_size, 1024);
+    total_used_memory -= reclaimed_bytes;
 #endif
     const GPUVAddr gpu_addr = image.gpu_addr;
     const auto alloc_it = image_allocs_table.find(gpu_addr);
@@ -4606,6 +4739,10 @@ void TextureCache<P>::RemoveFramebuffers(std::span<const ImageViewId> removed_vi
 
 template <class P>
 void TextureCache<P>::MarkModification(ImageBase& image) noexcept {
+#ifdef EDEN_NS2_ASTC_CACHE_BRIDGE
+    // GPU-owned pixels invalidate the guest-only layer history.
+    image.ns2_astc_dirty.reset();
+#endif
     image.flags |= ImageFlagBits::GpuModified;
     image.modification_tick = ++modification_tick;
 }
@@ -4687,6 +4824,9 @@ template <class P>
 void TextureCache<P>::PrepareImage(ImageId image_id, bool is_modification, bool invalidate) {
     Image& image = slot_images[image_id];
     if (invalidate) {
+#ifdef EDEN_NS2_ASTC_CACHE_BRIDGE
+        image.ns2_astc_dirty.reset();
+#endif
         image.flags &= ~(ImageFlagBits::CpuModified | ImageFlagBits::GpuModified);
         if (False(image.flags & ImageFlagBits::Tracked)) {
             TrackImage(image, image_id);

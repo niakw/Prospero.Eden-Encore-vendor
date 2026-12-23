@@ -6,6 +6,8 @@
 
 #include <algorithm>
 #include <cstring>
+#include <exception>
+#include "common/scope_exit.h"
 #include <iostream>
 #include <span>
 
@@ -20,17 +22,24 @@
 #include "video_core/renderer_vulkan/pipeline_statistics.h"
 #include "video_core/renderer_vulkan/vk_buffer_cache.h"
 #include "video_core/renderer_vulkan/vk_graphics_pipeline.h"
+#include "video_core/native_graphics_cbuf_bounds.h"
 #include "video_core/renderer_vulkan/vk_compute_storage_layout.h"
 #include "video_core/renderer_vulkan/vk_render_pass_cache.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_state_tracker.h"
 #include "video_core/renderer_vulkan/vk_texture_cache.h"
 #include "video_core/renderer_vulkan/vk_update_descriptor.h"
+#include "video_core/shader_handle_program.h"
 #include "video_core/shader_notify.h"
 #include "video_core/texture_cache/texture_cache.h"
 #include "video_core/vulkan_common/vulkan_device.h"
 #include "video_core/gpu_logging/gpu_logging.h"
 #include "common/settings.h"
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+#include <atomic>
+#include <cstdio>
+#include "core/hle/service/nvdrv/devices/native_gpu_channel_registry.h"
+#endif
 
 #if defined(_MSC_VER) && defined(NDEBUG)
 #define LAMBDA_FORCEINLINE [[msvc::forceinline]]
@@ -53,7 +62,8 @@ using VideoCore::Surface::PixelFormatFromRenderTargetFormat;
 
 constexpr size_t NUM_STAGES = Maxwell::MaxShaderStage;
 
-DescriptorLayoutBuilder MakeBuilder(const Device& device, std::span<const Shader::Info> infos) {
+DescriptorLayoutBuilder MakeBuilder(const Device& device, std::span<const Shader::Info> infos,
+                                    u32 color_attachments) {
     DescriptorLayoutBuilder builder{device};
     for (size_t index = 0; index < infos.size(); ++index) {
         static constexpr std::array stages{
@@ -63,7 +73,7 @@ DescriptorLayoutBuilder MakeBuilder(const Device& device, std::span<const Shader
             VK_SHADER_STAGE_GEOMETRY_BIT,
             VK_SHADER_STAGE_FRAGMENT_BIT,
         };
-        builder.Add(infos[index], stages.at(index));
+        builder.Add(infos[index], stages.at(index), color_attachments);
     }
     return builder;
 }
@@ -249,6 +259,10 @@ ConfigureFuncPtr ConfigureFunc(const std::array<vk::ShaderModule, NUM_STAGES>& m
 } // Anonymous namespace
 
 // TODO(crueter): This is the worst-formatted code I have EVER seen
+const Framebuffer* GraphicsPipeline::DrawFramebuffer() const {
+    return texture_cache.GetFramebuffer(color_slots);
+}
+
 GraphicsPipeline::GraphicsPipeline(
     Scheduler& scheduler_, BufferCache& buffer_cache_, TextureCache& texture_cache_,
     vk::PipelineCache& pipeline_cache_, VideoCore::ShaderNotify* shader_notify,
@@ -262,9 +276,21 @@ GraphicsPipeline::GraphicsPipeline(
       pipeline_cache(pipeline_cache_), scheduler{scheduler_},
       guest_descriptor_queue{guest_descriptor_queue_},
       descriptor_buffer_ring{descriptor_buffer_ring_}, spv_modules{std::move(stages)} {
+    color_slots = 0;
+    for (size_t i = 0; i < key.state.color_formats.size(); ++i) {
+        if (key.state.color_formats[i] != static_cast<u8>(Tegra::RenderTargetFormat::NONE)) {
+            color_slots |= static_cast<u8>(1U << i);
+        }
+    }
     if (shader_notify) {
         shader_notify->MarkShaderBuilding();
     }
+    bool build_handed_off = false;
+    SCOPE_EXIT {
+        if (!build_handed_off && shader_notify) {
+            shader_notify->MarkShaderComplete();
+        }
+    };
     for (size_t stage = 0; stage < NUM_STAGES; ++stage) {
         const Shader::Info* const info{infos[stage]};
         if (!info) {
@@ -288,7 +314,8 @@ GraphicsPipeline::GraphicsPipeline(
                              << (rt * 4);
     }
 
-    DescriptorLayoutBuilder builder{MakeBuilder(device, stage_infos)};
+    DescriptorLayoutBuilder builder{MakeBuilder(
+        device, stage_infos, MakeRenderPassKey(key.state, device).ColorAttachmentCount())};
     uses_push_descriptor = builder.CanUsePushDescriptor();
     uses_descriptor_buffer = builder.CanUseDescriptorBuffer() && descriptor_buffer_ring.IsValid();
     descriptor_set_layout =
@@ -318,37 +345,36 @@ GraphicsPipeline::GraphicsPipeline(
     }
 
     auto func{[this, shader_notify, &render_pass_cache, pipeline_statistics] {
-        const VkRenderPass render_pass{render_pass_cache.Get(MakeRenderPassKey(key.state, device))};
-        Validate();
-        try {
-            MakePipeline(render_pass);
-        } catch (const vk::Exception& exception) {
-            LOG_CRITICAL(Render_Vulkan, "Graphics pipeline build failed: {}", exception.what());
-            std::scoped_lock lock{build_mutex};
-            is_built = true;
-            build_condvar.notify_one();
+        SCOPE_EXIT {
             if (shader_notify) {
                 shader_notify->MarkShaderComplete();
             }
-            return;
-        }
-        if (pipeline_statistics) {
-            pipeline_statistics->Collect(device, *pipeline);
-        }
-
-        std::scoped_lock lock{build_mutex};
-        is_built = true;
-        build_condvar.notify_one();
-        if (shader_notify) {
-            shader_notify->MarkShaderComplete();
+            std::scoped_lock lock{build_mutex};
+            is_built.store(true, std::memory_order_release);
+            build_condvar.notify_all();
+        };
+        try {
+            const VkRenderPass render_pass{render_pass_cache.Get(MakeRenderPassKey(key.state, device))};
+            Validate();
+            MakePipeline(render_pass);
+            if (pipeline_statistics && pipeline) {
+                pipeline_statistics->Collect(device, *pipeline);
+            }
+        } catch (const std::exception& exception) {
+            LOG_CRITICAL(Render_Vulkan, "Graphics pipeline build failed: {}", exception.what());
+        } catch (...) {
+            LOG_CRITICAL(Render_Vulkan, "Graphics pipeline build failed: unknown exception");
         }
     }};
+    // Finish all potentially throwing setup before the worker sees this object.
+    configure_func = ConfigureFunc(spv_modules, stage_infos);
     if (worker_thread) {
         worker_thread->QueueWork(std::move(func));
+        build_handed_off = true;
     } else {
+        build_handed_off = true;
         func();
     }
-    configure_func = ConfigureFunc(spv_modules, stage_infos);
 }
 
 // The portable owner has no optional optimization worker. Preserve the
@@ -385,42 +411,159 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
                 [&](u32 index, u32 bank, u32 offset, bool writable) {
                     if (bank >= maxwell3d->state.shader_stages[stage].const_buffers.size())
                         return false;
+                    // Native NVN slot metadata belongs to shader reflection, not
+                    // the physical slot order of the flattened descriptor list.
+                    // Preserve NS1 behavior for ordinary Maxwell records.
+                    const bool nvn_sized = info.nvn_buffer_used.any() &&
+                        std::ranges::any_of(info.storage_buffers_descriptors,
+                            [&](const auto& desc) {
+                                return desc.cbuf_index == bank &&
+                                       desc.cbuf_offset == offset &&
+                                       Shader::IsNvnStorageBufferUsed(info, desc);
+                            });
                     // A null resource still owns its logical descriptor slot.
-                    buffer_cache.BindGraphicsStorageBuffer(stage, index, bank, offset, writable);
+                    buffer_cache.BindGraphicsStorageBuffer(stage, index, bank, offset, writable,
+                                                          nvn_sized);
                     return true;
                 });
             if (!valid_storage_layout) return false;
         }
         const auto& cbufs{maxwell3d->state.shader_stages[stage].const_buffers};
+        const auto& root_tables = maxwell3d->root_tables;
+        // Every texture/image handle read indexes the Maxwell CBUF bank.
+        // Shader reflection is guest-derived; ASSERT-enabled is not a
+        // release-mode range check. Validate the entire active descriptor
+        // set before the first handle lookup or descriptor publication.
+        // Shader reflection describes a whole handle array, not proof that its
+    // guest CBUF words are mapped. Check the exact first-through-last span
+    // before issuing any 32-bit GMMU read or publishing a descriptor.
+    const auto mapped_handle_span = [&](u32 bank, u32 first, u64 last_word,
+                                        bool aligned_stride) {
+        const auto& cbuf = cbufs[bank];
+        if (VideoCommon::NativeRootTableAlias(bank, cbuf.enabled)) {
+            return VideoCommon::NativeRootTableSpan(root_tables, first, last_word,
+                                                    aligned_stride);
+        }
+        if (!cbuf.enabled || last_word < first ||
+            last_word > u64{~u32{0}} - (sizeof(u32) - 1) ||
+            last_word + sizeof(u32) > cbuf.size) {
+            return false;
+        }
+        const GPUVAddr base = cbuf.address;
+        if (base > (std::numeric_limits<GPUVAddr>::max)() -
+                       (last_word + sizeof(u32))) {
+            return false;
+        }
+        const GPUVAddr begin = base + first;
+        const u64 bytes = last_word + sizeof(u32) - first;
+        return gpu_memory->IsGranularRange(begin, bytes) ||
+               gpu_memory->IsFullyMappedRange(begin, bytes);
+    };
+    const auto valid_handles{[&](const auto& descriptors) {
+            for (const auto& desc : descriptors) {
+                if (desc.count == 0) continue;
+                if (desc.handle_program != ~0U) {
+                    if (desc.count != 1 || desc.handle_program >= info.handle_programs.size()) {
+                        return false;
+                    }
+                    continue;
+                }
+                if (desc.cbuf_index == Shader::IMMEDIATE_HANDLE_CBUF_INDEX) {
+                    if (desc.count != 1) return false;
+                    continue;
+                }
+                if (desc.cbuf_index == Shader::ATTRIBUTE_HANDLE_CBUF_INDEX) {
+                    // The portable owner has no attribute-handle consumer.
+                    return false;
+                }
+                if (desc.cbuf_index >= cbufs.size() || desc.size_shift >= 32) {
+                    return false;
+                }
+                if (desc.has_secondary && desc.secondary_cbuf_index >= cbufs.size()) {
+                    return false;
+                }
+                // The GPU handle walker computes index << size_shift and
+                // then adds the CBUF word offset as u32. Reject a wrapping
+                // final array element instead of reading an earlier CBUF
+                // word or pairing two unrelated texture handles.
+                const u64 last_index_offset = u64{desc.count - 1} << desc.size_shift;
+                if (last_index_offset > u64{~u32{0}} - desc.cbuf_offset ||
+                    (desc.has_secondary && desc.secondary_is_dynamic &&
+                     last_index_offset > u64{~u32{0}} - desc.secondary_cbuf_offset)) {
+                    return false;
+                }
+                if (!mapped_handle_span(desc.cbuf_index, desc.cbuf_offset,
+                                        u64{desc.cbuf_offset} + last_index_offset,
+                                        desc.count == 1 || desc.size_shift >= 2) ||
+                    (desc.has_secondary &&
+                     !mapped_handle_span(desc.secondary_cbuf_index,
+                                         desc.secondary_cbuf_offset,
+                                         u64{desc.secondary_cbuf_offset} +
+                                             (desc.secondary_is_dynamic ? last_index_offset : 0),
+                                         !desc.secondary_is_dynamic || desc.count == 1 ||
+                                             desc.size_shift >= 2))) {
+                    return false;
+                }
+            }
+            return true;
+        }};
+        if ((Spec::has_texture_buffers &&
+             !valid_handles(info.texture_buffer_descriptors)) ||
+            (Spec::has_image_buffers &&
+             !valid_handles(info.image_buffer_descriptors)) ||
+            !valid_handles(info.texture_descriptors) ||
+            (Spec::has_images && !valid_handles(info.image_descriptors))) {
+            return false;
+        }
+        // All words were admitted above. Read live register-owned root words
+        // on the GPU owner, just as ordinary handles are read each draw.
+        const auto read_cbuf_word = [&](u32 bank, u32 offset) -> u32 {
+            if (VideoCommon::NativeRootTableAlias(bank, cbufs[bank].enabled)) {
+                return VideoCommon::NativeRootTableWord(root_tables, offset).value();
+            }
+            return gpu_memory->Read<u32>(cbufs[bank].address + offset);
+        };
+        const auto cbuf_binding{[&](u32 cbuf) -> VideoCommon::CbufBinding {
+            if (cbuf >= cbufs.size() || !cbufs[cbuf].enabled) {
+                return {};
+            }
+            return {cbufs[cbuf].address, static_cast<u32>(cbufs[cbuf].size)};
+        }};
         const auto read_handle{[&](const auto& desc, u32 index) {
+            if (desc.handle_program != ~0U) {
+                // Handle computed from the live constant and storage buffer words.
+                return TexturePair(VideoCommon::EvaluateTextureHandle(
+                                       info, desc.handle_program, *gpu_memory, cbuf_binding,
+                                       device.GetStorageBufferAlignment(), index),
+                                   via_header_index);
+            }
             if (desc.cbuf_index == Shader::IMMEDIATE_HANDLE_CBUF_INDEX) {
                 ASSERT(desc.count == 1);
                 return TexturePair(desc.cbuf_offset, via_header_index);
             }
-            ASSERT(cbufs[desc.cbuf_index].enabled);
+            ASSERT(cbufs[desc.cbuf_index].enabled ||
+                   VideoCommon::NativeRootTableAlias(desc.cbuf_index, false));
             const u32 index_offset{index << desc.size_shift};
             const u32 offset{desc.cbuf_offset + index_offset};
-            const GPUVAddr addr{cbufs[desc.cbuf_index].address + offset};
             if constexpr (std::is_same_v<decltype(desc), const Shader::TextureDescriptor&> ||
                           std::is_same_v<decltype(desc), const Shader::TextureBufferDescriptor&> ||
                           std::is_same_v<decltype(desc), const Shader::ImageDescriptor&> ||
                           std::is_same_v<decltype(desc), const Shader::ImageBufferDescriptor&>) {
                 if (desc.has_secondary) {
-                    ASSERT(cbufs[desc.secondary_cbuf_index].enabled);
+                    ASSERT(cbufs[desc.secondary_cbuf_index].enabled ||
+                           VideoCommon::NativeRootTableAlias(desc.secondary_cbuf_index, false));
                     // Advance the secondary only for a proved shared-index table.
                     const u32 second_offset{Shader::SecondaryTextureHandleOffset(desc, index_offset)};
-                    const GPUVAddr separate_addr{cbufs[desc.secondary_cbuf_index].address +
-                                                 second_offset};
                     const u32 lhs_raw = Shader::TransformTextureHandleWord(
-                        gpu_memory->Read<u32>(addr), desc.primary_mask, desc.shift_left);
+                        read_cbuf_word(desc.cbuf_index, offset), desc.primary_mask, desc.shift_left);
                     const u32 rhs_raw = Shader::TransformTextureHandleWord(
-                        gpu_memory->Read<u32>(separate_addr), desc.secondary_mask, desc.secondary_shift_left);
+                        read_cbuf_word(desc.secondary_cbuf_index, second_offset), desc.secondary_mask, desc.secondary_shift_left);
                     const u32 raw{lhs_raw | rhs_raw | desc.literal_bits};
                     return TexturePair(raw, via_header_index);
                 }
             }
             return TexturePair(Shader::TransformTextureHandleWord(
-            gpu_memory->Read<u32>(addr), desc.primary_mask, desc.shift_left) | desc.literal_bits, via_header_index);
+            read_cbuf_word(desc.cbuf_index, offset), desc.primary_mask, desc.shift_left) | desc.literal_bits, via_header_index);
         }};
         const auto add_image{[&](const auto& desc, bool blacklist) LAMBDA_FORCEINLINE {
             for (u32 index = 0; index < desc.count; ++index) {
@@ -477,6 +620,34 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
     ASSERT(views.size() == num_image_elements);
     ASSERT(samplers.size() == num_textures);
     texture_cache.FillImageViews(std::span(views.data(), views.size()), false, Spec::has_images);
+#if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
+    // Observe the actual texture resolver, not merely SPIR-V reflection.
+    // The sample-only RGB/alpha probe showed surviving fragment coverage
+    // without visible color. A NULL TIC image here gives a concrete cache
+    // producer/consumer failure to investigate. Never change any bindings.
+    if (!views.empty() &&
+        Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance()
+            .CaptureGraphicsTicket(maxwell3d)) {
+        static std::atomic<u32> observed{0};
+        if (observed.fetch_add(1, std::memory_order_relaxed) < 12) {
+            u32 null_views{};
+            for (const auto& view : views) {
+                null_views += view.id == VideoCommon::NULL_IMAGE_VIEW_ID || !view.id;
+            }
+            const auto& first = views.front();
+            const u32 first_sampler = samplers.empty()
+                ? ~u32{0} : samplers.front().Value();
+            std::fprintf(stderr,
+                         "EDEN_HOST_GPU_TIC stage=resolved pipeline=%016llx"
+                         " descriptors=%zu null=%u first_index=%u first_view=%u"
+                         " first_sampler=%u tic_limit=%u tsc_limit=%u\n",
+                         static_cast<unsigned long long>(key.Hash()),
+                         views.size(), null_views, first.index, first.id.Value(),
+                         first_sampler, unsigned(maxwell3d->regs.tex_header.limit),
+                         unsigned(maxwell3d->regs.tex_sampler.limit));
+        }
+    }
+#endif
 
     VideoCommon::ImageViewInOut* texture_buffer_it{views.data()};
     const auto bind_stage_info{[&](size_t stage) LAMBDA_FORCEINLINE {
@@ -540,15 +711,24 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
         scheduler.RequestOutsideRenderPassOperationContext();
     }
 
-    // Without EDS, only vkCmdSetVertexInputEXT publishes the stride.
-    // BufferCache consumes VertexBuffers before UpdateVertexInput runs.
-    if (key.state.dynamic_vertex_input && !key.state.extended_dynamic_state &&
+    // Dynamic vertex input declares strides through vkCmdSetVertexInputEXT,
+    // even with extended dynamic state. BindVertexBuffers2 cannot replace
+    // those declarations. Re-arm before BufferCache consumes VertexBuffers.
+    if (key.state.dynamic_vertex_input &&
         maxwell3d->dirty.flags[VideoCommon::Dirty::VertexBuffers]) {
         maxwell3d->dirty.flags[Dirty::VertexInput] = true;
     }
 
-    buffer_cache.UpdateGraphicsBuffers(is_indexed);
+    if (!buffer_cache.UpdateGraphicsBuffers(is_indexed)) {
+        return false;
+    }
     buffer_cache.BindHostGeometryBuffers(is_indexed);
+    // Earlier graphics/compute/transfer writes are not implicitly visible
+    // to the indirect command-fetch stage. Only insert a dependency when
+    // the guest cache tracks modified command or count bytes.
+    if (buffer_cache.HasGpuWrittenIndirectInput()) {
+        buffer_cache.runtime.BarrierBeforeIndirectRead();
+    }
 
     guest_descriptor_queue.Acquire(scheduler, num_descriptor_entries, uses_descriptor_buffer);
 
@@ -557,7 +737,9 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
     const VideoCommon::SamplerId* samplers_it{samplers.data()};
     const VideoCommon::ImageViewInOut* views_it{views.data()};
     const auto prepare_stage{[&](size_t stage) LAMBDA_FORCEINLINE {
+        if (buffer_cache.HasBufferAdmissionFailure()) return;
         buffer_cache.BindHostStageBuffers(stage);
+        if (buffer_cache.HasBufferAdmissionFailure()) return;
         PushImageDescriptors(texture_cache, guest_descriptor_queue, stage_infos[stage], rescaling,
                              samplers_it, views_it);
         const auto& info{stage_infos[stage]};
@@ -587,14 +769,30 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
     if constexpr (Spec::enabled_stages[4]) {
         prepare_stage(4);
     }
+    // Buffer uploads may have changed the direct indirect-command/count owner.
+    // Keep the flag through the ordinary shader-stage upload barrier, then
+    // publish those transfer writes to DRAW_INDIRECT before committing a draw.
+    // For gathered commands the post-gather barrier owns that dependency.
+    const bool uploaded_direct_indirect =
+        buffer_cache.any_buffer_uploaded && buffer_cache.HasDirectIndirectInput();
     if (buffer_cache.any_buffer_uploaded) {
         buffer_cache.runtime.PostCopyBarrier();
         buffer_cache.any_buffer_uploaded = false;
     }
+    if (buffer_cache.HasBufferAdmissionFailure()) return false;
     texture_cache.UpdateRenderTargets(false);
     texture_cache.CheckFeedbackLoop(std::span<const VideoCommon::ImageViewInOut>{views.data(),
                                                                                  views.size()});
     if (IsBuilt() && !pipeline) {
+        return false;
+    }
+    // GPU gather uses transfer commands and ends an active render pass.
+    // Prepare it before ConfigureDraw requests the guest render pass; the
+    // eventual DrawIndirect callback reuses the saved GPU handle only.
+    if (uploaded_direct_indirect) {
+        buffer_cache.runtime.BarrierBeforeIndirectRead();
+    }
+    if (!buffer_cache.PrepareDrawIndirectGpuBuffer()) {
         return false;
     }
     return ConfigureDraw(rescaling, render_area);
@@ -639,7 +837,7 @@ bool GraphicsPipeline::ConfigureDraw(const RescalingPushConstant& rescaling,
         }
     }
 
-    scheduler.RequestRenderpass(texture_cache.GetFramebuffer());
+    scheduler.RequestRenderpass(DrawFramebuffer());
     if (!is_built.load(std::memory_order_acquire)) {
         // Wait for the pipeline to be built
         scheduler.Record([this](vk::CommandBuffer) {

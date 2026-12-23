@@ -6,6 +6,7 @@
 
 #include <array>
 #include <chrono>
+#include <span>
 
 #include "audio_core/adsp/apps/audio_renderer/audio_renderer.h"
 #include "audio_core/audio_core.h"
@@ -46,13 +47,17 @@ void AudioRenderer::Stop() {
         return;
     }
 
-    mailbox.Send(Direction::DSP, Message::Shutdown);
-    if (mailbox.Receive(Direction::Host) != Message::Shutdown) {
-        LOG_ERROR(Service_Audio, "Host Audio Renderer -- Failed to receive shutdown "
-                                 "message response from ADSP!");
-    }
+    // The thread's one exit is its stop token, which ends both its wait for a message and a
+    // render's wait for its stream to free queue space; a stream whose backend stopped asking for
+    // audio without an error never frees any, so waiting for a reply to a shutdown message hung.
     main_thread.request_stop();
     main_thread.join();
+
+    // A render the stop ended may have left its list part done, and the host may have set command
+    // buffers it never took: none of it may reach the next Start, whose systems and process may
+    // differ. The mailbox too: neither side reads what the other left.
+    command_buffers = {};
+    mailbox.Reset();
 
     for (auto& stream : streams) {
         if (stream) {
@@ -69,8 +74,12 @@ void AudioRenderer::Signal() {
     Send(Direction::DSP, Message::Render);
 }
 
-void AudioRenderer::Wait() {
-    auto msg = Receive(Direction::Host);
+void AudioRenderer::Wait(std::stop_token stop_token) {
+    auto msg = mailbox.Receive(Direction::Host, stop_token);
+    if (stop_token.stop_requested()) {
+        // Stopping while the render may still be running: leave its command buffers to it.
+        return;
+    }
     if (msg != Message::RenderResponse) {
         LOG_ERROR(Service_Audio,
                   "Did not receive the expected render response from the AudioRenderer! Expected "
@@ -99,9 +108,14 @@ void AudioRenderer::SetCommandBuffer(s32 session_id, CpuAddr buffer, u64 size, u
     command_buffers[session_id].reset_buffer = reset;
 }
 
+void AudioRenderer::SetSuspended(s32 session_id) noexcept {
+    command_buffers[session_id].suspended = true;
+}
+
 void AudioRenderer::PostDSPClearCommandBuffer() noexcept {
     for (auto& buffer : command_buffers) {
         buffer.buffer = 0;
+        buffer.suspended = false;
         buffer.size = 0;
         buffer.reset_buffer = false;
     }
@@ -129,6 +143,20 @@ void AudioRenderer::CreateSinkStreams() {
     }
 }
 
+void AudioRenderer::AppendSilence(Sink::SinkStream& stream) {
+    std::array<s16, TargetSampleCount * MaxChannels> samples{};
+    Sink::SinkBuffer buffer{
+        .frames{TargetSampleCount},
+        .frames_played{0},
+        .tag{0},
+        .consumed{false},
+    };
+    stream.AppendBuffer(buffer, {samples.data(), TargetSampleCount * stream.GetSystemChannels()});
+    if (stream.IsPaused()) {
+        stream.Start();
+    }
+}
+
 void AudioRenderer::Main(std::stop_token stop_token) {
     Common::SetCurrentThreadName("DSP_AudioRenderer_Main");
     Common::SetCurrentThreadPriority(Common::ThreadPriority::High);
@@ -147,12 +175,11 @@ void AudioRenderer::Main(std::stop_token stop_token) {
     constexpr u64 max_process_time{2'304'000ULL};
 
     while (!stop_token.stop_requested()) {
-        auto msg{mailbox.Receive(Direction::DSP)};
-        switch (msg) {
-        case Message::Shutdown:
-            mailbox.Send(Direction::Host, Message::Shutdown);
+        auto msg{mailbox.Receive(Direction::DSP, stop_token)};
+        if (stop_token.stop_requested()) {
             return;
-
+        }
+        switch (msg) {
         case Message::Render: {
             if (system.IsShuttingDown()) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(200));
@@ -166,6 +193,15 @@ void AudioRenderer::Main(std::stop_token stop_token) {
             for (u32 index = 0; index < MaxRendererSessions; index++) {
                 auto& command_buffer{command_buffers[index]};
                 auto& command_list_processor{command_list_processors[index]};
+
+                // The process is suspended: silence, which also keeps the render thread's pace.
+                if (command_buffer.suspended) {
+                    if (index == 0) {
+                        streams[index]->WaitFreeSpace(stop_token);
+                    }
+                    AppendSilence(*streams[index]);
+                    continue;
+                }
 
                 // Check this buffer is valid, as it may not be used.
                 if (command_buffer.buffer != 0) {
