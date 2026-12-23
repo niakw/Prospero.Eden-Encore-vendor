@@ -135,9 +135,28 @@ static std::optional<NativeVideoImageLayout> CalculateChatCameraImageLayout(
     // MKW 1.8.0 asks for three 384x216 local-camera images with format 0x38.
     // This is a block-linear four-byte image in nn::chat::gsv, not one of
     // the decoder-pool pitch-linear formats handled by command 911.
-    if (preference.size() != 16 || count == 0 || count > NativeVideoPoolLedger::MaxImages ||
-        preference[6] != 0x38) {
+    if (preference.size() != 16 || count == 0 || count > NativeVideoPoolLedger::MaxImages) {
         return {};
+    }
+    // GSV 1211 also receives the SDK's preference-less chat pool shape
+    // (word 0 zero, word 1 kind 1, word 3 zero, words 4..15 zero). The real
+    // server maps it to RGBA kind 5 before creating the image pool.
+    if (preference[6] != 0x38) {
+        const bool chat_pool_shape =
+            preference[0] == 0 && preference[1] == 1 && preference[3] == 0 &&
+            std::all_of(preference.begin() + 4, preference.end(),
+                        [](u32 word) { return word == 0; });
+        if (!chat_pool_shape) return {};
+        std::array<u32, 16> video_preference{};
+        video_preference[1] = 5;
+        video_preference[2] = preference[2];
+        auto layout = CalculateNativeVideoImageLayout(video_preference, count);
+        if (!layout) return {};
+        layout->native_gpu_layout = true;
+        layout->gpu_layout_code = 5;
+        layout->block_height_log2 = 7;
+        layout->pitch_gobs = layout->row_bytes / 64;
+        return layout;
     }
     const u64 width = (preference[2] & 0xffffU) + 1;
     const u64 height = (preference[2] >> 16) + 1;
@@ -4341,9 +4360,13 @@ void IGraphicsSupervisor::DestroyNativeImage(HLERequestContext& ctx) {
 void IGraphicsSupervisor::CalculateFeatureImagePoolRequirements(HLERequestContext& ctx) {
     const auto* packet = ctx.CommandBuffer();
     const std::span<const u32> preference{packet + 2, 16};
-    const auto request = packet[1] == 17
-        ? CalculateFeatureImageRequirements(preference, packet[18])
-        : std::nullopt;
+    std::optional<NativeImageRequirements> request;
+    if (packet[1] == 17) {
+        request = CalculateFeatureImageRequirements(preference, packet[18]);
+        if (!request && ctx.GetCommand() == 1291) {
+            request = CalculateChatRequiredBufferRequirements(preference, packet[18]);
+        }
+    }
     const Result result = request ? ResultSuccess : Kernel::ResultInvalidCombination;
 #ifdef PS5_NATIVE
     // MKW calls GSV 1291 while its loading screen stalls. Report the exact

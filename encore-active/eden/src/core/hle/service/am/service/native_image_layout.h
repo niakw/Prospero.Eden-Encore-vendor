@@ -168,6 +168,38 @@ inline std::optional<NativeImageRequirements> CalculateFeatureImageRequirements(
     return NativeImageRequirements{image_size * count, alignment};
 }
 
+// nn::chat::gsv::CalculateRequiredBufferMemory (GSV 1291) uses a distinct
+// preference-less wire shape: either an all-zero preference or first u64
+// 0x100000000 with word 3 zero and words 4..15 zero. The real server pads the
+// dimensions to a 16-pixel width and 128-row height, uses four bytes per
+// pixel, 8 KiB image spacing for pools and a fixed 4 KiB alignment.
+inline std::optional<NativeImageRequirements> CalculateChatRequiredBufferRequirements(
+    std::span<const u32> preference, u32 requested_count) {
+    if (preference.size() != 16 || requested_count == 0) return std::nullopt;
+    const bool all_zero = std::all_of(preference.begin(), preference.end(),
+                                      [](u32 word) { return word == 0; });
+    const bool chat_shape = preference[0] == 0 && preference[1] == 1 &&
+                            preference[3] == 0 &&
+                            std::all_of(preference.begin() + 4, preference.end(),
+                                        [](u32 word) { return word == 0; });
+    if (!all_zero && !chat_shape) return std::nullopt;
+    const u64 width = (preference[2] & 0xfff0U) + 0x10U;
+    const u64 height = ((preference[2] >> 16) & 0xff80U) + 0x80U;
+    const u64 pixels = width * height;
+    if ((pixels >> 32) != 0 || (static_cast<u32>(pixels) >> 30) != 0)
+        return std::nullopt;
+    const u64 bytes = pixels << 2;
+    const u64 image = std::max<u64>(bytes, 0x1000);
+    const u64 stride = (image + 0x1FFF) & ~u64{0x1FFF};
+    if (requested_count > 1 &&
+        u64{requested_count - 1} >
+            (static_cast<u64>(std::numeric_limits<u32>::max()) - image) / stride)
+        return std::nullopt;
+    const u64 total = u64{requested_count - 1} * stride + image;
+    if (total > std::numeric_limits<u32>::max()) return std::nullopt;
+    return NativeImageRequirements{total, 0x1000};
+}
+
 // 429/430 maintain real NVMap-backed image reference ownership. The ledger
 // does not allocate VkImage, translate shaders or present any guest frame.
 struct NativeImageRecord {

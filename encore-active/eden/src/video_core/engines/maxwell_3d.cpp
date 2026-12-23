@@ -4,6 +4,8 @@
 // SPDX-FileCopyrightText: Copyright 2018 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <atomic>
+#include <cstdio>
 #include <cstring>
 #include <optional>
 #include "common/assert.h"
@@ -435,6 +437,25 @@ void Maxwell3D::ProcessMethodCall(u32 method, u32 argument, u32 nonshadow_argume
     case MAXWELL3D_REG_INDEX(tiled_cache_barrier):
         return rasterizer->TiledCacheBarrier();
     default:
+        // Inline draw triggers exist on the NS2 (Turing/Ampere) 0xC797
+        // graphics class. On NS1 Maxwell those offsets are reserved padding;
+        // a stray write there must not emit a draw or change existing titles.
+        if ((method == MAXWELL3D_REG_INDEX(inline_draw.index_count) ||
+             method == MAXWELL3D_REG_INDEX(inline_draw.vertex_count)) &&
+            !Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance()
+                 .CaptureGraphicsTicket(this)) {
+#ifdef PS5_NATIVE
+            static std::atomic<unsigned> ns1_inline_reports{0};
+            const unsigned report =
+                ns1_inline_reports.fetch_add(1, std::memory_order_relaxed) + 1;
+            if (report <= 8 || (report & (report - 1)) == 0) {
+                std::fprintf(stderr,
+                             "EDEN_NS1_INLINE_DRAW_IGNORED n=%u method=0x%x value=0x%x\n",
+                             report, method, argument);
+            }
+#endif
+            return;
+        }
         draw_manager.ProcessMethodCall(*this, method, argument);
         break;
     }
