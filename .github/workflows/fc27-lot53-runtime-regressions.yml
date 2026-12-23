@@ -1,0 +1,32 @@
+name: fc27-lot53-runtime-regressions
+on:
+  push:
+    paths:
+      - .github/fc27_lot53_runtime_regressions_trigger.txt
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply patches and push
+        run: |
+          set -euo pipefail
+          cat .github/fc27_lot53_runtime_regressions.part* | base64 -d | gunzip > /tmp/fc27_lot53_runtime_regressions.diff
+          git apply --whitespace=nowarn /tmp/fc27_lot53_runtime_regressions.diff
+          git config user.name "Freebuff"
+          git config user.email "noreply@freebuff.com"
+          git add \
+            encore-active/eden/src/core/hle/service/am/service/graphics_supervisor.cpp \
+            encore-active/eden/src/core/hle/service/nvdrv/devices/nvmap.cpp \
+            encore-active/eden/src/video_core/engines/native_ampere_semaphore.h \
+            encore-active/eden/src/video_core/engines/puller.cpp \
+            encore-active/eden/src/video_core/macro_turing.h \
+            encore-active/eden/src/video_core/renderer_vulkan/vk_compute_pass.cpp \
+            encore-active/eden/src/video_core/renderer_vulkan/vk_texture_cache.cpp \
+            encore-active/eden/src/video_core/renderer_vulkan/vk_texture_cache_cost.cpp
+          git commit -m "fix(fc27/ns2): fix staging OOM fallback and 16-byte release, add fatal diagnostics"
+          git rm -q .github/fc27_lot53_runtime_regressions_trigger.txt .github/fc27_lot53_runtime_regressions.part* .github/workflows/fc27-lot53-runtime-regressions.yml
+          git commit -m "chore: remove temporary fc27-lot53-runtime-regressions workflow"
+          git push
