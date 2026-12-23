@@ -1,0 +1,28 @@
+name: fc27-lot62-runtime-regressions
+on:
+  push:
+    paths:
+      - .github/fc27_lot62_runtime_regressions_trigger.txt
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Apply patch and push
+        run: |
+          set -euo pipefail
+          cat .github/fc27_lot62_runtime_regressions.part* | base64 -d | gunzip > /tmp/fc27_lot62_runtime_regressions.diff
+          git apply --whitespace=nowarn /tmp/fc27_lot62_runtime_regressions.diff
+          git config user.name "Freebuff"
+          git config user.email "noreply@freebuff.com"
+          git add encore-active/eden/src/core/hle/service/am/service/graphics_supervisor.cpp encore-active/eden/src/core/hle/service/am/service/native_image_layout.h encore-active/eden/src/video_core/engines/maxwell_3d.cpp encore-active/eden/src/video_core/macro_turing.h
+          git commit -m "fix(fc27/ns2): fix MME address tags, NS2 inline-draw gate and chat GSV sizing" -m "Mask Ampere MME data-RAM reads/writes to the 12-bit index so tagged addresses from DKB/Pokopia stay in range, restore NS1 inline-draw behavior, and implement the observed MKW GSV 1291 chat required-buffer sizing with matching GSV 1211 RGBA pool layout.
+
+🤖 Generated with Freebuff
+Co-Authored-By: Freebuff <noreply@freebuff.com>"
+          git rm -q .github/fc27_lot62_runtime_regressions_trigger.txt .github/fc27_lot62_runtime_regressions.part* .github/workflows/fc27-lot62-runtime-regressions.yml
+          git commit -m "chore: remove temporary fc27-lot62-runtime-regressions workflow" -m "🤖 Generated with Freebuff
+Co-Authored-By: Freebuff <noreply@freebuff.com>"
+          git push
