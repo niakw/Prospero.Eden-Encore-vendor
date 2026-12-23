@@ -721,14 +721,19 @@ void Puller::ProcessNativeSemaphoreExecute(DmaPusher& dma_pusher, u32 control,
     const auto legacy_operation = legacy_trigger
         ? NativeSemaphore::DecodeLegacyControl(control) : std::optional<u32>{};
     if (legacy_trigger && !legacy_operation) {
-        dma_pusher.FailNativeSubmission(
-            "Ampere SEMAPHORED: unsupported control or 16-byte release");
+        char detail[96];
+        std::snprintf(detail, sizeof(detail),
+                      "Ampere SEMAPHORED: unsupported control=0x%x", control);
+        dma_pusher.FailNativeSubmission(detail);
     }
     const GPUVAddr address = legacy_trigger
         ? NativeSemaphore::LegacyAddress(regs.reg_array[4], regs.reg_array[5])
         : NativeSemaphore::Address(regs.reg_array[0x18], regs.reg_array[0x17]);
     const u32 value = regs.reg_array[legacy_trigger ? 6 : 0x19];
     const u32 operation = legacy_trigger ? *legacy_operation : control & 7U;
+    const bool legacy_16byte = legacy_trigger &&
+        NativeSemaphore::IsLegacyRelease16Byte(control);
+    const size_t access_size = legacy_16byte ? 16U : sizeof(u32);
     if (NativeShimContains(dma_pusher, address)) {
         const auto id = NativeShimId(dma_pusher, address);
         if (!id || !NativeSemaphore::AcquireReady(operation, 0, value).has_value())
@@ -766,9 +771,15 @@ void Puller::ProcessNativeSemaphoreExecute(DmaPusher& dma_pusher, u32 control,
     }
     // A valid 49-bit number is not necessarily a mapped GMMU word. Do not
     // queue a RELEASE or acknowledge a pending ACQUIRE against a freed VA.
-    // GPU-only pages are allowed: this checks GMMU residency, not a CPU alias.
-    if (!NativeSemaphore::IsAddressAdmissible(address) ||
-        !dma_pusher.memory_manager.IsFullyMappedRange(address, sizeof(u32))) {
+    // A 16-byte release needs its full payload/timestamp span resident and
+    // inside the 49-bit GMMU range. GPU-only pages are allowed: this checks
+    // GMMU residency, not a CPU alias.
+    constexpr u64 native_limit = u64{1} << 49;
+    const bool address_admissible =
+        NativeSemaphore::IsAddressAdmissible(address) &&
+        access_size <= native_limit - address;
+    if (!address_admissible ||
+        !dma_pusher.memory_manager.IsFullyMappedRange(address, access_size)) {
         char detail[192];
         std::snprintf(detail, sizeof(detail),
                       "Ampere SEM_EXECUTE: invalid/unmapped GPU address=0x%llx method=0x%x control=0x%x shim=0x%llx stride=0x%x",
@@ -783,7 +794,7 @@ void Puller::ProcessNativeSemaphoreExecute(DmaPusher& dma_pusher, u32 control,
         // alone is insufficient: without an alias that owner silently
         // drops the report. Fail the native channel instead of pretending
         // a guest semaphore RELEASE was submitted.
-        if (!dma_pusher.memory_manager.GpuToCpuAddress(address, sizeof(u32))) {
+        if (!dma_pusher.memory_manager.GpuToCpuAddress(address, access_size)) {
             dma_pusher.FailNativeSubmission("Ampere SEM_EXECUTE: release has no CPU backing");
         }
         // QueryCacheBase retains a raw CPU pointer until fence retirement.
@@ -794,8 +805,11 @@ void Puller::ProcessNativeSemaphoreExecute(DmaPusher& dma_pusher, u32 control,
         auto& registry = Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance();
         const auto ticket = registry.CaptureTicket(&dma_pusher.channel_state);
         const auto* const backing = dma_pusher.memory_manager.GetPointer(address);
+        const auto* const timestamp_backing = legacy_16byte
+            ? dma_pusher.memory_manager.GetPointer(address + sizeof(u64)) : nullptr;
         if (!ticket || !ticket->process || !ticket->generation ||
-            !ticket->channel_generation || !backing) {
+            !ticket->channel_generation || !backing ||
+            (legacy_16byte && !timestamp_backing)) {
             dma_pusher.FailNativeSubmission("Ampere SEM_EXECUTE: release owner unavailable");
         }
         const auto* const channel = &dma_pusher.channel_state;
@@ -816,7 +830,7 @@ void Puller::ProcessNativeSemaphoreExecute(DmaPusher& dma_pusher, u32 control,
         auto& process_registry =
             Service::Nvidia::Devices::NativeGpuProcessRegistry::Instance();
         const auto release_device =
-            dma_pusher.memory_manager.GpuToCpuAddress(address, sizeof(u32));
+            dma_pusher.memory_manager.GpuToCpuAddress(address, access_size);
         if (!release_device ||
             !process_registry.BeginGpuSemaphoreRelease(
                 process_ticket, address, *release_device)) {
@@ -825,7 +839,8 @@ void Puller::ProcessNativeSemaphoreExecute(DmaPusher& dma_pusher, u32 control,
         }
         if (!QueueNativeSemaphoreRelease(dma_pusher, process_ticket, address, *release_device,
             [channel, memory, ticket = *ticket, process_ticket, address,
-             value, backing, mirror, mirror_backing,
+             value, backing, timestamp_backing, mirror, mirror_backing,
+             legacy_16byte, access_size, core = &dma_pusher.system,
              release_device = *release_device] {
                 auto& process_registry =
                     Service::Nvidia::Devices::NativeGpuProcessRegistry::Instance();
@@ -839,13 +854,24 @@ void Puller::ProcessNativeSemaphoreExecute(DmaPusher& dma_pusher, u32 control,
                     // Retired channels are not permitted to publish a
                     // completion into the replacement process's guest RAM.
                     if (!current.IsCurrent(channel, ticket)) return;
-                    if (!memory->IsFullyMappedRange(address, sizeof(u32)) ||
+                    if (!memory->IsFullyMappedRange(address, access_size) ||
                         memory->GetPointer(address) != backing ||
+                        (legacy_16byte &&
+                         memory->GetPointer(address + sizeof(u64)) !=
+                             timestamp_backing) ||
                         (mirror &&
                          (!memory->IsFullyMappedRange(*mirror, sizeof(u32)) ||
                           memory->GetPointer(*mirror) != mirror_backing))) {
                         throw std::runtime_error(
                             "Ampere SEM_EXECUTE: release backing changed after GPU submit");
+                    }
+                    if (legacy_16byte) {
+                        // C76F 16-byte release: timestamp u64 at +8, then the
+                        // payload u64 at +0 (high word cleared), matching the
+                        // validated HasTimeout layout and Turing ordering.
+                        const u64 timestamp = core->GPU().GetTicks();
+                        memory->Write<u64>(address + sizeof(u64), timestamp);
+                        memory->Write<u64>(address, static_cast<u64>(value));
                     }
                     if (!PublishNativeSemaphoreWord(
                             *memory, process_ticket, address, mirror, false,
@@ -1510,6 +1536,17 @@ void Puller::CallNative3D(DmaPusher& pusher, u32 method,
             // index once in the existing fatal message. The invoked macro
             // number (e.g. 0xe18) is NOT necessarily the emitted method.
             // No instruction words or guest memory contents are logged.
+            if (cause == "data RAM read out of bounds" ||
+                cause == "data RAM write out of bounds") {
+                if (written >= 0 && static_cast<std::size_t>(written) < detail.size()) {
+                    std::snprintf(detail.data() + written, detail.size() - written,
+                                  " op=%u lane=%u x=%x y=%x sa=%u sb=%u imm=%x",
+                                  outcome.failure_op, outcome.failure_lane,
+                                  outcome.failure_x, outcome.failure_y,
+                                  outcome.failure_src_a, outcome.failure_src_b,
+                                  outcome.failure_imm);
+                }
+            }
             if (rejected_emitted_method != ~u32{0} && written >= 0 &&
                 static_cast<std::size_t>(written) < detail.size()) {
                 std::snprintf(detail.data() + written, detail.size() - written,
@@ -1716,12 +1753,23 @@ void Puller::CallNativeCompute(DmaPusher& pusher, u32 method,
                           ? std::string_view{"unspecified MME rejection"}
                           : result.error;
             std::array<char, 256> detail{};
-            std::snprintf(detail.data(), detail.size(),
-                          "compute MME interpreter or register access rejected: "
-                          "cause=%.*s macro=0x%x pc=0x%x consumed=%zu/%zu",
-                          static_cast<int>((std::min)(cause.size(), std::size_t{96})),
-                          cause.data(), native_compute_macro_method, result.pc,
-                          result.consumed, native_compute_parameters.size());
+            const int written = std::snprintf(
+                detail.data(), detail.size(),
+                "compute MME interpreter or register access rejected: "
+                "cause=%.*s macro=0x%x pc=0x%x consumed=%zu/%zu",
+                static_cast<int>((std::min)(cause.size(), std::size_t{96})),
+                cause.data(), native_compute_macro_method, result.pc,
+                result.consumed, native_compute_parameters.size());
+            if ((cause == "data RAM read out of bounds" ||
+                 cause == "data RAM write out of bounds") &&
+                written >= 0 && static_cast<std::size_t>(written) < detail.size()) {
+                std::snprintf(detail.data() + written, detail.size() - written,
+                              " op=%u lane=%u x=%x y=%x sa=%u sb=%u imm=%x",
+                              result.failure_op, result.failure_lane,
+                              result.failure_x, result.failure_y,
+                              result.failure_src_a, result.failure_src_b,
+                              result.failure_imm);
+            }
             fail(detail.data());
             return;
         }

@@ -37,6 +37,16 @@ public:
         Word loop_last{};
         std::array<Word, 2> pc_ops{};
         std::array<Word, 2> pc_immediates{};
+        // Fatal-only ALU detail for the first rejected operation. This keeps
+        // the reason bounded while exposing the computed operands of a data
+        // RAM bounds failure (for example macro 0xe08 PC 0xf DWRITE).
+        Word failure_op{};
+        Word failure_lane{};
+        Word failure_src_a{};
+        Word failure_src_b{};
+        Word failure_imm{};
+        Word failure_x{};
+        Word failure_y{};
     };
 
     // One instruction's fields, decoded once and reused while its words stay the same (macro
@@ -99,6 +109,8 @@ public:
         std::array<Word, 24> regs{};
         Word initialized{}, carry{}, method{}, increment{};
         Word pc = start, loop_count{}, loop_start{}, loop_end{};
+        Word failure_op{}, failure_lane{}, failure_src_a{}, failure_src_b{};
+        Word failure_imm{}, failure_x{}, failure_y{};
         std::size_t consumed{};
         bool end_next{}, stopped{};
         std::string_view error;
@@ -219,7 +231,12 @@ public:
                     }
                     break;
                 case 30:
-                    if (x >= active_dram->size()) { fail("data RAM read out of bounds"); break; }
+                    if (x >= active_dram->size()) {
+                        failure_op = d.op[lane]; failure_lane = lane;
+                        failure_src_a = d.src_a[lane]; failure_src_b = d.src_b[lane];
+                        failure_imm = imm; failure_x = x; failure_y = y;
+                        fail("data RAM read out of bounds"); break;
+                    }
                     value = (*active_dram)[x];
                     if (std::ranges::find(data_ram_writes, x, &DataRamAccess::first) != data_ram_writes.end()) {
                         reread_data_ram = true;
@@ -227,7 +244,12 @@ public:
                     data_ram_reads.emplace_back(x, value);
                     break;
                 case 31:
-                    if (x >= active_dram->size()) { fail("data RAM write out of bounds"); break; }
+                    if (x >= active_dram->size()) {
+                        failure_op = d.op[lane]; failure_lane = lane;
+                        failure_src_a = d.src_a[lane]; failure_src_b = d.src_b[lane];
+                        failure_imm = imm; failure_x = x; failure_y = y;
+                        fail("data RAM write out of bounds"); break;
+                    }
                     if constexpr (!std::is_same_v<BeforeDramWrite, std::nullptr_t>)
                         before_dram_write();
                     (*active_dram)[x] = y;
@@ -283,7 +305,15 @@ public:
             }
             return rejected;
         }
-        return {false, pc, consumed, error};
+        Result rejected{false, pc, consumed, error};
+        rejected.failure_op = failure_op;
+        rejected.failure_lane = failure_lane;
+        rejected.failure_src_a = failure_src_a;
+        rejected.failure_src_b = failure_src_b;
+        rejected.failure_imm = failure_imm;
+        rejected.failure_x = failure_x;
+        rejected.failure_y = failure_y;
+        return rejected;
     }
 
     using DataRam = std::array<Word, 0xc00>;

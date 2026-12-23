@@ -18,8 +18,9 @@ namespace Tegra::Engines::NativeSemaphore {
 }
 // Translate the legacy operation into the existing SEM_EXECUTE comparator.
 // ACQ_GEQ uses wrapping signed subtraction, not strict unsigned GEQ.
-// Only 4-byte releases can use the current strict word retirement owner;
-// never truncate a 16-byte payload/timestamp or execute an unknown reduction.
+// RELEASE_SIZE (bit 24) selects the published layout: 1 is the existing
+// single-word release, 0 is the 16-byte payload/timestamp release. Both
+// use the strict retirement owner; never execute an unknown reduction.
 [[nodiscard]] constexpr std::optional<std::uint32_t> DecodeLegacyControl(
     std::uint32_t control) noexcept {
     constexpr std::uint32_t op_mask = 0x1fU;
@@ -33,12 +34,16 @@ namespace Tegra::Engines::NativeSemaphore {
         if (control & ~(op_mask | acquire_switch)) return std::nullopt;
         return (control & op_mask) == 1 ? 0U : (control & op_mask) == 4 ? 3U : 4U;
     case 2:
-        if (!(control & release_size) ||
-            (control & ~(op_mask | release_wfi | release_size))) return std::nullopt;
+        if (control & ~(op_mask | release_wfi | release_size)) return std::nullopt;
         return 1U;
     default:
         return std::nullopt;
     }
+}
+// C76F RELEASE_SIZE=0: four words, payload u64 at +0 and timestamp u64 at +8.
+[[nodiscard]] constexpr bool IsLegacyRelease16Byte(
+    std::uint32_t control) noexcept {
+    return (control & 0x1fU) == 2U && (control & (1U << 24)) == 0;
 }
 [[nodiscard]] constexpr bool IsAddressAdmissible(std::uint64_t address) noexcept {
     return address < (std::uint64_t{1} << 49) && !(address & 3U) &&

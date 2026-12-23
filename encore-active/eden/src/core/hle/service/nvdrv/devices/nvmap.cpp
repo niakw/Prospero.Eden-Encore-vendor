@@ -5,7 +5,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
+#include <cstdio>
 #include <cstring>
 
 #include "common/alignment.h"
@@ -164,6 +166,71 @@ NvResult nvmap::IocAlloc(IocAllocParams& params, DeviceFD fd) {
         LOG_ERROR(Service_NVDRV,
                   "EDEN_NVMAP_MAP_FAILED handle={:08X} addr={:X} size={:X}",
                   params.handle, handle_description->address, handle_description->size);
+#ifdef PS5_NATIVE
+        // FC27 reports only the failed range. On the already-fatal path,
+        // capture the actual page-table blocks (bounded, no memory dump) so
+        // the next console log distinguishes Contains from mixed state,
+        // permission or attribute blocks without weakening the device lock.
+        static std::atomic<unsigned> map_failures{0};
+        const auto failure_index =
+            map_failures.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (failure_index <= 8) {
+            const u64 range_start = handle_description->address;
+            const u64 range_size = handle_description->size;
+            const u64 range_limit = u64{1} << 63;
+            const bool range_end_ok = range_size <= range_limit - range_start;
+            const u64 range_end = range_end_ok ? range_start + range_size
+                                                : range_limit;
+            std::fprintf(stderr,
+                         "EDEN_NVMAP_MAP_FAILED_DETAIL n=%u handle=%08x addr=%llx "
+                         "size=%llx rc=0x%x contains=%u\n",
+                         failure_index, static_cast<unsigned>(params.handle),
+                         static_cast<unsigned long long>(range_start),
+                         static_cast<unsigned long long>(range_size),
+                         static_cast<unsigned>(map_result.raw),
+                         static_cast<unsigned>(process->GetPageTable().Contains(
+                             handle_description->address, handle_description->size)));
+            u64 cursor = range_start;
+            for (unsigned block_index = 0;
+                 block_index < 16 && cursor < range_end; ++block_index) {
+                Kernel::KMemoryInfo info{};
+                Svc::PageInfo page_info{};
+                const auto query = process->GetPageTable().QueryInfo(
+                    &info, &page_info, cursor);
+                if (query.IsError()) {
+                    std::fprintf(stderr,
+                                 "EDEN_NVMAP_MAP_BLOCK n=%u idx=%u addr=%llx rc=0x%x\n",
+                                 failure_index, block_index,
+                                 static_cast<unsigned long long>(cursor),
+                                 static_cast<unsigned>(query.raw));
+                    break;
+                }
+                std::fprintf(stderr,
+                             "EDEN_NVMAP_MAP_BLOCK n=%u idx=%u addr=%llx size=%llx "
+                             "state=0x%x perm=0x%x attr=0x%x orig_perm=0x%x "
+                             "use=%u ipc=%u\n",
+                             failure_index, block_index,
+                             static_cast<unsigned long long>(info.m_address),
+                             static_cast<unsigned long long>(info.m_size),
+                             static_cast<unsigned>(info.m_state),
+                             static_cast<unsigned>(info.m_permission),
+                             static_cast<unsigned>(info.m_attribute),
+                             static_cast<unsigned>(info.m_original_permission),
+                             static_cast<unsigned>(info.m_device_use_count),
+                             static_cast<unsigned>(info.m_ipc_lock_count));
+                const u64 block_end = info.GetEndAddress();
+                if (block_end <= cursor) break;
+                cursor = block_end;
+            }
+            if (cursor < range_end) {
+                std::fprintf(stderr,
+                             "EDEN_NVMAP_MAP_BLOCK n=%u truncated next=%llx end=%llx\n",
+                             failure_index,
+                             static_cast<unsigned long long>(cursor),
+                             static_cast<unsigned long long>(range_end));
+            }
+        }
+#endif
         {
             std::scoped_lock lock(handle_description->mutex);
             handle_description->allocated = false;

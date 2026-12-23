@@ -4344,6 +4344,29 @@ void IGraphicsSupervisor::CalculateFeatureImagePoolRequirements(HLERequestContex
         ? CalculateFeatureImageRequirements(preference, packet[18])
         : std::nullopt;
     const Result result = request ? ResultSuccess : Kernel::ResultInvalidCombination;
+#ifdef PS5_NATIVE
+    // MKW calls GSV 1291 while its loading screen stalls. Report the exact
+    // observed request once per bounded call so a new format or count can be
+    // compared without logging every successful frame request.
+    static std::atomic<unsigned> feature_pool_reports{0};
+    const auto report_index =
+        feature_pool_reports.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (report_index <= 32 || (report_index & (report_index - 1)) == 0) {
+        std::fprintf(stderr,
+                     "EDEN_NS2_GSV_FEATURE_POOL n=%u cmd=%u words=%u pref="
+                     "%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,"
+                     "%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x count=%u "
+                     "ok=%u size=%llx align=%llx\n",
+                     report_index, packet[0], packet[1],
+                     preference[0], preference[1], preference[2], preference[3],
+                     preference[4], preference[5], preference[6], preference[7],
+                     preference[8], preference[9], preference[10], preference[11],
+                     preference[12], preference[13], preference[14], preference[15],
+                     packet[18], static_cast<unsigned>(request.has_value()),
+                     static_cast<unsigned long long>(request ? request->size : 0),
+                     static_cast<unsigned long long>(request ? request->alignment : 0));
+    }
+#endif
     IPC::ResponseBuilder rb{ctx, 6};
     rb.Push(result.raw);
     rb.Push(request ? static_cast<u32>(request->size) : 0u);

@@ -1168,7 +1168,21 @@ void TextureCacheRuntime::RetireGpuImageView(ImageView&& view) {
 #endif
 
 StagingBufferRef TextureCacheRuntime::UploadStagingBuffer(size_t size, bool deferred) {
-    return staging_buffer_pool.Request(size, MemoryUsage::Upload, deferred);
+    try {
+        return staging_buffer_pool.Request(size, MemoryUsage::Upload, deferred);
+    } catch (const vk::Exception& e) {
+        const bool out_of_memory = e.GetResult() == VK_ERROR_OUT_OF_DEVICE_MEMORY ||
+                                   e.GetResult() == VK_ERROR_OUT_OF_HOST_MEMORY;
+        // Batched ASTC decodes keep their staging maps in the open tick, which
+        // the pool's recovery (#1993) cannot reclaim. Submit them here, before
+        // the next upload, and retry. Only on this path: a submit from inside
+        // the pool could land mid-draw (#1993).
+        if (!out_of_memory || !astc_decoder_pass) {
+            throw;
+        }
+        astc_decoder_pass->FlushPending();
+        return staging_buffer_pool.Request(size, MemoryUsage::Upload, deferred);
+    }
 }
 
 StagingBufferRef TextureCacheRuntime::DownloadStagingBuffer(size_t size, bool deferred) {
