@@ -194,7 +194,7 @@ NvResult nvmap::IocAlloc(IocAllocParams& params, DeviceFD fd) {
             for (unsigned block_index = 0;
                  block_index < 16 && cursor < range_end; ++block_index) {
                 Kernel::KMemoryInfo info{};
-                Svc::PageInfo page_info{};
+                Kernel::Svc::PageInfo page_info{};
                 const auto query = process->GetPageTable().QueryInfo(
                     &info, &page_info, cursor);
                 if (query.IsError()) {
