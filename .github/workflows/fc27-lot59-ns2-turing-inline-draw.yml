@@ -1,0 +1,24 @@
+name: fc27-lot59-ns2-turing-inline-draw
+on:
+  push:
+    paths:
+      - .github/fc27_lot59_ns2_turing_inline_draw_trigger.txt
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply patches and push
+        run: |
+          set -euo pipefail
+          cat .github/fc27_lot59_ns2_turing_inline_draw.part* | base64 -d | gunzip > /tmp/fc27_lot59_ns2_turing_inline_draw.diff
+          git apply --whitespace=nowarn /tmp/fc27_lot59_ns2_turing_inline_draw.diff
+          git config user.name "Freebuff"
+          git config user.email "noreply@freebuff.com"
+          git add encore-active/eden/src/video_core/engines/maxwell_3d.h encore-active/eden/src/video_core/engines/maxwell_3d.cpp encore-active/eden/src/video_core/engines/draw_manager.cpp
+          git commit -m "feat(fc27/ns2): decode Turing/Ampere inline draw triggers"
+          git rm -q .github/fc27_lot59_ns2_turing_inline_draw_trigger.txt .github/fc27_lot59_ns2_turing_inline_draw.part* .github/workflows/fc27-lot59-ns2-turing-inline-draw.yml
+          git commit -m "chore: remove temporary fc27-lot59-ns2-turing-inline-draw workflow"
+          git push
