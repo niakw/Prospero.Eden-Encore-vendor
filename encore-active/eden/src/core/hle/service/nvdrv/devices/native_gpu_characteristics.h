@@ -126,6 +126,17 @@ inline std::array<u8, Size> MakeNativeGpuCharacteristics(
     }
     const u32_le subcontext_count{NativeGpuSubcontextCount};
     std::memcpy(result.data() + 0xb4, &subcontext_count, sizeof(subcontext_count));
+    // GA10F preemption modes: graphics WFI/GFXP at 0xb8, compute WFI/CTA/CILP
+    // at 0xbc. The Switch 2 Vulkan driver validates SetPreemptionModes against
+    // these fields during vkCreateDevice and aborts channel creation when they
+    // are missing. Both 0xd0 and 0xd8 replies carry them; the rest of the tail
+    // stays zero-initialised.
+    const u32_le graphics_preemption_modes{0x3U}; // WFI | GFXP
+    const u32_le compute_preemption_modes{0x7U};  // WFI | CTA | CILP
+    std::memcpy(result.data() + 0xb8, &graphics_preemption_modes,
+                sizeof(graphics_preemption_modes));
+    std::memcpy(result.data() + 0xbc, &compute_preemption_modes,
+                sizeof(compute_preemption_modes));
     return result;
 }
 
