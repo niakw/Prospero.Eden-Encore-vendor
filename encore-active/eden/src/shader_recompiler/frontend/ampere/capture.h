@@ -73,4 +73,13 @@ struct NativeCaptureResult {
 [[nodiscard]] NativeCaptureResult CaptureNativeComputeShader(
     u64 gpu_program_address, GuestShaderRead read, void* context,
     NativeTranslationCache* cache = nullptr);
+
+// Headerless Ampere compute with verified QMD CBUF words. BRX jump-table
+// entries require both mapping-checked native shader reads and authenticated
+// compute CBUF memory; the original entrypoint stays fail-closed without this
+// callback.
+[[nodiscard]] NativeCaptureResult CaptureNativeComputeShaderChecked(
+    u64 gpu_program_address, GuestShaderRead read, void* context,
+    GuestCbufRead read_cbuf, void* cbuf_context,
+    NativeTranslationCache* cache = nullptr);
 } // namespace Shader::Ampere

@@ -5139,6 +5139,11 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
                   std::ranges::none_of(relocations, [index](const Relocation& relocation) {
                       return relocation.target > index;
                   })))) {
+                // The canonical BRX self-branch closes capture without a real
+                // successor. Emit a terminating EXIT so this native
+                // instruction owns a lowered Maxwell word; the source map
+                // may not point past the emitted stream.
+                if (has_indirect_branch) emit(0xe30000000000000fULL);
                 return finish(index);
             }
             relocations.push_back({static_cast<u32>(result.instructions.size()), target / 16});

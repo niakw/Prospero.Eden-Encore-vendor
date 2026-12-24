@@ -209,21 +209,42 @@ NativeCaptureResult CaptureNativeShader(
                     return std::pair{std::move(candidate_code),
                                      std::move(candidate)};
                 };
-                auto [header_code, header_table] = attempt(
-                    CaptureIndirectValueOrigin::GraphicsHeader);
-                auto [code_code, code_table] = attempt(
-                    CaptureIndirectValueOrigin::NativeCode);
-                if (bool(header_table) == bool(code_table)) {
-                    result.status = NativeCaptureStatus::UnresolvedIndirectBranch;
-                    result.first_error_offset =
-                        header_bytes + index * static_cast<u32>(sizeof(Instruction));
-                    return result;
+                bool with_header = false;
+                std::optional<CaptureIndirectResult> resolved;
+                if (compute) {
+                    // Compute starts at the QMD program address with no
+                    // 0x80 graphics header. Only code-relative jump-table
+                    // entries are defined; never reinterpret them as
+                    // header-relative and never guess an origin.
+                    auto [code_code, code_table] = attempt(
+                        CaptureIndirectValueOrigin::NativeCode);
+                    if (!code_table) {
+                        result.status =
+                            NativeCaptureStatus::UnresolvedIndirectBranch;
+                        result.first_error_offset = header_bytes +
+                            index * static_cast<u32>(sizeof(Instruction));
+                        return result;
+                    }
+                    native = std::move(code_code);
+                    resolved = std::move(code_table);
+                } else {
+                    auto [header_code, header_table] = attempt(
+                        CaptureIndirectValueOrigin::GraphicsHeader);
+                    auto [code_code, code_table] = attempt(
+                        CaptureIndirectValueOrigin::NativeCode);
+                    if (bool(header_table) == bool(code_table)) {
+                        result.status =
+                            NativeCaptureStatus::UnresolvedIndirectBranch;
+                        result.first_error_offset = header_bytes +
+                            index * static_cast<u32>(sizeof(Instruction));
+                        return result;
+                    }
+                    with_header = bool(header_table);
+                    auto& selected = with_header ? header_table : code_table;
+                    resolved = std::move(selected);
+                    native = with_header ? std::move(header_code)
+                                         : std::move(code_code);
                 }
-                const bool with_header = bool(header_table);
-                auto resolved = with_header ? std::move(header_table)
-                                            : std::move(code_table);
-                native = with_header ? std::move(header_code)
-                                     : std::move(code_code);
                 const auto origin = with_header
                     ? CaptureIndirectValueOrigin::GraphicsHeader
                     : CaptureIndirectValueOrigin::NativeCode;
@@ -502,5 +523,15 @@ NativeCaptureResult CaptureNativeComputeShader(
     return CaptureNativeShader(gpu_program_address,
         static_cast<u32>(Shader::Stage::Compute), read, context, cache, true,
         nullptr, nullptr);
+}
+
+NativeCaptureResult CaptureNativeComputeShaderChecked(
+    u64 gpu_program_address, GuestShaderRead read, void* context,
+    GuestCbufRead read_cbuf, void* cbuf_context,
+    NativeTranslationCache* cache) {
+    if (!read_cbuf) return {};
+    return CaptureNativeShader(gpu_program_address,
+        static_cast<u32>(Shader::Stage::Compute), read, context, cache, true,
+        read_cbuf, cbuf_context);
 }
 } // namespace Shader::Ampere

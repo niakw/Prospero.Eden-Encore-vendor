@@ -1201,6 +1201,52 @@ struct NativeQmdTextureTables {
     }
 };
 
+// Authenticated QMD CBUF word reader for BRX jump tables. It applies the
+// same bounded 49-bit GMMU and 64-KiB window rules as ReadCbufValue, and
+// returns nullopt instead of throwing across the capture callback. Only the
+// eight real QMD3 banks exist; root tables 24..31 are not compute CBUFs.
+[[nodiscard]] inline std::optional<u32> ReadNativeQmdComputeCbuf(
+    const Tegra::NativeComputeLaunch& launch, NativeQmdRead read,
+    void* context, u32 index, u32 offset) noexcept {
+    if (!read || index >= launch.constant_buffers.size() || (offset & 3U) ||
+        offset > 0x10000U - sizeof(u32))
+        return std::nullopt;
+    const auto& cbuf = launch.constant_buffers[index];
+    if (!cbuf.enabled || !cbuf.size || offset > cbuf.size ||
+        sizeof(u32) > cbuf.size - offset)
+        return std::nullopt;
+    constexpr u64 limit = u64{1} << 49;
+    if (cbuf.gpu_address >= limit ||
+        offset > limit - cbuf.gpu_address ||
+        sizeof(u32) > limit - cbuf.gpu_address - offset)
+        return std::nullopt;
+    try {
+        u32 value{};
+        if (!read(context, cbuf.gpu_address + offset, &value, sizeof(value)))
+            return std::nullopt;
+        return value;
+    } catch (const std::exception&) {
+        return std::nullopt;
+    }
+}
+
+// Callback context for CaptureNativeComputeShaderChecked in the renderers
+// and the captured-QMD compiler.
+struct NativeQmdComputeCbufCapture {
+    const Tegra::NativeComputeLaunch* launch{};
+    NativeQmdRead read{};
+    void* context{};
+};
+
+[[nodiscard]] inline std::optional<u32> ReadNativeQmdComputeCaptureCbuf(
+    void* context, u32 bank, u32 offset) {
+    const auto* const owner =
+        static_cast<const NativeQmdComputeCbufCapture*>(context);
+    if (!owner || !owner->launch) return std::nullopt;
+    return ReadNativeQmdComputeCbuf(*owner->launch, owner->read,
+                                    owner->context, bank, offset);
+}
+
 class NativeQmdComputeEnvironment final : public Shader::Environment {
 public:
     NativeQmdComputeEnvironment(

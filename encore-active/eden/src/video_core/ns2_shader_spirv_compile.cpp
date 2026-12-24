@@ -105,8 +105,12 @@ Shader::Ampere::NativeSpirvResult CompileCapturedNs2QmdComputeSpirvWithResources
         auto native = std::make_unique<Shader::Ampere::NativeQmdComputeEnvironment>(
             launch, ReadNs2GpuShader, &memory, std::move(texture_metadata));
         auto* const resource_owner = native.get();
-        auto captured = Shader::Ampere::CaptureNativeComputeShader(
-            launch.program_address, ReadNs2GpuShader, &memory, cache);
+        Shader::Ampere::NativeQmdComputeCbufCapture cbuf_capture{
+            &launch, ReadNs2GpuShader, &memory};
+        auto captured = Shader::Ampere::CaptureNativeComputeShaderChecked(
+            launch.program_address, ReadNs2GpuShader, &memory,
+            Shader::Ampere::ReadNativeQmdComputeCaptureCbuf, &cbuf_capture,
+            cache);
         if (!registry.IsCurrent(*session))
             return {NativeSpirvStatus::InactiveSession, {}};
         if (!captured.Ready())

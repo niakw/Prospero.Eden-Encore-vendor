@@ -1784,9 +1784,12 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
     auto cache = registry.AcquireComputeTranslationCache(kepler_compute, *ticket);
     if (!cache) return NativeComputeReject(__LINE__);
     try {
-        auto captured = Shader::Ampere::CaptureNativeComputeShader(
+        Shader::Ampere::NativeQmdComputeCbufCapture cbuf_capture{
+            &launch, VideoCommon::ReadNs2GpuShader, gpu_memory};
+        auto captured = Shader::Ampere::CaptureNativeComputeShaderChecked(
             launch.program_address, VideoCommon::ReadNs2GpuShader,
-            gpu_memory, cache.get());
+            gpu_memory, Shader::Ampere::ReadNativeQmdComputeCaptureCbuf,
+            &cbuf_capture, cache.get());
         if (!captured.Ready() || !registry.IsComputeCurrent(kepler_compute, *ticket)) {
 #ifdef PS5_NATIVE
             static std::atomic<u32> capture_rejects{};
