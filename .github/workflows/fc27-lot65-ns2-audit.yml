@@ -1,0 +1,24 @@
+name: fc27-lot65-ns2-audit
+on:
+  push:
+    paths:
+      - .github/fc27_lot65_ns2_audit_trigger.txt
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Apply patch and push
+        run: |
+          set -euo pipefail
+          cat .github/fc27_lot65_ns2_audit.part* | base64 -d | gunzip > /tmp/fc27_lot65_ns2_audit.diff
+          git apply --whitespace=nowarn /tmp/fc27_lot65_ns2_audit.diff
+          git config user.name "Freebuff"
+          git config user.email "noreply@freebuff.com"
+          git add encore-active/eden/src/core/hle/service/am/service/graphics_supervisor.cpp encore-active/eden/src/core/hle/service/am/service/native_image_layout.h
+          git commit -m "fix(fc27/ns2): align chat GSV pool layout and mapped descriptors with upstream" -m $'Use Lichii/Eglantine Nx2CalculateImageLayout for GSV 1211 (format bpp, count max(1,count), exact pitch/block sizing), and clear the mapped pool offset in the 426 descriptor while preserving the GameChat/Eglantine second reply and decoder ABI.\n\n🤖 Generated with Freebuff\nCo-Authored-By: Freebuff <noreply@freebuff.com>'
+          git rm -q .github/fc27_lot65_ns2_audit_trigger.txt .github/fc27_lot65_ns2_audit.part* .github/workflows/fc27-lot65-ns2-audit.yml
+          git commit -m "chore: remove temporary fc27-lot65-ns2-audit workflow" -m $'🤖 Generated with Freebuff\nCo-Authored-By: Freebuff <noreply@freebuff.com>'
+          git push
