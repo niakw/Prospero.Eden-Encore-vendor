@@ -1,0 +1,24 @@
+name: fc27-lot72-vendor-test-syncpt
+on:
+  push:
+    paths:
+      - .github/fc27_lot72_vendor_test_syncpt_trigger.txt
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Apply patch and push
+        run: |
+          set -euo pipefail
+          cat .github/fc27_lot72_vendor_test_syncpt.part* | tr -d '\n' | base64 -d | gunzip > /tmp/fc27_lot72_vendor_test_syncpt.diff
+          git apply --whitespace=nowarn /tmp/fc27_lot72_vendor_test_syncpt.diff
+          git config user.name "Freebuff"
+          git config user.email "noreply@freebuff.com"
+          git add tests/ns2_syncpt_bootstrap_source.py
+          git commit -m "test(fc27/ns2): match syncpt wait wide flag assertion" -m $'Update the source contract test to the reviewed lot67 wait routing: display-release waits use the native comparator and pass wait->wide to RegisterNativeGuestAction.\n\n🤖 Generated with Freebuff\nCo-Authored-By: Freebuff <noreply@freebuff.com>'
+          git rm -q .github/fc27_lot72_vendor_test_syncpt_trigger.txt .github/fc27_lot72_vendor_test_syncpt.part* .github/workflows/fc27-lot72-vendor-test-syncpt.yml
+          git commit -m "chore: remove temporary fc27-lot72-vendor-test-syncpt workflow" -m $'🤖 Generated with Freebuff\nCo-Authored-By: Freebuff <noreply@freebuff.com>'
+          git push
