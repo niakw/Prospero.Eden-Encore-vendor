@@ -645,7 +645,8 @@ assert "if (!request.pending.exchange" not in cancel
 assert "GetGuestSyncpointValue(syncpoint)" in slot_owner
 assert "request.wide = wait->wide;" in slot_owner
 assert "wait->wide" in slot_owner
-assert "manager.RegisterNativeGuestAction(syncpoint, value, true" in slot_owner
+assert "manager.RegisterNativeGuestAction(syncpoint, value, wait->wide" in slot_owner
+assert "(wait->wide || request.native)" in slot_owner
 assert "manager.RegisterWrappingGuestAction(syncpoint, static_cast<u32>(value)" in slot_owner
 assert "manager.DeregisterWrappingGuestAction(request.syncpoint, request.handle)" in slot_owner
 assert "ctx.AddCopyObject(readable);" not in slot_owner
