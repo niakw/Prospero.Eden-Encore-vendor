@@ -1,0 +1,24 @@
+name: fc27-lot68-ns2-reject-logs
+on:
+  push:
+    paths:
+      - .github/fc27_lot68_ns2_reject_logs_trigger.txt
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Apply patch and push
+        run: |
+          set -euo pipefail
+          cat .github/fc27_lot68_ns2_reject_logs.part* | tr -d '\n' | base64 -d | gunzip > /tmp/fc27_lot68_ns2_reject_logs.diff
+          git apply --whitespace=nowarn /tmp/fc27_lot68_ns2_reject_logs.diff
+          git config user.name "Freebuff"
+          git config user.email "noreply@freebuff.com"
+          git add encore-active/eden/src/video_core/engines/puller.cpp encore-active/eden/src/video_core/renderer_vulkan/vk_rasterizer_deferred.cpp encore-active/eden/src/video_core/renderer_vulkan/vulkan_rasterizer.cpp
+          git commit -m "fix(fc27/ns2): emit bounded reject diagnostics on stderr" -m $'Mirror native compute rejection, compile rejection, refused errors, prepare rejection and dispatch rejection diagnostics to stderr under PS5_NATIVE so console logs identify the exact failing branch even when the logger output is not captured.\n\n🤖 Generated with Freebuff\nCo-Authored-By: Freebuff <noreply@freebuff.com>'
+          git rm -q .github/fc27_lot68_ns2_reject_logs_trigger.txt .github/fc27_lot68_ns2_reject_logs.part* .github/workflows/fc27-lot68-ns2-reject-logs.yml
+          git commit -m "chore: remove temporary fc27-lot68-ns2-reject-logs workflow" -m $'🤖 Generated with Freebuff\nCo-Authored-By: Freebuff <noreply@freebuff.com>'
+          git push
