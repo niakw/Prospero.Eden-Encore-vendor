@@ -18,11 +18,7 @@ jobs:
           git config user.name "Freebuff"
           git config user.email "noreply@freebuff.com"
           git add encore-active/eden/src/video_core/macro_turing.h tests/ns2_mme_staging_budget_host.py
-          git commit -m "fix(fc27/ns2): restore pre-read MME ALU operands for lane 1 DWRITE" -m "Read both TU104 ALU source operands before either destination commits, matching AnalyzeEffects, Lichii/Eglantine and the observed NS2 macro 0xe08 PC 0xf DWRITE sa=5 sb=8 shape. A per-lane read let ALU0's new R5 value replace the lane 1 data RAM address and produced out-of-bounds writes in MKW, DKB and Pokopia. Add a real decoded DWRITE regression witness and keep the 12-bit mask and failure detail.
-
-🤖 Generated with Freebuff
-Co-Authored-By: Freebuff <noreply@freebuff.com>"
+          git commit -m "fix(fc27/ns2): restore pre-read MME ALU operands for lane 1 DWRITE" -m "Read both TU104 ALU source operands before either destination commits, matching AnalyzeEffects, Lichii/Eglantine and the observed NS2 macro 0xe08 PC 0xf DWRITE sa=5 sb=8 shape. A per-lane read let ALU0's new R5 value replace the lane 1 data RAM address and produced out-of-bounds writes in MKW, DKB and Pokopia. Add a real decoded DWRITE regression witness and keep the 12-bit mask and failure detail.\n\n🤖 Generated with Freebuff\nCo-Authored-By: Freebuff <noreply@freebuff.com>"
           git rm -q .github/fc27_lot63_mme_lane_order_trigger.txt .github/fc27_lot63_mme_lane_order.part* .github/workflows/fc27-lot63-mme-lane-order.yml
-          git commit -m "chore: remove temporary fc27-lot63-mme-lane-order workflow" -m "🤖 Generated with Freebuff
-Co-Authored-By: Freebuff <noreply@freebuff.com>"
+          git commit -m "chore: remove temporary fc27-lot63-mme-lane-order workflow" -m "🤖 Generated with Freebuff\nCo-Authored-By: Freebuff <noreply@freebuff.com>"
           git push
