@@ -1349,7 +1349,8 @@ private:
                 if(std::ranges::none_of(c->queued,[](auto x){return x.has_value();})){
                     if(c->layer&&m_vi)m_vi->GetContainer()->DestroyManagedLayer(*c->layer);
                     Signal(c->release_bit);
-                    if(m_endpoint==c->token)m_endpoint.reset();
+                    for(auto& endpoint:m_endpoints)
+                        if(endpoint==c->token)endpoint.reset();
                     if (c->release_counter)
                         system.Host1x().GetSyncpointManager().FreeNativeDisplayRelease(*c->release_counter);
                     m_slots&=~c->signals;*c={};result=ResultSuccess;
@@ -1503,26 +1504,64 @@ private:
         }
         IPC::ResponseBuilder rb{ctx,2};rb.Push(result.raw);
     }
+    static std::optional<size_t> EndpointSlot(u64 name, u64 layer) {
+        if (name == Default && layer == Default) return 0;
+        const auto player = PlayerDisplayIndex(name);
+        if (player && (layer == name || layer == Default)) return 1 + *player;
+        return std::nullopt;
+    }
     void OpenEndpoint(HLERequestContext& ctx) {
         const auto* p=ctx.CommandBuffer();
         Result result=Kernel::ResultInvalidCombination;
-        if(p[0]==0x7f&&p[1]==6&&W(p,2)==Default&&W(p,4)==Default){
-            const auto client=Find(W(p,6));
-            result=Kernel::ResultNotFound;
-            if(client&&client->display==m_display&&m_display){
-                result=Kernel::ResultInvalidState;
-                if(!m_endpoint){m_endpoint=client->token;result=ResultSuccess;}
+        if(p[0]==0x7f&&p[1]==6){
+            const u64 token=W(p,6);
+            if(const auto slot=EndpointSlot(W(p,2),W(p,4))){
+                const auto client=Find(token);
+                result=Kernel::ResultNotFound;
+                if(client){
+                    const bool bound=*slot==0
+                        ? client->display==m_display&&m_display&&!client->player_display
+                        : client->player_display==*slot-1&&m_player_refs[*slot-1];
+                    if(bound){
+                        result=Kernel::ResultInvalidState;
+                        if(!m_endpoints[*slot]){
+                            m_endpoints[*slot]=token;result=ResultSuccess;
+                        }
+                    }
+                }
             }
         }
+#ifdef PS5_NATIVE
+        if(result.IsFailure()){
+            static std::atomic<u32> rejected{0};
+            const auto n=rejected.fetch_add(1,std::memory_order_relaxed)+1;
+            if(n<=16||(n&(n-1))==0)
+                std::fprintf(stderr,"EDEN_NS2_VI2_ENDPOINT_REJECT cmd=111 count=%u words=%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X result=%08X\n",
+                    n,p[0],p[1],p[2],p[3],p[4],p[5],p[6],p[7],result.raw);
+        }
+#endif
         IPC::ResponseBuilder rb{ctx,2};rb.Push(result.raw);
     }
     void CloseEndpoint(HLERequestContext& ctx) {
         const auto* p=ctx.CommandBuffer();
         Result result=Kernel::ResultInvalidCombination;
-        if(p[0]==0x80&&p[1]==4&&W(p,2)==Default&&W(p,4)==Default){
-            result=Kernel::ResultNotFound;
-            if(m_endpoint){m_endpoint.reset();result=ResultSuccess;}
+        if(p[0]==0x80&&p[1]==4){
+            if(const auto slot=EndpointSlot(W(p,2),W(p,4))){
+                result=Kernel::ResultNotFound;
+                if(m_endpoints[*slot]){
+                    m_endpoints[*slot].reset();result=ResultSuccess;
+                }
+            }
         }
+#ifdef PS5_NATIVE
+        if(result.IsFailure()){
+            static std::atomic<u32> rejected{0};
+            const auto n=rejected.fetch_add(1,std::memory_order_relaxed)+1;
+            if(n<=16||(n&(n-1))==0)
+                std::fprintf(stderr,"EDEN_NS2_VI2_ENDPOINT_REJECT cmd=112 count=%u words=%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X result=%08X\n",
+                    n,p[0],p[1],p[2],p[3],p[4],p[5],p[6],p[7],result.raw);
+        }
+#endif
         IPC::ResponseBuilder rb{ctx,2};rb.Push(result.raw);
     }
     void MaxResolution(HLERequestContext& ctx) {
@@ -1900,7 +1939,7 @@ private:
     std::shared_ptr<VI::IApplicationDisplayService> m_vi;
     std::optional<u64> m_display;
     std::optional<u32> m_display_notification;
-    std::optional<u64> m_endpoint;
+    std::array<std::optional<u64>,4> m_endpoints{};
     u32 m_refs{};
     std::array<u32,3> m_player_refs{};
     std::array<u32,3> m_player_notes{};
