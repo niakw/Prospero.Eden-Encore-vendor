@@ -382,6 +382,64 @@ inline std::optional<NativeVideoImageLayout> CalculateNativeVideoImageLayout(
         static_cast<u32>(bytes), static_cast<u32>(stride),
         static_cast<u32>(pitch), false, 0, cpu_kind};
 }
+// GameChat GSV 1211 uses Lichii/Eglantine's Nx2CalculateImageLayout formula:
+// every non-FP16 format is 4 Bpp (format 5 is 8 Bpp), count uses max(1,count),
+// and 64-byte pitch/128-row blocks are used when words 4/5 are absent. The
+// ledger still rejects images whose per-image size is not 4 KiB aligned.
+inline std::optional<NativeVideoImageLayout> CalculateChatVideoImageLayout(
+    std::span<const u32> preference, u32 requested_count) {
+    if (preference.size() != 16) return std::nullopt;
+    const u64 count = std::max<u64>(requested_count, 1);
+    constexpr u64 MaxImages = 1024;
+    if (count > MaxImages) return std::nullopt;
+    const u64 width = (preference[2] & 0xffffU) + 1;
+    const u64 height = (preference[2] >> 16) + 1;
+    const u64 bytes_per_pixel = preference[6] == 5 ? 8 : 4;
+    if (width > std::numeric_limits<u64>::max() / bytes_per_pixel)
+        return std::nullopt;
+    const u64 row_bytes = width * bytes_per_pixel;
+    const u64 minimum_gobs = (row_bytes + 63) / 64;
+    u32 block_log2 = preference[4];
+    u64 pitch{};
+    if (block_log2 <= 8 && preference[5] >= minimum_gobs &&
+        preference[5] <= 4096) {
+        pitch = u64{preference[5]} * 64;
+    } else {
+        block_log2 = 7;
+        if (row_bytes > std::numeric_limits<u64>::max() - 63)
+            return std::nullopt;
+        pitch = (row_bytes + 63) & ~u64{63};
+    }
+    const u64 block_rows = u64{1} << block_log2;
+    if (height > std::numeric_limits<u64>::max() - (block_rows - 1))
+        return std::nullopt;
+    const u64 aligned_height = (height + block_rows - 1) & ~(block_rows - 1);
+    if (!pitch || aligned_height > std::numeric_limits<u64>::max() / pitch)
+        return std::nullopt;
+    const u64 image_bytes = pitch * aligned_height;
+    if (!image_bytes || image_bytes > std::numeric_limits<u32>::max() ||
+        image_bytes > std::numeric_limits<u64>::max() / count)
+        return std::nullopt;
+    // Keep the observed preference-less chat pool mapped to RGBA kind 5;
+    // all other formats expose their requested preference[1] layout code.
+    const bool chat_pool_shape =
+        preference[0] == 0 && preference[1] == 1 && preference[3] == 0 &&
+        std::all_of(preference.begin() + 4, preference.end(),
+                    [](u32 word) { return word == 0; });
+    return NativeVideoImageLayout{
+        image_bytes * count,
+        static_cast<u32>(image_bytes),
+        static_cast<u32>(image_bytes),
+        static_cast<u32>(std::min<u64>(pitch, std::numeric_limits<u32>::max())),
+        false,
+        0,
+        chat_pool_shape ? 9U : 8U,
+        true,
+        chat_pool_shape ? 5U : preference[1],
+        block_log2,
+        static_cast<u32>(pitch / 64),
+    };
+}
 struct NativeVideoPoolRecord {
     u32 first_id{};
     u32 count{};

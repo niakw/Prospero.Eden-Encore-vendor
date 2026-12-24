@@ -133,78 +133,9 @@ static void NativeTipcReplyWords(HLERequestContext& ctx, std::initializer_list<u
 static std::optional<NativeVideoImageLayout> CalculateChatCameraImageLayout(
     std::span<const u32> preference, u32 count) {
     // MKW 1.8.0 asks for three 384x216 local-camera images with format 0x38.
-    // This is a block-linear four-byte image in nn::chat::gsv, not one of
-    // the decoder-pool pitch-linear formats handled by command 911.
-    if (preference.size() != 16 || count == 0 || count > NativeVideoPoolLedger::MaxImages) {
-        return {};
-    }
-    // GSV 1211 also receives the SDK's preference-less chat pool shape
-    // (word 0 zero, word 1 kind 1, word 3 zero, words 4..15 zero). The real
-    // server maps it to RGBA kind 5 before creating the image pool.
-    if (preference[6] != 0x38) {
-        const bool chat_pool_shape =
-            preference[0] == 0 && preference[1] == 1 && preference[3] == 0 &&
-            std::all_of(preference.begin() + 4, preference.end(),
-                        [](u32 word) { return word == 0; });
-        if (!chat_pool_shape) return {};
-        std::array<u32, 16> video_preference{};
-        video_preference[1] = 5;
-        video_preference[2] = preference[2];
-        auto layout = CalculateNativeVideoImageLayout(video_preference, count);
-        if (!layout) return {};
-        layout->native_gpu_layout = true;
-        layout->gpu_layout_code = 5;
-        layout->block_height_log2 = 7;
-        layout->pitch_gobs = layout->row_bytes / 64;
-        return layout;
-    }
-    const u64 width = (preference[2] & 0xffffU) + 1;
-    const u64 height = (preference[2] >> 16) + 1;
-    const u32 requested_block_log2 = preference[4];
-    const u64 requested_pitch_gobs = preference[5];
-    constexpr u64 bytes_per_pixel = 4;
-    const u64 minimum_gobs = (width * bytes_per_pixel + 63) / 64;
-
-    u32 block_log2 = requested_block_log2;
-    u64 pitch{};
-    if (block_log2 <= 8 && requested_pitch_gobs >= minimum_gobs &&
-        requested_pitch_gobs <= 4096) {
-        pitch = requested_pitch_gobs * 64;
-    } else {
-        block_log2 = 7;
-        pitch = (width * bytes_per_pixel + 63) & ~u64{63};
-    }
-    const u64 block_rows = u64{1} << block_log2;
-    if (height > std::numeric_limits<u64>::max() - (block_rows - 1)) {
-        return {};
-    }
-    const u64 aligned_height = (height + block_rows - 1) & ~(block_rows - 1);
-    if (pitch == 0 || aligned_height > std::numeric_limits<u64>::max() / pitch) {
-        return {};
-    }
-    const u64 raw_bytes = pitch * aligned_height;
-    const u64 alignment = std::max<u64>(4096, 64 * block_rows);
-    if (raw_bytes > std::numeric_limits<u64>::max() - (alignment - 1)) {
-        return {};
-    }
-    const u64 image_bytes = (raw_bytes + alignment - 1) & ~(alignment - 1);
-    if (image_bytes == 0 || image_bytes > std::numeric_limits<u32>::max() ||
-        image_bytes > std::numeric_limits<u64>::max() / count) {
-        return {};
-    }
-    return NativeVideoImageLayout{
-        image_bytes * count,
-        static_cast<u32>(image_bytes),
-        static_cast<u32>(image_bytes),
-        static_cast<u32>(std::min<u64>(pitch, std::numeric_limits<u32>::max())),
-        false,
-        0,
-        8,
-        true,
-        preference[1],
-        block_log2,
-        static_cast<u32>(pitch / 64),
-    };
+    // GSV 1211 uses the same Nx2CalculateImageLayout formula as 1291 sizing,
+    // including count max(1,count) and every non-FP16 format as four bytes.
+    return CalculateChatVideoImageLayout(preference, count);
 }
 
 // Lichii GSV 1121 returns a MOVE gpu_time service session, not a zeroed
@@ -3843,7 +3774,7 @@ void IGraphicsSupervisor::CreateVideoImagePool(HLERequestContext& ctx) {
         result = Kernel::ResultInvalidState;
         if (m_bootstrap.GpuContextReady()) {
             const std::span<const u32> preference{packet + 2, 16};
-            const u32 count = packet[18];
+            const u32 count = chat_pool ? std::max<u32>(packet[18], 1U) : packet[18];
             const auto layout = chat_pool
                 ? CalculateChatCameraImageLayout(preference, count)
                 : CalculateNativeVideoImageLayout(preference, count);
@@ -4087,15 +4018,17 @@ void IGraphicsSupervisor::MapVideoGpuImage(HLERequestContext& ctx) {
                     }
                 }
                 if (result.IsSuccess()) {
+                    // Lichii/Eglantine zero the descriptor pool offset once
+                    // the image is mapped: the GPU address already points at
+                    // this image, never at the pool base.
+                    descriptor[5] &= 0xffffffff00000000ULL;
                     if (image->native_gpu_layout) {
-                        // GameChat 426 returns backing offset; keep the same
-                        // offset in the GpuOunceUserImageDescriptor.
+                        // GameChat 426 returns the backing offset in its
+                        // second reply, as Eglantine's generic query does.
                         second_reply = image->offset;
                     } else {
                         // Decoder images keep Eden's historical mapped ABI:
-                        // second u64 is the last mapped byte and descriptor
-                        // offset becomes zero once directly GPU-addressed.
-                        descriptor[5] &= 0xffffffff00000000ULL;
+                        // second u64 is the last mapped byte.
                         second_reply = address + size - 1;
                     }
                 }
