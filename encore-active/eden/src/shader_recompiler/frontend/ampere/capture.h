@@ -35,8 +35,9 @@ struct NativeCaptureResult {
     NativeCaptureStatus status{NativeCaptureStatus::InvalidInput};
     u32 captured_native_bytes{};
     u32 first_error_offset{};
-    // Original, already captured instruction only for a precise lowering
-    // failure. No second GMMU read and no claim for mapping/replay failures.
+    // Original, already captured instruction for a precise capture or
+    // lowering failure. No second GMMU read and no claim for mapping/replay
+    // failures.
     std::optional<std::array<u32, 4>> failed_lowering_instruction{};
     MaxwellShaderImage image{};
     // Immutable original QMD program bytes kept until Vulkan dispatch.
