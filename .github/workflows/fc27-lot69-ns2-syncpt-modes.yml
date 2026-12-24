@@ -1,0 +1,24 @@
+name: fc27-lot69-ns2-syncpt-modes
+on:
+  push:
+    paths:
+      - .github/fc27_lot69_ns2_syncpt_modes_trigger.txt
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Apply patch and push
+        run: |
+          set -euo pipefail
+          cat .github/fc27_lot69_ns2_syncpt_modes.part* | tr -d '\n' | base64 -d | gunzip > /tmp/fc27_lot69_ns2_syncpt_modes.diff
+          git apply --whitespace=nowarn /tmp/fc27_lot69_ns2_syncpt_modes.diff
+          git config user.name "Freebuff"
+          git config user.email "noreply@freebuff.com"
+          git add encore-active/eden/src/core/hle/service/am/service/graphics_supervisor.cpp encore-active/eden/src/core/hle/service/am/service/graphics_supervisor_protocol.h
+          git commit -m "fix(fc27/ns2): accept SDK syncpoint wait mode flags" -m $'Do not reject nx2:syncpt 201 waits whose low mode byte is above 1. Keep higher mode bits (decoder waits use 0x300) and treat only low mode 1 as the wide comparison, matching the upstream wrapping behaviour; log rejected wait words and the raw mode on stderr so console logs can confirm Donkey Kong Bananza no longer gets E801 on display-release waits.\n\n🤖 Generated with Freebuff\nCo-Authored-By: Freebuff <noreply@freebuff.com>'
+          git rm -q .github/fc27_lot69_ns2_syncpt_modes_trigger.txt .github/fc27_lot69_ns2_syncpt_modes.part* .github/workflows/fc27-lot69-ns2-syncpt-modes.yml
+          git commit -m "chore: remove temporary fc27-lot69-ns2-syncpt-modes workflow" -m $'🤖 Generated with Freebuff\nCo-Authored-By: Freebuff <noreply@freebuff.com>'
+          git push
