@@ -1787,8 +1787,30 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
         auto captured = Shader::Ampere::CaptureNativeComputeShader(
             launch.program_address, VideoCommon::ReadNs2GpuShader,
             gpu_memory, cache.get());
-        if (!captured.Ready() || !registry.IsComputeCurrent(kepler_compute, *ticket))
+        if (!captured.Ready() || !registry.IsComputeCurrent(kepler_compute, *ticket)) {
+#ifdef PS5_NATIVE
+            static std::atomic<u32> capture_rejects{};
+            const auto n = capture_rejects.fetch_add(1, std::memory_order_relaxed) + 1;
+            if (n <= 16 || (n & (n - 1)) == 0) {
+                std::array<u32, 4> lowered{};
+                if (captured.failed_lowering_instruction)
+                    lowered = *captured.failed_lowering_instruction;
+                std::fprintf(stderr,
+                    "EDEN_NS2_COMPUTE_CAPTURE_REJECT count=%u status=%u image=%u "
+                    "lowering=%u failed_offset=%u bytes=%u offset=%u instruction=%u "
+                    "words=%08X,%08X,%08X,%08X current=%u\n",
+                    n, static_cast<u32>(captured.status),
+                    static_cast<u32>(captured.image.status),
+                    static_cast<u32>(captured.image.lowering_status),
+                    captured.image.failed_native_offset,
+                    captured.captured_native_bytes, captured.first_error_offset,
+                    static_cast<unsigned>(captured.failed_lowering_instruction.has_value()),
+                    lowered[0], lowered[1], lowered[2], lowered[3],
+                    static_cast<unsigned>(registry.IsComputeCurrent(kepler_compute, *ticket)));
+            }
+#endif
             return NativeComputeReject(__LINE__);
+        }
         auto qmd_context = std::make_unique<Shader::Ampere::NativeQmdComputeEnvironment>(
             launch, VideoCommon::ReadNs2GpuShader, gpu_memory,
             std::make_unique<NativeQmdTextureMetadata>(
