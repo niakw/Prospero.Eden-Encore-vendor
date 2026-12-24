@@ -8,6 +8,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdio>
+#include <cstring>
 #include "performance.h"
 #include "image_pages.h"
 #include "buffer_pages.h"
@@ -1052,6 +1054,9 @@ namespace {
     const auto count = logged.fetch_add(1, std::memory_order_relaxed) + 1;
     if (count <= 16 || (count & (count - 1)) == 0) {
         LOG_WARNING(Render_Vulkan, "EDEN_NS2_COMPUTE_NATIVE_REJECT line={}", line);
+#ifdef PS5_NATIVE
+        std::fprintf(stderr, "EDEN_NS2_COMPUTE_NATIVE_REJECT line=%d\n", line);
+#endif
     }
     return false;
 }
@@ -1101,9 +1106,17 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
             static std::atomic<u32> compile_logs{};
             const auto count = compile_logs.fetch_add(1, std::memory_order_relaxed) + 1;
             if (count <= 16 || (count & (count - 1)) == 0) {
+                const int reason_length = static_cast<int>(
+                    (std::min)(compiled.diagnostic.size(), std::size_t{192}));
                 LOG_WARNING(Render_Vulkan,
                     "EDEN_NS2_COMPUTE_COMPILE_REJECT count={} status={} reason={}",
                     count, static_cast<u32>(compiled.status), compiled.diagnostic);
+#ifdef PS5_NATIVE
+                std::fprintf(stderr,
+                    "EDEN_NS2_COMPUTE_COMPILE_REJECT count=%u status=%u reason=%.*s\n",
+                    count, static_cast<u32>(compiled.status), reason_length,
+                    compiled.diagnostic.data());
+#endif
             }
             return NativeComputeReject(__LINE__);
         }
@@ -1790,6 +1803,16 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
         return true;
     } catch (const std::exception& error) {
         LOG_WARNING(Render_Vulkan, "Native QMD3 Compute refused: {}", error.what());
+#ifdef PS5_NATIVE
+        static std::atomic<u32> refused_logs{};
+        const auto count = refused_logs.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (count <= 16 || (count & (count - 1)) == 0) {
+            const int length = static_cast<int>(
+                (std::min)(std::strlen(error.what()), std::size_t{160}));
+            std::fprintf(stderr, "EDEN_NS2_COMPUTE_REFUSED count=%u error=%.*s\n",
+                         count, length, error.what());
+        }
+#endif
         return NativeComputeReject(__LINE__);
     }
 }

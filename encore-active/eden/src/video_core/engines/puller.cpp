@@ -2412,11 +2412,18 @@ void Puller::ProcessNativeComputeQmdAt(DmaPusher& pusher, GPUVAddr address,
                 // previously repeated GMMU readback and cache lookup on
                 // the critical GPU worker path without contributing a
                 // frame, fence, or distinct validation.
-                if (sample && (!mapped || !release_targets_mapped))
-                    std::fprintf(stderr,
-                        "EDEN_NS2_COMPUTE_PREPARE_REJECTED count=%u mapped=%u release_targets=%u\n",
-                        n, static_cast<unsigned>(mapped),
-                        static_cast<unsigned>(release_targets_mapped));
+                if (!mapped || !release_targets_mapped) {
+                    static std::atomic<unsigned> prepare_rejects{0};
+                    const auto r = prepare_rejects.fetch_add(
+                                       1, std::memory_order_relaxed) + 1;
+                    if (r <= 32 || (r & (r - 1)) == 0)
+                        std::fprintf(stderr,
+                            "EDEN_NS2_COMPUTE_PREPARE_REJECTED count=%u attempt=%u mapped=%u release_targets=%u program=%llx\n",
+                            r, n, static_cast<unsigned>(mapped),
+                            static_cast<unsigned>(release_targets_mapped),
+                            static_cast<unsigned long long>(
+                                launch ? launch->program_address : 0));
+                }
 #else
                 (void)mapped;
                 (void)release_targets_mapped;
@@ -2436,10 +2443,18 @@ void Puller::ProcessNativeComputeQmdAt(DmaPusher& pusher, GPUVAddr address,
                         return false;
                     const bool accepted =
                         pusher.rasterizer->DispatchNativeCompute(*launch);
-                    if (sample)
+                    unsigned reject_count = 0;
+                    if (!accepted) {
+                        static std::atomic<unsigned> dispatch_rejects{0};
+                        reject_count = dispatch_rejects.fetch_add(
+                                           1, std::memory_order_relaxed) + 1;
+                    }
+                    if (sample || (!accepted &&
+                                  (reject_count <= 32 ||
+                                   (reject_count & (reject_count - 1)) == 0)))
                         std::fprintf(stderr,
-                            "EDEN_NS2_COMPUTE_DISPATCH count=%u accepted=%u program=%llx grid=%u,%u,%u\n",
-                            n, static_cast<unsigned>(accepted),
+                            "EDEN_NS2_COMPUTE_DISPATCH count=%u accepted=%u reject=%u program=%llx grid=%u,%u,%u\n",
+                            n, static_cast<unsigned>(accepted), reject_count,
                             static_cast<unsigned long long>(launch->program_address),
                             launch->grid[0], launch->grid[1], launch->grid[2]);
                     return accepted;
