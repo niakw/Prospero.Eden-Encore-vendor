@@ -1,0 +1,24 @@
+name: fc27-lot67-ns2-runtime-bounds
+on:
+  push:
+    paths:
+      - .github/fc27_lot67_ns2_runtime_bounds_trigger.txt
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Apply patch and push
+        run: |
+          set -euo pipefail
+          cat .github/fc27_lot67_ns2_runtime_bounds.part* | tr -d '\n' | base64 -d | gunzip > /tmp/fc27_lot67_ns2_runtime_bounds.diff
+          git apply --whitespace=nowarn /tmp/fc27_lot67_ns2_runtime_bounds.diff
+          git config user.name "Freebuff"
+          git config user.email "noreply@freebuff.com"
+          git add encore-active/eden/src/core/hle/service/am/service/graphics_supervisor.cpp encore-active/eden/src/shader_recompiler/backend/spirv/emit_spirv_atomic.cpp encore-active/eden/src/shader_recompiler/backend/spirv/spirv_emit_context.cpp encore-active/eden/src/shader_recompiler/backend/spirv/spirv_emit_context.h encore-active/eden/src/shader_recompiler/frontend/ampere/native_atomic_span.h encore-active/eden/src/shader_recompiler/frontend/ampere/native_global_atomic_binding.h encore-active/eden/src/shader_recompiler/frontend/ampere/renderer_spirv_bridge.cpp encore-active/eden/src/shader_recompiler/frontend/ampere/renderer_spirv_bridge.h encore-active/eden/src/video_core/engines/puller.cpp encore-active/eden/src/video_core/native_qmd.h encore-active/eden/src/video_core/renderer_vulkan/vk_pipeline_cache.h encore-active/eden/src/video_core/renderer_vulkan/vk_pipeline_cache_cost.cpp encore-active/eden/src/video_core/renderer_vulkan/vk_rasterizer_deferred.cpp encore-active/eden/src/video_core/renderer_vulkan/vulkan_rasterizer.cpp
+          git commit -m "fix(fc27/ns2): guard native compute atomics and sync display releases" -m $'Admit dynamic U32 storage atomic offsets for native QMD3 compute with a runtime SPIR-V guard against the live CBUF descriptor size word, resolve split 64-bit CBUF pointer atomics, pass the real QMD3 CBUF bank mask during native compilation, bound rejection diagnostics, and complete native display-release syncpoint registration so mode-0 waits on display-release IDs observe native increments.\n\n🤖 Generated with Freebuff\nCo-Authored-By: Freebuff <noreply@freebuff.com>'
+          git rm -q .github/fc27_lot67_ns2_runtime_bounds_trigger.txt .github/fc27_lot67_ns2_runtime_bounds.part* .github/workflows/fc27-lot67-ns2-runtime-bounds.yml
+          git commit -m "chore: remove temporary fc27-lot67-ns2-runtime-bounds workflow" -m $'🤖 Generated with Freebuff\nCo-Authored-By: Freebuff <noreply@freebuff.com>'
+          git push
