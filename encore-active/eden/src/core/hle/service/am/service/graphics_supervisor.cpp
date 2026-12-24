@@ -663,6 +663,9 @@ class IVi2Session final : public ServiceFramework<IVi2Session> {
         // separate producer channels must never wait for each other's fences.
         u32 previous_present_fence_id{~u32{0}};
         u32 previous_present_fence_value{};
+        // player1..player3 bindings use detached GameShare displays, not a
+        // compositor layer of the host default display.
+        std::optional<size_t> player_display;
     };
 public:
     IVi2Session(Core::System& sys, std::shared_ptr<IGraphicsSupervisor> owner, u64 aruid)
@@ -874,6 +877,15 @@ private:
         if (!id) return nullptr;
         const auto it=std::ranges::find(m_clients,id,&Client::token);
         return it==m_clients.end()?nullptr:std::addressof(*it);
+    }
+    // "player1".."player3" name the detached GameShare displays. The low
+    // six bytes spell "player", byte 6 holds '1'..'3' and byte 7 is zero.
+    static std::optional<size_t> PlayerDisplayIndex(u64 name) {
+        if ((name & 0xffffffffffffULL) != 0x726579616c70ULL || (name >> 56) != 0)
+            return std::nullopt;
+        const u32 player = (name >> 48) & 0xff;
+        if (player < '1' || player > '3') return std::nullopt;
+        return player - '1';
     }
     void Signal(u32 bit) {
         if (bit>=1024)return;
@@ -1205,49 +1217,73 @@ private:
     void Open(HLERequestContext& ctx) {
         const auto* p=ctx.CommandBuffer();
         Result result=Kernel::ResultInvalidCombination;
-        // Command 101 carries the display's notification index, not a
-        // fixed flag (libounce vi2OpenDisplay / vi2CloseDisplay).
-        // Keep ownership distinct from layer notification indices.
-        if(p[0]==0x75&&p[1]==3&&W(p,2)==Default&&p[4]>0&&p[4]<=Vi2NotificationLimit){
-            const u32 bit=1U<<p[4];
-            result=Kernel::ResultInvalidState;
-            if(!m_display && !(m_slots&bit)){
-                auto root=system.ServiceManager().GetService<VI::IManagerRootService>("vi:m",true);
-                if(root)result=root->GetDisplayService(&m_vi,VI::Policy::Compositor);
-                if(result.IsSuccess()&&m_vi) {
-                    u64 id{};result=m_vi->OpenDefaultDisplay(&id);
+        // Command 101 carries the display name and its notification index,
+        // not a fixed flag (libounce vi2OpenDisplay / vi2CloseDisplay).
+        // player1..player3 open detached GameShare displays that do not own
+        // the host default display. Keep ownership distinct from layer
+        // notification indices.
+        if(p[0]==0x75&&p[1]==3){
+            const u64 name=W(p,2);
+            if(const auto player=PlayerDisplayIndex(name)){
+                const u32 note=p[4];
+                if(note<m_notes.size()*32){
+                    result=m_player_refs[*player]<1024?ResultSuccess:Kernel::ResultOutOfResource;
                     if(result.IsSuccess()){
-                        m_display=id;
-                        m_display_notification=p[4];
-                        m_slots|=bit;
+                        m_player_notes[*player]=note;
+                        ++m_player_refs[*player];
                     }
-                }else if(result.IsSuccess())result=Kernel::ResultInvalidState;
-            }else if(m_display&&m_display_notification==p[4]&&m_refs<1024)result=ResultSuccess;
-            if(result.IsSuccess())++m_refs;
+                }
+            }else if(name==Default&&p[4]>0&&p[4]<=Vi2NotificationLimit){
+                const u32 bit=1U<<p[4];
+                result=Kernel::ResultInvalidState;
+                if(!m_display && !(m_slots&bit)){
+                    auto root=system.ServiceManager().GetService<VI::IManagerRootService>("vi:m",true);
+                    if(root)result=root->GetDisplayService(&m_vi,VI::Policy::Compositor);
+                    if(result.IsSuccess()&&m_vi) {
+                        u64 id{};result=m_vi->OpenDefaultDisplay(&id);
+                        if(result.IsSuccess()){
+                            m_display=id;
+                            m_display_notification=p[4];
+                            m_slots|=bit;
+                        }
+                    }else if(result.IsSuccess())result=Kernel::ResultInvalidState;
+                }else if(m_display&&m_display_notification==p[4]&&m_refs<1024)result=ResultSuccess;
+                if(result.IsSuccess())++m_refs;
+            }
         }
         IPC::ResponseBuilder rb{ctx,2};rb.Push(result.raw);
     }
     void Close(HLERequestContext& ctx) {
         const auto* p=ctx.CommandBuffer();
         Result result=Kernel::ResultInvalidCombination;
-        if(p[0]==0x76&&p[1]==2&&W(p,2)==Default){
-            result=Kernel::ResultNotFound;
-            if(m_display&&m_vi&&m_refs&&m_display_notification){
-                result=ResultSuccess;
-                if(m_refs==1){
-                    result=m_vi->CloseDisplay(*m_display);
-                    if(result.IsSuccess())m_display.reset();
+        if(p[0]==0x76&&p[1]==2){
+            const u64 name=W(p,2);
+            if(const auto player=PlayerDisplayIndex(name)){
+                result=Kernel::ResultNotFound;
+                if(m_player_refs[*player]){
+                    --m_player_refs[*player];
+                    result=ResultSuccess;
+                    if(!m_player_refs[*player])Signal(m_player_notes[*player]);
                 }
-                if(result.IsSuccess()){
-                    // The client waits on this exact index after command
-                    // 102; a successful reply alone never completes close.
-                    const u32 index=*m_display_notification;
-                    --m_refs;
-                    if(!m_refs){
-                        m_slots&=~(1U<<index);
-                        m_display_notification.reset();
+            }else if(name==Default){
+                result=Kernel::ResultNotFound;
+                if(m_display&&m_vi&&m_refs&&m_display_notification){
+                    result=ResultSuccess;
+                    if(m_refs==1){
+                        result=m_vi->CloseDisplay(*m_display);
+                        if(result.IsSuccess())m_display.reset();
                     }
-                    Signal(index);
+                    if(result.IsSuccess()){
+                        // The client waits on this exact index after command
+                        // 102; a successful reply alone never completes close.
+                        const u32 index=*m_display_notification;
+                        --m_refs;
+                        if(!m_refs){
+                            m_slots&=~(1U<<index);
+                            m_display_notification.reset();
+                        }
+                        Signal(index);
+                    }
                 }
             }
         }
@@ -1311,25 +1347,46 @@ private:
     }
     void Bind(HLERequestContext& ctx) {
         const auto* p=ctx.CommandBuffer();Result result=Kernel::ResultInvalidCombination;
-        if(p[0]==0x10b&&p[1]==4&&W(p,4)==Default){
+        if(p[0]==0x10b&&p[1]==4){
             Client* c=Find(W(p,2));result=Kernel::ResultNotFound;
+            const u64 name=W(p,4);
             if(c){
-                result=Kernel::ResultInvalidState;
-                if(m_display&&m_refs&&m_vi&&!c->display){
-                    // VI2 212 can query availability before 251 binds the
-                    // display. The first bind creates a real compositor layer;
-                    // a later Unbind/Bind must reuse its still-owned layer.
-                    // Never overwrite a live layer ID and leak the old one.
-                    if(c->layer){
-                        c->display=m_display;
+                if(const auto player=PlayerDisplayIndex(name)){
+                    // Detached GameShare displays own no compositor layer.
+                    // Destroy any layer already created for this client.
+                    result=Kernel::ResultInvalidState;
+                    if(m_player_refs[*player]&&!c->display){
                         result=ResultSuccess;
-                    }else{
-                        u64 layer{};
-                        result=m_vi->GetContainer()->CreateManagedLayer(
-                            &layer,*m_display,m_aruid);
+                        if(c->layer){
+                            if(m_vi)result=m_vi->GetContainer()->DestroyManagedLayer(*c->layer);
+                            else result=Kernel::ResultInvalidState;
+                        }
                         if(result.IsSuccess()){
-                            c->layer=layer;
+                            c->layer.reset();
+                            c->display=name;
+                            c->player_display=player;
+                        }
+                    }
+                }else if(name==Default){
+                    result=Kernel::ResultInvalidState;
+                    if(m_display&&m_refs&&m_vi&&!c->display){
+                        // VI2 212 can query availability before 251 binds the
+                        // display. The first bind creates a real compositor layer;
+                        // a later Unbind/Bind must reuse its still-owned layer.
+                        // Never overwrite a live layer ID and leak the old one.
+                        if(c->layer){
                             c->display=m_display;
+                            c->player_display.reset();
+                            result=ResultSuccess;
+                        }else{
+                            u64 layer{};
+                            result=m_vi->GetContainer()->CreateManagedLayer(
+                                &layer,*m_display,m_aruid);
+                            if(result.IsSuccess()){
+                                c->layer=layer;
+                                c->display=m_display;
+                                c->player_display.reset();
+                            }
                         }
                     }
                 }
@@ -1352,7 +1409,11 @@ private:
         const auto* p=ctx.CommandBuffer();Result result=Kernel::ResultInvalidCombination;
         if(p[0]==0x10c&&p[1]==2){
             Client* c=Find(W(p,2));result=Kernel::ResultNotFound;
-            if(c&&c->display){c->display.reset();result=ResultSuccess;}
+            if(c&&c->display){
+                c->display.reset();
+                c->player_display.reset();
+                result=ResultSuccess;
+            }
         }
         IPC::ResponseBuilder rb{ctx,2};rb.Push(result.raw);
     }
@@ -1368,7 +1429,7 @@ private:
                 // Buffer availability belongs to the registered client; it
                 // does not require a display, layer, NVMap or GPU submission.
                 result=ResultSuccess;
-                if(c->display&&m_vi&&!c->layer){
+                if(c->display&&m_vi&&!c->layer&&!c->player_display){
                     u64 layer{};
                     result=m_vi->GetContainer()->CreateManagedLayer(
                         &layer,*c->display,m_aruid);
@@ -1575,8 +1636,8 @@ private:
             Client* c=Find(W(p,2));result=Kernel::ResultNotFound;
             if(c){
                 const u32 slot=GraphicsSupervisorProtocol::DecodeBufferSlot(p[4]);
-                result=Kernel::ResultInvalidState;
-                if(slot<15&&c->display&&c->layer&&!c->queued[slot]&&
+                result=c->player_display?Kernel::ResultNotImplemented:Kernel::ResultInvalidState;
+                if(!c->player_display&&slot<15&&c->display&&c->layer&&!c->queued[slot]&&
                    c->release_counter&&c->releases.CanIssue(slot)){
                     const auto img=m_owner->GetPresentImage(p[5]);
                     result=Kernel::ResultNotFound;
@@ -1828,6 +1889,8 @@ private:
     std::optional<u32> m_display_notification;
     std::optional<u64> m_endpoint;
     u32 m_refs{};
+    std::array<u32,3> m_player_refs{};
+    std::array<u32,3> m_player_notes{};
     std::array<u32,32> m_notes{};
     KernelHelpers::ServiceContext m_context;
     Kernel::KEvent* m_event{};

@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <atomic>
 #include "performance.h"
 #include "image_pages.h"
 #include "buffer_pages.h"
@@ -1722,13 +1723,25 @@ void CopyNativePackedR16(vk::CommandBuffer cmdbuf, const NativePackedR16& shadow
 }
 } // namespace
 
+namespace {
+// Report the first rejected native QMD3 compute step with its source line.
+// The line identifies the exact branch in the built revision.
+[[nodiscard]] bool NativeComputeReject(int line) {
+    static std::atomic_flag logged = ATOMIC_FLAG_INIT;
+    if (!logged.test_and_set(std::memory_order_relaxed)) {
+        LOG_WARNING(Render_Vulkan, "EDEN_NS2_COMPUTE_NATIVE_REJECT line={}", line);
+    }
+    return false;
+}
+} // namespace
+
 bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& launch) {
     auto& registry = Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance();
     // ChannelStateCache binds a KeplerCompute pointer; only native process
     // tickets authorize dereference, and the channel may be unbound.
-    if (!kepler_compute) return false;
+    if (!kepler_compute) return NativeComputeReject(__LINE__);
     const auto ticket = registry.CaptureComputeTicket(kepler_compute);
-    if (!ticket) return false;
+    if (!ticket) return NativeComputeReject(__LINE__);
 
     // Query physical-device limits once during rasterizer construction.
     // Refuse invalid local sizes or shared-memory requests before expensive
@@ -1742,19 +1755,19 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
         limits.maxComputeWorkGroupInvocations, limits.maxComputeSharedMemorySize,
     };
     if (!Tegra::NativeComputeLaunchWithinDeviceLimits(launch, host_limits))
-        return false;
+        return NativeComputeReject(__LINE__);
     // A native program must be captured through the authenticated GMMU;
     // never pass Ampere words through CurrentComputePipeline (Maxwell).
     FlushWork();
     gpu_memory->FlushCaching();
     auto cache = registry.AcquireComputeTranslationCache(kepler_compute, *ticket);
-    if (!cache) return false;
+    if (!cache) return NativeComputeReject(__LINE__);
     try {
         auto captured = Shader::Ampere::CaptureNativeComputeShader(
             launch.program_address, VideoCommon::ReadNs2GpuShader,
             gpu_memory, cache.get());
         if (!captured.Ready() || !registry.IsComputeCurrent(kepler_compute, *ticket))
-            return false;
+            return NativeComputeReject(__LINE__);
         auto qmd_context = std::make_unique<Shader::Ampere::NativeQmdComputeEnvironment>(
             launch, VideoCommon::ReadNs2GpuShader, gpu_memory,
             std::make_unique<NativeQmdTextureMetadata>(
@@ -1762,12 +1775,12 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
         auto* const resource_owner = qmd_context.get();
         auto environment = Shader::Ampere::NativeMaxwellEnvironment::CreateComputeOwned(
             std::move(qmd_context), std::move(captured.image));
-        if (!environment) return false;
+        if (!environment) return NativeComputeReject(__LINE__);
         auto compiled = pipeline_cache.CompileNativeComputeSpirv(*environment);
-        if (!compiled.ComputeMetadataReady()) return false;
+        if (!compiled.ComputeMetadataReady()) return NativeComputeReject(__LINE__);
         auto resources = resource_owner->BuildResourcePlan(*compiled.info);
         if (!resources || !registry.IsComputeCurrent(kepler_compute, *ticket))
-            return false;
+            return NativeComputeReject(__LINE__);
         // The production Vulkan path must enforce the SAME authenticated
         // atomic byte extents as the captured-QMD compiler. A successful
         // SPIR-V module alone does not prove a dynamic atomic stays within
@@ -1778,11 +1791,11 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
                     compiled.native_atomic_spans.data(),
                     compiled.native_atomic_spans.size()},
                 resources->storage_buffers))
-            return false;
+            return NativeComputeReject(__LINE__);
         // Match the authentic TIC/TSC handle order and write permissions
         // to the emitted SPIR-V reflection before any Vulkan cache access.
         if (!Shader::Ampere::NativeQmdImageLayoutMatches(*compiled.info, *resources))
-            return false;
+            return NativeComputeReject(__LINE__);
         std::vector<NativeComputeImageBinding> native_images;
         std::vector<NativeComputeTexelBinding> native_texels;
         std::shared_ptr<NativePackedR16> packed_r16;
@@ -1811,7 +1824,7 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
                                 return gpu_memory->GpuToCpuAddress(page);
                             });
                     }))
-                return false;
+                return NativeComputeReject(__LINE__);
             const auto& regs = kepler_compute->regs;
             const Shader::Ampere::NativeQmdTextureTables tables{
                 .tic_base = regs.tic.Address(),
@@ -1831,17 +1844,20 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
                         gpu_memory, address, bytes, size);
                 },
                 [this](const Tegra::Texture::TICEntry& tic) {
+                    // Native TIC headers reuse the legacy base-layer fields.
+                    const auto view_tic = VideoCommon::TextureViewHeader(
+                        tic, gpu_memory->UsesNativeTiling());
                     // PixelFormat::Invalid must be refused BEFORE ImageInfo
                     // invokes block-size and mip-stride calculations.
                     const auto format = VideoCommon::PixelFormatFromTextureInfo(
-                        tic.format, tic.r_type, tic.g_type, tic.b_type,
-                        tic.a_type, tic.srgb_conversion);
+                        view_tic.format, view_tic.r_type, view_tic.g_type, view_tic.b_type,
+                        view_tic.a_type, view_tic.srgb_conversion);
                     if (format == VideoCore::Surface::PixelFormat::Invalid)
-                        return false;
-                    const VideoCommon::ImageInfo info{tic};
+                        return NativeComputeReject(__LINE__);
+                    const VideoCommon::ImageInfo info{view_tic};
                     if (info.format == VideoCore::Surface::PixelFormat::Invalid ||
                         !info.resources.levels || !info.resources.layers)
-                        return false;
+                        return NativeComputeReject(__LINE__);
                     // A descriptor can still exceed the u32 processable byte
                     // domain even with saturated size helpers.
                     // First establish an exact (linear/buffer/layered) or
@@ -1851,18 +1867,18 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
                     const u64 block_height = VideoCore::Surface::DefaultBlockHeight(info.format);
                     const u64 block_width = VideoCore::Surface::DefaultBlockWidth(info.format);
                     if (!block_bytes || !block_width || !block_height)
-                        return false;
+                        return NativeComputeReject(__LINE__);
                     u64 minimum_bytes{};
                     if (info.type == VideoCommon::ImageType::Buffer) {
                         if (!Shader::Ampere::NativeQmdWithinByteBudget(
                                 info.size.width, 1, 1, 1, block_bytes))
-                            return false;
+                            return NativeComputeReject(__LINE__);
                         minimum_bytes = u64{info.size.width} * block_bytes;
                     } else if (info.type == VideoCommon::ImageType::Linear) {
                         const u64 rows = (u64{info.size.height} + block_height - 1) / block_height;
                         if (!Shader::Ampere::NativeQmdWithinByteBudget(
                                 info.pitch, rows, 1, 1, 1))
-                            return false;
+                            return NativeComputeReject(__LINE__);
                         minimum_bytes = u64{info.pitch} * rows;
                     } else {
                         // Tiled mipmaps accumulate multiple GOB-aligned levels
@@ -1873,38 +1889,38 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
                                 info.size.width, info.size.height, info.size.depth,
                                 info.resources.layers, info.resources.levels,
                                 block_width, block_height, block_bytes, tiled_minimum))
-                            return false;
+                            return NativeComputeReject(__LINE__);
                         if (info.resources.layers > 1) {
                             if (!Shader::Ampere::NativeQmdWithinByteBudget(
                                     info.layer_stride, info.resources.layers, 1, 1, 1))
-                                return false;
+                                return NativeComputeReject(__LINE__);
                             minimum_bytes = u64{info.layer_stride} * info.resources.layers;
-                            if (minimum_bytes < tiled_minimum) return false;
+                            if (minimum_bytes < tiled_minimum) return NativeComputeReject(__LINE__);
                         } else {
                             minimum_bytes = tiled_minimum;
                         }
                     }
                     const u64 layer_offset =
-                        u64{tic.BaseLayer()} * info.layer_stride;
+                        u64{view_tic.BaseLayer()} * info.layer_stride;
                     // CreateImageView still computes this offset in u32;
                     // never allow its implicit narrowing to point to a
                     // different layer or image allocation on 49-bit NS2.
                     constexpr u64 u32_limit = ~u32{0};
                     if (layer_offset > u32_limit ||
-                        tic.Address() < layer_offset ||
+                        view_tic.Address() < layer_offset ||
                         (info.resources.layers > 1 &&
                          u64{info.layer_stride} * info.resources.layers > u32_limit))
-                        return false;
-                    const u64 image_base = tic.Address() - layer_offset;
+                        return NativeComputeReject(__LINE__);
+                    const u64 image_base = view_tic.Address() - layer_offset;
                     const u64 bytes = VideoCommon::CalculateGuestSizeInBytes(info);
-                    if (!bytes || bytes < minimum_bytes) return false;
+                    if (!bytes || bytes < minimum_bytes) return NativeComputeReject(__LINE__);
                     return Shader::Ampere::NativeQmdContiguousGpuSpan(
                         image_base, static_cast<u32>(bytes), [this](u64 address) {
                             return gpu_memory->GpuToCpuAddress(address);
                         });
                 });
             if (!descriptors || !registry.IsComputeCurrent(kepler_compute, *ticket))
-                return false;
+                return NativeComputeReject(__LINE__);
             // A captured array of raw u32s is not yet a cache descriptor.
             // Decode the real TICEntry/TSCEntry ABI with no slot allocation.
             // The second guest-table read below still authenticates these
@@ -1915,7 +1931,7 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
                 !Shader::Ampere::NativeQmdTypedImageLayoutMatches(
                     *compiled.info, *typed_descriptors, true) ||
                 !registry.IsComputeCurrent(kepler_compute, *ticket))
-                return false;
+                return NativeComputeReject(__LINE__);
             // The native process ticket alone is insufficient: the shared
             // TextureCache may currently belong to another Maxwell/Ampere
             // GPU channel or address space. Check the exact cache owner
@@ -1964,22 +1980,22 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
                                                 bool written) {
                         if (item.kind != kind || item.is_written != written ||
                             !item.tic.IsBuffer())
-                            return false;
+                            return NativeComputeReject(__LINE__);
                         const auto id = texture_cache.AcquireNativeImageView(
                             *kepler_compute, *gpu_memory, item.tic);
                         if (id == VideoCommon::NULL_IMAGE_VIEW_ID)
-                            return false;
+                            return NativeComputeReject(__LINE__);
                         const auto& view = texture_cache.GetImageView(id);
                         if (!view.IsBuffer() || !view.GpuAddr() ||
                             !view.BufferSize() ||
                             view.format == VideoCore::Surface::PixelFormat::Invalid)
-                            return false;
+                            return NativeComputeReject(__LINE__);
                         const auto cpu = gpu_memory->GpuToCpuAddress(view.GpuAddr());
                         if (!cpu || !Shader::Ampere::NativeQmdContiguousGpuSpan(
                                 view.GpuAddr(), view.BufferSize(), [this](u64 page) {
                                     return gpu_memory->GpuToCpuAddress(page);
                                 }))
-                            return false;
+                            return NativeComputeReject(__LINE__);
                         native_texels.push_back({
                             .guest_gpu_address = view.GpuAddr(),
                             .guest_cpu_address = *cpu,
@@ -2024,27 +2040,29 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
                                 ? Shader::Ampere::NativeQmdImageKind::StorageImage
                                 : Shader::Ampere::NativeQmdImageKind::SampledTexture) ||
                             item.is_written != written)
-                            return false;
+                            return NativeComputeReject(__LINE__);
                         const auto id = texture_cache.AcquireNativeImageView(
                             *kepler_compute, *gpu_memory, item.tic);
                         const auto pinned = texture_cache.PinNativeImageView(id);
-                        if (!pinned) return false;
+                        if (!pinned) return NativeComputeReject(__LINE__);
                         auto& view = texture_cache.GetImageView(id);
-                        if (view.ImageHandle() == VK_NULL_HANDLE) return false;
+                        if (view.ImageHandle() == VK_NULL_HANDLE) return NativeComputeReject(__LINE__);
                         // The TIC payload was mapped when its VkImageView
                         // was acquired. Record the backing physical address
                         // so a same-bytes GMMU remap during Vulkan staging
                         // cannot publish the stale image at vkCmdDispatch.
-                        const VideoCommon::ImageInfo pinned_info{item.tic};
+                        const auto pinned_tic = VideoCommon::TextureViewHeader(
+                            item.tic, gpu_memory->UsesNativeTiling());
+                        const VideoCommon::ImageInfo pinned_info{pinned_tic};
                         const u64 layer_offset =
-                            u64{item.tic.BaseLayer()} * pinned_info.layer_stride;
-                        if (item.tic.Address() < layer_offset) return false;
-                        const u64 guest_base = item.tic.Address() - layer_offset;
+                            u64{pinned_tic.BaseLayer()} * pinned_info.layer_stride;
+                        if (pinned_tic.Address() < layer_offset) return NativeComputeReject(__LINE__);
+                        const u64 guest_base = pinned_tic.Address() - layer_offset;
                         const u64 guest_bytes =
                             VideoCommon::CalculateGuestSizeInBytes(pinned_info);
                         const auto guest_cpu_base =
                             gpu_memory->GpuToCpuAddress(guest_base);
-                        if (!guest_bytes || !guest_cpu_base) return false;
+                        if (!guest_bytes || !guest_cpu_base) return NativeComputeReject(__LINE__);
                         VkImageView handle{};
                         if (storage && byte_addressed &&
                             item.tic.format.Value() == Tegra::Texture::TextureFormat::R16) {
@@ -2053,7 +2071,7 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
                                 original->gpu_addr != guest_base ||
                                 original->cpu_addr != *guest_cpu_base ||
                                 original->guest_size_bytes != guest_bytes)
-                                return false;
+                                return NativeComputeReject(__LINE__);
                             packed_r16 = CreateNativePackedR16(view, id, *original, device,
                                                                memory_allocator);
                             handle = *packed_r16->view;
@@ -2061,7 +2079,7 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
                             handle = storage ? view.StorageView(type, format, byte_addressed)
                                              : view.Handle(type);
                         }
-                        if (handle == VK_NULL_HANDLE) return false;
+                        if (handle == VK_NULL_HANDLE) return NativeComputeReject(__LINE__);
                         NativeComputeImageBinding native{};
                         native.view = handle;
                         native.storage = storage;
@@ -2073,13 +2091,13 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
                         native.image_pin = pinned->backing_image;
                         native.view_pin = pinned->image_view;
                         if (!storage) {
-                            if (!item.sampler) return false;
+                            if (!item.sampler) return NativeComputeReject(__LINE__);
                             const auto sid = texture_cache.AcquireNativeSampler(
                                 *kepler_compute, *gpu_memory, *item.sampler);
                             native.sampler_pin = texture_cache.PinNativeSampler(sid);
-                            if (!native.sampler_pin) return false;
+                            if (!native.sampler_pin) return NativeComputeReject(__LINE__);
                             native.sampler = texture_cache.GetSampler(sid).HandleFor(view, depth);
-                            if (native.sampler == VK_NULL_HANDLE) return false;
+                            if (native.sampler == VK_NULL_HANDLE) return NativeComputeReject(__LINE__);
                         }
                         native_images.push_back(std::move(native));
                         return true;
@@ -2135,10 +2153,10 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
             }
             if (!same_cache_channel ||
                 !registry.IsComputeCurrent(kepler_compute, *ticket))
-                return false;
+                return NativeComputeReject(__LINE__);
             if (native_images.size() + native_texels.size() !=
                 typed_descriptors->size())
-                return false;
+                return NativeComputeReject(__LINE__);
             // Move, do not re-read or approximate the original table: these
             // exact records must still match just before vkCmdDispatch.
             staged_image_tables = tables;
@@ -2147,14 +2165,14 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
         if (!(native_images.empty() && native_texels.empty()
                   ? resources->HasResolvedBufferBindings()
                   : resources->HasResolvedGpuBufferBindings()))
-            return false;
+            return NativeComputeReject(__LINE__);
 
         const auto bytes = compiled.words.size() * sizeof(u32);
         const u64 shader_hash = Common::CityHash64(
             reinterpret_cast<const char*>(compiled.words.data()), bytes) | u64{1};
         auto owned = pipeline_cache.CreateNativeComputePipeline(compiled, shader_hash);
         if (!owned || !registry.IsComputeCurrent(kepler_compute, *ticket))
-            return false;
+            return NativeComputeReject(__LINE__);
         std::shared_ptr<ComputePipeline> pipeline{std::move(owned)};
         struct NativeComputePinnedLifetime {
             std::shared_ptr<ComputePipeline> pipeline;
@@ -2217,14 +2235,14 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
         }
         pipeline->PreflightDescriptorScratch();
         if (!registry.IsComputeCurrent(kepler_compute, *ticket))
-            return false;
+            return NativeComputeReject(__LINE__);
         // The original QMD resource plan was read before shader compilation.
         // CBUF descriptors are mutable even when both GPU address ranges
         // remain mapped. Refuse stale/aliased captures before staging Vulkan.
         const auto before_binding = resource_owner->BuildResourcePlan(*compiled.info);
         if (!before_binding || !resources->SameBufferBindings(*before_binding) ||
             !registry.IsComputeCurrent(kepler_compute, *ticket))
-            return false;
+            return NativeComputeReject(__LINE__);
         // Match every actual BufferCache allocation to its physical GMMU
         // backing before descriptor staging. QMD bytes and GPU addresses
         // alone cannot detect same-address guest remapping.
@@ -2233,7 +2251,7 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
                 *resources, [this](u64 address) {
                     return gpu_memory->GpuToCpuAddress(address);
                 }))
-            return false;
+            return NativeComputeReject(__LINE__);
         scheduler.RequestOutsideRenderPassOperationContext();
         native_recording_started = true;
         std::vector<NativeComputeBufferBinding> staged_native_buffers;
@@ -2246,7 +2264,7 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
             if (!pipeline->ConfigureNative(
                     *resources, *gpu_memory, scheduler, buffer_cache,
                     bindings, native_texels, staged_native_buffers))
-                return false;
+                return NativeComputeReject(__LINE__);
         }
         // ConfigureNative may have recorded descriptor closures already.
         // Validate CBUF bytes one final time after staging; an inconsistent
@@ -2338,7 +2356,7 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
             !registry.IsComputeCurrent(kepler_compute, *ticket)) {
             // Scope retirement also handles this rejection; do not release
             // already recorded Vulkan descriptor-bind closures early.
-            return false;
+            return NativeComputeReject(__LINE__);
         }
 
         // Deferred GPU write tracking is a commit, not descriptor staging.
@@ -2365,13 +2383,13 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
                     *resources, [this](u64 address) {
                         return gpu_memory->GpuToCpuAddress(address);
                     }))
-                return false;
+                return NativeComputeReject(__LINE__);
             // Validate the live image/view slots under the same cache locks
             // as writable buffers. A fence pin keeps a retired Vulkan object
             // alive but does NOT make a recycled TextureCache slot its owner.
             if (pinned_lifetime) {
                 if (!texture_cache.NativeChannelMatches(*kepler_compute, *gpu_memory))
-                    return false;
+                    return NativeComputeReject(__LINE__);
                 for (const auto& image : pinned_lifetime->images) {
                     const auto id = texture_cache.ResolveNativePinnedImage(
                         image.cache_view, image.image_pin, image.view_pin, image.is_written);
@@ -2380,11 +2398,11 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
                         !Shader::Ampere::NativeQmdContiguousGpuSpan(
                             image.guest_gpu_address, image.guest_bytes,
                             [this](u64 page) { return gpu_memory->GpuToCpuAddress(page); }))
-                        return false;
+                        return NativeComputeReject(__LINE__);
                     if (packed_r16) {
                         const auto& live_view = texture_cache.GetImageView(image.cache_view);
                         const auto* backing = live_view.NativeBackingImage();
-                        if (!backing) return false;
+                        if (!backing) return NativeComputeReject(__LINE__);
                         if (image.cache_view == packed_r16->cache_view) {
                             if (!NativePackedR16Backing(live_view, device) ||
                                 backing->Handle() != packed_r16->original ||
@@ -2393,7 +2411,7 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
                                 backing->guest_size_bytes != packed_r16->guest_bytes ||
                                 live_view.size.width / 2 != packed_r16->extent.width ||
                                 live_view.size.height != packed_r16->extent.height)
-                                return false;
+                                return NativeComputeReject(__LINE__);
                         } else {
                             const auto peer_cpu = gpu_memory->GpuToCpuAddress(backing->gpu_addr);
                             if (!peer_cpu || *peer_cpu != backing->cpu_addr ||
@@ -2402,7 +2420,7 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
                                     [this](u64 page) { return gpu_memory->GpuToCpuAddress(page); }) ||
                                 backing->Handle() == packed_r16->original ||
                                 packed_r16->Overlaps(*peer_cpu, backing->guest_size_bytes))
-                                return false;
+                                return NativeComputeReject(__LINE__);
                         }
                     }
                     if (image.is_written &&
@@ -2421,16 +2439,16 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
                         !packed_r16->Overlaps(*cpu, bytes);
                 };
                 for (const auto& uniform : resources->uniform_buffers)
-                    if (!disjoint(uniform.gpu_address, uniform.bytes)) return false;
+                    if (!disjoint(uniform.gpu_address, uniform.bytes)) return NativeComputeReject(__LINE__);
                 for (const auto& storage : resources->storage_buffers)
-                    if (!disjoint(storage.gpu_address, storage.bytes)) return false;
+                    if (!disjoint(storage.gpu_address, storage.bytes)) return NativeComputeReject(__LINE__);
                 for (const auto& texel : native_texels)
-                    if (!disjoint(texel.guest_gpu_address, texel.guest_bytes)) return false;
+                    if (!disjoint(texel.guest_gpu_address, texel.guest_bytes)) return NativeComputeReject(__LINE__);
                 // Reject a repeated binding of the same view as well as a
                 // distinct view of the same backing image.
                 if (std::count_if(pinned_lifetime->images.begin(), pinned_lifetime->images.end(),
                         [&](const auto& image) { return image.cache_view == packed_r16->cache_view; }) != 1)
-                    return false;
+                    return NativeComputeReject(__LINE__);
             }
             // Compare every descriptor (including read-only CBUF/SSBO/texels)
             // to the actual VkBuffer selected during ConfigureNative. A
@@ -2438,7 +2456,7 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
             // after a cache merge or eviction during the intervening reads.
             if (staged_native_buffers.size() != resources->uniform_buffers.size() +
                     resources->storage_buffers.size() + native_texels.size())
-                return false;
+                return NativeComputeReject(__LINE__);
             for (const auto& binding : staged_native_buffers) {
                 const auto cpu = gpu_memory->GpuToCpuAddress(binding.gpu);
                 if (!cpu || *cpu != binding.physical ||
@@ -2446,12 +2464,12 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
                         binding.gpu, binding.bytes, [this](u64 page) {
                             return gpu_memory->GpuToCpuAddress(page);
                         }))
-                    return false;
+                    return NativeComputeReject(__LINE__);
                 const auto [buffer, offset] =
                     buffer_cache.LookupCPUBuffer(binding.physical, binding.bytes);
                 if (!buffer || buffer->IsFallback() || buffer->Handle() != binding.handle ||
                     buffer->DeviceAddress() != binding.address || offset != binding.offset)
-                    return false;
+                    return NativeComputeReject(__LINE__);
                 buffer->MarkUsage(offset, binding.bytes);
             }
         }
@@ -2497,7 +2515,7 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
         return true;
     } catch (const std::exception& error) {
         LOG_WARNING(Render_Vulkan, "Native QMD3 Compute refused: {}", error.what());
-        return false;
+        return NativeComputeReject(__LINE__);
     }
 }
 #endif
