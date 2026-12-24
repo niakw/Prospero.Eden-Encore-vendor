@@ -4363,7 +4363,7 @@ void IGraphicsSupervisor::CalculateFeatureImagePoolRequirements(HLERequestContex
     std::optional<NativeImageRequirements> request;
     if (packet[1] == 17) {
         request = CalculateFeatureImageRequirements(preference, packet[18]);
-        if (!request && ctx.GetCommand() == 1291) {
+        if (!request) {
             request = CalculateChatRequiredBufferRequirements(preference, packet[18]);
         }
     }

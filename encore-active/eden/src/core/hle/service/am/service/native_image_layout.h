@@ -168,36 +168,17 @@ inline std::optional<NativeImageRequirements> CalculateFeatureImageRequirements(
     return NativeImageRequirements{image_size * count, alignment};
 }
 
-// nn::chat::gsv::CalculateRequiredBufferMemory (GSV 1291) uses a distinct
-// preference-less wire shape: either an all-zero preference or first u64
-// 0x100000000 with word 3 zero and words 4..15 zero. The real server pads the
-// dimensions to a 16-pixel width and 128-row height, uses four bytes per
-// pixel, 8 KiB image spacing for pools and a fixed 4 KiB alignment.
+// nn::chat::gsv::CalculateRequiredBufferMemory (GSV 1291) and the common
+// feature pool commands (391/691/891/1691) use Lichii/Eglantine's
+// Nx2CalculateImageLayout contract: 4 Bpp (8 for RGBA16F), 64-byte pitch and
+// 128-row blocks when preference[4]/[5] are absent, count max(1,count), and
+// alignment max(4 KiB, 64 * block rows). For the observed MKW 384x216 count=3
+// request (words {0,1,0x00d7017f,0,...}) that is size 0x120000, alignment
+// 0x2000. Keep the strict format whitelist in CalculateFeatureImageRequirements
+// for creation paths; these pool-size commands are sizing-only.
 inline std::optional<NativeImageRequirements> CalculateChatRequiredBufferRequirements(
     std::span<const u32> preference, u32 requested_count) {
-    if (preference.size() != 16 || requested_count == 0) return std::nullopt;
-    const bool all_zero = std::all_of(preference.begin(), preference.end(),
-                                      [](u32 word) { return word == 0; });
-    const bool chat_shape = preference[0] == 0 && preference[1] == 1 &&
-                            preference[3] == 0 &&
-                            std::all_of(preference.begin() + 4, preference.end(),
-                                        [](u32 word) { return word == 0; });
-    if (!all_zero && !chat_shape) return std::nullopt;
-    const u64 width = (preference[2] & 0xfff0U) + 0x10U;
-    const u64 height = ((preference[2] >> 16) & 0xff80U) + 0x80U;
-    const u64 pixels = width * height;
-    if ((pixels >> 32) != 0 || (static_cast<u32>(pixels) >> 30) != 0)
-        return std::nullopt;
-    const u64 bytes = pixels << 2;
-    const u64 image = std::max<u64>(bytes, 0x1000);
-    const u64 stride = (image + 0x1FFF) & ~u64{0x1FFF};
-    if (requested_count > 1 &&
-        u64{requested_count - 1} >
-            (static_cast<u64>(std::numeric_limits<u32>::max()) - image) / stride)
-        return std::nullopt;
-    const u64 total = u64{requested_count - 1} * stride + image;
-    if (total > std::numeric_limits<u32>::max()) return std::nullopt;
-    return NativeImageRequirements{total, 0x1000};
+    return CalculateNativeImageSizingRequirements(preference, requested_count);
 }
 
 // 429/430 maintain real NVMap-backed image reference ownership. The ledger

@@ -1318,6 +1318,29 @@ void Puller::CallNative3D(DmaPusher& pusher, u32 method,
             std::vector<u32> words;
         };
         std::vector<StagedGuestWrite> staged_guest_writes;
+        // Overlay guest bytes written earlier in this macro onto a read/modify
+        // buffer. Lichii commits MME_DMA_WRITE immediately, so a later DMA_READ
+        // or DMA_REDUCTION in the same macro observes those words; staging must
+        // preserve that ordering without publishing memory before validation.
+        const auto overlay_staged_guest_writes =
+            [&](GPUVAddr base, std::size_t byte_count, u8* destination) {
+                for (const auto& staged : staged_guest_writes) {
+                    for (std::size_t i = 0; i < staged.words.size(); ++i) {
+                        const GPUVAddr word_address =
+                            staged.address + GPUVAddr{i} * sizeof(u32);
+                        for (std::size_t b = 0; b < sizeof(u32); ++b) {
+                            const GPUVAddr at = word_address + GPUVAddr{b};
+                            if (at < base)
+                                continue;
+                            const GPUVAddr offset = at - base;
+                            if (offset >= byte_count)
+                                continue;
+                            destination[static_cast<std::size_t>(offset)] =
+                                static_cast<u8>(staged.words[i] >> (b * 8));
+                        }
+                    }
+                }
+            };
         const auto mme_dma_effect =
             [&](u32 address, u32 count, std::vector<u32>& fifo,
                 Tegra::NativeAmpereMacroState::DataRam& dram,
@@ -1421,22 +1444,12 @@ void Puller::CallNative3D(DmaPusher& pusher, u32 method,
                     }
                     std::array<u32, 2> current{};
                     pusher.memory_manager.ReadBlock(dest, current.data(), bytes);
-                    // Preserve same-macro read-after-write against DMA writes
-                    // staged earlier in this invocation.
-                    auto* const current_bytes = reinterpret_cast<u8*>(current.data());
-                    for (const auto& staged : staged_guest_writes) {
-                        for (std::size_t i = 0; i < staged.words.size(); ++i) {
-                            const GPUVAddr word_address =
-                                staged.address + GPUVAddr{i} * sizeof(u32);
-                            for (std::size_t b = 0; b < sizeof(u32); ++b) {
-                                const GPUVAddr at = word_address + GPUVAddr{b};
-                                if (at < dest || at >= dest + GPUVAddr{bytes})
-                                    continue;
-                                current_bytes[static_cast<std::size_t>(at - dest)] =
-                                    static_cast<u8>(staged.words[i] >> (b * 8));
-                            }
-                        }
-                    }
+                    // Preserve same-macro read-after-write against CBUF and DMA
+                    // writes staged earlier in this invocation.
+                    staged_cbuf_writes.Apply(
+                        dest, std::span<u32>{current.data(), bytes / sizeof(u32)});
+                    overlay_staged_guest_writes(
+                        dest, bytes, reinterpret_cast<u8*>(current.data()));
                     const u32 ram = staged_read(DataRamAddress);
                     StagedGuestWrite write{dest, {}};
                     if (is_64) {
@@ -1534,6 +1547,10 @@ void Puller::CallNative3D(DmaPusher& pusher, u32 method,
                 // CBUF words emitted earlier in this invocation, without
                 // exposing any of them to actual GPU memory before commit.
                 staged_cbuf_writes.Apply(source, std::span<u32>{data.data(), words});
+                // Lichii commits MME_DMA_WRITE immediately; preserve a later
+                // DMA_READ seeing the guest words staged earlier in this macro.
+                overlay_staged_guest_writes(source, bytes,
+                                            reinterpret_cast<u8*>(data.data()));
                 if (address == DmaReadFifoed) {
                     fifo.insert(fifo.end(), data.begin(), data.begin() + words);
                 } else if (ram < dram.size()) {

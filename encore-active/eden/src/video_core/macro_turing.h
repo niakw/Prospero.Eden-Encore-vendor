@@ -238,27 +238,21 @@ public:
                         }
                     }
                     break;
-                case 30: {
-                    // The MME data RAM decodes only the low 12 address bits.
-                    // Native SDK macros pass tag bits (for example 0x01000000)
-                    // which the RAM ignores; keep failure_x as the raw address.
-                    const Word index = x & 0xfffU;
-                    if (index >= active_dram->size()) {
+                case 30:
+                    if (x >= active_dram->size()) {
                         failure_op = d.op[lane]; failure_lane = lane;
                         failure_src_a = d.src_a[lane]; failure_src_b = d.src_b[lane];
                         failure_imm = imm; failure_x = x; failure_y = y;
                         fail("data RAM read out of bounds"); break;
                     }
-                    value = (*active_dram)[index];
-                    if (std::ranges::find(data_ram_writes, index, &DataRamAccess::first) != data_ram_writes.end()) {
+                    value = (*active_dram)[x];
+                    if (std::ranges::find(data_ram_writes, x, &DataRamAccess::first) != data_ram_writes.end()) {
                         reread_data_ram = true;
                     }
-                    data_ram_reads.emplace_back(index, value);
+                    data_ram_reads.emplace_back(x, value);
                     break;
-                }
-                case 31: {
-                    const Word index = x & 0xfffU;
-                    if (index >= active_dram->size()) {
+                case 31:
+                    if (x >= active_dram->size()) {
                         failure_op = d.op[lane]; failure_lane = lane;
                         failure_src_a = d.src_a[lane]; failure_src_b = d.src_b[lane];
                         failure_imm = imm; failure_x = x; failure_y = y;
@@ -266,10 +260,9 @@ public:
                     }
                     if constexpr (!std::is_same_v<BeforeDramWrite, std::nullptr_t>)
                         before_dram_write();
-                    (*active_dram)[index] = y;
-                    data_ram_writes.emplace_back(index, y);
+                    (*active_dram)[x] = y;
+                    data_ram_writes.emplace_back(x, y);
                     break;
-                }
                 }
                 alu[lane] = value;
                 if (d.dst[lane] < 24) { regs[d.dst[lane]] = value; initialized |= 1U << d.dst[lane]; }
