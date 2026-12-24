@@ -145,13 +145,19 @@ struct SyncpointWait {
     u32 id;
     u64 threshold;
     bool wide;
+    u32 mode;
 };
 
 inline std::optional<SyncpointWait> DecodeSyncpointWait(std::span<const u32> packet) {
-    if (packet.size() < 7 || packet[0] != 0xd9 || packet[1] != 5 ||
-        (packet[6] & 0xff) > 1) return {};
+    if (packet.size() < 7 || packet[0] != 0xd9 || packet[1] != 5) return {};
+    // The SDK puts wait flags in the upper mode bits (decoder handles use
+    // 0x300) and selects the comparison in the low byte. Do not reject modes
+    // above 1: both upstream nx2 implementations treat them as wrapping
+    // 32-bit waits, and rejecting them returned E801 to Donkey Kong Bananza.
+    const u32 mode = packet[6];
     return SyncpointWait{packet[2], ~packet[3],
-                        u64{packet[4]} | (u64{packet[5]} << 32), bool(packet[6] & 0xff)};
+                        u64{packet[4]} | (u64{packet[5]} << 32),
+                        (mode & 0xff) == 1, mode};
 }
 
 inline bool IsSyncpointWaitSatisfied(u32 current, u64 threshold, bool wide) {

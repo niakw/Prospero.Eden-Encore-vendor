@@ -340,6 +340,16 @@ private:
         const auto wait = GraphicsSupervisorProtocol::DecodeSyncpointWait(
             std::span<const u32>{w, IPC::COMMAND_BUFFER_LENGTH});
         if (!wait) {
+#ifdef PS5_NATIVE
+            {
+                static std::atomic<u32> reject_trace{};
+                const auto n = reject_trace.fetch_add(1, std::memory_order_relaxed) + 1;
+                if (n <= 32 || (n & (n - 1)) == 0)
+                    std::fprintf(stderr,
+                        "EDEN_NS2_SYNCPT_WAIT_REJECT count=%u words=%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X\n",
+                        n, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]);
+            }
+#endif
             IPC::ResponseBuilder rb{ctx, 2};
             rb.Push(Kernel::ResultInvalidCombination.raw);
             return;
@@ -359,9 +369,9 @@ private:
                     syncpoint < Tegra::Host1x::SyncpointManager::NativeSyncpointCount;
                 std::fprintf(stderr,
                     "EDEN_NS2_SYNCPT_WAIT slot=%u id=%u target=%llu wide=%u "
-                    "guest=%u host=%u native=%llu count=%u\n",
+                    "mode=%08X guest=%u host=%u native=%llu count=%u\n",
                     slot, syncpoint, static_cast<unsigned long long>(value),
-                    unsigned(wait->wide),
+                    unsigned(wait->wide), wait->mode,
                     host_id ? trace_manager.GetGuestSyncpointValue(syncpoint) : 0U,
                     host_id ? trace_manager.GetHostSyncpointValue(syncpoint) : 0U,
                     native_id
