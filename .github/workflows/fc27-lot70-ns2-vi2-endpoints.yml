@@ -1,0 +1,24 @@
+name: fc27-lot70-ns2-vi2-endpoints
+on:
+  push:
+    paths:
+      - .github/fc27_lot70_ns2_vi2_endpoints_trigger.txt
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Apply patch and push
+        run: |
+          set -euo pipefail
+          cat .github/fc27_lot70_ns2_vi2_endpoints.part* | tr -d '\n' | base64 -d | gunzip > /tmp/fc27_lot70_ns2_vi2_endpoints.diff
+          git apply --whitespace=nowarn /tmp/fc27_lot70_ns2_vi2_endpoints.diff
+          git config user.name "Freebuff"
+          git config user.email "noreply@freebuff.com"
+          git add encore-active/eden/src/core/hle/service/am/service/graphics_supervisor.cpp
+          git commit -m "fix(fc27/ns2): bind VI2 endpoints for player displays" -m $'Track one endpoint per default or player1..player3 display instead of only the default display, so IVi2Session 111/112 for detached GameShare displays no longer return E801 to Pokopia. Log rejected endpoint words on stderr under PS5_NATIVE.\n\n🤖 Generated with Freebuff\nCo-Authored-By: Freebuff <noreply@freebuff.com>'
+          git rm -q .github/fc27_lot70_ns2_vi2_endpoints_trigger.txt .github/fc27_lot70_ns2_vi2_endpoints.part* .github/workflows/fc27-lot70-ns2-vi2-endpoints.yml
+          git commit -m "chore: remove temporary fc27-lot70-ns2-vi2-endpoints workflow" -m $'🤖 Generated with Freebuff\nCo-Authored-By: Freebuff <noreply@freebuff.com>'
+          git push
