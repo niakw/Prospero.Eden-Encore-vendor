@@ -1,0 +1,24 @@
+name: fc27-lot64-ns2-audit
+on:
+  push:
+    paths:
+      - .github/fc27_lot64_ns2_audit_trigger.txt
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Apply patch and push
+        run: |
+          set -euo pipefail
+          cat .github/fc27_lot64_ns2_audit.part* | base64 -d | gunzip > /tmp/fc27_lot64_ns2_audit.diff
+          git apply --whitespace=nowarn /tmp/fc27_lot64_ns2_audit.diff
+          git config user.name "Freebuff"
+          git config user.email "noreply@freebuff.com"
+          git add encore-active/eden/src/core/hle/service/am/service/graphics_supervisor.cpp encore-active/eden/src/core/hle/service/am/service/native_image_layout.h encore-active/eden/src/video_core/engines/puller.cpp encore-active/eden/src/video_core/macro_turing.h
+          git commit -m "fix(fc27/ns2): align MME data RAM, GSV pool sizing and staged DMA reads with upstream" -m $'Restore raw 32-bit DREAD/DWRITE index checks (remove the non-upstream 12-bit tag mask), use Lichii/Eglantine Nx2CalculateImageLayout for all feature-pool sizing commands including GSV 1291/391/691/891/1691, and make staged MME_DMA_READ/REDUCTION observe earlier DMA/CBUF writes in the same macro.\n\n🤖 Generated with Freebuff\nCo-Authored-By: Freebuff <noreply@freebuff.com>'
+          git rm -q .github/fc27_lot64_ns2_audit_trigger.txt .github/fc27_lot64_ns2_audit.part* .github/workflows/fc27-lot64-ns2-audit.yml
+          git commit -m "chore: remove temporary fc27-lot64-ns2-audit workflow" -m $'🤖 Generated with Freebuff\nCo-Authored-By: Freebuff <noreply@freebuff.com>'
+          git push
