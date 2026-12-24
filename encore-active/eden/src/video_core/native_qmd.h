@@ -408,6 +408,17 @@ struct NativeComputeLaunch {
     bool linked_tsc{};
 };
 
+// The live QMD3 mask of enabled CBUF banks. Native compute compilation must
+// use this exact mask instead of assuming all eight banks are declared.
+[[nodiscard]] inline std::uint32_t NativeComputeEnabledCbufMask(
+    const NativeComputeLaunch& launch) noexcept {
+    std::uint32_t mask{};
+    for (std::size_t index = 0; index < launch.constant_buffers.size(); ++index) {
+        if (launch.constant_buffers[index].enabled) mask |= std::uint32_t{1} << index;
+    }
+    return mask;
+}
+
 [[nodiscard]] inline std::optional<NativeComputeLaunch> DecodeNativeComputeLaunch(
     const NativeQmdScheduler::Descriptor& qmd) {
     if ((qmd[18] & 0xffU) != 0x30U || (qmd[4] & 0x100U))

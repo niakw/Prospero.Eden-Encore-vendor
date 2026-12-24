@@ -126,7 +126,8 @@ public:
 
 #ifdef PS5_NATIVE
     [[nodiscard]] Shader::Ampere::NativeSpirvResult CompileNativeComputeSpirv(
-        Shader::Ampere::NativeMaxwellEnvironment& env) const;
+        Shader::Ampere::NativeMaxwellEnvironment& env,
+        u32 qmd_enabled_cbuf_mask = 0xffU) const;
     // Shared GPU timeline owner and bounded native pipeline reuse.
     [[nodiscard]] std::shared_ptr<ComputePipeline> CreateNativeComputePipeline(
         const Shader::Ampere::NativeSpirvResult& shader, u64 shader_hash);

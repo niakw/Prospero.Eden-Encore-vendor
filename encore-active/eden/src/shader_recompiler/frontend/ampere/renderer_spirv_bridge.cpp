@@ -110,10 +110,17 @@ NativeSpirvResult CompileReviewedNativeComputeSpirv(
     const Shader::RuntimeInfo& runtime_info,
     Shader::Backend::Bindings initial_bindings,
     u32 qmd_enabled_cbuf_mask) {
+    const auto failed = [](NativeSpirvStatus status, std::string reason) {
+        NativeSpirvResult result;
+        result.status = status;
+        result.diagnostic = std::move(reason);
+        return result;
+    };
     if (env.ShaderStage() != Shader::Stage::Compute ||
         !env.Image().ValidForCompiler() ||
         env.Image().native_stage != static_cast<u32>(Shader::Stage::Compute))
-        return {NativeSpirvStatus::UnsupportedStage, {}};
+        return failed(NativeSpirvStatus::UnsupportedStage,
+                      "compute environment stage/image mismatch");
     try {
         Shader::ObjectPool<Shader::IR::Inst> inst_pool{8192};
         Shader::ObjectPool<Shader::IR::Block> block_pool{512};
@@ -121,40 +128,41 @@ NativeSpirvResult CompileReviewedNativeComputeSpirv(
         auto ir = TranslateReviewedComputeIR(
             inst_pool, block_pool, flow_pool, env, host_info);
         if (ir.stage != Shader::Stage::Compute || ir.blocks.empty())
-            return {NativeSpirvStatus::CompilationFailed, {}};
+            return failed(NativeSpirvStatus::CompilationFailed, "empty or non-compute IR");
         // The common translator's NVN helper skips write-only global
         // shaders. Reconstruct ONLY provable Compute CBUF0 descriptors
         // before the shared SPIR-V global load/store helper is emitted.
         // Preserve sparse NVN slot identities; absent CBUF0 and ambiguous
         // descriptors remain rejected. The NS1 translator is untouched.
         if (!NormalizeNativeQmdGlobalStoreOnlyInfo(ir.info, qmd_enabled_cbuf_mask))
-            return {NativeSpirvStatus::CompilationFailed, {}};
+            return failed(NativeSpirvStatus::CompilationFailed,
+                          "NormalizeNativeQmdGlobalStoreOnlyInfo");
         Shader::Maxwell::ConvertLegacyToGeneric(ir, runtime_info);
         // QMD3 has eight physical Compute CBUF slots; do not emit the
         // generic fourteen-slot OpSwitch or bind phantom descriptors.
         if (!NormalizeNativeQmdIndirectCbufIR(ir, qmd_enabled_cbuf_mask))
-            return {NativeSpirvStatus::CompilationFailed, {}};
+            return failed(NativeSpirvStatus::CompilationFailed,
+                          "NormalizeNativeQmdIndirectCbufIR");
         // Complete the shared upstream GlobalMemoryToStorageBufferPass for
         // canonical QMD3 pointer-derived atomics (CBUF0 slot address plus
         // constant byte offset). All non-provable guest pointers fail closed.
         if (!NativeAtomic::Rewrite(ir))
-            return {NativeSpirvStatus::CompilationFailed, {}};
+            return failed(NativeSpirvStatus::CompilationFailed, "NativeAtomic::Rewrite");
         // An unresolved global atomic has no SPIR-V emitter. The shared
         // storage backend also implements some 64-bit atomics as
         // non-atomic stores when the Vulkan feature is missing. Never
         // publish such a QMD3 shader as an executing GPU atomic.
         if (!NativeQmdAtomicStorageIRAdmissible(ir, profile))
-            return {NativeSpirvStatus::CompilationFailed, {}};
-        // The shared SPIR-V atomic emitter has no runtime check against
-        // the actual bound SSBO size. Collect either constant word offsets
-        // or final BitwiseAnd32/BitFieldUExtract offsets (optionally
-        // left-shifted by a constant and plus one aligned constant base).
-        // Literal extraction bits, mask, shift and non-wrapping addition
-        // prove the maximum extent against the live QMD3 descriptor.
-        // Unbounded dynamic offsets still fail closed.
-        const auto atomic_spans = CollectNativeQmdAtomicSpans(ir);
+            return failed(NativeSpirvStatus::CompilationFailed,
+                          "NativeQmdAtomicStorageIRAdmissible");
+        // Collect constant or statically proven atomic spans, and admit
+        // remaining U32 dynamic byte offsets as runtime-bounded. The SPIR-V
+        // storage atomic emitter checks every dynamic offset against the
+        // live CBUF descriptor size word before the atomic access.
+        const auto atomic_spans = CollectNativeQmdAtomicSpans(ir, true);
         if (!atomic_spans)
-            return {NativeSpirvStatus::CompilationFailed, {}};
+            return failed(NativeSpirvStatus::CompilationFailed,
+                          "CollectNativeQmdAtomicSpans");
         // The shared SPIR-V global load/store accessor directly reads
         // cbufs[bank].U32x2 (address) and .U32 (length). Those uniform
         // types must exist even when the Ampere guest's direct LDC usage
@@ -165,22 +173,27 @@ NativeSpirvResult CompileReviewedNativeComputeSpirv(
                 ir.info.storage_buffers_descriptors.empty() ||
                 ir.info.storage_buffers_descriptors.size() >
                     ir.info.nvn_buffer_used.size())
-                return {NativeSpirvStatus::CompilationFailed, {}};
+                return failed(NativeSpirvStatus::CompilationFailed,
+                              "global memory feature or descriptor count");
             if (!Shader::HasCompleteNvnStorageRoutes(ir.info))
-                return {NativeSpirvStatus::CompilationFailed, {}};
+                return failed(NativeSpirvStatus::CompilationFailed,
+                              "incomplete NVN storage routes");
             for (const auto& storage : ir.info.storage_buffers_descriptors) {
                 if (storage.count != 1)
-                    return {NativeSpirvStatus::CompilationFailed, {}};
+                    return failed(NativeSpirvStatus::CompilationFailed,
+                                  "global storage descriptor count != 1");
                 if (!Shader::IsNvnStorageBufferUsed(ir.info, storage)) continue;
                 // Global address is emitted as a U32x2 at offset / 8;
                 // the QMD descriptor reader instead uses the literal byte
                 // offset. Reject +4 aliases before producing SPIR-V.
                 if (storage.cbuf_offset & 7U)
-                    return {NativeSpirvStatus::CompilationFailed, {}};
+                    return failed(NativeSpirvStatus::CompilationFailed,
+                                  "global storage cbuf offset alias");
                 if (storage.cbuf_offset > 0x10000U - 16U ||
                     ir.info.constant_buffer_used_sizes[storage.cbuf_index] <
                         storage.cbuf_offset + 16U)
-                    return {NativeSpirvStatus::CompilationFailed, {}};
+                    return failed(NativeSpirvStatus::CompilationFailed,
+                                  "global storage cbuf range");
                 bool bank_declared = false;
                 for (const auto& cbuf : ir.info.constant_buffer_descriptors) {
                     if (storage.cbuf_index >= cbuf.index &&
@@ -188,23 +201,29 @@ NativeSpirvResult CompileReviewedNativeComputeSpirv(
                         bank_declared = true;
                 }
                 if (!bank_declared)
-                    return {NativeSpirvStatus::CompilationFailed, {}};
+                    return failed(NativeSpirvStatus::CompilationFailed,
+                                  "global storage CBUF bank undeclared");
             }
             ir.info.used_constant_buffer_types |=
                 Shader::IR::Type::U32 | Shader::IR::Type::U32x2;
         }
+        // Runtime-bounded storage atomics read the CBUF size word through
+        // cbufs[bank].U32 even when the guest never loaded a U32 directly.
+        if (!atomic_spans->empty())
+            ir.info.used_constant_buffer_types |= Shader::IR::Type::U32;
         Shader::Backend::Bindings bindings{initial_bindings};
         NativeSpirvCbufBoundsScope native_bounds;
         Shader::Optimization::LimitSampledTextureArrays(ir, host_info);
         auto words = Shader::Backend::SPIRV::EmitSPIRV(profile, runtime_info, ir, bindings);
         if (words.size() <= 5 || words.size() > 262144 ||
             words[0] != 0x07230203U || words[3] == 0)
-            return {NativeSpirvStatus::InvalidModule, {}};
+            return failed(NativeSpirvStatus::InvalidModule, "invalid SPIR-V module header");
         return {NativeSpirvStatus::Ready, std::move(words),
                 std::move(ir.info), bindings, Shader::Stage::Compute,
                 std::move(*atomic_spans)};
-    } catch (const std::exception&) {
-        return {NativeSpirvStatus::CompilationFailed, {}};
+    } catch (const std::exception& e) {
+        return failed(NativeSpirvStatus::CompilationFailed,
+                      std::string("exception: ") + e.what());
     }
 }
 

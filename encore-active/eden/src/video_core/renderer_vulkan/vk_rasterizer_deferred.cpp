@@ -1048,8 +1048,9 @@ namespace {
 // Report the first rejected native QMD3 compute step with its source line.
 // The line identifies the exact branch in the built revision.
 [[nodiscard]] bool NativeComputeReject(int line) {
-    static std::atomic_flag logged = ATOMIC_FLAG_INIT;
-    if (!logged.test_and_set(std::memory_order_relaxed)) {
+    static std::atomic<u32> logged{};
+    const auto count = logged.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (count <= 16 || (count & (count - 1)) == 0) {
         LOG_WARNING(Render_Vulkan, "EDEN_NS2_COMPUTE_NATIVE_REJECT line={}", line);
     }
     return false;
@@ -1094,8 +1095,18 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
         auto environment = Shader::Ampere::NativeMaxwellEnvironment::CreateComputeOwned(
             std::move(qmd_context), std::move(captured.image));
         if (!environment) return NativeComputeReject(__LINE__);
-        auto compiled = pipeline_cache.CompileNativeComputeSpirv(*environment);
-        if (!compiled.ComputeMetadataReady()) return NativeComputeReject(__LINE__);
+        auto compiled = pipeline_cache.CompileNativeComputeSpirv(
+            *environment, Tegra::NativeComputeEnabledCbufMask(launch));
+        if (!compiled.ComputeMetadataReady()) {
+            static std::atomic<u32> compile_logs{};
+            const auto count = compile_logs.fetch_add(1, std::memory_order_relaxed) + 1;
+            if (count <= 16 || (count & (count - 1)) == 0) {
+                LOG_WARNING(Render_Vulkan,
+                    "EDEN_NS2_COMPUTE_COMPILE_REJECT count={} status={} reason={}",
+                    count, static_cast<u32>(compiled.status), compiled.diagnostic);
+            }
+            return NativeComputeReject(__LINE__);
+        }
         auto resources = resource_owner->BuildResourcePlan(*compiled.info);
         if (!resources || !registry.IsComputeCurrent(kepler_compute, *ticket))
             return NativeComputeReject(__LINE__);

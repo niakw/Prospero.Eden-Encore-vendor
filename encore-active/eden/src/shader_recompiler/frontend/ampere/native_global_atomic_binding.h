@@ -30,46 +30,91 @@ struct Address {
     return value.Resolve().TryInstRecursive();
 }
 
-// Maxwell IR may pack an already-vectorized CBUF address, or assemble the
-// exact same 64-bit address from two independent scalar CBUF words. Accept
-// either *only when* both halves are contiguous and in one real CBUF bank.
-[[nodiscard]] inline std::optional<std::pair<u32, u32>> DescriptorPointer(
-    const Value& raw) {
-    const auto* const packed = Definition(raw);
-    if (!packed || packed->GetOpcode() != Opcode::PackUint2x32)
-        return std::nullopt;
-    const auto* const vector = Definition(packed->Arg(0));
+struct CbufWord {
+    u32 bank{};
+    u32 offset{};
+};
+
+// Maxwell/Ampere 64-bit CBUF loads are commonly split into two scalar
+// registers (CompositeExtractU32x2), then reassembled by L(reg) into a
+// CompositeConstructU32x2. Resolve each half back to its exact CBUF word
+// without requiring constant propagation to fold the inverse pair.
+[[nodiscard]] inline std::optional<CbufWord> ResolvePackedCbufWord(
+    const Value& raw, u32 index, u32 depth);
+[[nodiscard]] inline std::optional<CbufWord> ResolveCbufWord(
+    const Value& raw, u32 depth);
+[[nodiscard]] inline std::optional<CbufWord> ResolveCbufVectorWord(
+    const Value& raw, u32 index, u32 depth);
+
+[[nodiscard]] inline std::optional<CbufWord> ResolveCbufVectorWord(
+    const Value& raw, u32 index, u32 depth) {
+    if (depth > 8 || index > 1) return std::nullopt;
+    const auto* const vector = Definition(raw);
     if (!vector) return std::nullopt;
     if (vector->GetOpcode() == Opcode::GetCbufU32x2) {
         const auto bank = vector->Arg(0).Resolve();
         const auto offset = vector->Arg(1).Resolve();
         if (!bank.IsImmediate() || bank.Type() != Shader::IR::Type::U32 ||
+            !offset.IsImmediate() || offset.Type() != Shader::IR::Type::U32 ||
+            offset.U32() > std::numeric_limits<u32>::max() - 4U * index)
+            return std::nullopt;
+        return CbufWord{bank.U32(), offset.U32() + 4U * index};
+    }
+    if (vector->GetOpcode() == Opcode::UnpackUint2x32)
+        return ResolvePackedCbufWord(vector->Arg(0), index, depth + 1U);
+    if (vector->GetOpcode() == Opcode::CompositeConstructU32x2)
+        return ResolveCbufWord(vector->Arg(index), depth + 1U);
+    return std::nullopt;
+}
+
+[[nodiscard]] inline std::optional<CbufWord> ResolveCbufWord(
+    const Value& raw, u32 depth) {
+    if (depth > 8) return std::nullopt;
+    const auto* const word = Definition(raw);
+    if (!word) return std::nullopt;
+    if (word->GetOpcode() == Opcode::GetCbufU32) {
+        const auto bank = word->Arg(0).Resolve();
+        const auto offset = word->Arg(1).Resolve();
+        if (!bank.IsImmediate() || bank.Type() != Shader::IR::Type::U32 ||
             !offset.IsImmediate() || offset.Type() != Shader::IR::Type::U32)
             return std::nullopt;
-        return std::pair{bank.U32(), offset.U32()};
+        return CbufWord{bank.U32(), offset.U32()};
     }
-    if (vector->GetOpcode() != Opcode::CompositeConstructU32x2)
+    if (word->GetOpcode() == Opcode::CompositeExtractU32x2) {
+        const auto index = word->Arg(1).Resolve();
+        if (!index.IsImmediate() || index.Type() != Shader::IR::Type::U32 ||
+            index.U32() > 1)
+            return std::nullopt;
+        return ResolveCbufVectorWord(word->Arg(0), index.U32(), depth + 1U);
+    }
+    return std::nullopt;
+}
+
+[[nodiscard]] inline std::optional<CbufWord> ResolvePackedCbufWord(
+    const Value& raw, u32 index, u32 depth) {
+    if (depth > 8) return std::nullopt;
+    const auto* const packed = Definition(raw);
+    if (!packed || packed->GetOpcode() != Opcode::PackUint2x32)
         return std::nullopt;
-    const auto* const low = Definition(vector->Arg(0));
-    const auto* const high = Definition(vector->Arg(1));
-    if (!low || !high || low->GetOpcode() != Opcode::GetCbufU32 ||
-        high->GetOpcode() != Opcode::GetCbufU32)
+    return ResolveCbufVectorWord(packed->Arg(0), index, depth + 1U);
+}
+
+// Maxwell IR may pack an already-vectorized CBUF address, or assemble the
+// exact same 64-bit address from two independent scalar CBUF words (direct
+// or split from a 64-bit CBUF load). Accept either *only when* both halves
+// are contiguous and in one real CBUF bank.
+[[nodiscard]] inline std::optional<std::pair<u32, u32>> DescriptorPointer(
+    const Value& raw) {
+    const auto* const packed = Definition(raw);
+    if (!packed || packed->GetOpcode() != Opcode::PackUint2x32)
         return std::nullopt;
-    const Value l_bank = low->Arg(0).Resolve();
-    const Value h_bank = high->Arg(0).Resolve();
-    const Value l_offset = low->Arg(1).Resolve();
-    const Value h_offset = high->Arg(1).Resolve();
-    if (!l_bank.IsImmediate() || !h_bank.IsImmediate() ||
-        !l_offset.IsImmediate() || !h_offset.IsImmediate() ||
-        l_bank.Type() != Shader::IR::Type::U32 ||
-        h_bank.Type() != Shader::IR::Type::U32 ||
-        l_offset.Type() != Shader::IR::Type::U32 ||
-        h_offset.Type() != Shader::IR::Type::U32 ||
-        l_bank.U32() != h_bank.U32() ||
-        l_offset.U32() > std::numeric_limits<u32>::max() - 4U ||
-        h_offset.U32() != l_offset.U32() + 4U)
+    const auto low = ResolveCbufVectorWord(packed->Arg(0), 0, 0);
+    const auto high = ResolveCbufVectorWord(packed->Arg(0), 1, 0);
+    if (!low || !high || low->bank != high->bank ||
+        low->offset > std::numeric_limits<u32>::max() - 4U ||
+        high->offset != low->offset + 4U)
         return std::nullopt;
-    return std::pair{l_bank.U32(), l_offset.U32()};
+    return std::pair{low->bank, low->offset};
 }
 
 [[nodiscard]] inline std::optional<Address> Resolve(const Value& pointer) {

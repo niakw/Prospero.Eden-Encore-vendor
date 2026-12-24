@@ -1720,6 +1720,22 @@ void EmitContext::DefineStorageBuffers(const Info& info, u32& binding) {
         }
         storage_count += descriptor.count;
     }
+    native_storage_cbuf_bank.fill(0);
+    native_storage_cbuf_offset.fill(0);
+    native_storage_bounds_ready.fill(false);
+    if (Shader::Ampere::NativeSpirvCbufBoundsActive()) {
+        u32 flat{};
+        for (const auto& descriptor : info.storage_buffers_descriptors) {
+            for (u32 element = 0; element < descriptor.count; ++element) {
+                if (flat < native_storage_bounds_ready.size()) {
+                    native_storage_cbuf_bank[flat] = descriptor.cbuf_index;
+                    native_storage_cbuf_offset[flat] = descriptor.cbuf_offset;
+                    native_storage_bounds_ready[flat] = true;
+                }
+                ++flat;
+            }
+        }
+    }
     AddExtension("SPV_KHR_storage_buffer_storage_class");
 
     IR::Type used_types{profile.support_descriptor_aliasing ? info.used_storage_buffer_types

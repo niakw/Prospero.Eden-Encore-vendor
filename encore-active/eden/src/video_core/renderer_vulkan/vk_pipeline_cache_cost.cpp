@@ -1173,7 +1173,8 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipelineForMsaa(
 // Use the device's actual SPIR-V profile/translation features for QMD3.
 // The host synthetic test is not a substitute for device capability checks.
 Shader::Ampere::NativeSpirvResult PipelineCache::CompileNativeComputeSpirv(
-    Shader::Ampere::NativeMaxwellEnvironment& env) const {
+    Shader::Ampere::NativeMaxwellEnvironment& env,
+    u32 qmd_enabled_cbuf_mask) const {
     auto native_host_info = host_info;
     native_host_info.support_byte_addressed_r16 =
         device.IsFormatSupported(VK_FORMAT_R16_SFLOAT,
@@ -1183,7 +1184,8 @@ Shader::Ampere::NativeSpirvResult PipelineCache::CompileNativeComputeSpirv(
             VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT |
             VK_FORMAT_FEATURE_TRANSFER_DST_BIT, FormatType::Optimal);
     return Shader::Ampere::CompileReviewedNativeComputeSpirv(
-        env, native_host_info, profile, Shader::RuntimeInfo{});
+        env, native_host_info, profile, Shader::RuntimeInfo{},
+        Shader::Backend::Bindings{}, qmd_enabled_cbuf_mask);
 }
 
 std::shared_ptr<ComputePipeline> PipelineCache::CreateNativeComputePipeline(

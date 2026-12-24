@@ -2404,7 +2404,7 @@ void Puller::ProcessNativeComputeQmdAt(DmaPusher& pusher, GPUVAddr address,
 #ifdef PS5_NATIVE
                 static std::atomic<unsigned> attempts{0};
                 const auto n = attempts.fetch_add(1, std::memory_order_relaxed) + 1;
-                const bool sample = n <= 4 || (n & (n - 1)) == 0;
+                const bool sample = n <= 32 || (n & (n - 1)) == 0;
                 // Do not invoke CaptureNativeComputeShader here for sampled
                 // diagnostics: DispatchNativeCompute authenticates and
                 // translates the same QMD3 program below, with real Vulkan

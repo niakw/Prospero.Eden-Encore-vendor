@@ -216,6 +216,7 @@ private:
     struct SlotRequest {
         u32 syncpoint{};
         bool wide{};
+        bool native{};
         std::atomic<bool> pending{};
         Tegra::Host1x::SyncpointManager::ActionHandle handle{};
     };
@@ -387,13 +388,13 @@ private:
             NativeTipcReplyWords(ctx, {});
             return;
         }
-        if (Syncpoints::IsNativeDisplayReleaseId(syncpoint) && !wait->wide) {
-            IPC::ResponseBuilder rb{ctx, 2};
-            rb.Push(Kernel::ResultInvalidCombination.raw);
-            return;
-        }
         request.syncpoint = syncpoint;
         request.wide = wait->wide;
+        // Display-release IDs are produced by IncrementNativeDisplayRelease,
+        // which advances only native_guest_actions. A mode-0 wait on such an
+        // ID must therefore still use the native wrapping comparator; using
+        // the legacy wrapping queue can never observe the increment.
+        request.native = Syncpoints::IsNativeDisplayReleaseId(syncpoint);
         request.pending.store(true, std::memory_order_release);
         auto& manager = system.Host1x().GetSyncpointManager();
         auto complete = [shared=m_shared, &kernel=system.Kernel(), request=&request, event] {
@@ -406,8 +407,9 @@ private:
         // Do not delay it behind a renderer fence: that created a circular
         // startup wait in Pokopia after valid native GPFIFO submissions.
         // Mode 1 retains the renderer-retired 64-bit path.
-        request.handle = wait->wide
-            ? manager.RegisterNativeGuestAction(syncpoint, value, true, std::move(complete))
+        request.handle = (wait->wide || request.native)
+            ? manager.RegisterNativeGuestAction(syncpoint, value, wait->wide,
+                                                std::move(complete))
             : manager.RegisterWrappingGuestAction(syncpoint, static_cast<u32>(value),
                                                   std::move(complete));
         NativeTipcReplyWords(ctx, {});
@@ -436,13 +438,14 @@ private:
         const bool was_pending = request.pending.exchange(false, std::memory_order_acq_rel);
         if (request.handle != 0) {
             auto& manager = system.Host1x().GetSyncpointManager();
-            if (request.wide)
+            if (request.wide || request.native)
                 manager.DeregisterNativeGuestAction(request.syncpoint, request.handle);
             else
                 manager.DeregisterWrappingGuestAction(request.syncpoint, request.handle);
             request.handle = 0;
         }
         request.wide = false;
+        request.native = false;
         return was_pending;
     }
     KernelHelpers::ServiceContext m_context;

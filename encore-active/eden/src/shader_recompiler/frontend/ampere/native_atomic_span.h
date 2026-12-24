@@ -23,6 +23,10 @@ struct NativeAtomicSpan {
     // live QMD3 storage buffer.
     u32 offset{};
     u32 width{};
+    // True when the offset is an arbitrary U32 checked against the live
+    // CBUF descriptor size by emitted SPIR-V before the atomic access.
+    // offset is zero in that case; the runtime predicate is the proof.
+    bool runtime_bounded{};
     friend bool operator==(const NativeAtomicSpan&, const NativeAtomicSpan&) = default;
 };
 
@@ -152,7 +156,8 @@ struct NativeAtomicSpan {
 }
 
 [[nodiscard]] inline std::optional<std::vector<NativeAtomicSpan>>
-CollectNativeQmdAtomicSpans(const Shader::IR::Program& program) {
+CollectNativeQmdAtomicSpans(const Shader::IR::Program& program,
+                            bool allow_runtime = false) {
     using Shader::IR::Opcode;
     std::vector<NativeAtomicSpan> spans;
     for (const auto* block : program.blocks) {
@@ -181,17 +186,30 @@ CollectNativeQmdAtomicSpans(const Shader::IR::Program& program) {
             const bool wide = op >= Opcode::StorageAtomicIAdd64 &&
                               op <= Opcode::StorageAtomicExchange64;
             const u32 width = wide ? 8U : 4U;
-            const auto maximum_offset =
-                NativeQmdAtomicMaximumByteOffset(offset, width);
-            if (!maximum_offset) return std::nullopt;
             const u32 slot = binding.U32();
-            const u32 byte_offset = *maximum_offset;
-            if (slot >= program.info.storage_buffers_descriptors.size() ||
-                (byte_offset & (width - 1U)) ||
-                byte_offset > std::numeric_limits<u32>::max() - width)
+            if (slot >= program.info.storage_buffers_descriptors.size())
                 return std::nullopt;
             const auto& desc = program.info.storage_buffers_descriptors[slot];
             if (!desc.is_written || desc.count != 1)
+                return std::nullopt;
+            const auto maximum_offset =
+                NativeQmdAtomicMaximumByteOffset(offset, width);
+            if (!maximum_offset) {
+                // An immediate offset that failed the static proof is a real
+                // misalignment/overflow, never something a runtime check
+                // should silently skip. Only a genuine dynamic U32 offset
+                // may use the emitted SPIR-V live-size guard.
+                if (!allow_runtime || offset.IsImmediate() ||
+                    offset.Type() != Shader::IR::Type::U32)
+                    return std::nullopt;
+                spans.push_back({slot, 0, width, true});
+                if (spans.size() > 65536)
+                    return std::nullopt; // bounded untrusted guest shader IR
+                continue;
+            }
+            const u32 byte_offset = *maximum_offset;
+            if ((byte_offset & (width - 1U)) ||
+                byte_offset > std::numeric_limits<u32>::max() - width)
                 return std::nullopt;
             spans.push_back({slot, byte_offset, width});
             if (spans.size() > 65536)

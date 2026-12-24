@@ -279,6 +279,12 @@ public:
 
     std::array<UniformDefinitions, Info::MAX_CBUFS> cbufs{};
     std::array<StorageDefinitions, Info::MAX_SSBOS> ssbos{};
+    // Native compute storage atomics with dynamic byte offsets validate the
+    // offset against the live CBUF descriptor size word. Flattened SSBO
+    // slot -> originating CBUF bank/offset, populated before emission.
+    std::array<u32, Info::MAX_SSBOS> native_storage_cbuf_bank{};
+    std::array<u32, Info::MAX_SSBOS> native_storage_cbuf_offset{};
+    std::array<bool, Info::MAX_SSBOS> native_storage_bounds_ready{};
     std::vector<TextureBufferDefinition> texture_buffers;
     std::vector<ImageBufferDefinition> image_buffers;
     std::vector<TextureDefinition> textures;

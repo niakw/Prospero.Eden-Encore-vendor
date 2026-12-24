@@ -3,6 +3,7 @@
 // Explicit, opt-in PS5 renderer-side compilation. This does NOT select
 // a graphics pipeline, install a Vulkan module, or affect Switch 1 shaders.
 #include <vector>
+#include <string>
 #include <optional>
 #include "common/common_types.h"
 #include "shader_recompiler/backend/bindings.h"
@@ -40,6 +41,8 @@ struct NativeSpirvResult {
     // The QMD3 resource owner checks each span against the real live
     // buffer length AFTER compiling and BEFORE returning a bindable plan.
     std::vector<NativeAtomicSpan> native_atomic_spans{};
+    // Exact rejection reason for diagnostics; never part of pipeline identity.
+    std::string diagnostic{};
     [[nodiscard]] bool PipelineMetadataReady() const noexcept {
         return Ready() && info.has_value() && stage.has_value() &&
                (*stage == Shader::Stage::VertexB || *stage == Shader::Stage::Fragment);
