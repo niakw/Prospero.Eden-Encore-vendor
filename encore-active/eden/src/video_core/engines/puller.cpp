@@ -2453,10 +2453,12 @@ void Puller::ProcessNativeComputeQmdAt(DmaPusher& pusher, GPUVAddr address,
                                   (reject_count <= 32 ||
                                    (reject_count & (reject_count - 1)) == 0)))
                         std::fprintf(stderr,
-                            "EDEN_NS2_COMPUTE_DISPATCH count=%u accepted=%u reject=%u program=%llx grid=%u,%u,%u\n",
+                            "EDEN_NS2_COMPUTE_DISPATCH count=%u accepted=%u reject=%u program=%llx grid=%u,%u,%u block=%u,%u,%u shared=%u\n",
                             n, static_cast<unsigned>(accepted), reject_count,
                             static_cast<unsigned long long>(launch->program_address),
-                            launch->grid[0], launch->grid[1], launch->grid[2]);
+                            launch->grid[0], launch->grid[1], launch->grid[2],
+                            launch->block[0], launch->block[1], launch->block[2],
+                            launch->shared_bytes);
                     return accepted;
                 }
 #endif

@@ -1078,8 +1078,23 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
          limits.maxComputeWorkGroupSize[2]},
         limits.maxComputeWorkGroupInvocations, limits.maxComputeSharedMemorySize,
     };
-    if (!Tegra::NativeComputeLaunchWithinDeviceLimits(launch, host_limits))
+    if (!Tegra::NativeComputeLaunchWithinDeviceLimits(launch, host_limits)) {
+#ifdef PS5_NATIVE
+        static std::atomic<u32> limit_rejects{};
+        const auto n = limit_rejects.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (n <= 16 || (n & (n - 1)) == 0)
+            std::fprintf(stderr,
+                "EDEN_NS2_COMPUTE_LIMIT_REJECT count=%u block=%u,%u,%u shared=%u "
+                "max_grid=%u,%u,%u max_block=%u,%u,%u max_inv=%u max_shared=%u\n",
+                n, launch.block[0], launch.block[1], launch.block[2],
+                launch.shared_bytes, host_limits.max_grid[0],
+                host_limits.max_grid[1], host_limits.max_grid[2],
+                host_limits.max_block[0], host_limits.max_block[1],
+                host_limits.max_block[2], host_limits.max_invocations,
+                host_limits.max_shared_bytes);
+#endif
         return NativeComputeReject(__LINE__);
+    }
     // A native program must be captured through the authenticated GMMU;
     // never pass Ampere words through CurrentComputePipeline (Maxwell).
     FlushWork();
