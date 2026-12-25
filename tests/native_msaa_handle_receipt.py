@@ -6398,6 +6398,70 @@ def restore_dual_vertex_storage_budget(name, source):
 
 def restore_stage_storage_budget(name, source):
     if name.split('/')[-1] == "global_memory_to_storage_buffer_pass.cpp":
+        # Reviewed Bananza native graphics global fallback: reverse only this
+        # delta before the lot82 fail-closed storage-budget receipts.
+        for newer, older in (
+            ('#include "shader_recompiler/frontend/ampere/native_indirect_cbuf.h"\n', ''),
+            ("    // Native graphics shaders can dereference pointers loaded from a storage\n"
+             "    // buffer table. Leave those accesses on the SPIR-V global fallback instead\n"
+             "    // of rejecting the whole graphics pipeline; native Compute keeps its\n"
+             "    // fail-closed tracking contract.\n"
+             "    u32 native_graphics_fallbacks{};\n", ''),
+            ("void LeaveNativeGraphicsGlobal(StorageInfo& info, const IR::Inst& inst) {\n"
+             "    if (info.native_graphics_fallbacks++ < 8) {\n"
+             "        LOG_WARNING(Shader, \"Native graphics global memory opcode {} kept on fallback\",\n"
+             "                    static_cast<u32>(inst.GetOpcode()));\n"
+             "    }\n"
+             "}\n\n"
+             "/// Collects the storage buffer used by a global memory instruction and the instruction itself\n"
+             "void CollectStorageBuffers(IR::Block& block, IR::Inst& inst, StorageInfo& info,\n"
+             "                           bool native_graphics) {\n",
+             "/// Collects the storage buffer used by a global memory instruction and the instruction itself\n"
+             "void CollectStorageBuffers(IR::Block& block, IR::Inst& inst, StorageInfo& info) {\n"),
+            ("    if (!low_addr_info) {\n"
+             "        if (native_graphics) {\n"
+             "            LeaveNativeGraphicsGlobal(info, inst);\n"
+             "            return;\n"
+             "        }\n"
+             "        throw NotImplementedException(\"Storage buffer failed to track low address\");\n"
+             "    }\n",
+             "    if (!low_addr_info) {\n"
+             "        throw NotImplementedException(\"Storage buffer failed to track low address\");\n"
+             "    }\n"),
+            ("        if (!storage_buffer) {\n"
+             "            if (native_graphics) {\n"
+             "                LeaveNativeGraphicsGlobal(info, inst);\n"
+             "                return;\n"
+             "            }\n"
+             "            throw NotImplementedException(\"Storage buffer failed to track\");\n"
+             "        }\n",
+             "        if (!storage_buffer) {\n"
+             "            throw NotImplementedException(\"Storage buffer failed to track\");\n"
+             "        }\n"),
+            ("    const bool native_graphics =\n"
+             "        Shader::Ampere::NativeSpirvCbufBoundsActive() && program.stage != Stage::Compute;\n"
+             "    for (IR::Block* const block : program.post_order_blocks) {\n"
+             "        for (IR::Inst& inst : block->Instructions()) {\n"
+             "            if (!IsGlobalMemory(inst)) {\n"
+             "                continue;\n"
+             "            }\n"
+             "            CollectStorageBuffers(*block, inst, info, native_graphics);\n"
+             "        }\n"
+             "    }\n",
+             "    for (IR::Block* const block : program.post_order_blocks) {\n"
+             "        for (IR::Inst& inst : block->Instructions()) {\n"
+             "            if (!IsGlobalMemory(inst)) {\n"
+             "                continue;\n"
+             "            }\n"
+             "            CollectStorageBuffers(*block, inst, info);\n"
+             "        }\n"
+             "    }\n"),
+        ):
+            count = source.count(newer)
+            if count == 0:
+                continue
+            assert count == 1, (name, newer)
+            source = source.replace(newer, older, 1)
         newer = (
             "    // A value returned by a global memory operation can name a different\n"
             "    // storage buffer. Do not select the descriptor used to read that value.\n"

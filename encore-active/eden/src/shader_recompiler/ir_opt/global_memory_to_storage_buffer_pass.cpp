@@ -16,6 +16,7 @@
 #include "shader_recompiler/frontend/ir/breadth_first_search.h"
 #include "shader_recompiler/frontend/ir/ir_emitter.h"
 #include "shader_recompiler/frontend/ir/value.h"
+#include "shader_recompiler/frontend/ampere/native_indirect_cbuf.h"
 #include "shader_recompiler/host_translate_info.h"
 #include "shader_recompiler/ir_opt/passes.h"
 
@@ -67,6 +68,11 @@ struct StorageInfo {
     // instructions. Log the first few fallbacks only; one warning per
     // instruction flooded console logs and slowed shader compilation.
     u32 tracking_warnings{};
+    // Native graphics shaders can dereference pointers loaded from a storage
+    // buffer table. Leave those accesses on the SPIR-V global fallback instead
+    // of rejecting the whole graphics pipeline; native Compute keeps its
+    // fail-closed tracking contract.
+    u32 native_graphics_fallbacks{};
 };
 
 /// Returns true when the instruction is a global memory instruction
@@ -401,8 +407,16 @@ std::optional<StorageBufferAddr> Track(
     return BreadthFirstSearchPruned(value, pred, exhausted, stop_at_memory_or_bool);
 }
 
+void LeaveNativeGraphicsGlobal(StorageInfo& info, const IR::Inst& inst) {
+    if (info.native_graphics_fallbacks++ < 8) {
+        LOG_WARNING(Shader, "Native graphics global memory opcode {} kept on fallback",
+                    static_cast<u32>(inst.GetOpcode()));
+    }
+}
+
 /// Collects the storage buffer used by a global memory instruction and the instruction itself
-void CollectStorageBuffers(IR::Block& block, IR::Inst& inst, StorageInfo& info) {
+void CollectStorageBuffers(IR::Block& block, IR::Inst& inst, StorageInfo& info,
+                           bool native_graphics) {
     // NVN puts storage buffers in a specific range, we have to bias towards these addresses to
     // avoid getting false positives
     static constexpr Bias nvn_bias{
@@ -414,6 +428,10 @@ void CollectStorageBuffers(IR::Block& block, IR::Inst& inst, StorageInfo& info) 
     // Track the low address of the instruction
     const std::optional<LowAddrInfo> low_addr_info{TrackLowAddress(&inst)};
     if (!low_addr_info) {
+        if (native_graphics) {
+            LeaveNativeGraphicsGlobal(info, inst);
+            return;
+        }
         throw NotImplementedException("Storage buffer failed to track low address");
     }
     // First try to find storage buffers in the NVN address. The IR does not
@@ -440,6 +458,10 @@ void CollectStorageBuffers(IR::Block& block, IR::Inst& inst, StorageInfo& info) 
         storage_buffer =
             cached_track(nullptr, info.unbiased_tracks, info.unbiased_exhausted);
         if (!storage_buffer) {
+            if (native_graphics) {
+                LeaveNativeGraphicsGlobal(info, inst);
+                return;
+            }
             throw NotImplementedException("Storage buffer failed to track");
         }
         if (info.tracking_warnings++ < 4) {
@@ -586,12 +608,14 @@ void Replace(IR::Block& block, IR::Inst& inst, const IR::U32& storage_index,
 
 void GlobalMemoryToStorageBufferPass(IR::Program& program, const HostTranslateInfo& host_info) {
     StorageInfo info;
+    const bool native_graphics =
+        Shader::Ampere::NativeSpirvCbufBoundsActive() && program.stage != Stage::Compute;
     for (IR::Block* const block : program.post_order_blocks) {
         for (IR::Inst& inst : block->Instructions()) {
             if (!IsGlobalMemory(inst)) {
                 continue;
             }
-            CollectStorageBuffers(*block, inst, info);
+            CollectStorageBuffers(*block, inst, info, native_graphics);
         }
     }
     // Do not partially populate reflection or rewrite IR when the complete
