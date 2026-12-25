@@ -27,6 +27,12 @@ struct NativeAtomicSpan {
     // CBUF descriptor size by emitted SPIR-V before the atomic access.
     // offset is zero in that case; the runtime predicate is the proof.
     bool runtime_bounded{};
+    // True when the shared SPIR-V emitter wraps this access in the live
+    // CBUF-size and U32-alignment guard. Every non-immediate IR offset is
+    // guarded, including statically bounded AND/shift/extract offsets, so
+    // offset remains an upper bound for diagnostics while the live guard
+    // protects every actual byte offset at execution.
+    bool runtime_guarded{};
     friend bool operator==(const NativeAtomicSpan&, const NativeAtomicSpan&) = default;
 };
 
@@ -202,7 +208,7 @@ CollectNativeQmdAtomicSpans(const Shader::IR::Program& program,
                 if (!allow_runtime || offset.IsImmediate() ||
                     offset.Type() != Shader::IR::Type::U32)
                     return std::nullopt;
-                spans.push_back({slot, 0, width, true});
+                spans.push_back({slot, 0, width, true, true});
                 if (spans.size() > 65536)
                     return std::nullopt; // bounded untrusted guest shader IR
                 continue;
@@ -211,7 +217,8 @@ CollectNativeQmdAtomicSpans(const Shader::IR::Program& program,
             if ((byte_offset & (width - 1U)) ||
                 byte_offset > std::numeric_limits<u32>::max() - width)
                 return std::nullopt;
-            spans.push_back({slot, byte_offset, width});
+            spans.push_back(
+                {slot, byte_offset, width, false, !offset.IsImmediate()});
             if (spans.size() > 65536)
                 return std::nullopt; // bounded untrusted guest shader IR
         }
@@ -245,7 +252,12 @@ template <typename StorageBindings>
             (storage.gpu_address & (span.width - 1U)) ||
             storage.gpu_address >= gpu_limit ||
             storage.bytes > gpu_limit - storage.gpu_address ||
-            storage.bytes < span.width ||
+            storage.bytes < span.width)
+            return false;
+        // Non-immediate offsets are rejected by the emitted SPIR-V guard
+        // against the live CBUF size word and alignment before the atomic.
+        // Immediate offsets skip that guard and must fit statically.
+        if (!span.runtime_guarded &&
             span.offset > storage.bytes - span.width)
             return false;
     }

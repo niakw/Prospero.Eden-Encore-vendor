@@ -2022,9 +2022,10 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
                     if (span.binding >= bindings.size()) {
                         std::fprintf(stderr,
                             "EDEN_NS2_COMPUTE_ATOMIC_SPAN[%zu] binding=%u width=%u "
-                            "offset=%u runtime=%u binding_out_of_range\n",
+                            "offset=%u runtime=%u guarded=%u binding_out_of_range\n",
                             i, span.binding, span.width, span.offset,
-                            span.runtime_bounded ? 1U : 0U);
+                            span.runtime_bounded ? 1U : 0U,
+                            span.runtime_guarded ? 1U : 0U);
                         continue;
                     }
                     const auto& storage = bindings[span.binding];
@@ -2038,13 +2039,15 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
                         storage.gpu_address < gpu_limit &&
                         storage.bytes <= gpu_limit - storage.gpu_address &&
                         storage.bytes >= span.width &&
-                        span.offset <= storage.bytes - span.width;
+                        (span.runtime_guarded ||
+                         span.offset <= storage.bytes - span.width);
                     std::fprintf(stderr,
                         "EDEN_NS2_COMPUTE_ATOMIC_SPAN[%zu] binding=%u width=%u "
-                        "offset=%u runtime=%u known=%u written=%u addr=%016llx "
-                        "bytes=%u fits=%u\n",
+                        "offset=%u runtime=%u guarded=%u known=%u written=%u "
+                        "addr=%016llx bytes=%u fits=%u\n",
                         i, span.binding, span.width, span.offset,
                         span.runtime_bounded ? 1U : 0U,
+                        span.runtime_guarded ? 1U : 0U,
                         storage.known_size ? 1U : 0U,
                         storage.is_written ? 1U : 0U,
                         static_cast<unsigned long long>(storage.gpu_address),
