@@ -336,7 +336,7 @@ assert record_gpu.index("SemaphoreWaiterMatches(*waiter, value)") < record_gpu.i
     "for (std::size_t i = 0; i < entry.gpu_semaphore_value_count; ++i)")
 assert "page == start || page == start + 0x1000" in native_process_registry
 assert puller.count("BeginGpuSemaphoreRelease(") >= 4
-assert puller.count("EndGpuSemaphoreRelease(") == 7
+assert puller.count("EndGpuSemaphoreRelease(") == 8
 lease_owner = puller.split("struct NativeSemaphoreReleaseLease {", 1)[1].split(
     "// 0xC797 Ampere host SEM_EXECUTE", 1)[0]
 assert "owned.exchange(false, std::memory_order_acq_rel)" in lease_owner
@@ -2084,6 +2084,7 @@ deferred_throw_reasons = (
     "Ampere SEM_EXECUTE: release backing changed after GPU submit",
     "Ampere SEM_EXECUTE: semaphore mirror publication failed",
     "Native Compute report semaphore backing revoked after GPU submission",
+    "Native QMD3 four-word release backing revoked after GPU submission",
     "Native Compute timestamp report backing revoked after GPU submission",
     "Native Compute timestamp report lost CPU alias",
     "Native Compute semaphore mirror publication failed",
