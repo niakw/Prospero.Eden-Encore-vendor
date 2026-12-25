@@ -10,17 +10,17 @@ import os,subprocess,tempfile
 
 root=Path(__file__).resolve().parents[1]
 src=root/"encore-active/eden/src"
-owner=(src/"video_core/shader_environment.cpp").read_text()
+env=(src/"video_core/shader_environment.cpp").read_text()
 tic=(src/"video_core/textures/texture.h").read_text()
-anchor="static void NormalizeEmptyTexture(Tegra::Texture::TICEntry& entry) {"
-assert owner.count(anchor)==1
-p=owner.index(anchor)
-end=owner.index("\n}\n",p)+2
-body=owner[p:end]
+anchor="inline void NormalizeEmptyTexture(TICEntry& entry) noexcept {"
+assert tic.count(anchor)==1
+p=tic.index(anchor)
+end=tic.index("\n}\n",p)+2
+body=tic[p:end]
 assert "entry.raw != decltype(entry.raw){}" in body
-assert "entry.format.Value() != Tegra::Texture::TextureFormat{}" in body
+assert "entry.format.Value() != TextureFormat{}" in body
 assert "entry.Address() != 0" in body
-assert "NormalizeEmptyTexture(entry);" in owner
+assert "Tegra::Texture::NormalizeEmptyTexture(entry);" in env
 assert "std::array<u64, 4> raw;" in tic
 assert "((static_cast<GPUVAddr>(address_high) << 32) | address_low)" in tic
 
@@ -52,8 +52,8 @@ struct TICEntry {
     u64 address{};
     u64 Address() const noexcept { return address; }
 };
-}
 """ + body + r"""
+}
 int main() {
  using namespace Tegra::Texture;
  {

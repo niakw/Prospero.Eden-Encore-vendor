@@ -19,7 +19,7 @@ program = info[info.index("template <typename ReadCbuf, typename ReadStorage>"):
 resolver = handle[handle.index("template <typename CbufAddress>"):
                   handle.index("/// The address of storage buffer")]
 storage = handle[handle.index("template <typename Memory, typename CbufAddress>\nGPUVAddr StorageBufferBase"):
-                 handle.index("/// The texture handle a shader computes")]
+                 handle.index("// BEGIN handle program TIC guard")]
 evaluate = handle[handle.index("template <typename Memory, typename CbufAddress>\nu32 EvaluateTextureHandle"):
                   handle.index("} // namespace VideoCommon")]
 assert "constexpr u32 failed_handle = ~u32{0};" in evaluate

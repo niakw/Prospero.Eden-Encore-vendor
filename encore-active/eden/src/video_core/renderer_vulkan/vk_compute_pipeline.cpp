@@ -288,13 +288,17 @@ bool ComputePipeline::Configure(Tegra::Engines::KeplerCompute& kepler_compute,
         }
         return {cbufs[cbuf].Address(), static_cast<u32>(cbufs[cbuf].size)};
     }};
+    bool handle_program_rejected{};
     const auto read_handle{[&](const auto& desc, u32 index) {
         if (desc.handle_program != ~0U) {
             // Handle computed from the live constant and storage buffer words.
-            return TexturePair(VideoCommon::EvaluateTextureHandle(
-                                   info, desc.handle_program, gpu_memory, cbuf_binding,
-                                   device.GetStorageBufferAlignment(), index),
-                               via_header_index);
+            const u32 raw = VideoCommon::EvaluateTextureHandle(
+                info, desc.handle_program, gpu_memory, cbuf_binding,
+                device.GetStorageBufferAlignment(), index);
+            if (!VideoCommon::ValidateHandleProgramTexture(
+                    texture_cache, desc, raw, via_header_index, true))
+                handle_program_rejected = true;
+            return TexturePair(raw, via_header_index);
         }
         if (desc.cbuf_index == Shader::IMMEDIATE_HANDLE_CBUF_INDEX) {
             ASSERT(desc.count == 1);
@@ -351,6 +355,9 @@ bool ComputePipeline::Configure(Tegra::Engines::KeplerCompute& kepler_compute,
     }
     for (const auto& desc : info.image_descriptors) {
         add_image(desc, desc.is_written);
+    }
+    if (handle_program_rejected) {
+        return false;
     }
     texture_cache.FillImageViews(std::span(views.data(), views.size()), true);
 

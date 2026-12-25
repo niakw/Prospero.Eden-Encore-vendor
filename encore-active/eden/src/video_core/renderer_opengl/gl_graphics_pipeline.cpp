@@ -312,13 +312,16 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
             }
             return {cbufs[cbuf].address, static_cast<u32>(cbufs[cbuf].size)};
         }};
+        bool handle_program_rejected{};
         const auto read_handle{[&](const auto& desc, u32 index) {
             if (desc.handle_program != ~0U) {
                 // Handle computed from the live constant and storage buffer words.
-                return TexturePair(VideoCommon::EvaluateTextureHandle(
-                                       info, desc.handle_program, *gpu_memory, cbuf_binding,
-                                       1, index),
-                                   via_header_index);
+                const u32 raw = VideoCommon::EvaluateTextureHandle(
+                    info, desc.handle_program, *gpu_memory, cbuf_binding, 1, index);
+                if (!VideoCommon::ValidateHandleProgramTexture(
+                        texture_cache, desc, raw, via_header_index, false))
+                    handle_program_rejected = true;
+                return TexturePair(raw, via_header_index);
             }
             if (desc.cbuf_index == Shader::IMMEDIATE_HANDLE_CBUF_INDEX) {
                 ASSERT(desc.count == 1);
@@ -385,21 +388,22 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
                 add_image(desc, desc.is_written);
             }
         }
+        return !handle_program_rejected;
     }};
     if constexpr (Spec::enabled_stages[0]) {
-        config_stage(0);
+        if (!config_stage(0)) return false;
     }
     if constexpr (Spec::enabled_stages[1]) {
-        config_stage(1);
+        if (!config_stage(1)) return false;
     }
     if constexpr (Spec::enabled_stages[2]) {
-        config_stage(2);
+        if (!config_stage(2)) return false;
     }
     if constexpr (Spec::enabled_stages[3]) {
-        config_stage(3);
+        if (!config_stage(3)) return false;
     }
     if constexpr (Spec::enabled_stages[4]) {
-        config_stage(4);
+        if (!config_stage(4)) return false;
     }
     texture_cache.FillImageViews(std::span(views.data(), views_index), false, Spec::has_images);
 

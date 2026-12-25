@@ -263,6 +263,9 @@ public:
     /// Refresh the state for graphics/compute image view and sampler descriptors
     void SynchronizeDescriptors(bool compute);
 
+    /// Read a live synchronized image table entry without changing the view-change latch
+    [[nodiscard]] std::optional<TICEntry> ReadImageTableEntry(u32 index, bool compute);
+
     /// Updates the Render Targets if they can be rescaled
     /// @retval True if the Render Targets have been rescaled.
     bool RescaleRenderTargets();

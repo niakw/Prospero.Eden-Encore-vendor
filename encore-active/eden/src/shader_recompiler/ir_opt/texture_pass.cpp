@@ -381,6 +381,7 @@ TextureType ResolvedTextureType(Environment& env, const TextureInst& texture_ins
         return ReadTextureTypeCached(env, texture_inst.cbuf);
     }
     if (opcode == IR::Opcode::ImageFetch && type == TextureType::Color1D &&
+        texture_inst.cbuf.handle_program == ~0U &&
         ReadTextureTypeCached(env, texture_inst.cbuf) == TextureType::Buffer) {
         return TextureType::Buffer;
     }
@@ -2463,6 +2464,16 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
         if (a.cbuf.offset != b.cbuf.offset) return a.cbuf.offset < b.cbuf.offset;
         return a.cbuf.handle_program < b.cbuf.handle_program;
     });
+    // Storage images have no fixed pixel format with a draw-time handle
+    // program. Reject before publishing any partial sampled descriptor.
+    for (const TextureInst& texture_inst : to_replace) {
+        const auto opcode = IndexedInstruction(*texture_inst.inst);
+        if (IsStorageImageOpcode(opcode) && !IsAttributeHandle(texture_inst.cbuf) &&
+            texture_inst.cbuf.handle_program != ~0U) {
+            throw NotImplementedException(
+                "Texture pixel format is unknown for a draw-time handle program");
+        }
+    }
     Descriptors descriptors{
         program.info.texture_buffer_descriptors,
         program.info.image_buffer_descriptors,
@@ -2504,7 +2515,7 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
             inst->SetFlags(flags);
             break;
         case IR::Opcode::ImageSampleImplicitLod:
-            if (flags.type != TextureType::Color2D) {
+            if (flags.type != TextureType::Color2D || cbuf.handle_program != ~0U) {
                 break;
             }
             is_rect_sample = ReadTextureTypeCached(env, cbuf) == TextureType::Color2DRect;
@@ -2635,7 +2646,8 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
                 count = std::min(count, sampled_dynamic_cap);
                 // Depth-compare sampling returns floating-point values in Vulkan even when the
                 // TIC format itself is integer or unknown. Never build an integer sampled image.
-                const bool is_integer{flags.is_depth == 0 && is_texture_pixel_format_integer(cbuf)};
+                const bool is_integer{flags.is_depth == 0 && cbuf.handle_program == ~0U &&
+                                      is_texture_pixel_format_integer(cbuf)};
                 index = descriptors.Add(TextureDescriptor{
                     .type = flags.type,
                     .is_depth = flags.is_depth != 0,

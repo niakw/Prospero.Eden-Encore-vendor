@@ -287,6 +287,23 @@ struct TICEntry {
 };
 static_assert(sizeof(TICEntry) == 0x20, "TICEntry has wrong size");
 
+// Lichii #2220: an unassigned TIC can carry nonzero header/shape bits while
+// its format and address are both zero. Normalize it like an all-zero null TIC
+// so neither shader reflection nor the draw-time TIC guard sees a false 1D view.
+inline void NormalizeEmptyTexture(TICEntry& entry) noexcept {
+    if (entry.raw != decltype(entry.raw){} &&
+        (entry.format.Value() != TextureFormat{} || entry.Address() != 0)) {
+        return;
+    }
+    entry.format.Assign(TextureFormat::A8B8G8R8);
+    entry.r_type.Assign(ComponentType::UNORM);
+    entry.g_type.Assign(ComponentType::UNORM);
+    entry.b_type.Assign(ComponentType::UNORM);
+    entry.a_type.Assign(ComponentType::UNORM);
+    entry.texture_type.Assign(TextureType::Texture2D);
+    entry.normalized_coords.Assign(1);
+}
+
 enum class WrapMode : u32 {
     Wrap = 0,
     Mirror = 1,

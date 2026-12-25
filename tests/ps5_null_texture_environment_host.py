@@ -104,6 +104,7 @@ int main() {
 """
     (temp / "test.cpp").write_text(cpp)
     subprocess.run(["c++", "-std=c++20", "-O2", "-Wall", "-Wextra", "-I", str(temp),
+                    "-I", str(root / "encore-active/eden/src"),
                     "-I", str(root / "sources/eden/src"), str(temp / "test.cpp"),
                     "-o", str(temp / "test")], check=True)
     subprocess.run([str(temp / "test")], check=True)

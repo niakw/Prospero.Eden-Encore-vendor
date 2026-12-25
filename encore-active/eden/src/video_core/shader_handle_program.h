@@ -4,11 +4,15 @@
 #pragma once
 
 #include <algorithm>
+#include <optional>
 #include <type_traits>
 
 #include "common/common_types.h"
 #include "shader_recompiler/shader_info.h"
 #include "video_core/memory_manager.h"
+#include "video_core/surface.h"
+#include "video_core/texture_cache/format_lookup_table.h"
+#include "video_core/textures/texture.h"
 
 namespace VideoCommon {
 
@@ -51,6 +55,118 @@ GPUVAddr StorageBufferBase(const Shader::Info& info, u32 binding, Memory& gpu_me
     const GPUVAddr base{gpu_memory.template Read<u64>(descriptor_addr)};
     return base & ~(GPUVAddr{(std::max)(storage_alignment, u64{1})} - 1);
 }
+
+// BEGIN handle program TIC guard
+// Draw-time handle programs compute the TIC/TSC handle per draw. The shader
+// pipeline is compiled with provisional sampled image metadata: the declared
+// instruction type, floating-point texels, and the instruction MSAA/depth
+// flags. Before any view is published, the live synchronized TIC entry must
+// agree with that compiled metadata. A mismatch rejects the draw instead of
+// binding an incompatible view.
+
+[[nodiscard]] inline bool HandleProgramTextureTypeMatches(
+    Shader::TextureType reflected, const Tegra::Texture::TICEntry& tic) {
+    using TicType = Tegra::Texture::TextureType;
+    const auto type = tic.texture_type.Value();
+    switch (reflected) {
+    case Shader::TextureType::Color1D:
+        return type == TicType::Texture1D;
+    case Shader::TextureType::ColorArray1D:
+        return type == TicType::Texture1DArray;
+    case Shader::TextureType::Color2D:
+    case Shader::TextureType::Color2DRect:
+        return (type == TicType::Texture2D ||
+                type == TicType::Texture2DNoMipmap) &&
+               bool(tic.normalized_coords) ==
+                   (reflected == Shader::TextureType::Color2D);
+    case Shader::TextureType::ColorArray2D:
+        return type == TicType::Texture2DArray;
+    case Shader::TextureType::Color3D:
+        return type == TicType::Texture3D;
+    case Shader::TextureType::ColorCube:
+        return type == TicType::TextureCubemap;
+    case Shader::TextureType::ColorArrayCube:
+        return type == TicType::TextureCubeArray;
+    case Shader::TextureType::Buffer:
+        return type == TicType::Texture1DBuffer;
+    default:
+        return false;
+    }
+}
+
+[[nodiscard]] inline bool HandleProgramTextureDescriptorMatches(
+    const Shader::TextureDescriptor& desc, Tegra::Texture::TICEntry tic) {
+    Tegra::Texture::NormalizeEmptyTexture(tic);
+    if (!HandleProgramTextureTypeMatches(desc.type, tic)) {
+        return false;
+    }
+    const bool tic_msaa =
+        tic.msaa_mode.Value() != Tegra::Texture::MsaaMode::Msaa1x1;
+    if (desc.is_multisample != tic_msaa) {
+        return false;
+    }
+    const auto format{VideoCommon::PixelFormatFromTextureInfo(
+        tic.format, tic.r_type, tic.g_type, tic.b_type, tic.a_type,
+        tic.srgb_conversion)};
+    using VideoCore::Surface::PixelFormat;
+    using VideoCore::Surface::SurfaceType;
+    if (format == PixelFormat::Invalid) {
+        return false;
+    }
+    const auto surface_type{VideoCore::Surface::GetFormatType(format)};
+    if (desc.is_depth && surface_type != SurfaceType::Depth &&
+        surface_type != SurfaceType::DepthStencil) {
+        return false;
+    }
+    const bool is_integer{
+        !desc.is_depth && VideoCore::Surface::IsPixelFormatInteger(format)};
+    return desc.is_integer == is_integer;
+}
+
+[[nodiscard]] inline bool HandleProgramTextureBufferMatches(
+    Tegra::Texture::TICEntry tic) {
+    Tegra::Texture::NormalizeEmptyTexture(tic);
+    if (tic.texture_type.Value() != Tegra::Texture::TextureType::Texture1DBuffer ||
+        tic.msaa_mode.Value() != Tegra::Texture::MsaaMode::Msaa1x1) {
+        return false;
+    }
+    const auto format{VideoCommon::PixelFormatFromTextureInfo(
+        tic.format, tic.r_type, tic.g_type, tic.b_type, tic.a_type,
+        tic.srgb_conversion)};
+    if (format == VideoCore::Surface::PixelFormat::Invalid) {
+        return false;
+    }
+    if (VideoCore::Surface::GetFormatType(format) !=
+        VideoCore::Surface::SurfaceType::ColorTexture) {
+        return false;
+    }
+    return !VideoCore::Surface::IsPixelFormatInteger(format);
+}
+
+template <typename TextureCache, typename Descriptor>
+[[nodiscard]] inline bool ValidateHandleProgramTexture(
+    TextureCache& texture_cache, const Descriptor& desc, u32 raw,
+    bool via_header_index, bool compute) {
+    if (raw == ~u32{0}) {
+        return false;
+    }
+    const u32 tic_index{Tegra::Texture::TexturePair(raw, via_header_index).first};
+    const auto tic{texture_cache.ReadImageTableEntry(tic_index, compute)};
+    if (!tic) {
+        return false;
+    }
+    using Reflected = std::remove_cvref_t<Descriptor>;
+    if constexpr (std::is_same_v<Reflected, Shader::TextureDescriptor>) {
+        return HandleProgramTextureDescriptorMatches(desc, *tic);
+    } else if constexpr (std::is_same_v<Reflected, Shader::TextureBufferDescriptor>) {
+        return HandleProgramTextureBufferMatches(*tic);
+    } else {
+        // Storage images remain rejected at compile time; reject stale cached
+        // descriptors too instead of binding an unvalidated storage view.
+        return false;
+    }
+}
+// END handle program TIC guard
 
 /// The texture handle a shader computes from constant buffer and storage buffer words
 /// (Shader::Info::handle_programs), evaluated for each draw. cbuf_address(index) is the bound

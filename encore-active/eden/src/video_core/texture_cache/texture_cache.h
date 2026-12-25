@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstring>
 #include <exception>
 #include <new>
 #include <mutex>
@@ -30,6 +31,7 @@
 #include "common/scope_exit.h"
 #include "common/settings.h"
 #include "common/slot_vector.h"
+#include "core/memory.h"
 #ifdef PS5_NATIVE
 #include "image_pages.h"
 #include "performance.h"
@@ -788,6 +790,27 @@ void TextureCache<P>::SynchronizeDescriptors(bool compute) {
             ++texture_bindings_serial;
         }
     }
+}
+
+template <class P>
+std::optional<TICEntry> TextureCache<P>::ReadImageTableEntry(u32 index, bool compute) {
+    auto& table = compute ? channel_state->compute_image_table : channel_state->graphics_image_table;
+    if (index > table.current_limit) {
+        return std::nullopt;
+    }
+    if (index >= table.descriptors.size()) {
+        return std::nullopt;
+    }
+    TICEntry entry;
+    const GPUVAddr gpu_addr = table.current_gpu_addr + index * sizeof(TICEntry);
+    const bool one_page =
+        (gpu_addr & Core::Memory::YUZU_PAGEMASK) + sizeof(TICEntry) <= Core::Memory::YUZU_PAGESIZE;
+    if (const u8* const host = one_page ? gpu_memory->GetPointer(gpu_addr) : nullptr) {
+        std::memcpy(std::addressof(entry), host, sizeof(TICEntry));
+    } else {
+        gpu_memory->ReadBlockUnsafe(gpu_addr, std::addressof(entry), sizeof(TICEntry));
+    }
+    return entry;
 }
 
 template <class P>

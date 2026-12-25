@@ -97,23 +97,6 @@ void ClearShaderTranslationSnapshotForThread() noexcept {
 constexpr u64 NULL_TEXTURE_2D_KEY = 0xffffffff00000001ULL;
 constexpr u32 NULL_TEXTURE_2D_VALUE = 1;
 
-static void NormalizeEmptyTexture(Tegra::Texture::TICEntry& entry) {
-    // An unassigned TIC can carry nonzero header/shape bits while its format
-    // and address are both zero. Normalize it like an all-zero null TIC so the
-    // shader never compiles a false 1D view (Lichii #2220).
-    if (entry.raw != decltype(entry.raw){} &&
-        (entry.format.Value() != Tegra::Texture::TextureFormat{} || entry.Address() != 0)) {
-        return;
-    }
-    entry.format.Assign(Tegra::Texture::TextureFormat::A8B8G8R8);
-    entry.r_type.Assign(Tegra::Texture::ComponentType::UNORM);
-    entry.g_type.Assign(Tegra::Texture::ComponentType::UNORM);
-    entry.b_type.Assign(Tegra::Texture::ComponentType::UNORM);
-    entry.a_type.Assign(Tegra::Texture::ComponentType::UNORM);
-    entry.texture_type.Assign(Tegra::Texture::TextureType::Texture2D);
-    entry.normalized_coords.Assign(1);
-}
-
 static void WriteNullTextureMarker(std::ostream& file) {
     file.write(reinterpret_cast<const char*>(&NULL_TEXTURE_2D_KEY), sizeof(NULL_TEXTURE_2D_KEY))
         .write(reinterpret_cast<const char*>(&NULL_TEXTURE_2D_VALUE), sizeof(NULL_TEXTURE_2D_VALUE));
@@ -413,7 +396,7 @@ Tegra::Texture::TICEntry GenericEnvironment::ReadTextureInfo(GPUVAddr tic_addr, 
     {
         gpu_memory->ReadBlock(descriptor_addr, &entry, sizeof(entry));
     }
-    NormalizeEmptyTexture(entry);
+    Tegra::Texture::NormalizeEmptyTexture(entry);
     return entry;
 }
 
