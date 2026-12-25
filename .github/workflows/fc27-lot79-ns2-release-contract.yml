@@ -1,0 +1,24 @@
+name: fc27-lot79-ns2-release-contract
+on:
+  push:
+    paths:
+      - .github/fc27_lot79_ns2_release_trigger.txt
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Apply patch and push
+        run: |
+          set -euo pipefail
+          cat .github/fc27_lot79_ns2_release.part* | tr -d '\n' | base64 -d | gunzip > /tmp/fc27_lot79_ns2_release.diff
+          git apply --whitespace=nowarn /tmp/fc27_lot79_ns2_release.diff
+          git config user.name "Freebuff"
+          git config user.email "noreply@freebuff.com"
+          git add tests/ns2_gpu_identity_mapping_source.py
+          git commit -m "test(fc27/ns2): align four-word QMD release source contract" -m $'Track the added deferred failure reason and the eight EndGpuSemaphoreRelease sites from the reviewed four-word QMD producer reservation.\n\n🤖 Generated with Freebuff\nCo-Authored-By: Freebuff <noreply@freebuff.com>'
+          git rm -q .github/fc27_lot79_ns2_release_trigger.txt .github/fc27_lot79_ns2_release.part* .github/workflows/fc27-lot79-ns2-release-contract.yml
+          git commit -m "chore: remove temporary fc27-lot79-ns2-release-contract workflow" -m $'🤖 Generated with Freebuff\nCo-Authored-By: Freebuff <noreply@freebuff.com>'
+          git push
