@@ -539,6 +539,19 @@ static std::optional<u32> NativeShimId(const DmaPusher& pusher, GPUVAddr address
     return static_cast<u32>(offset / stride);
 }
 
+#ifdef PS5_NATIVE
+static void LogNativeAcquirePark(u64 address, u32 value, u32 operation,
+                                 u32 observed, bool shim) {
+    static std::atomic<u32> parks{};
+    const auto n = parks.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n <= 16 || (n & (n - 1)) == 0)
+        std::fprintf(stderr,
+            "EDEN_NS2_ACQUIRE_PARK count=%u addr=0x%llx want=%u seen=%u op=%u shim=%u\n",
+            n, static_cast<unsigned long long>(address), value, observed,
+            operation, shim ? 1U : 0U);
+}
+#endif
+
 bool Puller::PendingNativeAcquireHasGpuProducer(
     const DmaPusher& dma_pusher) const {
     if (!pending_native_acquire) return false;
@@ -763,6 +776,9 @@ void Puller::ProcessNativeSemaphoreExecute(DmaPusher& dma_pusher, u32 control,
         if (*NativeSemaphore::AcquireReady(operation, observed, value)) {
             dma_pusher.NoteNativeAcquireResolved(false);
         } else {
+#ifdef PS5_NATIVE
+            LogNativeAcquirePark(address, value, operation, observed, true);
+#endif
             pending_native_acquire = PendingNativeAcquire{
                 address, value, operation, 0, ticket->process, ticket->generation,
                 ticket->channel_generation, epoch, *id};
@@ -951,6 +967,9 @@ void Puller::ProcessNativeSemaphoreExecute(DmaPusher& dma_pusher, u32 control,
     if (!*ready) {
         // Do not advance past an unfulfilled GPU wait. DMA retains the
         // current command cursor and the scheduler can run other channels.
+#ifdef PS5_NATIVE
+        LogNativeAcquirePark(address, value, operation, observed.value, false);
+#endif
         pending_native_acquire = PendingNativeAcquire{
             address, value, operation, observed.cpu_address,
             acquire_ticket->process, acquire_ticket->generation,

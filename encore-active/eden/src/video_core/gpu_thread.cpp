@@ -22,6 +22,14 @@ namespace Eden { bool LoadingTick(VideoCore::RendererBase&, bool idle); }
 #include "video_core/gpu_thread.h"
 #include "video_core/host1x/host1x.h"
 #include "video_core/renderer_base.h"
+#ifdef PS5_NATIVE
+#include <array>
+#include <chrono>
+#include "core/hle/kernel/k_light_lock.h"
+#include "core/hle/kernel/k_process.h"
+#include "core/hle/kernel/k_scheduler.h"
+#include "core/hle/kernel/k_thread.h"
+#endif
 
 namespace VideoCommon::GPUThread {
 
@@ -30,6 +38,57 @@ ThreadManager::ThreadManager(Core::System& system_)
 {}
 
 ThreadManager::~ThreadManager() { Stop(); }
+
+#ifdef PS5_NATIVE
+namespace {
+struct GuestWaitSnapshot {
+    u64 id{};
+    u64 pc{}, lr{}, sp{};
+    unsigned state{}, reason{};
+};
+
+// Bounded, read-only guest thread snapshot for a GPU worker that has had no
+// work for 12 seconds. Copy under the process/scheduler locks, log outside
+// them. Symbolize PCs offline with the build's ELF, as with crash reports.
+void DumpGuestThreads(Core::System& system, unsigned completed,
+                      unsigned dispatches, bool pending_native) {
+    auto* process = system.ApplicationProcess();
+    if (!process) return;
+    std::array<GuestWaitSnapshot, 64> snapshot{};
+    std::size_t total = 0;
+    std::size_t count = 0;
+    {
+        Kernel::KScopedLightLock list_lock{process->GetListLock()};
+        Kernel::KScopedSchedulerLock scheduler_lock{system.Kernel()};
+        using Reason = Kernel::ThreadWaitReasonForDebugging;
+        for (const auto& thread : process->GetThreadList()) {
+            ++total;
+            if (count == snapshot.size()) continue;
+            const auto reason = thread.GetState() == Kernel::ThreadState::Waiting
+                ? thread.GetWaitReasonForDebugging() : Reason::None;
+            const auto& thread_context = thread.GetContext();
+            snapshot[count++] = {
+                thread.GetThreadId(), thread_context.pc, thread_context.lr,
+                thread_context.sp, static_cast<unsigned>(thread.GetRawState()),
+                static_cast<unsigned>(reason)};
+        }
+    }
+    std::fprintf(stderr,
+        "EDEN_GPU_IDLE_DUMP completed=%u dispatches=%u pending_native=%u "
+        "total=%zu captured=%zu reason_enum=0:none,1:sleep,2:ipc,3:sync,4:condvar,5:arbitration,6:suspended\n",
+        completed, dispatches, pending_native ? 1U : 0U, total, count);
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto& t = snapshot[i];
+        std::fprintf(stderr,
+            "EDEN_GPU_IDLE_THREAD tid=%llu state=%#x reason=%u pc=%#llx lr=%#llx sp=%#llx\n",
+            static_cast<unsigned long long>(t.id), t.state, t.reason,
+            static_cast<unsigned long long>(t.pc),
+            static_cast<unsigned long long>(t.lr),
+            static_cast<unsigned long long>(t.sp));
+    }
+}
+} // namespace
+#endif
 
 void ThreadManager::RunWorker(VideoCore::RendererBase& renderer, Core::Frontend::GraphicsContext& context, Tegra::Control::Scheduler& scheduler) {
     const auto stop_token = stop_source.get_token();
@@ -43,6 +102,23 @@ void ThreadManager::RunWorker(VideoCore::RendererBase& renderer, Core::Frontend:
         auto current_context = context.Acquire();
         unsigned completed_gpu_commands = 0;
         unsigned dispatches = 0;
+#ifdef PS5_NATIVE
+        auto last_activity = std::chrono::steady_clock::now();
+        unsigned idle_dumps = 0;
+        const auto note_activity = [&] {
+            last_activity = std::chrono::steady_clock::now();
+            idle_dumps = 0;
+        };
+        const auto maybe_dump_idle = [&](bool pending_native) {
+            const auto now = std::chrono::steady_clock::now();
+            if (now - last_activity >= std::chrono::seconds{12} && idle_dumps < 4) {
+                DumpGuestThreads(system, completed_gpu_commands, dispatches,
+                                 pending_native);
+                ++idle_dumps;
+                last_activity = now;
+            }
+        };
+#endif
         CommandDataContainer next;
         while (!stop_token.stop_requested()) {
             if (scheduler.HasPendingNativeChannels()) {
@@ -52,6 +128,7 @@ void ThreadManager::RunWorker(VideoCore::RendererBase& renderer, Core::Frontend:
                 if (!state.queue.TryPop(next)) {
                     renderer.ReadRasterizer()->CommitSyncOperations();
 #ifdef PS5_NATIVE
+                    maybe_dump_idle(true);
                     Eden::LoadingTick(renderer, true);
 #endif
                     std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -71,12 +148,21 @@ void ThreadManager::RunWorker(VideoCore::RendererBase& renderer, Core::Frontend:
                     // No later command can retire unfenced SyncOperation
                     // releases while the whole GPU queue is asleep.
                     renderer.ReadRasterizer()->CommitSyncOperations();
+#ifdef PS5_NATIVE
+                    maybe_dump_idle(false);
+                    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                    continue;
+#else
                     state.queue.PopWait(next, stop_token);
+#endif
                 }
             }
             if (stop_token.stop_requested()) {
                 break;
             }
+#ifdef PS5_NATIVE
+            note_activity();
+#endif
             if (auto* submit_list = std::get_if<SubmitListCommand>(&next.data)) {
                 const auto count = ++dispatches;
                 ::Eden::PublishGpuSubmissionSample(count);

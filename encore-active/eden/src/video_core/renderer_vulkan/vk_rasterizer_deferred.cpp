@@ -1160,9 +1160,42 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
             }
             return NativeComputeReject(__LINE__);
         }
-        auto resources = resource_owner->BuildResourcePlan(*compiled.info);
-        if (!resources || !registry.IsComputeCurrent(kepler_compute, *ticket))
+        Shader::Ampere::NativeQmdPlanDiagnostic plan_diag{};
+        auto resources = resource_owner->BuildResourcePlan(*compiled.info, &plan_diag);
+        const bool compute_current =
+            registry.IsComputeCurrent(kepler_compute, *ticket);
+        if (!resources || !compute_current) {
+#ifdef PS5_NATIVE
+            static std::atomic<u32> plan_rejects{};
+            const auto n = plan_rejects.fetch_add(1, std::memory_order_relaxed) + 1;
+            if (n <= 16 || (n & (n - 1)) == 0)
+                std::fprintf(stderr,
+                    "EDEN_NS2_COMPUTE_PLAN_REJECT count=%u resources=%u current=%u "
+                    "reason=%s mask=%02x declared=%02x enabled=%02x indirect=%u "
+                    "kind=%u desc=%u+%u bank=%u off=%u cbuf_size=%u cbuf_used=%u "
+                    "cbuf_enabled=%u storage=%u images=%u nvn=%04x/%04x routes=%u "
+                    "uniform=%u used_slot=%u known=%u written=%u "
+                    "rec=%08x,%08x,%08x,%08x unk=%u:%08x,%08x,%08x,%08x\n",
+                    n, resources ? 1U : 0U, compute_current ? 1U : 0U,
+                    resources ? "none" : plan_diag.reason,
+                    plan_diag.shader_mask, plan_diag.declared_mask,
+                    plan_diag.enabled_mask, plan_diag.cbuf_indirect,
+                    plan_diag.descriptor_count, plan_diag.desc_index,
+                    plan_diag.desc_count, plan_diag.bank, plan_diag.offset,
+                    plan_diag.cbuf_size, plan_diag.cbuf_used,
+                    plan_diag.cbuf_enabled, plan_diag.storage_slots,
+                    plan_diag.image_slots, plan_diag.nvn_used,
+                    plan_diag.nvn_base, plan_diag.routes_ok,
+                    plan_diag.has_uniform_bank, plan_diag.has_used_slot,
+                    plan_diag.known_size, plan_diag.is_written,
+                    plan_diag.record_lo, plan_diag.record_hi,
+                    plan_diag.record_bytes, plan_diag.record_tag,
+                    plan_diag.unknown_index, plan_diag.unknown_lo,
+                    plan_diag.unknown_hi, plan_diag.unknown_bytes,
+                    plan_diag.unknown_tag);
+#endif
             return NativeComputeReject(__LINE__);
+        }
         // The production Vulkan path must enforce the SAME authenticated
         // atomic byte extents as the captured-QMD compiler. A successful
         // SPIR-V module alone does not prove a dynamic atomic stays within

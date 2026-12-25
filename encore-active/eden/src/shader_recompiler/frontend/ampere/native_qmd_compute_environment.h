@@ -120,6 +120,44 @@ struct NativeQmdResourcePlan {
         return true;
     }
 
+// Optional diagnostic detail for BuildResourcePlan failures. Only filled when
+// the caller passes a pointer; no behavior change for production callers.
+struct NativeQmdPlanDiagnostic {
+    const char* reason{"none"};
+    u32 shader_mask{};
+    u32 declared_mask{};
+    u32 enabled_mask{};
+    u32 bank{};
+    u32 offset{};
+    u32 cbuf_size{};
+    u32 cbuf_used{};
+    u32 cbuf_enabled{};
+    u32 desc_index{};
+    u32 desc_count{};
+    u32 descriptor_count{};
+    u32 storage_slots{};
+    u32 image_slots{};
+    u32 nvn_used{};
+    u32 nvn_base{};
+    u32 cbuf_indirect{};
+    u32 uses_global{};
+    u32 stores_global{};
+    u32 routes_ok{};
+    u32 has_uniform_bank{};
+    u32 has_used_slot{};
+    u32 known_size{};
+    u32 is_written{};
+    u32 unknown_index{0xffffffffU};
+    u32 record_lo{};
+    u32 record_hi{};
+    u32 record_bytes{};
+    u32 record_tag{};
+    u32 unknown_lo{};
+    u32 unknown_hi{};
+    u32 unknown_bytes{};
+    u32 unknown_tag{};
+};
+
     // Images still require a real pinned TextureCache owner. Unknown
     // SSBO lengths remain unsupported; indirect CBUFs require genuine QMD3 banks. Global memory is
     // admitted ONLY through the reflected, bounded SSBO layout below.
@@ -1366,29 +1404,78 @@ public:
     }
 
     [[nodiscard]] std::optional<NativeQmdResourcePlan> BuildResourcePlan(
-        const Shader::Info& shader_info) {
+        const Shader::Info& shader_info,
+        NativeQmdPlanDiagnostic* diagnostic = nullptr) {
         constexpr u64 gpu_limit = u64{1} << 49;
         NativeQmdResourcePlan result{};
+        if (diagnostic) {
+            *diagnostic = {};
+            diagnostic->shader_mask = shader_info.constant_buffer_mask;
+            diagnostic->cbuf_indirect = shader_info.uses_cbuf_indirect;
+            diagnostic->uses_global = shader_info.uses_global_memory;
+            diagnostic->stores_global = shader_info.stores_global_memory;
+            diagnostic->storage_slots =
+                static_cast<u32>(shader_info.storage_buffers_descriptors.size());
+            diagnostic->image_slots = static_cast<u32>(
+                shader_info.texture_buffer_descriptors.size() +
+                shader_info.image_buffer_descriptors.size() +
+                shader_info.texture_descriptors.size() +
+                shader_info.image_descriptors.size());
+            diagnostic->nvn_used =
+                static_cast<u32>(shader_info.nvn_buffer_used.to_ulong());
+            diagnostic->nvn_base = shader_info.nvn_buffer_base;
+            for (std::size_t i = 0; i < launch.constant_buffers.size(); ++i) {
+                if (launch.constant_buffers[i].enabled)
+                    diagnostic->enabled_mask |= u32{1} << i;
+            }
+        }
+        u32 declared_banks{};
+        const auto fail = [&](const char* reason) {
+            if (diagnostic) {
+                diagnostic->reason = reason;
+                diagnostic->declared_mask = declared_banks;
+            }
+            return std::optional<NativeQmdResourcePlan>{};
+        };
         // The native QMD carries exactly 8 CBUFs; Maxwell's synthetic
         // SPIR-V metadata can address up to 18, but those extra bindings
         // cannot be silently redirected to a Switch 1 constant buffer.
-        if ((shader_info.constant_buffer_mask & ~u32{0xff}) != 0 ||
-            (shader_info.uses_cbuf_indirect &&
-             !shader_info.constant_buffer_mask))
-            return std::nullopt;
-        u32 declared_banks{};
+        if ((shader_info.constant_buffer_mask & ~u32{0xff}) != 0)
+            return fail("cbuf_mask_above_8");
+        if (shader_info.uses_cbuf_indirect &&
+            !shader_info.constant_buffer_mask)
+            return fail("indirect_without_mask");
         for (const auto& desc : shader_info.constant_buffer_descriptors) {
+            if (diagnostic) {
+                diagnostic->desc_index = desc.index;
+                diagnostic->desc_count = desc.count;
+                diagnostic->descriptor_count = 1;
+            }
             if (!desc.count || desc.index >= launch.constant_buffers.size() ||
                 desc.count > launch.constant_buffers.size() - desc.index)
-                return std::nullopt;
+                return fail("cbuf_descriptor_range");
             for (u32 i = 0; i < desc.count; ++i) {
                 const auto index = desc.index + i;
                 const u32 bit = u32{1} << index;
                 const auto& cbuf = launch.constant_buffers[index];
-                if ((declared_banks & bit) || !cbuf.enabled || !cbuf.size ||
-                    shader_info.constant_buffer_used_sizes[index] > cbuf.size ||
-                    shader_info.constant_buffer_used_sizes[index] > 0x10000U)
-                    return std::nullopt;
+                if (diagnostic) {
+                    diagnostic->bank = index;
+                    diagnostic->offset = 0;
+                    diagnostic->cbuf_size = cbuf.size;
+                    diagnostic->cbuf_used =
+                        shader_info.constant_buffer_used_sizes[index];
+                    diagnostic->cbuf_enabled = cbuf.enabled ? 1U : 0U;
+                }
+                if (declared_banks & bit)
+                    return fail("cbuf_duplicate_bank");
+                if (!cbuf.enabled)
+                    return fail("cbuf_bank_disabled");
+                if (!cbuf.size)
+                    return fail("cbuf_bank_empty");
+                if (shader_info.constant_buffer_used_sizes[index] > cbuf.size)
+                    return fail("cbuf_used_exceeds_size");
+                if (shader_info.constant_buffer_used_sizes[index] > 0x10000U)
+                    return fail("cbuf_used_above_64k");
                 declared_banks |= bit;
                 // Vulkan UBO range must not expose more than the hardware
                 // 64-KiB shader CBUF window, even if QMD reserves more VA.
@@ -1399,13 +1486,25 @@ public:
         // A required shader bank without a matching CBUF descriptor cannot
         // be bound. Reject instead of accepting a partial layout.
         if (shader_info.constant_buffer_mask != declared_banks)
-            return std::nullopt;
+            return fail("cbuf_mask_mismatch");
         // Shader SSBO descriptors are 16-byte records inside the QMD CBUF
-        // (target VA low, target VA high, packed length, tag). The maintained
+        // (target VA low, target VA high, length, tag). The maintained
         // BufferCache uses that exact guest descriptor layout. Read the same
         // words through our 49-bit, mapping-checked QMD Compute Environment.
         try {
+            u32 storage_desc_index{};
             for (const auto& desc : shader_info.storage_buffers_descriptors) {
+                if (diagnostic) {
+                    diagnostic->desc_index = storage_desc_index++;
+                    diagnostic->desc_count = desc.count;
+                    diagnostic->descriptor_count = 2;
+                    diagnostic->bank = desc.cbuf_index;
+                    diagnostic->offset = desc.cbuf_offset;
+                    diagnostic->cbuf_size =
+                        desc.cbuf_index < launch.constant_buffers.size()
+                            ? launch.constant_buffers[desc.cbuf_index].size
+                            : 0U;
+                }
                 // Flatten 16-byte native QMD3 SSBO arrays in reflection order.
                 // Reject truncated CBUFs and flattened layouts beyond reflection capacity.
                 if (!desc.count || result.storage_buffers.size() > kNativeQmdStorageSlots ||
@@ -1413,25 +1512,44 @@ public:
                     desc.cbuf_index >= launch.constant_buffers.size() ||
                     (desc.cbuf_offset & 3U) ||
                     desc.cbuf_offset > 0x10000U - 16U * desc.count)
-                    return std::nullopt;
+                    return fail("storage_descriptor_invalid");
                 for (u32 index = 0; index < desc.count; ++index) {
                     const u32 offset = desc.cbuf_offset + index * 16U;
                     const auto record = ReadStorageDescriptor(desc.cbuf_index, offset);
                     const u32 lo = record[0], hi = record[1];
                     const u32 bytes = record[2], tag = record[3];
+                    if (diagnostic) {
+                        diagnostic->offset = offset;
+                        diagnostic->record_lo = lo;
+                        diagnostic->record_hi = hi;
+                        diagnostic->record_bytes = bytes;
+                        diagnostic->record_tag = tag;
+                    }
                     if ((hi & ~u32{0x1ffff}) != 0)
-                        return std::nullopt;
+                        return fail("storage_hi_invalid");
                     const u64 target = (u64{hi} << 32) | lo;
-                    if (target >= gpu_limit || (bytes && bytes > gpu_limit - target))
-                        return std::nullopt;
+                    if (target >= gpu_limit)
+                        return fail("storage_target_invalid");
+                    if (bytes && bytes > gpu_limit - target)
+                        return fail("storage_bytes_invalid");
                     const bool known_size = tag == 0 && bytes != 0;
+                    if (!known_size) {
+                        if (diagnostic && diagnostic->unknown_index == 0xffffffffU) {
+                            diagnostic->unknown_index =
+                                static_cast<u32>(result.storage_buffers.size());
+                            diagnostic->unknown_lo = lo;
+                            diagnostic->unknown_hi = hi;
+                            diagnostic->unknown_bytes = bytes;
+                            diagnostic->unknown_tag = tag;
+                        }
+                        result.requires_memory_layout = true;
+                    }
                     result.storage_buffers.push_back(
                         {target, known_size ? bytes : 0U, desc.is_written, known_size});
-                    result.requires_memory_layout |= !known_size;
                 }
             }
         } catch (const std::exception&) {
-            return std::nullopt;
+            return fail("storage_descriptor_read_exception");
         }
         // P2.2: read reflected texture handle WORDS through this generation's
         // authenticated, 49-bit QMD CBUF, in the SAME descriptor order as
@@ -1441,16 +1559,26 @@ public:
         // validates formats, mappings, sampler state and GPU lifetime.
         const auto capture_images = [&](const auto& descriptors,
                                         NativeQmdImageKind kind) -> bool {
+            const auto image_fail = [&](const char* why) {
+                if (diagnostic) diagnostic->reason = why;
+                return false;
+            };
             for (const auto& desc : descriptors) {
                 constexpr u32 max_handles = 256; // preflight resource budget
                 const bool immediate = desc.cbuf_index == Shader::IMMEDIATE_HANDLE_CBUF_INDEX;
+                if (diagnostic) {
+                    diagnostic->descriptor_count = 3;
+                    diagnostic->bank = desc.cbuf_index;
+                    diagnostic->desc_count = desc.count;
+                    diagnostic->offset = desc.cbuf_offset;
+                }
                 if (!desc.count ||
                     result.image_handles.size() > max_handles ||
                     desc.count > max_handles - result.image_handles.size() ||
                     desc.size_shift >= 32 || !Shader::ValidTextureHandleShift(desc.shift_left) ||
                     (immediate ? (desc.count != 1 || desc.shift_left != 0 || desc.primary_mask != ~0U || desc.literal_bits != 0)
                                : (desc.cbuf_offset & 3U) != 0))
-                    return false;
+                    return image_fail("image_descriptor_invalid");
                 using Descriptor = std::decay_t<decltype(desc)>;
                 constexpr bool has_pair =
                     std::is_same_v<Descriptor, Shader::TextureDescriptor> ||
@@ -1464,13 +1592,13 @@ public:
                         (desc.secondary_is_dynamic && !separate) ||
                         (separate && (!Shader::ValidTextureHandleShift(desc.secondary_shift_left) ||
                                       (desc.secondary_cbuf_offset & 3U))))
-                        return false;
+                        return image_fail("image_secondary_invalid");
                 }
                 for (u32 index = 0; index < desc.count; ++index) {
                     const u64 stride = u64{index} << desc.size_shift;
                     const u64 first = u64{desc.cbuf_offset} + stride;
                     if (!immediate && first > 0x10000U - sizeof(u32))
-                        return false;
+                        return image_fail("image_offset_invalid");
                     NativeQmdImageHandle record{};
                     record.kind = kind;
                     // The raw literal is not a GPU address. It still enters
@@ -1487,7 +1615,7 @@ public:
                             // Use the full 64-bit stride before CBUF bounds.
                             const u64 second = Shader::SecondaryTextureHandleOffset(desc, stride);
                             if (second > 0x10000U - sizeof(u32))
-                                return false;
+                                return image_fail("image_secondary_offset_invalid");
                             record.secondary_word = ReadCbufValue(
                                 desc.secondary_cbuf_index, static_cast<u32>(second)) & desc.secondary_mask;
                             record.secondary_shift = desc.secondary_shift_left;
@@ -1502,17 +1630,24 @@ public:
             return true;
         };
         try {
-            if (!capture_images(shader_info.texture_buffer_descriptors,
-                                NativeQmdImageKind::TextureBuffer) ||
-                !capture_images(shader_info.image_buffer_descriptors,
-                                NativeQmdImageKind::ImageBuffer) ||
-                !capture_images(shader_info.texture_descriptors,
-                                NativeQmdImageKind::SampledTexture) ||
-                !capture_images(shader_info.image_descriptors,
-                                NativeQmdImageKind::StorageImage))
-                return std::nullopt;
+            const auto capture_all = [&] {
+                return capture_images(shader_info.texture_buffer_descriptors,
+                                      NativeQmdImageKind::TextureBuffer) &&
+                       capture_images(shader_info.image_buffer_descriptors,
+                                      NativeQmdImageKind::ImageBuffer) &&
+                       capture_images(shader_info.texture_descriptors,
+                                      NativeQmdImageKind::SampledTexture) &&
+                       capture_images(shader_info.image_descriptors,
+                                      NativeQmdImageKind::StorageImage);
+            };
+            if (!capture_all()) {
+                const char* why =
+                    (diagnostic && std::strcmp(diagnostic->reason, "none") != 0)
+                        ? diagnostic->reason : "image_capture_failed";
+                return fail(why);
+            }
         } catch (const std::exception&) {
-            return std::nullopt; // unmapped/truncated CBUF must not dispatch
+            return fail("image_handle_exception"); // unmapped/truncated CBUF must not dispatch
         }
         result.requires_tic_tsc = !result.image_handles.empty();
         result.uses_global_memory = shader_info.uses_global_memory ||
@@ -1520,8 +1655,80 @@ public:
         // Plan construction cannot know the host device alignment. One-byte
         // alignment here proves reflected descriptor order and actual sizes;
         // ConfigureNative checks the real Vulkan alignment before binding.
-        if (!NativeQmdGlobalMemoryLayoutMatches(shader_info, result, 1))
-            return std::nullopt;
+        if (!NativeQmdGlobalMemoryLayoutMatches(shader_info, result, 1)) {
+            const char* why = "global_layout_mismatch";
+            bool has_uniform_bank = false;
+            bool has_used_slot = false;
+            if (!result.uses_global_memory) {
+                why = "global_flag_mismatch";
+            } else if (shader_info.storage_buffers_descriptors.empty()) {
+                why = "global_no_descriptors";
+            } else if (shader_info.storage_buffers_descriptors.size() >
+                       shader_info.nvn_buffer_used.size()) {
+                why = "global_descriptor_count";
+            } else if (shader_info.storage_buffers_descriptors.size() !=
+                       result.storage_buffers.size()) {
+                why = "global_plan_count";
+            } else if (result.requires_memory_layout) {
+                why = "global_unknown_size";
+            } else if (!Shader::HasCompleteNvnStorageRoutes(shader_info)) {
+                why = "global_routes";
+            } else {
+                for (std::size_t i = 0;
+                     i < shader_info.storage_buffers_descriptors.size(); ++i) {
+                    const auto& desc = shader_info.storage_buffers_descriptors[i];
+                    const auto& storage = result.storage_buffers[i];
+                    if (diagnostic) {
+                        diagnostic->desc_index = static_cast<u32>(i);
+                        diagnostic->bank = desc.cbuf_index;
+                        diagnostic->offset = desc.cbuf_offset;
+                        diagnostic->known_size = storage.known_size ? 1U : 0U;
+                        diagnostic->is_written = storage.is_written ? 1U : 0U;
+                    }
+                    if (!storage.known_size || !storage.bytes ||
+                        !storage.gpu_address) {
+                        why = "global_storage_empty";
+                        break;
+                    }
+                    if (shader_info.stores_global_memory && !storage.is_written) {
+                        why = "global_storage_not_written";
+                        break;
+                    }
+                    if (desc.count != 1) {
+                        why = "global_descriptor_singleton";
+                        break;
+                    }
+                    if (!Shader::IsNvnStorageBufferUsed(shader_info, desc))
+                        continue;
+                    if ((desc.cbuf_offset & 7U) ||
+                        desc.cbuf_offset > 0x10000U - 16U) {
+                        why = "global_storage_offset";
+                        break;
+                    }
+                    has_uniform_bank = false;
+                    for (const auto& cbuf : result.uniform_buffers) {
+                        if (cbuf.qmd_index == desc.cbuf_index &&
+                            desc.cbuf_offset + 16U <= cbuf.bytes)
+                            has_uniform_bank = true;
+                    }
+                    if (!has_uniform_bank) {
+                        why = "global_no_uniform_bank";
+                        break;
+                    }
+                    has_used_slot = true;
+                }
+                if (std::strcmp(why, "global_layout_mismatch") == 0 &&
+                    !has_used_slot)
+                    why = "global_no_used_slot";
+            }
+            if (diagnostic) {
+                diagnostic->routes_ok =
+                    Shader::HasCompleteNvnStorageRoutes(shader_info) ? 1U : 0U;
+                diagnostic->has_uniform_bank = has_uniform_bank ? 1U : 0U;
+                diagnostic->has_used_slot = has_used_slot ? 1U : 0U;
+            }
+            return fail(why);
+        }
         result.global_layout_resolved = result.uses_global_memory;
         return result;
     }

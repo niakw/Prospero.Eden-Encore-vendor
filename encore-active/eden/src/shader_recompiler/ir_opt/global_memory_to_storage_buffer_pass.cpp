@@ -63,6 +63,10 @@ struct StorageInfo {
     std::unordered_map<const IR::Inst*, std::optional<StorageBufferAddr>> unbiased_tracks;
     std::unordered_set<const IR::Inst*> biased_exhausted;
     std::unordered_set<const IR::Inst*> unbiased_exhausted;
+    // A large native shader can reach tens of thousands of global memory
+    // instructions. Log the first few fallbacks only; one warning per
+    // instruction flooded console logs and slowed shader compilation.
+    u32 tracking_warnings{};
 };
 
 /// Returns true when the instruction is a global memory instruction
@@ -438,11 +442,15 @@ void CollectStorageBuffers(IR::Block& block, IR::Inst& inst, StorageInfo& info) 
             cached_track(nullptr, info.unbiased_tracks, info.unbiased_exhausted);
         if (!storage_buffer) {
             // If that also fails, use NVN fallbacks
-            LOG_WARNING(Shader, "Storage buffer failed to track, using global memory fallbacks");
+            if (info.tracking_warnings++ < 4) {
+                LOG_WARNING(Shader, "Storage buffer failed to track, using global memory fallbacks");
+            }
             return;
         }
-        LOG_WARNING(Shader, "Storage buffer tracked without bias, index {} offset {}",
-                    storage_buffer->index, storage_buffer->offset);
+        if (info.tracking_warnings++ < 4) {
+            LOG_WARNING(Shader, "Storage buffer tracked without bias, index {} offset {}",
+                        storage_buffer->index, storage_buffer->offset);
+        }
     }
     // Collect storage buffer and the instruction
     if (IsGlobalMemoryWrite(inst)) {
