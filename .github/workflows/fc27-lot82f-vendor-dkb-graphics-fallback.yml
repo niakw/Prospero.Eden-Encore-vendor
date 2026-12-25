@@ -1,0 +1,31 @@
+name: fc27-lot82f-vendor-dkb-graphics-fallback
+on:
+  workflow_dispatch:
+    inputs:
+      payload:
+        description: gzip base64 vendor diff
+        required: true
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Apply lot82f DKB native graphics SSBO fallback and indirect reset
+        env:
+          PAYLOAD: ${{ inputs.payload }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$PAYLOAD" | base64 -d | gzip -d > /tmp/lot82f.diff
+          git apply --check /tmp/lot82f.diff
+          git apply /tmp/lot82f.diff
+          git config user.name "Freebuff"
+          git config user.email "noreply@freebuff.com"
+          git add -u
+          git add encore-active/eden/src/video_core/native_indirect_reset.h
+          git commit -m "Keep native graphics global fallbacks and reset Bananza indirect records" -m "Let native graphics shaders keep untracked global-memory accesses on the bounded SPIR-V fallback instead of rejecting the pipeline, while native Compute retains exact fail-closed tracking. Add the targeted Bananza pointer-list reset kernel match and coherent CPU record zeroing before the original reset draw is skipped." -m "🤖 Generated with Freebuff" -m "Co-Authored-By: Freebuff <noreply@freebuff.com>"
+          git rm -q .github/workflows/fc27-lot82f-vendor-dkb-graphics-fallback.yml
+          git commit -m "Remove temporary lot82f vendor workflow" -m "🤖 Generated with Freebuff" -m "Co-Authored-By: Freebuff <noreply@freebuff.com>"
+          git push origin main
