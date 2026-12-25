@@ -214,7 +214,12 @@ struct CbufWord {
                     slot = i;
                 }
             }
-            if (!slot || !Shader::IsOrderedNvnStorageBinding(info, *slot))
+            const bool ordered_nvn = slot &&
+                Shader::IsOrderedNvnStorageBinding(info, *slot);
+            const bool direct_qmd = slot &&
+                Shader::IsDirectNativeQmdStorageBinding(info, *slot) &&
+                Shader::HasCompleteNativeQmdStorageRoutes(info);
+            if (!ordered_nvn && !direct_qmd)
                 return false;
             const auto& desc = info.storage_buffers_descriptors[*slot];
             if (desc.count != 1 || !desc.is_written)

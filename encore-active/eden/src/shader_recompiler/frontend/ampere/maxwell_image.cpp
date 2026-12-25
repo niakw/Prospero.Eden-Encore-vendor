@@ -166,8 +166,12 @@ MaxwellShaderImage BuildMaxwellShaderImage(
     image.required_texture_buffer = lowered.required_texture_buffer;
     image.code = std::move(code);
     for (u32 source = 0; source < lowered.source_instruction_offsets.size(); ++source) {
-        const auto target = image.TranslateNativeAddress(source * 16);
-        if (!target) return MaxwellShaderImage{MaxwellImageStatus::InvalidLayout};
+        // Validate that every lowered source instruction has a real target.
+        // This is not a computed branch; keep the barrier-target rule for
+        // TranslateNativeAddress (BRX and other computed branch resolvers).
+        const auto target = NativeProgramAddress(image.code, source * 16, false);
+        if (!target || !image.ReadMaxwellInstruction(*target))
+            return MaxwellShaderImage{MaxwellImageStatus::InvalidLayout};
     }
     if (!image.ValidForCompiler()) return MaxwellShaderImage{MaxwellImageStatus::InvalidLayout};
     return image;

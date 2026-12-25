@@ -476,6 +476,10 @@ struct Info {
 
     u32 constant_buffer_mask{};
     std::array<u32, MAX_CBUFS> constant_buffer_used_sizes{};
+    // Statically addressed CBUF footprint. A dynamic-offset load widens
+    // constant_buffer_used_sizes to the 64 KiB hardware window; this array
+    // keeps the proven static extent so a smaller QMD CBUF can still bind.
+    std::array<u32, MAX_CBUFS> constant_buffer_static_used_sizes{};
     u32 nvn_buffer_base{};
     std::bitset<16> nvn_buffer_used{};
 
@@ -561,6 +565,68 @@ struct Info {
         ++position;
     }
     return false;
+}
+
+// Native QMD3 compute shaders can place a singleton SSBO record at a static
+// CBUF offset outside the stage's NVN slot table (for example CBUF0+0x10,
+// 0x20 or 0x30). Authenticate it like an NVN record without pretending the
+// NVN slot mask covers it: one 16-byte record in a declared/enabled bank,
+// covered by the reflected CBUF footprint, with no duplicate route.
+[[nodiscard]] inline bool IsDirectNativeQmdStorageBinding(const Info& info, u32 binding) {
+    if (binding >= info.storage_buffers_descriptors.size()) return false;
+    const auto& desc = info.storage_buffers_descriptors[binding];
+    if (desc.count != 1 || desc.cbuf_index >= 8 ||
+        !(info.constant_buffer_mask & (u32{1} << desc.cbuf_index)) ||
+        (desc.cbuf_offset & 15U) || desc.cbuf_offset > 0x10000U - 16U ||
+        info.constant_buffer_used_sizes[desc.cbuf_index] < desc.cbuf_offset + 16U)
+        return false;
+    if ((info.nvn_buffer_base & 15U) ||
+        info.nvn_buffer_base > 0x10000U - 16U * 16U)
+        return false;
+    if (desc.cbuf_index == 0) {
+        // Offsets inside the NVN slot table belong to the NVN mask route,
+        // even when the mask omits that slot.
+        const u32 table_end = info.nvn_buffer_base + 16U * 16U;
+        if (desc.cbuf_offset >= info.nvn_buffer_base &&
+            desc.cbuf_offset < table_end)
+            return false;
+        if (IsNvnStorageBufferUsed(info, desc)) return false;
+    }
+    bool declared = false;
+    for (const auto& cbuf : info.constant_buffer_descriptors) {
+        if (cbuf.count && cbuf.index <= desc.cbuf_index &&
+            desc.cbuf_index - cbuf.index < cbuf.count) {
+            declared = true;
+            break;
+        }
+    }
+    if (!declared) return false;
+    for (u32 i = 0; i < info.storage_buffers_descriptors.size(); ++i) {
+        if (i == binding) continue;
+        const auto& other = info.storage_buffers_descriptors[i];
+        if (other.cbuf_index == desc.cbuf_index &&
+            other.cbuf_offset == desc.cbuf_offset)
+            return false;
+    }
+    return true;
+}
+
+// Every reflected SSBO must be either a complete NVN slot-mask route or an
+// authenticated direct QMD3 record, and every live NVN slot must be present.
+[[nodiscard]] inline bool HasCompleteNativeQmdStorageRoutes(const Info& info) {
+    if (info.storage_buffers_descriptors.empty()) return false;
+    std::bitset<16> seen{};
+    for (u32 i = 0; i < info.storage_buffers_descriptors.size(); ++i) {
+        const auto& desc = info.storage_buffers_descriptors[i];
+        if (IsNvnStorageBufferUsed(info, desc)) {
+            const u32 slot = (desc.cbuf_offset - info.nvn_buffer_base) / 16U;
+            if (seen.test(slot)) return false;
+            seen.set(slot);
+            continue;
+        }
+        if (!IsDirectNativeQmdStorageBinding(info, i)) return false;
+    }
+    return seen == info.nvn_buffer_used;
 }
 
 template <typename Descriptors>

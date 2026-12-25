@@ -1209,9 +1209,6 @@ void EmitContext::DefineGlobalMemoryFunctions(const IR::Program& program) {
         return;
     }
     if (Shader::Ampere::NativeSpirvCbufBoundsActive() && program.stage == Stage::Compute) {
-        if (info.storage_buffers_descriptors.size() > info.nvn_buffer_used.size()) {
-            throw NotImplementedException("Native global memory SSBO selector exceeds routing mask");
-        }
         for (const auto& desc : info.storage_buffers_descriptors) {
             if (desc.cbuf_index >= cbufs.size()) {
                 throw NotImplementedException("Global memory SSBO CBUF index out of range");
@@ -1220,7 +1217,7 @@ void EmitContext::DefineGlobalMemoryFunctions(const IR::Program& program) {
                 throw NotImplementedException("Native global memory SSBO CBUF offset outside buffer");
             }
         }
-        if (!HasCompleteNvnStorageRoutes(info)) {
+        if (!HasCompleteNativeQmdStorageRoutes(info)) {
             throw NotImplementedException("Native global memory SSBO routes incomplete or ambiguous");
         }
     }
@@ -1232,7 +1229,8 @@ void EmitContext::DefineGlobalMemoryFunctions(const IR::Program& program) {
         const size_t num_buffers{info.storage_buffers_descriptors.size()};
         for (size_t index = 0; index < num_buffers; ++index) {
             const auto& ssbo{info.storage_buffers_descriptors[index]};
-            if (!IsNvnStorageBufferUsed(info, ssbo)) {
+            if (!IsNvnStorageBufferUsed(info, ssbo) &&
+                !IsDirectNativeQmdStorageBinding(info, static_cast<u32>(index))) {
                 // Reflection can contain sparse NVN slots and unrelated
                 // direct SSBOs ahead of them, including native Compute.
                 continue;

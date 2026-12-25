@@ -54,8 +54,14 @@ inline constexpr u32 kNativeQmdIndirectCbufBanks = 8;
                 opcode > Opcode::StorageAtomicMaxF32x2)
                 continue;
             const auto bank = inst.Arg(0);
-            if (!bank.IsImmediate() || bank.Type() != Shader::IR::Type::U32 ||
-                !Shader::IsOrderedNvnStorageBinding(info, bank.U32()))
+            if (!bank.IsImmediate() || bank.Type() != Shader::IR::Type::U32)
+                return false;
+            const bool ordered_nvn =
+                Shader::IsOrderedNvnStorageBinding(info, bank.U32());
+            const bool direct_qmd =
+                Shader::IsDirectNativeQmdStorageBinding(info, bank.U32()) &&
+                Shader::HasCompleteNativeQmdStorageRoutes(info);
+            if (!ordered_nvn && !direct_qmd)
                 return false;
             const auto& storage = info.storage_buffers_descriptors[bank.U32()];
             if (!storage.is_written || storage.count != 1 ||
@@ -183,6 +189,8 @@ inline constexpr u32 kNativeQmdIndirectCbufBanks = 8;
     info.nvn_buffer_base = base;
     info.constant_buffer_used_sizes[0] = std::max(
         info.constant_buffer_used_sizes[0], required_size);
+    info.constant_buffer_static_used_sizes[0] = std::max(
+        info.constant_buffer_static_used_sizes[0], required_size);
     info.uses_global_memory = true;
     info.used_constant_buffer_types |= Shader::IR::Type::U32 |
                                        Shader::IR::Type::U32x2;
@@ -298,6 +306,7 @@ private:
         // offset domain for statically addressed CBUFs in this path.
         u32 referenced_mask{};
         std::array<u32, kNativeQmdIndirectCbufBanks> required_sizes{};
+        std::array<u32, kNativeQmdIndirectCbufBanks> required_static_sizes{};
         for (const Shader::IR::Block* const block : program.blocks) {
             if (!block) return false;
             for (const Shader::IR::Inst& inst : block->Instructions()) {
@@ -328,6 +337,9 @@ private:
                     if (!extent) return false;
                     referenced_mask |= u32{1} << bank;
                     required_sizes[bank] = (std::max)(required_sizes[bank], extent);
+                    if (offset_value.IsImmediate())
+                        required_static_sizes[bank] =
+                            (std::max)(required_static_sizes[bank], extent);
                     break;
                 }
                 default:
@@ -352,10 +364,14 @@ private:
         if (declared_mask != program.info.constant_buffer_mask ||
             (referenced_mask & ~declared_mask))
             return false;
-        for (u32 bank = 0; bank < kNativeQmdIndirectCbufBanks; ++bank)
+        for (u32 bank = 0; bank < kNativeQmdIndirectCbufBanks; ++bank) {
             program.info.constant_buffer_used_sizes[bank] =
                 (std::max)(program.info.constant_buffer_used_sizes[bank],
                            required_sizes[bank]);
+            program.info.constant_buffer_static_used_sizes[bank] =
+                (std::max)(program.info.constant_buffer_static_used_sizes[bank],
+                           required_static_sizes[bank]);
+        }
         return true;
     }
     // Check all actual CBUF loads before narrowing the generic fourteen-bank

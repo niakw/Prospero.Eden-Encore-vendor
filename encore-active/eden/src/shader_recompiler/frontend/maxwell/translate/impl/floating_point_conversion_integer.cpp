@@ -15,7 +15,7 @@
 namespace Shader::Maxwell {
 namespace {
 enum class DestFormat : u64 {
-    Invalid,
+    I8, // Encoded as type 0; used by native byte conversions.
     I16,
     I32,
     I64,
@@ -49,6 +49,8 @@ union F2I {
 
 size_t BitSize(DestFormat dest_format) {
     switch (dest_format) {
+    case DestFormat::I8:
+        return 8;
     case DestFormat::I16:
         return 16;
     case DestFormat::I32:
@@ -63,6 +65,9 @@ size_t BitSize(DestFormat dest_format) {
 std::pair<f64, f64> ClampBounds(DestFormat format, bool is_signed) {
     if (is_signed) {
         switch (format) {
+        case DestFormat::I8:
+            return {static_cast<f64>((std::numeric_limits<s8>::max)()),
+                    static_cast<f64>((std::numeric_limits<s8>::min)())};
         case DestFormat::I16:
             return {static_cast<f64>((std::numeric_limits<s16>::max)()),
                     static_cast<f64>((std::numeric_limits<s16>::min)())};
@@ -77,6 +82,9 @@ std::pair<f64, f64> ClampBounds(DestFormat format, bool is_signed) {
         }
     } else {
         switch (format) {
+        case DestFormat::I8:
+            return {static_cast<f64>((std::numeric_limits<u8>::max)()),
+                    static_cast<f64>((std::numeric_limits<u8>::min)())};
         case DestFormat::I16:
             return {static_cast<f64>((std::numeric_limits<u16>::max)()),
                     static_cast<f64>((std::numeric_limits<u16>::min)())};
@@ -140,7 +148,8 @@ void TranslateF2I(TranslatorVisitor& v, u64 insn, const IR::F16F32F64& src_a) {
     // the conversion.
     const auto clamp_f32 = [&](IR::F32 value) -> IR::F32 {
         const IR::F32 min_val{v.ir.Imm32(static_cast<f32>(min_bound))};
-        if (f2i.dest_format == DestFormat::I16) {
+        if (f2i.dest_format == DestFormat::I16 ||
+            f2i.dest_format == DestFormat::I8) {
             const IR::F32 safe_value{v.ir.Select(v.ir.FPIsNan(value), min_val, value)};
             return v.ir.FPClamp(safe_value, min_val, v.ir.Imm32(static_cast<f32>(max_bound)));
         }

@@ -321,13 +321,13 @@ struct NativeQmdResourcePlan {
         !host_ssbo_alignment ||
         (host_ssbo_alignment & (host_ssbo_alignment - 1)) ||
         info.storage_buffers_descriptors.empty() ||
-        info.storage_buffers_descriptors.size() > info.nvn_buffer_used.size() ||
         info.storage_buffers_descriptors.size() != plan.storage_buffers.size() ||
         plan.requires_memory_layout)
         return false;
-    // Authenticate the full guest slot mask, not the ordinal position
-    // of the compact reflection vector. Reject missing or duplicate routes.
-    if (!Shader::HasCompleteNvnStorageRoutes(info))
+    // Authenticate the full guest slot mask and any direct QMD3 records,
+    // not the ordinal position of the compact reflection vector. Reject
+    // missing or duplicate routes.
+    if (!Shader::HasCompleteNativeQmdStorageRoutes(info))
         return false;
     u32 reflected_banks{};
     for (const auto& cbuf : plan.uniform_buffers) {
@@ -341,10 +341,12 @@ struct NativeQmdResourcePlan {
         if (!storage.known_size || !storage.bytes || !storage.gpu_address)
             return false;
     bool has_used_slot = false;
-    for (std::size_t i = 0; i < info.storage_buffers_descriptors.size(); ++i) {
+    for (u32 i = 0; i < info.storage_buffers_descriptors.size(); ++i) {
         const auto& descriptor = info.storage_buffers_descriptors[i];
         if (descriptor.count != 1) return false;
-        if (!Shader::IsNvnStorageBufferUsed(info, descriptor)) continue;
+        const bool nvn_used = Shader::IsNvnStorageBufferUsed(info, descriptor);
+        const bool direct = Shader::IsDirectNativeQmdStorageBinding(info, i);
+        if (!nvn_used && !direct) return false;
         // The SPIR-V backend indexes the address as U32x2 at offset / 8,
         // but reads the length as U32 at offset / 4 + 2. A +4 offset
         // makes those reads come from DIFFERENT guest records even when
@@ -1472,10 +1474,25 @@ public:
                     return fail("cbuf_bank_disabled");
                 if (!cbuf.size)
                     return fail("cbuf_bank_empty");
-                if (shader_info.constant_buffer_used_sizes[index] > cbuf.size)
-                    return fail("cbuf_used_exceeds_size");
-                if (shader_info.constant_buffer_used_sizes[index] > 0x10000U)
+                const u32 used = shader_info.constant_buffer_used_sizes[index];
+                const u32 static_used =
+                    shader_info.constant_buffer_static_used_sizes[index];
+                // A direct static-offset shader with one dynamic CBUF load
+                // carries the conservative 64 KiB marker. Only its proven
+                // static footprint must fit a smaller QMD CBUF; indirect
+                // register-selected banks stay strict. Offsets above 64 KiB
+                // are rejected on every path.
+                if (used > 0x10000U || static_used > 0x10000U)
                     return fail("cbuf_used_above_64k");
+                if (shader_info.uses_cbuf_indirect) {
+                    if (used > cbuf.size)
+                        return fail("cbuf_used_exceeds_size");
+                } else if (used == 0x10000U) {
+                    if (static_used > cbuf.size)
+                        return fail("cbuf_used_exceeds_size");
+                } else if (used > cbuf.size) {
+                    return fail("cbuf_used_exceeds_size");
+                }
                 declared_banks |= bit;
                 // Vulkan UBO range must not expose more than the hardware
                 // 64-KiB shader CBUF window, even if QMD reserves more VA.
@@ -1663,15 +1680,12 @@ public:
                 why = "global_flag_mismatch";
             } else if (shader_info.storage_buffers_descriptors.empty()) {
                 why = "global_no_descriptors";
-            } else if (shader_info.storage_buffers_descriptors.size() >
-                       shader_info.nvn_buffer_used.size()) {
-                why = "global_descriptor_count";
             } else if (shader_info.storage_buffers_descriptors.size() !=
                        result.storage_buffers.size()) {
                 why = "global_plan_count";
             } else if (result.requires_memory_layout) {
                 why = "global_unknown_size";
-            } else if (!Shader::HasCompleteNvnStorageRoutes(shader_info)) {
+            } else if (!Shader::HasCompleteNativeQmdStorageRoutes(shader_info)) {
                 why = "global_routes";
             } else {
                 for (std::size_t i = 0;
@@ -1698,8 +1712,12 @@ public:
                         why = "global_descriptor_singleton";
                         break;
                     }
-                    if (!Shader::IsNvnStorageBufferUsed(shader_info, desc))
-                        continue;
+                    if (!Shader::IsNvnStorageBufferUsed(shader_info, desc) &&
+                        !Shader::IsDirectNativeQmdStorageBinding(
+                            shader_info, static_cast<u32>(i))) {
+                        why = "global_storage_route";
+                        break;
+                    }
                     if ((desc.cbuf_offset & 7U) ||
                         desc.cbuf_offset > 0x10000U - 16U) {
                         why = "global_storage_offset";
@@ -1723,7 +1741,7 @@ public:
             }
             if (diagnostic) {
                 diagnostic->routes_ok =
-                    Shader::HasCompleteNvnStorageRoutes(shader_info) ? 1U : 0U;
+                    Shader::HasCompleteNativeQmdStorageRoutes(shader_info) ? 1U : 0U;
                 diagnostic->has_uniform_bank = has_uniform_bank ? 1U : 0U;
                 diagnostic->has_used_slot = has_used_slot ? 1U : 0U;
             }

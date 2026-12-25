@@ -170,19 +170,21 @@ NativeSpirvResult CompileReviewedNativeComputeSpirv(
         // the Switch 1 translator and renderer remain untouched.
         if (ir.info.uses_global_memory) {
             if (!profile.support_int64 || !profile.support_descriptor_aliasing ||
-                ir.info.storage_buffers_descriptors.empty() ||
-                ir.info.storage_buffers_descriptors.size() >
-                    ir.info.nvn_buffer_used.size())
+                ir.info.storage_buffers_descriptors.empty())
                 return failed(NativeSpirvStatus::CompilationFailed,
                               "global memory feature or descriptor count");
-            if (!Shader::HasCompleteNvnStorageRoutes(ir.info))
+            if (!Shader::HasCompleteNativeQmdStorageRoutes(ir.info))
                 return failed(NativeSpirvStatus::CompilationFailed,
-                              "incomplete NVN storage routes");
-            for (const auto& storage : ir.info.storage_buffers_descriptors) {
+                              "incomplete storage routes");
+            for (u32 i = 0; i < ir.info.storage_buffers_descriptors.size(); ++i) {
+                const auto& storage = ir.info.storage_buffers_descriptors[i];
                 if (storage.count != 1)
                     return failed(NativeSpirvStatus::CompilationFailed,
                                   "global storage descriptor count != 1");
-                if (!Shader::IsNvnStorageBufferUsed(ir.info, storage)) continue;
+                if (!Shader::IsNvnStorageBufferUsed(ir.info, storage) &&
+                    !Shader::IsDirectNativeQmdStorageBinding(ir.info, i))
+                    return failed(NativeSpirvStatus::CompilationFailed,
+                                  "global storage route missing");
                 // Global address is emitted as a U32x2 at offset / 8;
                 // the QMD descriptor reader instead uses the literal byte
                 // offset. Reject +4 aliases before producing SPIR-V.

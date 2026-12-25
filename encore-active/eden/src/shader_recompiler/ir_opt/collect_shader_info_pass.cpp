@@ -533,8 +533,11 @@ void VisitUsages(Stage stage, Info& info, IR::Inst& inst) {
             AddConstantBufferDescriptor(info, bank, 1);
             u32 element_size = GetElementSize(info.used_constant_buffer_types, inst.GetOpcode());
             u32& size{info.constant_buffer_used_sizes[bank]};
+            u32& static_size{info.constant_buffer_static_used_sizes[bank]};
             if (offset.IsImmediate()) {
                 size = Common::AlignUp((std::max)(size, offset.U32() + element_size), 16u);
+                static_size = Common::AlignUp(
+                    (std::max)(static_size, offset.U32() + element_size), 16u);
             } else {
                 size = 0x10'000;
             }
