@@ -24,7 +24,6 @@
 #include "shader_recompiler/byte_addressed_image.h"
 #include "shader_recompiler/environment.h"
 #include "shader_recompiler/frontend/ir/basic_block.h"
-#include "shader_recompiler/frontend/ir/breadth_first_search.h"
 #include "shader_recompiler/frontend/ir/ir_emitter.h"
 #include "shader_recompiler/host_translate_info.h"
 #include "shader_recompiler/ir_opt/passes.h"
@@ -592,9 +591,14 @@ std::optional<ConstBufferAddr> Track(const IR::Value& value, Environment& env, c
     const auto resolved = ResolveTextureHandleValue(value, block);
     if (resolved.IsImmediate() && resolved.Type() == IR::Type::U32)
         return LiteralHandle(resolved.U32());
-    return IR::BreadthFirstSearch(resolved, [&env, &host_info, block](const IR::Inst* inst) {
-        return TryGetConstBuffer(inst, env, host_info, block);
-    }, [&](IR::Value operand) { return ResolveTextureHandleValue(operand, block); });
+    // Never descend into the operands of an unmodelled operation: its
+    // operands describe inputs (or an address), not the value it returned.
+    // TryGetConstBuffer throws for every operation it does not model, so an
+    // unsupported handle reaches MakeInst's draw-time program fallback or is
+    // rejected there instead of publishing an unrelated CBUF word.
+    const IR::Inst* const inst{resolved.TryInstRecursive()};
+    if (!inst) return std::nullopt;
+    return TryGetConstBuffer(inst, env, host_info, block);
 }
 
 std::optional<u32> TryGetConstant(IR::Value& value, Environment& env) {
@@ -1273,7 +1277,8 @@ std::optional<ConstBufferAddr> TryGetConstBuffer(const IR::Inst* inst, Environme
     case IR::Opcode::LoadSharedU128:
         throw NotImplementedException("Bindless handle from unsupported memory load");
     default:
-        return std::nullopt;
+        throw NotImplementedException("Unsupported bindless handle operation {}",
+                                      inst->GetOpcode());
     case IR::Opcode::Phi: {
         // ResolveConditionalPhi already handles a proved control-flow arm.
         // For an unresolved join, undefined incoming values impose no
@@ -2099,55 +2104,6 @@ bool DynamicOffsetEmittedBefore(const ConstBufferAddr& addr, const IR::Inst& ins
         g_emission_order.emplace(*g_program);
     }
     return g_emission_order->Before(addr.dynamic_offset.InstRecursive(), &inst);
-}
-
-bool IsMemoryLoad(IR::Opcode opcode) {
-    switch (opcode) {
-    case IR::Opcode::LoadGlobalU8: case IR::Opcode::LoadGlobalS8: case IR::Opcode::LoadGlobalU16:
-    case IR::Opcode::LoadGlobalS16: case IR::Opcode::LoadGlobal32: case IR::Opcode::LoadGlobal64:
-    case IR::Opcode::LoadGlobal128: case IR::Opcode::LoadStorageU8: case IR::Opcode::LoadStorageS8:
-    case IR::Opcode::LoadStorageU16: case IR::Opcode::LoadStorageS16: case IR::Opcode::LoadStorage32:
-    case IR::Opcode::LoadStorage64: case IR::Opcode::LoadStorage128: case IR::Opcode::LoadLocal:
-    case IR::Opcode::LoadSharedU8: case IR::Opcode::LoadSharedS8: case IR::Opcode::LoadSharedU16:
-    case IR::Opcode::LoadSharedS16: case IR::Opcode::LoadSharedU32: case IR::Opcode::LoadSharedU64:
-    case IR::Opcode::LoadSharedU128:
-        return true;
-    default:
-        return false;
-    }
-}
-
-// First constant buffer word reachable from a handle expression. Used only when no draw-wide
-// handle program can represent the value (a handle that changes in a loop), so the shader still
-// compiles with one texture instead of being rejected.
-std::optional<ConstBufferAddr> LegacyTrackHandle(const IR::Value& value, Environment& env,
-                                                 const HostTranslateInfo& host_info,
-                                                 const IR::Block* block) {
-    const IR::Value start{ResolveTextureHandleValue(value, block)};
-    if (start.IsImmediate()) return std::nullopt;
-    std::unordered_set<const IR::Inst*> visited;
-    std::vector<const IR::Inst*> stack{start.InstRecursive()};
-    visited.insert(start.InstRecursive());
-    while (!stack.empty()) {
-        const IR::Inst* const inst{stack.back()};
-        stack.pop_back();
-        try {
-            if (const auto found = TryGetConstBuffer(inst, env, host_info, block)) {
-                if (found->handle_program == ~0U) return found;
-            }
-        } catch (const NotImplementedException&) {
-        }
-        if (IsMemoryLoad(inst->GetOpcode()) || IsTextureInstruction(*inst)) continue;
-        for (size_t arg = inst->NumArgs(); arg--;) {
-            const IR::Value arg_value{ResolveTextureHandleValue(inst->Arg(arg), block)};
-            if (arg_value.IsImmediate()) continue;
-            const IR::Inst* const arg_inst{arg_value.InstRecursive()};
-            if (visited.insert(arg_inst).second) {
-                stack.push_back(arg_inst);
-            }
-        }
-    }
-    return std::nullopt;
 }
 
 TextureInst MakeInst(Environment& env, IR::Block* block, IR::Inst& inst, const HostTranslateInfo& host_info) {
