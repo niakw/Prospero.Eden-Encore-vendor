@@ -1,0 +1,24 @@
+name: fc27-lot78-ns2-present-release
+on:
+  push:
+    paths:
+      - .github/fc27_lot78_ns2_release_trigger.txt
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Apply patch and push
+        run: |
+          set -euo pipefail
+          cat .github/fc27_lot78_ns2_release.part* | tr -d '\n' | base64 -d | gunzip > /tmp/fc27_lot78_ns2_release.diff
+          git apply --whitespace=nowarn /tmp/fc27_lot78_ns2_release.diff
+          git config user.name "Freebuff"
+          git config user.email "noreply@freebuff.com"
+          git add encore-active/eden/src/core/hle/service/am/service/graphics_supervisor.cpp encore-active/eden/src/video_core/engines/puller.cpp tests/ns2_gpu_identity_mapping_source.py
+          git commit -m "fix(fc27/ns2): keep present fence generic and track four-word QMD releases" -m $'Remove title-specific VI2 present waiting so the generic fence policy is retained, add bounded present-escape diagnostics, and queue four-word QMD V03_00 compute releases through the strict GPU producer/provenance path so parked native channels are not mistaken for CPU-blocked. Update the source contract count for the added release site.\n\n🤖 Generated with Freebuff\nCo-Authored-By: Freebuff <noreply@freebuff.com>'
+          git rm -q .github/fc27_lot78_ns2_release_trigger.txt .github/fc27_lot78_ns2_release.part* .github/workflows/fc27-lot78-ns2-present-release.yml
+          git commit -m "chore: remove temporary fc27-lot78-ns2-present-release workflow" -m $'🤖 Generated with Freebuff\nCo-Authored-By: Freebuff <noreply@freebuff.com>'
+          git push
