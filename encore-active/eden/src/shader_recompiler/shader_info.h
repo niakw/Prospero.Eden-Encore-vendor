@@ -482,6 +482,10 @@ struct Info {
     std::array<u32, MAX_CBUFS> constant_buffer_static_used_sizes{};
     u32 nvn_buffer_base{};
     std::bitset<16> nvn_buffer_used{};
+    // A non-immediate CBUF0 index or offset conservatively sets every NVN
+    // slot bit. Native QMD compute direct-route checks must not mistake
+    // that coarse mask for sixteen missing reflected NVN descriptors.
+    bool nvn_buffer_dynamic{};
 
     bool requires_layer_emulation{};
     IR::Attribute emulated_layer{};
@@ -626,7 +630,7 @@ struct Info {
         }
         if (!IsDirectNativeQmdStorageBinding(info, i)) return false;
     }
-    return seen == info.nvn_buffer_used;
+    return seen == info.nvn_buffer_used || info.nvn_buffer_dynamic;
 }
 
 template <typename Descriptors>

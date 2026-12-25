@@ -1229,8 +1229,9 @@ void EmitContext::DefineGlobalMemoryFunctions(const IR::Program& program) {
         const size_t num_buffers{info.storage_buffers_descriptors.size()};
         for (size_t index = 0; index < num_buffers; ++index) {
             const auto& ssbo{info.storage_buffers_descriptors[index]};
-            if (!IsNvnStorageBufferUsed(info, ssbo) &&
-                !IsDirectNativeQmdStorageBinding(info, static_cast<u32>(index))) {
+            const bool direct_qmd = Shader::Ampere::NativeSpirvCbufBoundsActive() &&
+                IsDirectNativeQmdStorageBinding(info, static_cast<u32>(index));
+            if (!IsNvnStorageBufferUsed(info, ssbo) && !direct_qmd) {
                 // Reflection can contain sparse NVN slots and unrelated
                 // direct SSBOs ahead of them, including native Compute.
                 continue;

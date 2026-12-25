@@ -105,6 +105,7 @@ void SetPatch(Info& info, IR::Patch patch) {
 void CheckCBufNVN(Info& info, IR::Inst& inst) {
     const IR::Value cbuf_index{inst.Arg(0)};
     if (!cbuf_index.IsImmediate()) {
+        info.nvn_buffer_dynamic = true;
         info.nvn_buffer_used.set();
         return;
     }
@@ -114,6 +115,7 @@ void CheckCBufNVN(Info& info, IR::Inst& inst) {
     }
     const IR::Value cbuf_offset{inst.Arg(1)};
     if (!cbuf_offset.IsImmediate()) {
+        info.nvn_buffer_dynamic = true;
         info.nvn_buffer_used.set();
         return;
     }
