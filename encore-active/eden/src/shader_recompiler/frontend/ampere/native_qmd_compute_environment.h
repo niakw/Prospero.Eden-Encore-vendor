@@ -60,6 +60,44 @@ struct NativeQmdImageHandle {
 };
 inline constexpr std::size_t kNativeQmdStorageSlots = Shader::Info::MAX_SSBOS;
 
+// Optional diagnostic detail for BuildResourcePlan failures. Only filled when
+// the caller passes a pointer; no behavior change for production callers.
+struct NativeQmdPlanDiagnostic {
+    const char* reason{"none"};
+    u32 shader_mask{};
+    u32 declared_mask{};
+    u32 enabled_mask{};
+    u32 bank{};
+    u32 offset{};
+    u32 cbuf_size{};
+    u32 cbuf_used{};
+    u32 cbuf_enabled{};
+    u32 desc_index{};
+    u32 desc_count{};
+    u32 descriptor_count{};
+    u32 storage_slots{};
+    u32 image_slots{};
+    u32 nvn_used{};
+    u32 nvn_base{};
+    u32 cbuf_indirect{};
+    u32 uses_global{};
+    u32 stores_global{};
+    u32 routes_ok{};
+    u32 has_uniform_bank{};
+    u32 has_used_slot{};
+    u32 known_size{};
+    u32 is_written{};
+    u32 unknown_index{0xffffffffU};
+    u32 record_lo{};
+    u32 record_hi{};
+    u32 record_bytes{};
+    u32 record_tag{};
+    u32 unknown_lo{};
+    u32 unknown_hi{};
+    u32 unknown_bytes{};
+    u32 unknown_tag{};
+};
+
 struct NativeQmdResourcePlan {
     std::vector<NativeQmdUniformBinding> uniform_buffers;
     std::vector<NativeQmdStorageBinding> storage_buffers;
@@ -119,44 +157,6 @@ struct NativeQmdResourcePlan {
         }
         return true;
     }
-
-// Optional diagnostic detail for BuildResourcePlan failures. Only filled when
-// the caller passes a pointer; no behavior change for production callers.
-struct NativeQmdPlanDiagnostic {
-    const char* reason{"none"};
-    u32 shader_mask{};
-    u32 declared_mask{};
-    u32 enabled_mask{};
-    u32 bank{};
-    u32 offset{};
-    u32 cbuf_size{};
-    u32 cbuf_used{};
-    u32 cbuf_enabled{};
-    u32 desc_index{};
-    u32 desc_count{};
-    u32 descriptor_count{};
-    u32 storage_slots{};
-    u32 image_slots{};
-    u32 nvn_used{};
-    u32 nvn_base{};
-    u32 cbuf_indirect{};
-    u32 uses_global{};
-    u32 stores_global{};
-    u32 routes_ok{};
-    u32 has_uniform_bank{};
-    u32 has_used_slot{};
-    u32 known_size{};
-    u32 is_written{};
-    u32 unknown_index{0xffffffffU};
-    u32 record_lo{};
-    u32 record_hi{};
-    u32 record_bytes{};
-    u32 record_tag{};
-    u32 unknown_lo{};
-    u32 unknown_hi{};
-    u32 unknown_bytes{};
-    u32 unknown_tag{};
-};
 
     // Images still require a real pinned TextureCache owner. Unknown
     // SSBO lengths remain unsupported; indirect CBUFs require genuine QMD3 banks. Global memory is

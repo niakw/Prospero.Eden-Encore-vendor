@@ -6429,6 +6429,31 @@ def restore_stage_storage_budget(name, source):
         )
         if source.count(newer) == 1:
             source = source.replace(newer, older, 1)
+        # Reviewed lot77 diagnostic throttle: reverse only this delta before
+        # the exact pre-throttle storage-budget receipts.
+        for newer, older in (
+            ("    std::unordered_set<const IR::Inst*> unbiased_exhausted;\n"
+             "    // A large native shader can reach tens of thousands of global memory\n"
+             "    // instructions. Log the first few fallbacks only; one warning per\n"
+             "    // instruction flooded console logs and slowed shader compilation.\n"
+             "    u32 tracking_warnings{};\n",
+             "    std::unordered_set<const IR::Inst*> unbiased_exhausted;\n"),
+            ("            if (info.tracking_warnings++ < 4) {\n"
+             "                LOG_WARNING(Shader, \"Storage buffer failed to track, using global memory fallbacks\");\n"
+             "            }\n",
+             "            LOG_WARNING(Shader, \"Storage buffer failed to track, using global memory fallbacks\");\n"),
+            ("        if (info.tracking_warnings++ < 4) {\n"
+             "            LOG_WARNING(Shader, \"Storage buffer tracked without bias, index {} offset {}\",\n"
+             "                        storage_buffer->index, storage_buffer->offset);\n"
+             "        }\n",
+             "        LOG_WARNING(Shader, \"Storage buffer tracked without bias, index {} offset {}\",\n"
+             "                    storage_buffer->index, storage_buffer->offset);\n"),
+        ):
+            count = source.count(newer)
+            if count == 0:
+                continue
+            assert count == 1, (name, newer)
+            source = source.replace(newer, older, 1)
     source = restore_dual_vertex_storage_budget(name, source)
     receipt = STAGE_STORAGE_BUDGET_RECEIPTS.get(name.split('/')[-1])
     if receipt is None:
