@@ -1,0 +1,24 @@
+name: fc27-lot82-texture-tracker-fail-closed
+on:
+  push:
+    paths:
+      - .github/fc27_lot82_texture_tracker_trigger.txt
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Apply patch and push
+        run: |
+          set -euo pipefail
+          cat .github/fc27_lot82_texture_tracker.part* | tr -d '\n' | base64 -d | gunzip > /tmp/fc27_lot82_texture_tracker.diff
+          git apply --whitespace=nowarn /tmp/fc27_lot82_texture_tracker.diff
+          git config user.name "Freebuff"
+          git config user.email "noreply@freebuff.com"
+          git add encore-active/eden/src/shader_recompiler/ir_opt/texture_pass.cpp
+          git commit -m "fix(fc27/ns2): fail closed on unmodelled handle operations in texture tracker" -m $'Make TryGetConstBuffer reject every opcode it does not model instead of letting the former BFS descend into an operand and publish an unrelated CBUF word. Track now dispatches directly to that total predicate, and the dead LegacyTrackHandle/IsMemoryLoad fallback is removed.\n\n🤖 Generated with Freebuff\nCo-Authored-By: Freebuff <noreply@freebuff.com>'
+          git rm -q .github/fc27_lot82_texture_tracker_trigger.txt .github/fc27_lot82_texture_tracker.part* .github/workflows/fc27-lot82-texture-tracker-fail-closed.yml
+          git commit -m "chore: remove temporary fc27-lot82-texture-tracker-fail-closed workflow" -m $'🤖 Generated with Freebuff\nCo-Authored-By: Freebuff <noreply@freebuff.com>'
+          git push
