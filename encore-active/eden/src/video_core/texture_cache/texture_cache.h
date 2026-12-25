@@ -1073,15 +1073,20 @@ ImageViewId TextureCache<P>::AcquireNativeImageView(
     native_channel_lock_owner = this;
     SCOPE_EXIT { native_channel_lock_owner = prior_native_owner; };
     const auto [pair, is_new] = channel_state->image_views.try_emplace(descriptor);
+    // A new map entry starts as SlotId's INVALID_INDEX, not NULL_IMAGE_VIEW_ID.
+    // Never dereference it or treat it as a live cached view.
+    const ImageViewId cached = pair->second;
+    const bool cached_live = cached && cached != NULL_IMAGE_VIEW_ID &&
+                             slot_image_views.contains(cached);
     bool remapped = false;
-    if (pair->second != NULL_IMAGE_VIEW_ID) {
-        const ImageViewBase& view = slot_image_views[pair->second];
+    if (cached_live) {
+        const ImageViewBase& view = slot_image_views[cached];
         remapped = !view.IsBuffer() &&
             True(slot_images[view.image_id].flags & ImageFlagBits::Remapped);
     }
     // Invalidated NULL and remapped slots are always retried. A guest image
     // that failed to map once must never poison this channel forever.
-    if (is_new || pair->second == NULL_IMAGE_VIEW_ID || remapped) {
+    if (is_new || !cached_live || remapped) {
         const ImageViewId fresh = CreateImageView(descriptor);
         if (fresh != pair->second) ++texture_bindings_serial;
         pair->second = fresh;

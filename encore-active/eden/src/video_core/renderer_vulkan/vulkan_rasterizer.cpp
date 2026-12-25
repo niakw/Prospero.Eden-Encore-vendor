@@ -2004,8 +2004,56 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
                 std::span<const Shader::Ampere::NativeAtomicSpan>{
                     compiled.native_atomic_spans.data(),
                     compiled.native_atomic_spans.size()},
-                resources->storage_buffers))
+                resources->storage_buffers)) {
+#ifdef PS5_NATIVE
+            static std::atomic<u32> span_rejects{};
+            const auto n = span_rejects.fetch_add(1, std::memory_order_relaxed) + 1;
+            if (n <= 16 || (n & (n - 1)) == 0) {
+                const auto& spans = compiled.native_atomic_spans;
+                const auto& bindings = resources->storage_buffers;
+                std::fprintf(stderr,
+                    "EDEN_NS2_COMPUTE_ATOMIC_SPAN_REJECT count=%u program=%016llx "
+                    "spans=%zu bindings=%zu\n",
+                    n, static_cast<unsigned long long>(launch.program_address),
+                    spans.size(), bindings.size());
+                const std::size_t shown = (std::min)(spans.size(), std::size_t{8});
+                for (std::size_t i = 0; i < shown; ++i) {
+                    const auto& span = spans[i];
+                    if (span.binding >= bindings.size()) {
+                        std::fprintf(stderr,
+                            "EDEN_NS2_COMPUTE_ATOMIC_SPAN[%zu] binding=%u width=%u "
+                            "offset=%u runtime=%u binding_out_of_range\n",
+                            i, span.binding, span.width, span.offset,
+                            span.runtime_bounded ? 1U : 0U);
+                        continue;
+                    }
+                    const auto& storage = bindings[span.binding];
+                    constexpr u64 gpu_limit = u64{1} << 49;
+                    const bool fits =
+                        (span.width == 4 || span.width == 8) &&
+                        (span.offset & (span.width - 1U)) == 0 &&
+                        storage.known_size && storage.is_written &&
+                        storage.gpu_address &&
+                        (storage.gpu_address & (span.width - 1U)) == 0 &&
+                        storage.gpu_address < gpu_limit &&
+                        storage.bytes <= gpu_limit - storage.gpu_address &&
+                        storage.bytes >= span.width &&
+                        span.offset <= storage.bytes - span.width;
+                    std::fprintf(stderr,
+                        "EDEN_NS2_COMPUTE_ATOMIC_SPAN[%zu] binding=%u width=%u "
+                        "offset=%u runtime=%u known=%u written=%u addr=%016llx "
+                        "bytes=%u fits=%u\n",
+                        i, span.binding, span.width, span.offset,
+                        span.runtime_bounded ? 1U : 0U,
+                        storage.known_size ? 1U : 0U,
+                        storage.is_written ? 1U : 0U,
+                        static_cast<unsigned long long>(storage.gpu_address),
+                        storage.bytes, fits ? 1U : 0U);
+                }
+            }
+#endif
             return NativeComputeReject(__LINE__);
+        }
         // Match the authentic TIC/TSC handle order and write permissions
         // to the emitted SPIR-V reflection before any Vulkan cache access.
         if (!Shader::Ampere::NativeQmdImageLayoutMatches(*compiled.info, *resources))
