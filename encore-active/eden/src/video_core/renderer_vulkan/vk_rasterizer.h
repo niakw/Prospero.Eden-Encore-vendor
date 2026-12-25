@@ -193,12 +193,6 @@ private:
 
     void FlushWork();
 
-#ifdef PS5_NATIVE
-    // Restore the five indirect-draw record stores performed through pointers
-    // loaded from a storage buffer table, before the original draw executes.
-    bool TryNx2IndirectReset(bool is_indexed, u32 instance_count);
-#endif
-
     /// Records the parts of a clear asked for on `framebuffer`, one of the bound render targets'.
     void ClearFramebuffer(Tegra::Engines::Maxwell3D::Regs& regs, u32 layer_count,
                           const Framebuffer* framebuffer, bool use_color, bool use_depth,

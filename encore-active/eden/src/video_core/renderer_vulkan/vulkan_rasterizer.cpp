@@ -852,120 +852,117 @@ void RasterizerVulkan::CollectAttributeHandleRuns(bool is_indexed) {
     }
 }
 
-#ifdef PS5_NATIVE
-bool RasterizerVulkan::TryNx2IndirectReset(bool is_indexed, u32 instance_count) {
-    const auto& regs = maxwell3d->regs;
-    const auto& draw = maxwell3d->draw_manager.draw_state;
-    // Only the non-indexed, single-instance point draw can execute the reset
-    // kernel. Skip every other draw before touching guest memory.
-    if (is_indexed || instance_count != 1 ||
-        (regs.reg_array[0x114c / 4] & 1U) != 0 ||
-        draw.topology != Tegra::Engines::Maxwell3D::Regs::PrimitiveTopology::Points) {
-        return false;
-    }
-    const auto& program = regs.pipelines[1];
-    const GPUVAddr program_address = Shader::Ampere::NativeGraphicsProgramAddress(
-        program.reserved[0], program.reserved[1]);
-    if (!program_address) {
-        return false;
-    }
-    auto& registry = Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance();
-    if (!registry.CaptureGraphicsTicket(maxwell3d)) {
-        return false;
-    }
-    const GPUVAddr code_address = program_address + 0x80;
-    std::array<u32, VideoCommon::NativeIndirectReset::Program.size()> code{};
-    if (!Shader::Ampere::NativeGpuRange49(code_address, sizeof(code)) ||
-        !gpu_memory->IsFullyMappedRange(code_address, sizeof(code))) {
-        return false;
-    }
-    gpu_memory->ReadBlock(code_address, code.data(), sizeof(code));
-    if (!VideoCommon::NativeIndirectReset::Matches(code)) {
-        return false;
-    }
-    const auto reject = [](std::string_view reason) {
-        static u32 reported{};
-        if (reported++ < 8) {
-            LOG_WARNING(HW_GPU, "EDEN_NS2_INDIRECT_RESET rejected: {}", reason);
-        }
-        return false;
-    };
-    FlushWork();
-    gpu_memory->FlushCaching();
-    const auto in_gpu_range = [this](u64 address, size_t size) {
-        return size != 0 && address <= (std::numeric_limits<u64>::max)() - size &&
-               gpu_memory->IsWithinGPUAddressRange(address) &&
-               gpu_memory->IsWithinGPUAddressRange(address + size - 1);
-    };
-    const auto& cbufs = maxwell3d->state.shader_stages[0].const_buffers;
-    if (cbufs.empty()) {
-        return reject("vertex CBUF missing");
-    }
-    const auto& cbuf = cbufs[0];
-    if (cbuf.size < 0x120 ||
-        !VideoCommon::NativeGraphicsCbufWordAdmissible(cbuf.enabled, cbuf.address,
-                                                       cbuf.size, 0x110) ||
-        !VideoCommon::NativeGraphicsCbufWordAdmissible(cbuf.enabled, cbuf.address,
-                                                       cbuf.size, 0x114) ||
-        !Shader::Ampere::NativeGpuRange49(cbuf.address + 0x110, 16) ||
-        !gpu_memory->IsFullyMappedRange(cbuf.address + 0x110, 16)) {
-        return reject("descriptor unavailable");
-    }
-    std::array<u64, 2> descriptor{};
-    gpu_memory->ReadBlock(cbuf.address + 0x110, descriptor.data(), sizeof(descriptor));
-    const u64 list = descriptor[0];
-    if (descriptor[1] > std::numeric_limits<u32>::max()) {
-        return reject("list size out of range");
-    }
-    const u32 first = draw.vertex_buffer.first;
-    const u32 count = draw.vertex_buffer.count;
-    const auto range = VideoCommon::NativeIndirectReset::GetListRange(
-        list, static_cast<u32>(descriptor[1]), first, count);
-    if (!range || !in_gpu_range(range->address, range->bytes) ||
-        !gpu_memory->IsFullyMappedRange(range->address, range->bytes)) {
-        return reject("list outside mapped descriptor");
-    }
-    std::vector<u64> pointers(static_cast<size_t>(count));
-    gpu_memory->ReadBlock(range->address, pointers.data(), range->bytes);
-    for (const u64 pointer : pointers) {
-        if (!pointer || (pointer & 3U) != 0) {
-            return reject("record is null or unaligned");
-        }
-        if (!in_gpu_range(pointer, sizeof(VideoCommon::NativeIndirectReset::Record)) ||
-            !gpu_memory->IsFullyMappedRange(pointer,
-                                            sizeof(VideoCommon::NativeIndirectReset::Record))) {
-            return reject("record not mapped");
-        }
-        if (pointer < range->address + range->bytes &&
-            range->address < pointer + sizeof(VideoCommon::NativeIndirectReset::Record)) {
-            return reject("record overlaps pointer list");
-        }
-        const auto segments = gpu_memory->GetSubmappedRange(
-            pointer, sizeof(VideoCommon::NativeIndirectReset::Record));
-        if (segments.size() != 1 || segments[0].first != pointer ||
-            segments[0].second != sizeof(VideoCommon::NativeIndirectReset::Record)) {
-            return reject("record crosses a mapping boundary");
-        }
-    }
-    const std::span<const u8> record{
-        reinterpret_cast<const u8*>(VideoCommon::NativeIndirectReset::Record.data()),
-        sizeof(VideoCommon::NativeIndirectReset::Record)};
-    for (const u64 pointer : pointers) {
-        AccelerateInlineToMemory(pointer, record.size(), record);
-    }
-    static u32 reported{};
-    if (reported++ < 5) {
-        LOG_INFO(HW_GPU, "EDEN_NS2_INDIRECT_RESET draws={} records={}", reported, count);
-    }
-    return true;
-}
-#endif
-
 void RasterizerVulkan::Draw(bool is_indexed, u32 instance_count) {
 #ifdef PS5_NATIVE
     // Bananza's reset draw only zeros the terrain indirect records. The host
     // performs those stores coherently; skip the point draw as Eglantine does.
-    if (TryNx2IndirectReset(is_indexed, instance_count)) {
+    const auto try_reset_indirect = [this, is_indexed, instance_count]() -> bool {
+        const auto& regs = maxwell3d->regs;
+        const auto& draw = maxwell3d->draw_manager.draw_state;
+        // Only the non-indexed, single-instance point draw can execute the reset
+        // kernel. Skip every other draw before touching guest memory.
+        if (is_indexed || instance_count != 1 ||
+            (regs.reg_array[0x114c / 4] & 1U) != 0 ||
+            draw.topology != Tegra::Engines::Maxwell3D::Regs::PrimitiveTopology::Points) {
+            return false;
+        }
+        const auto& program = regs.pipelines[1];
+        const GPUVAddr program_address = Shader::Ampere::NativeGraphicsProgramAddress(
+            program.reserved[0], program.reserved[1]);
+        if (!program_address) {
+            return false;
+        }
+        auto& registry = Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance();
+        if (!registry.CaptureGraphicsTicket(maxwell3d)) {
+            return false;
+        }
+        const GPUVAddr code_address = program_address + 0x80;
+        std::array<u32, VideoCommon::NativeIndirectReset::Program.size()> code{};
+        if (!Shader::Ampere::NativeGpuRange49(code_address, sizeof(code)) ||
+            !gpu_memory->IsFullyMappedRange(code_address, sizeof(code))) {
+            return false;
+        }
+        gpu_memory->ReadBlock(code_address, code.data(), sizeof(code));
+        if (!VideoCommon::NativeIndirectReset::Matches(code)) {
+            return false;
+        }
+        const auto reject = [](std::string_view reason) {
+            static u32 reported{};
+            if (reported++ < 8) {
+                LOG_WARNING(HW_GPU, "EDEN_NS2_INDIRECT_RESET rejected: {}", reason);
+            }
+            return false;
+        };
+        FlushWork();
+        gpu_memory->FlushCaching();
+        const auto in_gpu_range = [this](u64 address, size_t size) {
+            return size != 0 && address <= (std::numeric_limits<u64>::max)() - size &&
+                   gpu_memory->IsWithinGPUAddressRange(address) &&
+                   gpu_memory->IsWithinGPUAddressRange(address + size - 1);
+        };
+        const auto& cbufs = maxwell3d->state.shader_stages[0].const_buffers;
+        if (cbufs.empty()) {
+            return reject("vertex CBUF missing");
+        }
+        const auto& cbuf = cbufs[0];
+        if (cbuf.size < 0x120 ||
+            !VideoCommon::NativeGraphicsCbufWordAdmissible(cbuf.enabled, cbuf.address,
+                                                           cbuf.size, 0x110) ||
+            !VideoCommon::NativeGraphicsCbufWordAdmissible(cbuf.enabled, cbuf.address,
+                                                           cbuf.size, 0x114) ||
+            !Shader::Ampere::NativeGpuRange49(cbuf.address + 0x110, 16) ||
+            !gpu_memory->IsFullyMappedRange(cbuf.address + 0x110, 16)) {
+            return reject("descriptor unavailable");
+        }
+        std::array<u64, 2> descriptor{};
+        gpu_memory->ReadBlock(cbuf.address + 0x110, descriptor.data(), sizeof(descriptor));
+        const u64 list = descriptor[0];
+        if (descriptor[1] > std::numeric_limits<u32>::max()) {
+            return reject("list size out of range");
+        }
+        const u32 first = draw.vertex_buffer.first;
+        const u32 count = draw.vertex_buffer.count;
+        const auto range = VideoCommon::NativeIndirectReset::GetListRange(
+            list, static_cast<u32>(descriptor[1]), first, count);
+        if (!range || !in_gpu_range(range->address, range->bytes) ||
+            !gpu_memory->IsFullyMappedRange(range->address, range->bytes)) {
+            return reject("list outside mapped descriptor");
+        }
+        std::vector<u64> pointers(static_cast<size_t>(count));
+        gpu_memory->ReadBlock(range->address, pointers.data(), range->bytes);
+        for (const u64 pointer : pointers) {
+            if (!pointer || (pointer & 3U) != 0) {
+                return reject("record is null or unaligned");
+            }
+            if (!in_gpu_range(pointer, sizeof(VideoCommon::NativeIndirectReset::Record)) ||
+                !gpu_memory->IsFullyMappedRange(pointer,
+                                                sizeof(VideoCommon::NativeIndirectReset::Record))) {
+                return reject("record not mapped");
+            }
+            if (pointer < range->address + range->bytes &&
+                range->address < pointer + sizeof(VideoCommon::NativeIndirectReset::Record)) {
+                return reject("record overlaps pointer list");
+            }
+            const auto segments = gpu_memory->GetSubmappedRange(
+                pointer, sizeof(VideoCommon::NativeIndirectReset::Record));
+            if (segments.size() != 1 || segments[0].first != pointer ||
+                segments[0].second != sizeof(VideoCommon::NativeIndirectReset::Record)) {
+                return reject("record crosses a mapping boundary");
+            }
+        }
+        const std::span<const u8> record{
+            reinterpret_cast<const u8*>(VideoCommon::NativeIndirectReset::Record.data()),
+            sizeof(VideoCommon::NativeIndirectReset::Record)};
+        for (const u64 pointer : pointers) {
+            AccelerateInlineToMemory(pointer, record.size(), record);
+        }
+        static u32 reported{};
+        if (reported++ < 5) {
+            LOG_INFO(HW_GPU, "EDEN_NS2_INDIRECT_RESET draws={} records={}", reported, count);
+        }
+        return true;
+    };
+    if (try_reset_indirect()) {
         return;
     }
 #endif
