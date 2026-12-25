@@ -2298,19 +2298,74 @@ void Puller::ProcessNativeComputeQmdAt(DmaPusher& pusher, GPUVAddr address,
         // this dispatch is in flight. Pin its identity, not just VA residency.
         const auto* const backing = pusher.memory_manager.GetPointer(addr);
         if (!backing) return false;
-        if (four_words) {
-            if (!registry.IsCurrent(&pusher.channel_state, *ticket) || !pusher.rasterizer)
-                return false;
-            pusher.rasterizer->Query(
-                addr, VideoCommon::QueryType::Payload,
-                VideoCommon::QueryPropertiesFlags::IsAFence |
-                    VideoCommon::QueryPropertiesFlags::HasTimeout,
-                payload, 0);
-            return true;
-        }
         const auto* channel = &pusher.channel_state;
         auto* memory = &pusher.memory_manager;
         const auto process_ticket = ProcessTicket(*ticket);
+        auto& process_registry =
+            Service::Nvidia::Devices::NativeGpuProcessRegistry::Instance();
+        if (four_words) {
+            if (!registry.IsCurrent(channel, *ticket) || !pusher.rasterizer)
+                return false;
+            const auto release_device =
+                pusher.memory_manager.GpuToCpuAddress(addr, sizeof(u32));
+            if (!release_device ||
+                !process_registry.BeginGpuSemaphoreRelease(
+                    process_ticket, addr, *release_device))
+                return false;
+            // QMD V03_00 size 0 writes its low payload word and a GPU
+            // timestamp four words later. Queue the report first, then keep
+            // a real GPU producer reservation until that fence retires so a
+            // channel parked on this semaphore is not mistaken for CPU-blocked.
+            try {
+                pusher.rasterizer->Query(
+                    addr, VideoCommon::QueryType::Payload,
+                    VideoCommon::QueryPropertiesFlags::IsAFence |
+                        VideoCommon::QueryPropertiesFlags::HasTimeout,
+                    payload, 0);
+            } catch (...) {
+                process_registry.EndGpuSemaphoreRelease(
+                    process_ticket, addr, *release_device);
+                throw;
+            }
+            if (!QueueNativeSemaphoreRelease(pusher, process_ticket, addr, *release_device,
+                [channel, memory, ticket = *ticket, process_ticket, addr, payload,
+                 backing, release_device = *release_device] {
+                    auto& process_registry =
+                        Service::Nvidia::Devices::NativeGpuProcessRegistry::Instance();
+                    SCOPE_EXIT {
+                        process_registry.EndGpuSemaphoreRelease(
+                            process_ticket, addr, release_device);
+                    };
+                    try {
+                        const auto& current =
+                            Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance();
+                        if (!current.IsCurrent(channel, ticket)) return;
+                        if (!memory->IsFullyMappedRange(addr, 16U) ||
+                            memory->GetPointer(addr) != backing) {
+                            throw std::runtime_error(
+                                "Native QMD3 four-word release backing revoked after GPU submission");
+                        }
+                        // QueryCache publishes the payload as the low word of
+                        // the four-word report. Record provenance only after
+                        // that real retirement wrote the requested value.
+                        const u32 observed = memory->Read<u32>(addr);
+                        if (observed == payload) {
+                            process_registry.RecordGpuSemaphoreValue(
+                                process_ticket, addr, release_device, observed);
+                        }
+                    } catch (...) {
+#ifdef PS5_NATIVE
+                        auto failure = std::current_exception();
+                        Eden::RecordGpuFailure(failure);
+                        Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance()
+                            .ReportFault(channel);
+#endif
+                    }
+                })) {
+                return false;
+            }
+            return true;
+        }
         const auto mirror =
             Service::Nvidia::Devices::NativeGpuProcessRegistry::Instance()
                 .SemaphoreMirrorAddress(process_ticket, addr);
@@ -2320,8 +2375,6 @@ void Puller::ProcessNativeComputeQmdAt(DmaPusher& pusher, GPUVAddr address,
             (!pusher.memory_manager.IsFullyMappedRange(*mirror, sizeof(u32)) ||
              !mirror_backing))
             return false;
-        auto& process_registry =
-            Service::Nvidia::Devices::NativeGpuProcessRegistry::Instance();
         const auto release_device =
             pusher.memory_manager.GpuToCpuAddress(addr, sizeof(u32));
         if (!release_device ||

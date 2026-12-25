@@ -336,7 +336,7 @@ assert record_gpu.index("SemaphoreWaiterMatches(*waiter, value)") < record_gpu.i
     "for (std::size_t i = 0; i < entry.gpu_semaphore_value_count; ++i)")
 assert "page == start || page == start + 0x1000" in native_process_registry
 assert puller.count("BeginGpuSemaphoreRelease(") >= 4
-assert puller.count("EndGpuSemaphoreRelease(") == 6
+assert puller.count("EndGpuSemaphoreRelease(") == 7
 lease_owner = puller.split("struct NativeSemaphoreReleaseLease {", 1)[1].split(
     "// 0xC797 Ampere host SEM_EXECUTE", 1)[0]
 assert "owned.exchange(false, std::memory_order_acq_rel)" in lease_owner
@@ -1361,7 +1361,7 @@ assert "fence_manager.SignalNativeFence(std::move(func));" in vulkan_cpp
 host_vulkan_cpp=(R/"encore-active/eden/src/video_core/renderer_vulkan/vk_rasterizer.cpp").read_text()
 assert "fence_manager.SignalNativeFence(std::move(func));" in host_vulkan_cpp
 assert "fence_manager.SignalNativeSyncPoint(value);" in host_vulkan_cpp
-assert native_puller.count("QueueNativeSemaphoreRelease(")==5
+assert native_puller.count("QueueNativeSemaphoreRelease(")==6
 assert "SignalNativeFence(std::move(completion))" in native_puller
 assert "Native Compute report requires strict Vulkan retirement" in native_puller
 # C7C0 long timestamp releases must not use QueryCache's immediate

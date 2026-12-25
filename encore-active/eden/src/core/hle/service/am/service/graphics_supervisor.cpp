@@ -856,6 +856,14 @@ private:
             if (escape_cpu_dependency &&
                 std::chrono::steady_clock::now() >= cpu_escape &&
                 system.GPU().HasCpuBlockedNativeChannels()) {
+#ifdef PS5_NATIVE
+                static std::atomic<u32> escapes{};
+                const auto n = escapes.fetch_add(1, std::memory_order_relaxed) + 1;
+                if (n <= 16 || (n & (n - 1)) == 0)
+                    std::fprintf(stderr,
+                        "EDEN_NS2_PRESENT_ESCAPE count=%u fence=%u value=%u\n",
+                        n, fence_id, fence_value);
+#endif
                 return false;
             }
             s32 index = -1;
@@ -1732,20 +1740,9 @@ private:
                                 (fence==~u32{0}||
                                  nv.GetSyncpointManager().IsSyncpointAllocated(fence))){
                                 if (fence != ~u32{0}) {
-                                    // Donkey Kong Bananza's GPU channels wait for
-                                    // each other every frame. Returning early and
-                                    // waiting for the previous frame lets the
-                                    // emulator run one frame ahead of the guest;
-                                    // the guest then rewrites command memory that
-                                    // is still being read and stalls its own
-                                    // channels. Always wait for this frame there
-                                    // (Eglantine: wait for each of DKB's frames).
-                                    const bool wait_this_frame =
-                                        system.GetApplicationProcessProgramID() ==
-                                        0x040074A01BF12000ULL;
                                     const bool current_ready =
                                         WaitForPresentFence(
-                                            fence, p[24], !wait_this_frame);
+                                            fence, p[24], true);
 #ifdef PS5_NATIVE
                                     {
                                         static std::atomic<u32> present_waits{};
@@ -1754,13 +1751,12 @@ private:
                                         if (n <= 16 || (n & (n - 1)) == 0 ||
                                             (!current_ready && n <= 64))
                                             std::fprintf(stderr,
-                                                "EDEN_NS2_PRESENT_WAIT count=%u fence=%u value=%u ready=%u this=%u\n",
+                                                "EDEN_NS2_PRESENT_WAIT count=%u fence=%u value=%u ready=%u\n",
                                                 n, fence, p[24],
-                                                static_cast<unsigned>(current_ready),
-                                                static_cast<unsigned>(wait_this_frame));
+                                                static_cast<unsigned>(current_ready));
                                     }
 #endif
-                                    if (!current_ready && !wait_this_frame &&
+                                    if (!current_ready &&
                                         c->previous_present_fence_id !=
                                             ~u32{0}) {
                                         static_cast<void>(
