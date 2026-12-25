@@ -1823,7 +1823,7 @@ bool BuildHandleNode(const IR::Value& value, std::vector<u32>& code, int& budget
         case IR::Opcode::GetCbufU32x2: {
             const IR::Value index{source->Arg(0)};
             const IR::Value offset{source->Arg(1)};
-            if (!index.IsImmediate()) return false;
+            if (!index.IsImmediate() || index.U32() >= Info::MAX_CBUFS) return false;
             if (offset.IsImmediate()) {
                 emit(Op::Cbuf);
                 code.push_back(index.U32());
@@ -1875,38 +1875,36 @@ bool BuildHandleNode(const IR::Value& value, std::vector<u32>& code, int& budget
         if (resolved.IsImmediate() || resolved.InstRecursive() != inst) {
             return BuildHandleProgram(resolved, code, budget, block);
         }
-        std::optional<size_t> chosen;
+        // A draw-time program has no control-flow context: every defined incoming arm must
+        // compute exactly the same handle code, otherwise the Phi depends on control flow the
+        // program cannot evaluate and must be rejected by the static tracker.
+        const size_t start = code.size();
+        bool have_arm{};
+        std::vector<u32> arm_code;
         for (size_t arg = 0; arg < inst->NumArgs(); ++arg) {
             const IR::Value incoming{inst->Arg(arg)};
             if (!incoming.IsImmediate() && IsUndefined(incoming.InstRecursive()->GetOpcode())) {
                 continue;
             }
-            IR::Value probe{incoming};
-            bool shuffled = false;
-            for (int depth = 0; depth < 8 && !probe.IsImmediate(); ++depth) {
-                const IR::Inst* const probe_inst{probe.InstRecursive()};
-                if (probe_inst->GetOpcode() == IR::Opcode::ShuffleIndex) {
-                    shuffled = true;
-                    break;
-                }
-                if (probe_inst->GetOpcode() != IR::Opcode::Identity) break;
-                probe = probe_inst->Arg(0);
+            const size_t arm_start = code.size();
+            if (!BuildHandleProgram(incoming, code, budget, block)) {
+                code.resize(start);
+                return false;
             }
-            if (!chosen || shuffled) chosen = arg;
-        }
-        if (chosen && build(*chosen)) {
-            return true;
-        }
-        for (size_t arg = 0; arg < inst->NumArgs(); ++arg) {
-            const IR::Value incoming{inst->Arg(arg)};
-            if (arg == chosen || (!incoming.IsImmediate() && IsUndefined(incoming.InstRecursive()->GetOpcode()))) {
-                continue;
-            }
-            if (build(arg)) {
-                return true;
+            if (!have_arm) {
+                arm_code.assign(code.begin() + arm_start, code.end());
+                have_arm = true;
+            } else if (!std::equal(arm_code.begin(), arm_code.end(),
+                                   code.begin() + arm_start, code.end())) {
+                code.resize(start);
+                return false;
             }
         }
-        return false;
+        if (!have_arm) {
+            code.resize(start);
+            return false;
+        }
+        return true;
     }
     case IR::Opcode::IAdd32: return binary(Op::Add);
     case IR::Opcode::ISub32: return binary(Op::Sub);
@@ -2228,19 +2226,9 @@ TextureInst MakeInst(Environment& env, IR::Block* block, IR::Inst& inst, const H
                 }
             }
             if (!built) {
-                // A handle that changes in a loop has no draw-wide value: keep the earlier
-                // first-word search instead of rejecting the shader.
-                const auto legacy = LegacyTrackHandle(inst.Arg(0), env, host_info, block);
-                if (legacy) {
-                    ConstBufferAddr cbuf{*legacy};
-                    const bool index_dropped{!DynamicOffsetEmittedBefore(cbuf, inst)};
-                    if (index_dropped) {
-                        // Its index comes after the texture instruction: the first element.
-                        cbuf.dynamic_offset = {};
-                        cbuf.count = 1;
-                    }
-                    addr = cbuf;
-                } else if (track_error) {
+                // Fail closed: an unsupported or value-changing loop handle must not inherit
+                // an unrelated CBUF word from its address computation or its initial arm.
+                if (track_error) {
                     std::rethrow_exception(track_error);
                 } else {
                     throw NotImplementedException("Failed to track bindless texture constant buffer (stopped at {})",

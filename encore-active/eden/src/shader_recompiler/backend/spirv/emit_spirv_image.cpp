@@ -100,7 +100,7 @@ void DecorateNonUniform(EmitContext& ctx, Id object) {
                                 kind == NonUniformKind::StorageTexelBuffer)
                                    ? index.IsImmediate()
                                    : IsProvablyDynamicallyUniform(index);
-    if (uniform_index || !IsNonUniformSupported(ctx.profile, kind)) {
+    if (uniform_index) {
         return false;
     }
     // Never emit an undecorated OpAccessChain when the selected Vulkan
