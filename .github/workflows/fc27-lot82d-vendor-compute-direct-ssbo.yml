@@ -1,0 +1,30 @@
+name: fc27-lot82d-vendor-compute-direct-ssbo
+on:
+  workflow_dispatch:
+    inputs:
+      payload:
+        description: gzip base64 vendor diff
+        required: true
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Apply lot82d compute and F2I delta
+        env:
+          PAYLOAD: ${{ inputs.payload }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$PAYLOAD" | base64 -d | gzip -d > /tmp/lot82d.diff
+          git apply --check /tmp/lot82d.diff
+          git apply /tmp/lot82d.diff
+          git config user.name "Freebuff"
+          git config user.email "noreply@freebuff.com"
+          git add -u
+          git commit -m "Accept direct QMD compute SSBO routes and lower 8-bit F2I" -m "Accept authenticated direct QMD3 SSBO records outside the NVN slot table for compute global/atomic paths, separate static CBUF footprints for dynamic-compatible validation, skip barrier-target checks when validating Maxwell table targets, and implement F2I destination format 0 (8-bit integer)." -m "🤖 Generated with Freebuff" -m "Co-Authored-By: Freebuff <noreply@freebuff.com>"
+          git rm -q .github/workflows/fc27-lot82d-vendor-compute-direct-ssbo.yml
+          git commit -m "Remove temporary lot82d vendor workflow" -m "🤖 Generated with Freebuff" -m "Co-Authored-By: Freebuff <noreply@freebuff.com>"
+          git push origin main
