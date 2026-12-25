@@ -496,7 +496,9 @@ static inline bool IsAttributeHandle(const ConstBufferAddr& cbuf) {
 
 static inline u32 GetTextureHandleCached(Environment& env, const ConstBufferAddr& cbuf) {
     if (cbuf.index == IMMEDIATE_HANDLE_CBUF_INDEX) return cbuf.offset;
-    if (cbuf.handle_program != ~0U) return 0;
+    if (cbuf.handle_program != ~0U) {
+        throw NotImplementedException("Texture handle is unknown for a draw-time handle program");
+    }
     const HandleKey hk{cbuf.index, cbuf.offset, cbuf.shift_left, cbuf.secondary_index,
                        cbuf.secondary_offset, cbuf.secondary_shift_left, cbuf.count,
                        cbuf.has_secondary, cbuf.primary_mask, cbuf.secondary_mask, cbuf.literal_bits};
@@ -515,15 +517,21 @@ static inline u32 GetTextureHandleCached(Environment& env, const ConstBufferAddr
 
 // Cached variants of existing helpers
 static inline TextureType ReadTextureTypeCached(Environment& env, const ConstBufferAddr& cbuf) {
-    if (IsAttributeHandle(cbuf) || cbuf.handle_program != ~0U) {
+    if (IsAttributeHandle(cbuf)) {
         return TextureType::Color2D;
+    }
+    if (cbuf.handle_program != ~0U) {
+        throw NotImplementedException("Texture type is unknown for a draw-time handle program");
     }
     return env.ReadTextureType(GetTextureHandleCached(env, cbuf));
 }
 static inline TexturePixelFormat ReadTexturePixelFormatCached(Environment& env,
                                                                 const ConstBufferAddr& cbuf) {
-    if (IsAttributeHandle(cbuf) || cbuf.handle_program != ~0U) {
+    if (IsAttributeHandle(cbuf)) {
         return TexturePixelFormat::A8B8G8R8_UNORM;
+    }
+    if (cbuf.handle_program != ~0U) {
+        throw NotImplementedException("Texture pixel format is unknown for a draw-time handle program");
     }
     return env.ReadTexturePixelFormat(GetTextureHandleCached(env, cbuf));
 }
@@ -1661,6 +1669,12 @@ std::optional<ConstBufferAddr> TryGetConstBuffer(const IR::Inst* inst, Environme
     if (dynamic && dynamic->GetOpcode() == IR::Opcode::IMul32 &&
         !DecodeScaledTextureIndex(dynamic_offset))
         throw NotImplementedException("Unsupported bindless handle CBUF multiplier");
+    // A dynamic offset that is not a proved scaled descriptor index has no
+    // descriptor stride. Refuse it instead of defaulting to eight-byte
+    // elements and truncating the live byte offset in the clamp.
+    if (!DecodeScaledTextureIndex(dynamic_offset)) {
+        throw NotImplementedException("Unsupported bindless handle CBUF offset");
+    }
     auto const size_shift = DynamicDescriptorSizeShift(dynamic_offset);
     auto const sampled_limit = (std::max)(1U, (std::min)(host_info.max_per_stage_descriptor_sampled_images,
                                                          host_info.max_descriptor_set_sampled_images));
@@ -2461,8 +2475,12 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
     std::optional<u32> last_format_handle;
     bool last_is_integer{false};
     const auto is_texture_pixel_format_integer{[&](const ConstBufferAddr& cbuf_addr) {
-        if (IsAttributeHandle(cbuf_addr) || cbuf_addr.handle_program != ~0U) {
+        if (IsAttributeHandle(cbuf_addr)) {
             return false;
+        }
+        if (cbuf_addr.handle_program != ~0U) {
+            throw NotImplementedException(
+                "Texture pixel format is unknown for a draw-time handle program");
         }
         const u32 handle = GetTextureHandleCached(env, cbuf_addr);
         if (!last_format_handle || *last_format_handle != handle) {
@@ -2645,6 +2663,9 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
         flags.descriptor_index.Assign(index);
         inst->SetFlags(flags);
 
+        if (count == 0) {
+            throw NotImplementedException("Texture descriptor array has no elements");
+        }
         if (count > 1) {
             const auto insert_point{IR::Block::InstructionList::s_iterator_to(*inst)};
             IR::IREmitter ir{*texture_inst.block, insert_point};
@@ -2760,6 +2781,8 @@ void ApplySampledArrayCap(IR::Program& program, u32 cap) {
             if (index >= descs.size())
                 throw NotImplementedException("Invalid sampled descriptor index");
             if (!shrunk[index]) continue;
+            if (descs[index].count == 0)
+                throw NotImplementedException("Sampled descriptor array has no elements");
             if (descs[index].count == 1) {
                 inst.SetArg(0, IR::Value{});
             } else {

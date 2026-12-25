@@ -414,8 +414,7 @@ void CollectStorageBuffers(IR::Block& block, IR::Inst& inst, StorageInfo& info) 
     // Track the low address of the instruction
     const std::optional<LowAddrInfo> low_addr_info{TrackLowAddress(&inst)};
     if (!low_addr_info) {
-        // Failed to track the low address, use NVN fallbacks
-        return;
+        throw NotImplementedException("Storage buffer failed to track low address");
     }
     // First try to find storage buffers in the NVN address. The IR does not
     // change during collection, so repeated roots and failed reachable
@@ -441,11 +440,7 @@ void CollectStorageBuffers(IR::Block& block, IR::Inst& inst, StorageInfo& info) 
         storage_buffer =
             cached_track(nullptr, info.unbiased_tracks, info.unbiased_exhausted);
         if (!storage_buffer) {
-            // If that also fails, use NVN fallbacks
-            if (info.tracking_warnings++ < 4) {
-                LOG_WARNING(Shader, "Storage buffer failed to track, using global memory fallbacks");
-            }
-            return;
+            throw NotImplementedException("Storage buffer failed to track");
         }
         if (info.tracking_warnings++ < 4) {
             LOG_WARNING(Shader, "Storage buffer tracked without bias, index {} offset {}",
@@ -468,13 +463,13 @@ void CollectStorageBuffers(IR::Block& block, IR::Inst& inst, StorageInfo& info) 
 IR::U32 StorageOffset(IR::Block& block, IR::Inst& inst, StorageBufferAddr buffer, u32 alignment) {
     IR::IREmitter ir{block, IR::Block::InstructionList::s_iterator_to(inst)};
     IR::U32 offset;
-    if (const std::optional<LowAddrInfo> low_addr{TrackLowAddress(&inst)}) {
-        offset = low_addr->value;
-        if (low_addr->imm_offset != 0) {
-            offset = ir.IAdd(offset, ir.Imm32(low_addr->imm_offset));
-        }
-    } else {
-        offset = ir.UConvert(32, IR::U64{inst.Arg(0)});
+    const std::optional<LowAddrInfo> low_addr{TrackLowAddress(&inst)};
+    if (!low_addr) {
+        throw NotImplementedException("Storage buffer offset low address could not be tracked");
+    }
+    offset = low_addr->value;
+    if (low_addr->imm_offset != 0) {
+        offset = ir.IAdd(offset, ir.Imm32(low_addr->imm_offset));
     }
     // Subtract the least significant 32 bits from the guest offset. The result is the storage
     // buffer offset in bytes.

@@ -26,11 +26,16 @@ with tempfile.TemporaryDirectory() as temp:
 #include <cstring>
 #include <functional>
 #include <sstream>
+#include <stdexcept>
 #include <unordered_map>
 #include "video_core/textures/texture.h"
 #define LOG_ERROR(...) ((void)0)
 namespace Shader {
 """ + enum + r"""
+struct LogicError : std::runtime_error {
+    template <typename... Args>
+    explicit LogicError(const char* message, Args&&...) : std::runtime_error(message) {}
+};
 }
 """ + helpers + convert + r"""
 struct Memory {
@@ -66,6 +71,15 @@ int main() {
     mem.entry.texture_type.Assign(TextureType::Texture2D);
     entry = env.ReadTextureInfo(0x1000, 4, true, 1);
     assert(entry.raw == mem.entry.raw && ConvertTextureType(entry) == Shader::TextureType::Color2DRect);
+    // A TIC index above the header limit must not read an out-of-table descriptor.
+    bool tic_threw = false;
+    try { (void)env.ReadTextureInfo(0x1000, 4, true, 5); } catch (const std::out_of_range&) { tic_threw = true; }
+    assert(tic_threw);
+    // An unknown TextureType encoding must reject instead of defaulting to Color2D.
+    bool type_threw = false;
+    mem.entry.texture_type.Assign(static_cast<TextureType>(9));
+    try { (void)ConvertTextureType(mem.entry); } catch (const Shader::LogicError&) { type_threw = true; }
+    assert(type_threw);
     std::stringstream bytes;
     WriteNullTextureMarker(bytes);
     assert(bytes.str().size() == sizeof(u64) + sizeof(u32));

@@ -59,8 +59,12 @@ GPUVAddr StorageBufferBase(const Shader::Info& info, u32 binding, Memory& gpu_me
 template <typename Memory, typename CbufAddress>
 u32 EvaluateTextureHandle(const Shader::Info& info, u32 program, Memory& gpu_memory,
                           CbufAddress&& cbuf_address, u64 storage_alignment, u32 element = 0) {
+    // A missing or malformed program has no texture identity. Return an
+    // out-of-range raw handle instead of TIC/TSC zero, so the view and sampler
+    // tables resolve it to the NULL resources rather than an unrelated slot.
+    constexpr u32 failed_handle = ~u32{0};
     if (program >= info.handle_programs.size()) {
-        return 0U;
+        return failed_handle;
     }
     return Shader::EvaluateHandleProgram(
                info.handle_programs[program],
@@ -75,7 +79,7 @@ u32 EvaluateTextureHandle(const Shader::Info& info, u32 program, Memory& gpu_mem
                    return base != 0 ? gpu_memory.template Read<u32>(base + offset) : 0U;
                },
                element)
-        .value_or(0U);
+        .value_or(failed_handle);
 }
 
 } // namespace VideoCommon

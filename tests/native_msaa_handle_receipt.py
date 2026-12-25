@@ -6429,6 +6429,48 @@ def restore_stage_storage_budget(name, source):
         )
         if source.count(newer) == 1:
             source = source.replace(newer, older, 1)
+        # Reviewed lot82 fail-closed SSBO tracking: reverse only this delta
+        # before the exact pre-fail-closed storage-budget receipts.
+        for newer, older in (
+            ("    if (!low_addr_info) {\n"
+             "        throw NotImplementedException(\"Storage buffer failed to track low address\");\n"
+             "    }\n",
+             "    if (!low_addr_info) {\n"
+             "        // Failed to track the low address, use NVN fallbacks\n"
+             "        return;\n"
+             "    }\n"),
+            ("        if (!storage_buffer) {\n"
+             "            throw NotImplementedException(\"Storage buffer failed to track\");\n"
+             "        }\n",
+             "        if (!storage_buffer) {\n"
+             "            // If that also fails, use NVN fallbacks\n"
+             "            if (info.tracking_warnings++ < 4) {\n"
+             "                LOG_WARNING(Shader, \"Storage buffer failed to track, using global memory fallbacks\");\n"
+             "            }\n"
+             "            return;\n"
+             "        }\n"),
+            ("    const std::optional<LowAddrInfo> low_addr{TrackLowAddress(&inst)};\n"
+             "    if (!low_addr) {\n"
+             "        throw NotImplementedException(\"Storage buffer offset low address could not be tracked\");\n"
+             "    }\n"
+             "    offset = low_addr->value;\n"
+             "    if (low_addr->imm_offset != 0) {\n"
+             "        offset = ir.IAdd(offset, ir.Imm32(low_addr->imm_offset));\n"
+             "    }\n",
+             "    if (const std::optional<LowAddrInfo> low_addr{TrackLowAddress(&inst)}) {\n"
+             "        offset = low_addr->value;\n"
+             "        if (low_addr->imm_offset != 0) {\n"
+             "            offset = ir.IAdd(offset, ir.Imm32(low_addr->imm_offset));\n"
+             "        }\n"
+             "    } else {\n"
+             "        offset = ir.UConvert(32, IR::U64{inst.Arg(0)});\n"
+             "    }\n"),
+        ):
+            count = source.count(newer)
+            if count == 0:
+                continue
+            assert count == 1, (name, newer)
+            source = source.replace(newer, older, 1)
         # Reviewed lot77 diagnostic throttle: reverse only this delta before
         # the exact pre-throttle storage-budget receipts.
         for newer, older in (
