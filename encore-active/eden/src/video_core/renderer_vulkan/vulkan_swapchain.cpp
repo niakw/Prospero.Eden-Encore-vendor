@@ -7,6 +7,8 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <cstdio>
 #include <limits>
 #include <vector>
 
@@ -188,6 +190,16 @@ bool Swapchain::AcquireNextImage(u32 game_frame_presents) {
         }
     }
     if (result == VK_TIMEOUT || result == VK_NOT_READY) {
+#ifdef PS5_NATIVE
+        {
+            static std::atomic<u32> acquire_reject_trace{};
+            const u32 n = acquire_reject_trace.fetch_add(1, std::memory_order_relaxed) + 1;
+            if (n <= 8 || (n & (n - 1)) == 0)
+                std::fprintf(stderr,
+                    "EDEN_SWAPCHAIN_ACQUIRE_REJECT count=%u reason=timeout frame=%u\n",
+                    n, static_cast<unsigned>(frame_index));
+        }
+#endif
         // Failed acquisition has no valid image and must not reach scheduler.Wait.
         // Propagate to the existing present_failure + launcher recovery path.
         throw vk::Exception(VK_TIMEOUT);
@@ -214,6 +226,18 @@ bool Swapchain::AcquireNextImage(u32 game_frame_presents) {
         vk::Check(result);
         break;
     }
+#ifdef PS5_NATIVE
+    {
+        static std::atomic<u32> acquire_trace{};
+        const u32 n = acquire_trace.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (n <= 8 || (n & (n - 1)) == 0)
+            std::fprintf(stderr,
+                "EDEN_SWAPCHAIN_ACQUIRE count=%u result=%d image=%u frame=%u suboptimal=%u outdated=%u\n",
+                n, static_cast<int>(result), static_cast<unsigned>(image_index),
+                static_cast<unsigned>(frame_index), is_suboptimal ? 1u : 0u,
+                is_outdated ? 1u : 0u);
+    }
+#endif
 
     const auto wait_with_frame_pacing = [this, game_frame_presents] {
     switch (Settings::values.frame_pacing_mode.GetValue()) {
@@ -269,19 +293,46 @@ void Swapchain::Present(VkSemaphore render_semaphore) {
     // MUST still share the same mutex for Vulkan correctness.
     std::unique_lock<std::mutex> lock{scheduler.submit_mutex, std::defer_lock};
     if (device.GetGraphicsFamily() == device.GetPresentFamily()) lock.lock();
+#ifdef PS5_NATIVE
+    const auto log_present = [this](VkResult present_result) {
+        static std::atomic<u32> present_trace{};
+        const u32 n = present_trace.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (n <= 8 || (n & (n - 1)) == 0)
+            std::fprintf(stderr,
+                "EDEN_SWAPCHAIN_PRESENT count=%u result=%d image=%u frame=%u suboptimal=%u outdated=%u\n",
+                n, static_cast<int>(present_result),
+                static_cast<unsigned>(image_index), static_cast<unsigned>(frame_index),
+                is_suboptimal ? 1u : 0u, is_outdated ? 1u : 0u);
+    };
+#endif
     switch (const VkResult result = present_queue.Present(present_info)) {
     case VK_SUCCESS:
+#ifdef PS5_NATIVE
+        log_present(result);
+#endif
         break;
     case VK_SUBOPTIMAL_KHR:
+#ifdef PS5_NATIVE
+        log_present(result);
+#endif
         LOG_DEBUG(Render_Vulkan, "Suboptimal swapchain");
         break;
     case VK_ERROR_OUT_OF_DATE_KHR:
+#ifdef PS5_NATIVE
+        log_present(result);
+#endif
         is_outdated = true;
         break;
     case VK_ERROR_SURFACE_LOST_KHR:
+#ifdef PS5_NATIVE
+        log_present(result);
+#endif
         vk::Check(result);
         break;
     default:
+#ifdef PS5_NATIVE
+        log_present(result);
+#endif
         LOG_CRITICAL(Render_Vulkan, "Failed to present with error {}", string_VkResult(result));
         vk::Check(result);
         break;

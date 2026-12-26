@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <atomic>
 #include <memory>
 #include <array>
 #include <chrono>
@@ -37,6 +38,15 @@
 namespace Vulkan {
 
 namespace {
+#ifdef PS5_NATIVE
+void SchedulerDiag(std::atomic<u32>& counter, const char* line) {
+    const u32 n = counter.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n <= 8 || (n & (n - 1)) == 0) {
+        std::fprintf(stderr, "%s count=%u\n", line, n);
+    }
+    std::fflush(stderr);
+}
+#endif
 // Development GPU execution time (dev_vulkan.h gpu_time): timestamps at the start and end
 // of every scheduler command buffer, summed once the GPU has run them and printed every
 // 5 s as EDEN_GPU_TIME. Worker thread only.
@@ -385,6 +395,21 @@ void Scheduler::RealizeDeferredClear() {
         dc.depth_stencil && dc.framebuffer->DiscardsMsaaDepthStencil();
     const VkRenderPass renderpass = dc.framebuffer->RenderPassVariant(
         dc.color_clear_mask, dc.depth_stencil, color_discard_mask, depth_stencil_discard);
+#ifdef PS5_NATIVE
+    {
+        static std::atomic<u32> realize_trace{};
+        char diag[256];
+        std::snprintf(diag, sizeof(diag),
+            "EDEN_SCHED_REALIZE color_mask=%u ds=%u values=%u discard_color=%u discard_ds=%u area=%ux%u images=%u layers=%u",
+            dc.color_clear_mask, dc.depth_stencil ? 1u : 0u, count,
+            color_discard_mask, depth_stencil_discard ? 1u : 0u,
+            static_cast<unsigned>(dc.framebuffer->RenderArea().width),
+            static_cast<unsigned>(dc.framebuffer->RenderArea().height),
+            static_cast<unsigned>(dc.framebuffer->NumImages()),
+            static_cast<unsigned>(dc.framebuffer->Layers()));
+        SchedulerDiag(realize_trace, diag);
+    }
+#endif
     EndRenderPass();
     BeginRenderPassImpl(dc.framebuffer, renderpass, clear_values.data(), count);
 }
@@ -392,6 +417,16 @@ void Scheduler::RealizeDeferredClear() {
 bool Scheduler::DeferColorClear(const Framebuffer* framebuffer, u32 rt_slot,
                                 const VkClearValue& value) {
     if (IsRenderPassActive()) {
+#ifdef PS5_NATIVE
+        {
+            static std::atomic<u32> defer_active_reject{};
+            char diag[192];
+            std::snprintf(diag, sizeof(diag),
+                          "EDEN_SCHED_DEFER_REJECT reason=active_color slot=%u fb=%p",
+                          rt_slot, static_cast<const void*>(framebuffer));
+            SchedulerDiag(defer_active_reject, diag);
+        }
+#endif
         return false;
     }
     if (deferred_clear.framebuffer != nullptr && deferred_clear.framebuffer != framebuffer) {
@@ -401,11 +436,32 @@ bool Scheduler::DeferColorClear(const Framebuffer* framebuffer, u32 rt_slot,
     deferred_clear.framebuffer = framebuffer;
     deferred_clear.color_clear_mask |= 1u << rt_slot;
     deferred_clear.color_values[rt_slot] = value;
+#ifdef PS5_NATIVE
+    {
+        static std::atomic<u32> defer_color_trace{};
+        char diag[192];
+        std::snprintf(diag, sizeof(diag),
+                      "EDEN_SCHED_DEFER_COLOR slot=%u mask=%u fb=%p",
+                      rt_slot, deferred_clear.color_clear_mask,
+                      static_cast<const void*>(framebuffer));
+        SchedulerDiag(defer_color_trace, diag);
+    }
+#endif
     return true;
 }
 
 bool Scheduler::DeferDepthStencilClear(const Framebuffer* framebuffer, const VkClearValue& value) {
     if (IsRenderPassActive()) {
+#ifdef PS5_NATIVE
+        {
+            static std::atomic<u32> defer_active_ds_reject{};
+            char diag[192];
+            std::snprintf(diag, sizeof(diag),
+                          "EDEN_SCHED_DEFER_REJECT reason=active_ds fb=%p",
+                          static_cast<const void*>(framebuffer));
+            SchedulerDiag(defer_active_ds_reject, diag);
+        }
+#endif
         return false;
     }
     if (deferred_clear.framebuffer != nullptr && deferred_clear.framebuffer != framebuffer) {
@@ -415,6 +471,16 @@ bool Scheduler::DeferDepthStencilClear(const Framebuffer* framebuffer, const VkC
     deferred_clear.framebuffer = framebuffer;
     deferred_clear.depth_stencil = true;
     deferred_clear.depth_stencil_value = value;
+#ifdef PS5_NATIVE
+    {
+        static std::atomic<u32> defer_ds_trace{};
+        char diag[192];
+        std::snprintf(diag, sizeof(diag),
+                      "EDEN_SCHED_DEFER_DS fb=%p",
+                      static_cast<const void*>(framebuffer));
+        SchedulerDiag(defer_ds_trace, diag);
+    }
+#endif
     return true;
 }
 

@@ -14,6 +14,10 @@
 #include "video_core/renderer_vulkan/vk_present_manager.h"
 #include "gpu_failure.h"
 #include "performance.h"
+#ifdef PS5_NATIVE
+#include <atomic>
+#include <cstdio>
+#endif
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_swapchain.h"
 #include "video_core/vulkan_common/vulkan_device.h"
@@ -27,6 +31,15 @@ namespace {
 
 constexpr size_t MAX_FRAMES_IN_FLIGHT = 7;
 constexpr u32 MAX_PRESENT_ATTEMPTS = 3;
+#ifdef PS5_NATIVE
+void PresentDiag(std::atomic<u32>& counter, const char* line) {
+    const u32 n = counter.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n <= 8 || (n & (n - 1)) == 0) {
+        std::fprintf(stderr, "%s count=%u\n", line, n);
+    }
+    std::fflush(stderr);
+}
+#endif
 #ifdef HAS_LSFG
 static_assert(MAX_FRAMES_IN_FLIGHT <= LSFG_MAX_TARGETS);
 #endif
@@ -457,6 +470,17 @@ void PresentManager::SetImageCount() {
 }
 
 void PresentManager::DiscardFrame(Frame* frame) {
+#ifdef PS5_NATIVE
+    {
+        static std::atomic<u32> discard_trace{};
+        char diag[192];
+        std::snprintf(diag, sizeof(diag),
+                      "EDEN_SWAPCHAIN_DISCARD %dx%d presents=%u",
+                      static_cast<int>(frame->width), static_cast<int>(frame->height),
+                      static_cast<unsigned>(frame->game_frame_presents));
+        PresentDiag(discard_trace, diag);
+    }
+#endif
     static constexpr VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
     const VkSemaphore render_ready = *frame->render_ready;
     const VkSubmitInfo submit_info{
@@ -609,6 +633,25 @@ void PresentManager::CopyToSwapchainImpl(Frame* frame) {
     cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER, VK_PIPELINE_STAGE_TRANSFER_BIT, {},
                            {}, {}, pre_barriers);
 
+#ifdef PS5_NATIVE
+    {
+        static std::atomic<u32> copy_trace{};
+        const u32 n = copy_trace.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (n <= 8 || (n & (n - 1)) == 0) {
+            const bool blit_path = blit_supported &&
+                (frame->width != extent.width || frame->height != extent.height);
+            std::fprintf(stderr,
+                "EDEN_SWAPCHAIN_COPY count=%u path=%s sw=%ux%u src=%dx%d extent=%ux%u blit=%u fmt=%u\n",
+                n, blit_path ? "blit" : "copy",
+                static_cast<unsigned>(swapchain.GetWidth()),
+                static_cast<unsigned>(swapchain.GetHeight()),
+                static_cast<int>(frame->width), static_cast<int>(frame->height),
+                static_cast<unsigned>(extent.width), static_cast<unsigned>(extent.height),
+                blit_path ? 1u : 0u,
+                static_cast<unsigned>(swapchain.GetImageFormat()));
+        }
+    }
+#endif
     if (blit_supported
 #ifdef PS5_NATIVE
         && (frame->width != extent.width || frame->height != extent.height)
@@ -653,14 +696,33 @@ void PresentManager::CopyToSwapchainImpl(Frame* frame) {
     // Submit the image copy/blit to the swapchain
     {
         std::scoped_lock submit_lock{scheduler.submit_mutex};
+#ifdef PS5_NATIVE
+        const auto log_submit = [&](VkResult submit_result) {
+            static std::atomic<u32> submit_trace{};
+            const u32 n = submit_trace.fetch_add(1, std::memory_order_relaxed) + 1;
+            if (n <= 8 || (n & (n - 1)) == 0)
+                std::fprintf(stderr,
+                    "EDEN_SWAPCHAIN_SUBMIT count=%u result=%d src=%dx%d extent=%ux%u\n",
+                    n, static_cast<int>(submit_result),
+                    static_cast<int>(frame->width), static_cast<int>(frame->height),
+                    static_cast<unsigned>(extent.width),
+                    static_cast<unsigned>(extent.height));
+        };
+#endif
         switch (const VkResult result =
                     device.GetGraphicsQueue().Submit(submit_info, *frame->present_done)) {
         case VK_SUCCESS:
+#ifdef PS5_NATIVE
+            log_submit(result);
+#endif
             break;
         case VK_ERROR_DEVICE_LOST:
             device.ReportLoss();
             [[fallthrough]];
         default:
+#ifdef PS5_NATIVE
+            log_submit(result);
+#endif
             vk::Check(result);
             break;
         }
@@ -669,6 +731,17 @@ void PresentManager::CopyToSwapchainImpl(Frame* frame) {
     // CPU API return only, not proof of HDMI scanout.
     swapchain.Present(render_semaphore);
     ::Eden::FrameMetrics::OnSwapchainPresentReturned();
+#ifdef PS5_NATIVE
+    {
+        static std::atomic<u32> present_return_trace{};
+        const u32 n = present_return_trace.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (n <= 8 || (n & (n - 1)) == 0)
+            std::fprintf(stderr,
+                "EDEN_SWAPCHAIN_COPY_DONE count=%u src=%dx%d extent=%ux%u\n",
+                n, static_cast<int>(frame->width), static_cast<int>(frame->height),
+                static_cast<unsigned>(extent.width), static_cast<unsigned>(extent.height));
+    }
+#endif
 }
 
 } // namespace Vulkan

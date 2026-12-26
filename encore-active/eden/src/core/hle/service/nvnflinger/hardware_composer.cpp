@@ -7,6 +7,10 @@
 #if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
 #include <cstdio>
 #endif
+#ifdef PS5_NATIVE
+#include <atomic>
+#include <cstdio>
+#endif
 #include <algorithm>
 #include <optional>
 
@@ -45,6 +49,16 @@ s32 NormalizeSwapInterval(f32* out_speed_scale, s32 swap_interval) {
     return swap_interval;
 }
 
+#ifdef PS5_NATIVE
+void ComposerLog(std::atomic<u32>& counter, const char* line) {
+    const u32 n = counter.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n <= 8 || (n & (n - 1)) == 0) {
+        std::fprintf(stderr, "%s count=%u\n", line, n);
+    }
+    std::fflush(stderr);
+}
+#endif
+
 } // namespace
 
 HardwareComposer::HardwareComposer() = default;
@@ -71,6 +85,17 @@ u32 HardwareComposer::ComposeLocked(f32* out_speed_scale, Display& display,
                    !display.pending_removals.contains(layer->consumer_id);
         });
 
+#ifdef PS5_NATIVE
+    {
+        static std::atomic<u32> enter_trace{};
+        char diag[192];
+        std::snprintf(diag, sizeof(diag),
+                      "EDEN_COMPOSER_ENTER layers=%zu no_visible=%u frame=%llu",
+                      display.stack.layers.size(), no_visible_layers ? 1u : 0u,
+                      static_cast<unsigned long long>(m_frame_number));
+        ComposerLog(enter_trace, diag);
+    }
+#endif
 #if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
     std::fputs("EDEN_HOST_FRAME stage=composer_wait_previous_enter\n", stderr);
 #endif
@@ -80,6 +105,17 @@ u32 HardwareComposer::ComposeLocked(f32* out_speed_scale, Display& display,
     if (!nvdisp.TryWaitForComposite()) {
         return 1;
     }
+#ifdef PS5_NATIVE
+    {
+        static std::atomic<u32> ready_trace{};
+        char diag[160];
+        std::snprintf(diag, sizeof(diag),
+                      "EDEN_COMPOSER_READY layers=%zu no_visible=%u frame=%llu",
+                      display.stack.layers.size(), no_visible_layers ? 1u : 0u,
+                      static_cast<unsigned long long>(m_frame_number));
+        ComposerLog(ready_trace, diag);
+    }
+#endif
 #if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
     std::fputs("EDEN_HOST_FRAME stage=composer_wait_previous_return\n", stderr);
 #endif
@@ -126,6 +162,19 @@ u32 HardwareComposer::ComposeLocked(f32* out_speed_scale, Display& display,
         const auto result = reuse_held
             ? CacheStatus::CachedBufferReused
             : this->CacheFramebufferLocked(*layer, consumer_id);
+#ifdef PS5_NATIVE
+        {
+            static std::atomic<u32> layer_trace{};
+            char diag[224];
+            std::snprintf(diag, sizeof(diag),
+                "EDEN_COMPOSER_LAYER cid=%u status=%u reuse=%u visible=%u overlay=%u frame=%llu",
+                static_cast<unsigned>(consumer_id), static_cast<unsigned>(result),
+                reuse_held ? 1u : 0u, layer->visible ? 1u : 0u,
+                layer->is_overlay ? 1u : 0u,
+                static_cast<unsigned long long>(m_frame_number));
+            ComposerLog(layer_trace, diag);
+        }
+#endif
 
         // If we failed, skip this layer.
         if (result == CacheStatus::NoBufferAvailable) {
@@ -185,12 +234,49 @@ u32 HardwareComposer::ComposeLocked(f32* out_speed_scale, Display& display,
     }
 
     // If any new buffers were acquired, we can present.
+#ifdef PS5_NATIVE
+    {
+        static std::atomic<u32> decision_trace{};
+        char diag[192];
+        std::snprintf(diag, sizeof(diag),
+            "EDEN_COMPOSER_DECISION acquired=%u stack=%zu layers=%zu no_visible=%u frame=%llu",
+            has_acquired_buffer ? 1u : 0u, composition_stack.size(),
+            display.stack.layers.size(), no_visible_layers ? 1u : 0u,
+            static_cast<unsigned long long>(m_frame_number));
+        ComposerLog(decision_trace, diag);
+    }
+#endif
     if (has_acquired_buffer && !composition_stack.empty()) {
         // Sort back-to-front: lower z first, higher z last so top-most draws last (on top).
         std::stable_sort(composition_stack.begin(), composition_stack.end(),
                          [&](const HwcLayer& l, const HwcLayer& r) { return l.z_index < r.z_index; });
 
         // Composite.
+#ifdef PS5_NATIVE
+        {
+            static std::atomic<u32> submit_trace{};
+            const u32 n = submit_trace.fetch_add(1, std::memory_order_relaxed) + 1;
+            if (n <= 8 || (n & (n - 1)) == 0) {
+                std::fprintf(stderr, "EDEN_COMPOSER_SUBMIT count=%u layers=%zu frame=%llu\n",
+                             n, composition_stack.size(),
+                             static_cast<unsigned long long>(m_frame_number));
+                const size_t limit = (std::min)(composition_stack.size(), size_t{8});
+                for (size_t i = 0; i < limit; ++i) {
+                    const auto& hwc = composition_stack[i];
+                    std::fprintf(stderr,
+                        "EDEN_COMPOSER_HWC count=%u idx=%zu handle=%llu off=%llu %lldx%lld stride=%lld fmt=%u z=%d blend=%u fence_num=%u\n",
+                        n, i, static_cast<unsigned long long>(hwc.buffer_handle),
+                        static_cast<unsigned long long>(hwc.offset),
+                        static_cast<long long>(hwc.width), static_cast<long long>(hwc.height),
+                        static_cast<long long>(hwc.stride),
+                        static_cast<unsigned>(hwc.format),
+                        static_cast<int>(hwc.z_index),
+                        static_cast<unsigned>(hwc.blending),
+                        static_cast<unsigned>(hwc.acquire_fence.num_fences));
+                }
+            }
+        }
+#endif
 #if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
         std::fputs("EDEN_HOST_FRAME stage=composer_submit_enter\n", stderr);
 #endif

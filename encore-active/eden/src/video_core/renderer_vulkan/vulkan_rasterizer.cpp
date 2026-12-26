@@ -348,6 +348,15 @@ u32 RequestedNativeMsaaSamples() {
     return 0;
 #endif
 }
+#ifdef PS5_NATIVE
+void R08DrawDiag(std::atomic<u32>& counter, const char* line) {
+    const u32 n = counter.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n <= 8 || (n & (n - 1)) == 0) {
+        std::fprintf(stderr, "%s count=%u\n", line, n);
+    }
+    std::fflush(stderr);
+}
+#endif
 bool SyncProbeActive() {
     static unsigned poll = 0;
     static bool active = false;
@@ -372,6 +381,27 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, std::optional<u32> mesh_grou
     SCOPE_EXIT {
         gpu.TickWork();
     };
+#ifdef PS5_NATIVE
+    struct DrawDiagState {
+        u32 stage{};
+        u32 pipeline_present{};
+        bool dispatched{};
+    };
+    DrawDiagState draw_diag{};
+    SCOPE_EXIT {
+        if (!draw_diag.dispatched) {
+            static std::atomic<u32> drop_trace{};
+            char line[224];
+            std::snprintf(line, sizeof(line),
+                "EDEN_R08_DRAW_DROP stage=%u pipeline=%u indexed=%u mesh=%u mesh_count=%u",
+                static_cast<unsigned>(draw_diag.stage),
+                static_cast<unsigned>(draw_diag.pipeline_present),
+                is_indexed ? 1u : 0u, mesh_draw ? 1u : 0u,
+                mesh_group_count ? static_cast<unsigned>(*mesh_group_count) : 0u);
+            R08DrawDiag(drop_trace, line);
+        }
+    };
+#endif
     if (::Eden::Performance::detailed_gpu_profile.load(std::memory_order_relaxed))
         ::Eden::Performance::rasterizer_draw.calls.fetch_add(1, std::memory_order_relaxed);
     FlushWork();
@@ -560,6 +590,10 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, std::optional<u32> mesh_grou
         }
     }
 #endif
+#ifdef PS5_NATIVE
+    draw_diag.stage = 1;
+    draw_diag.pipeline_present = pipeline ? 1u : 0u;
+#endif
     // Validate the actual selected stage, not the legacy primitive topology.
     // A workgroup count beyond the host limit cannot simply be split: each
     // vkCmdDrawMeshTasksEXT resets WorkGroupID, changing guest shader semantics.
@@ -576,6 +610,9 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, std::optional<u32> mesh_grou
         }
         ::Eden::Performance::RecordGraphicsDrawDrop(
             ::Eden::Performance::GraphicsDrawDrop::ConfigureRejected);
+#ifdef PS5_NATIVE
+        draw_diag.stage = 2;
+#endif
         return false;
     };
     if (!validate_mesh_pipeline()) return;
@@ -653,6 +690,9 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, std::optional<u32> mesh_grou
         }
     };
     prepare_attribute_handles();
+#ifdef PS5_NATIVE
+    draw_diag.stage = 3;
+#endif
     bool pipeline_ok = pipeline->Configure(is_indexed);
     if (!pipeline_ok && pipeline->UsesForcedMsaaShadow()) {
         // The shader may read/store its destination or the texture cache
@@ -690,6 +730,18 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, std::optional<u32> mesh_grou
     query_cache.NotifySegment(true);
     HandleTransformFeedback();
     query_cache.CounterEnable(VideoCommon::QueryType::ZPassPixelCount64, maxwell3d->regs.zpass_pixel_count_enable);
+#ifdef PS5_NATIVE
+    draw_diag.dispatched = true;
+    {
+        static std::atomic<u32> draw_ok_trace{};
+        char line[192];
+        std::snprintf(line, sizeof(line),
+            "EDEN_R08_DRAW_OK indexed=%u mesh=%u mesh_count=%u",
+            is_indexed ? 1u : 0u, mesh_draw ? 1u : 0u,
+            mesh_group_count ? static_cast<unsigned>(*mesh_group_count) : 0u);
+        R08DrawDiag(draw_ok_trace, line);
+    }
+#endif
     draw_func();
     draw_phase.Stop();
 }
@@ -1045,9 +1097,32 @@ void RasterizerVulkan::DrawIndirect() {
     const auto topology = maxwell3d->draw_manager.draw_state.topology;
     if (topology == Maxwell::PrimitiveTopology::Quads ||
         topology == Maxwell::PrimitiveTopology::QuadStrip) {
+#ifdef PS5_NATIVE
+        {
+            static std::atomic<u32> indirect_topology_drop{};
+            char diag[192];
+            std::snprintf(diag, sizeof(diag),
+                "EDEN_R08_INDIRECT_DROP reason=topology topology=%u",
+                static_cast<unsigned>(topology));
+            R08DrawDiag(indirect_topology_drop, diag);
+        }
+#endif
         return;
     }
     const auto& params = maxwell3d->draw_manager.indirect_state;
+#ifdef PS5_NATIVE
+    {
+        static std::atomic<u32> indirect_trace{};
+        char diag[256];
+        std::snprintf(diag, sizeof(diag),
+            "EDEN_R08_INDIRECT_ENTER indexed=%u count=%u byte_count=%u stride=%llu max=%llu",
+            params.is_indexed ? 1u : 0u, params.include_count ? 1u : 0u,
+            params.is_byte_count ? 1u : 0u,
+            static_cast<unsigned long long>(params.stride),
+            static_cast<unsigned long long>(params.max_draw_counts));
+        R08DrawDiag(indirect_trace, diag);
+    }
+#endif
     // Reject invalid driver-owned indirect arguments before any guest cache
     // acquisition or GPU submission. Preserve OpenGL's separate contract.
     // Unlike vkCmdDrawIndirect with drawCount <= 1, the Count variants
@@ -1063,6 +1138,19 @@ void RasterizerVulkan::DrawIndirect() {
          (params.stride < count_stride_min || (params.stride % sizeof(u32)) != 0)) ||
         (!params.is_byte_count &&
          params.max_draw_counts > device.GetPhysical().GetProperties().limits.maxDrawIndirectCount)) {
+#ifdef PS5_NATIVE
+        {
+            static std::atomic<u32> indirect_args_drop{};
+            char diag[256];
+            std::snprintf(diag, sizeof(diag),
+                "EDEN_R08_INDIRECT_DROP reason=args indexed=%u count=%u byte_count=%u stride=%llu max=%llu",
+                params.is_indexed ? 1u : 0u, params.include_count ? 1u : 0u,
+                params.is_byte_count ? 1u : 0u,
+                static_cast<unsigned long long>(params.stride),
+                static_cast<unsigned long long>(params.max_draw_counts));
+            R08DrawDiag(indirect_args_drop, diag);
+        }
+#endif
         return;
     }
     buffer_cache.SetDrawIndirect(&params);
@@ -1080,6 +1168,17 @@ void RasterizerVulkan::DrawIndirect() {
         // no CPU snapshot may override newer commands produced by the GPU.
         const auto [buffer_obj, offset] = buffer_cache.GetDrawIndirectGpuBuffer();
         if (buffer_obj == VK_NULL_HANDLE) {
+#ifdef PS5_NATIVE
+            {
+                static std::atomic<u32> indirect_null_buffer{};
+                char diag[192];
+                std::snprintf(diag, sizeof(diag),
+                    "EDEN_R08_INDIRECT_DROP reason=null_buffer indexed=%u offset=%llu",
+                    params.is_indexed ? 1u : 0u,
+                    static_cast<unsigned long long>(offset));
+                R08DrawDiag(indirect_null_buffer, diag);
+            }
+#endif
             return;
         }
         if (params.is_byte_count) {
@@ -1101,6 +1200,17 @@ void RasterizerVulkan::DrawIndirect() {
             const auto& draw_buffer = count.first;
             const auto& offset_base = count.second;
             if (!draw_buffer) {
+#ifdef PS5_NATIVE
+                {
+                    static std::atomic<u32> indirect_null_count_buffer{};
+                    char diag[192];
+                    std::snprintf(diag, sizeof(diag),
+                        "EDEN_R08_INDIRECT_DROP reason=null_count_buffer indexed=%u offset_base=%llu",
+                        params.is_indexed ? 1u : 0u,
+                        static_cast<unsigned long long>(offset_base));
+                    R08DrawDiag(indirect_null_count_buffer, diag);
+                }
+#endif
                 return;
             }
             scheduler.Record([draw_buffer_obj = draw_buffer->Handle(),
@@ -1289,6 +1399,20 @@ void RasterizerVulkan::ClearFramebuffer(Tegra::Engines::Maxwell3D::Regs& regs, u
     const u32 framebuffer_layers = framebuffer->Layers();
     const u32 clear_base_layer = regs.clear_surface.layer;
     if (layer_count == 0 || clear_base_layer >= framebuffer_layers) {
+#ifdef PS5_NATIVE
+        {
+            static std::atomic<u32> range_drop{};
+            char diag[224];
+            std::snprintf(diag, sizeof(diag),
+                "EDEN_R08_CLEAR_SKIP reason=range use=%u/%u/%u layer_count=%u base=%u fb_layers=%u %ux%u",
+                use_color ? 1u : 0u, use_depth ? 1u : 0u, use_stencil ? 1u : 0u,
+                static_cast<unsigned>(layer_count), static_cast<unsigned>(clear_base_layer),
+                static_cast<unsigned>(framebuffer_layers),
+                static_cast<unsigned>(render_area.width),
+                static_cast<unsigned>(render_area.height));
+            R08DrawDiag(range_drop, diag);
+        }
+#endif
         return;
     }
     const u32 clear_layer_count =
@@ -1363,6 +1487,23 @@ void RasterizerVulkan::ClearFramebuffer(Tegra::Engines::Maxwell3D::Regs& regs, u
         return rect.extent.width != 0 && rect.extent.height != 0;
     };
     if (!clamp_rect_to_render_area(clear_rect.rect)) {
+#ifdef PS5_NATIVE
+        {
+            static std::atomic<u32> rect_drop{};
+            char diag[256];
+            std::snprintf(diag, sizeof(diag),
+                "EDEN_R08_CLEAR_SKIP reason=rect use=%u/%u/%u rect=%d,%d %ux%u area=%ux%u base=%u count=%u",
+                use_color ? 1u : 0u, use_depth ? 1u : 0u, use_stencil ? 1u : 0u,
+                clear_rect.rect.offset.x, clear_rect.rect.offset.y,
+                static_cast<unsigned>(clear_rect.rect.extent.width),
+                static_cast<unsigned>(clear_rect.rect.extent.height),
+                static_cast<unsigned>(render_area.width),
+                static_cast<unsigned>(render_area.height),
+                static_cast<unsigned>(clear_base_layer),
+                static_cast<unsigned>(clear_layer_count));
+            R08DrawDiag(rect_drop, diag);
+        }
+#endif
         return;
     }
 
@@ -1374,6 +1515,34 @@ void RasterizerVulkan::ClearFramebuffer(Tegra::Engines::Maxwell3D::Regs& regs, u
                                  clear_covers_all_layers &&
                                  !scheduler.IsRenderPassActive() &&
                                  (!use_color || color_full_channels) && ds_deferrable;
+#ifdef PS5_NATIVE
+    {
+        static std::atomic<u32> decision_trace{};
+        char diag[384];
+        std::snprintf(diag, sizeof(diag),
+            "EDEN_R08_CLEAR_DECISION use=%u/%u/%u mask=%u%u%u%u full=%u aspect=%u defer=%u base=%u count=%u fb_layers=%u area=%ux%u rect=%d,%d %ux%u covers=%u layers_all=%u rp_active=%u zpass=%u scissor=%u ds_ok=%u",
+            use_color ? 1u : 0u, use_depth ? 1u : 0u, use_stencil ? 1u : 0u,
+            regs.clear_surface.R ? 1u : 0u, regs.clear_surface.G ? 1u : 0u,
+            regs.clear_surface.B ? 1u : 0u, regs.clear_surface.A ? 1u : 0u,
+            color_full_channels ? 1u : 0u,
+            (use_color && framebuffer->HasAspectColorBit(regs.clear_surface.RT)) ? 1u : 0u,
+            can_defer_clear ? 1u : 0u, static_cast<unsigned>(clear_base_layer),
+            static_cast<unsigned>(clear_layer_count),
+            static_cast<unsigned>(framebuffer_layers),
+            static_cast<unsigned>(render_area.width),
+            static_cast<unsigned>(render_area.height),
+            clear_rect.rect.offset.x, clear_rect.rect.offset.y,
+            static_cast<unsigned>(clear_rect.rect.extent.width),
+            static_cast<unsigned>(clear_rect.rect.extent.height),
+            clear_covers_render_area ? 1u : 0u,
+            clear_covers_all_layers ? 1u : 0u,
+            scheduler.IsRenderPassActive() ? 1u : 0u,
+            regs.zpass_pixel_count_enable ? 1u : 0u,
+            regs.clear_control.use_scissor ? 1u : 0u,
+            ds_deferrable ? 1u : 0u);
+        R08DrawDiag(decision_trace, diag);
+    }
+#endif
     if (!can_defer_clear) {
         scheduler.RequestRenderpass(framebuffer);
     }
@@ -1473,6 +1642,18 @@ void RasterizerVulkan::ClearFramebuffer(Tegra::Engines::Maxwell3D::Regs& regs, u
         aspect_flags |= VK_IMAGE_ASPECT_STENCIL_BIT;
     }
     if (aspect_flags == 0) {
+#ifdef PS5_NATIVE
+        {
+            static std::atomic<u32> aspect_drop{};
+            char diag[192];
+            std::snprintf(diag, sizeof(diag),
+                "EDEN_R08_CLEAR_SKIP reason=aspect use=%u/%u/%u depth_bit=%u stencil_bit=%u",
+                use_color ? 1u : 0u, use_depth ? 1u : 0u, use_stencil ? 1u : 0u,
+                framebuffer->HasAspectDepthBit() ? 1u : 0u,
+                framebuffer->HasAspectStencilBit() ? 1u : 0u);
+            R08DrawDiag(aspect_drop, diag);
+        }
+#endif
         return;
     }
 

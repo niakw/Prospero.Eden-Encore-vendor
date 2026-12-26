@@ -11,6 +11,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdio>
 #include <list>
 #include <memory>
 #include <mutex>
@@ -412,13 +413,44 @@ struct GPU::Impl {
     // never execute RendererVulkan::Composite on the signaling thread.
     void CompositeOnOwner(const VideoCommon::DueComposites::Layers& layers,
                           const std::shared_ptr<std::atomic_bool>& submitted) {
+#ifdef PS5_NATIVE
+        {
+            static std::atomic<u32> owner_enter{};
+            const u32 n = owner_enter.fetch_add(1, std::memory_order_relaxed) + 1;
+            if (n <= 8 || (n & (n - 1)) == 0)
+                std::fprintf(stderr,
+                    "EDEN_NATIVE_COMPOSITE_OWNER count=%u layers=%zu worker=%u shutdown=%u\n",
+                    n, layers.size(),
+                    VideoCommon::GPUThread::IsWorkerThread() ? 1u : 0u,
+                    shutting_down.load(std::memory_order_acquire) ? 1u : 0u);
+        }
+#endif
         if (shutting_down.load(std::memory_order_acquire)) return;
         const auto composite = [this](const VideoCommon::DueComposites::Layers& ready) {
+#ifdef PS5_NATIVE
+            {
+                static std::atomic<u32> owner_run{};
+                const u32 n = owner_run.fetch_add(1, std::memory_order_relaxed) + 1;
+                if (n <= 8 || (n & (n - 1)) == 0)
+                    std::fprintf(stderr,
+                        "EDEN_NATIVE_COMPOSITE_RUN count=%u layers=%zu\n",
+                        n, ready.size());
+            }
+#endif
             renderer->Composite(ready);
         };
         due_composites.Reached(
             layers, VideoCommon::GPUThread::IsWorkerThread(), composite,
             [this, composite] {
+#ifdef PS5_NATIVE
+                {
+                    static std::atomic<u32> owner_defer{};
+                    const u32 n = owner_defer.fetch_add(1, std::memory_order_relaxed) + 1;
+                    if (n <= 8 || (n & (n - 1)) == 0)
+                        std::fprintf(stderr,
+                            "EDEN_NATIVE_COMPOSITE_DEFER count=%u\n", n);
+                }
+#endif
                 if (shutting_down.load(std::memory_order_acquire)) return;
                 (void)RequestSyncOperation([this, composite] {
                     due_composites.Run(composite);
@@ -484,6 +516,23 @@ struct GPU::Impl {
     void RequestComposite(std::vector<Tegra::FramebufferConfig>&& layers, std::vector<Service::Nvidia::NvFence>&& fences) {
         const auto submitted = std::make_shared<std::atomic_bool>(false);
         const size_t num_fences{fences.size()};
+#ifdef PS5_NATIVE
+        {
+            static std::atomic<u32> request_trace{};
+            const u32 n = request_trace.fetch_add(1, std::memory_order_relaxed) + 1;
+            if (n <= 8 || (n & (n - 1)) == 0) {
+                std::fprintf(stderr,
+                    "EDEN_NATIVE_COMPOSITE_REQUEST count=%u layers=%zu fences=%zu\n",
+                    n, layers.size(), num_fences);
+                const size_t fence_limit = (std::min)(num_fences, size_t{8});
+                for (size_t i = 0; i < fence_limit; ++i)
+                    std::fprintf(stderr,
+                        "EDEN_NATIVE_COMPOSITE_FENCE count=%u idx=%zu id=%d value=%u\n",
+                        n, i, static_cast<int>(fences[i].id),
+                        static_cast<unsigned>(fences[i].value));
+            }
+        }
+#endif
         size_t current_request_counter{};
         if (num_fences != 0) {
             std::unique_lock<std::mutex> lk(request_swap_mutex);
@@ -524,6 +573,17 @@ struct GPU::Impl {
                             // only now may a nonblocking VSync drop the handle.
                             callback_returned->store(true, std::memory_order_release);
                         });
+#ifdef PS5_NATIVE
+                    {
+                        static std::atomic<u32> fence_register{};
+                        const u32 n = fence_register.fetch_add(1, std::memory_order_relaxed) + 1;
+                        if (n <= 8 || (n & (n - 1)) == 0)
+                            std::fprintf(stderr,
+                                "EDEN_NATIVE_COMPOSITE_REG count=%u idx=%zu id=%d handle=%llu\n",
+                                n, i, static_cast<int>(id),
+                                static_cast<unsigned long long>(handle));
+                    }
+#endif
                     TrackCompositeGuestAction(syncpoint_manager, id, handle, submitted,
                                               callback_returned);
                 }
@@ -546,6 +606,18 @@ struct GPU::Impl {
             return true;
         }
         if (CurrentSyncRequestFence() < fence) {
+#ifdef PS5_NATIVE
+            {
+                static std::atomic<u32> wait_fence_trace{};
+                const u32 n = wait_fence_trace.fetch_add(1, std::memory_order_relaxed) + 1;
+                if (n <= 8 || (n & (n - 1)) == 0)
+                    std::fprintf(stderr,
+                        "EDEN_NATIVE_COMPOSITE_WAIT count=%u reason=fence current=%llu fence=%llu\n",
+                        n,
+                        static_cast<unsigned long long>(CurrentSyncRequestFence()),
+                        static_cast<unsigned long long>(fence));
+            }
+#endif
             return false;
         }
         // Already completed; retain WaitForSyncOperation's native failure
@@ -556,11 +628,37 @@ struct GPU::Impl {
         if (!pending_composite_completion ||
             !pending_composite_completion->load(std::memory_order_acquire) ||
             !renderer->IsCompositeGpuComplete()) {
+#ifdef PS5_NATIVE
+            {
+                static std::atomic<u32> wait_completion_trace{};
+                const u32 n = wait_completion_trace.fetch_add(1, std::memory_order_relaxed) + 1;
+                if (n <= 8 || (n & (n - 1)) == 0) {
+                    const bool has_completion = pending_composite_completion != nullptr;
+                    const bool submitted = has_completion &&
+                        pending_composite_completion->load(std::memory_order_acquire);
+                    const bool gpu_complete = renderer->IsCompositeGpuComplete();
+                    std::fprintf(stderr,
+                        "EDEN_NATIVE_COMPOSITE_WAIT count=%u reason=completion has=%u submitted=%u gpu_complete=%u fence=%llu\n",
+                        n, has_completion ? 1u : 0u, submitted ? 1u : 0u,
+                        gpu_complete ? 1u : 0u, static_cast<unsigned long long>(fence));
+                }
+            }
+#endif
             return false;
         }
         pending_composite_completion.reset();
         pending_composite_fence = 0;
         PruneCompletedCompositeGuestActions();
+#ifdef PS5_NATIVE
+        {
+            static std::atomic<u32> wait_done_trace{};
+            const u32 n = wait_done_trace.fetch_add(1, std::memory_order_relaxed) + 1;
+            if (n <= 8 || (n & (n - 1)) == 0)
+                std::fprintf(stderr,
+                    "EDEN_NATIVE_COMPOSITE_DONE count=%u fence=%llu\n",
+                    n, static_cast<unsigned long long>(fence));
+        }
+#endif
         return true;
     }
 

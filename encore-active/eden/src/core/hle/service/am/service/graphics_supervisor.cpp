@@ -1729,6 +1729,19 @@ private:
                         // through BufferQueue -> NVDisp -> the renderer.
                         const bool supported_present_format =
                             pref[6] == 1 || pref[6] == 4 || pref[6] == 5;
+#ifdef PS5_NATIVE
+                        {
+                            static std::atomic<u32> present_img{};
+                            const auto n = present_img.fetch_add(1, std::memory_order_relaxed) + 1;
+                            if (n <= 8 || (n & (n - 1)) == 0)
+                                std::fprintf(stderr,
+                                    "EDEN_NS2_PRESENT_IMG count=%u slot=%u p5=%u %ux%u out=%ux%u pref4=%u pref6=%u flags=%08X fmt_ok=%u p23=%08X p24=%08X p25=%08X\n",
+                                    n, slot, p[5], width, height, outw, outh,
+                                    pref[4], pref[6], present_flags,
+                                    supported_present_format ? 1u : 0u,
+                                    p[23], p[24], p[25]);
+                        }
+#endif
                         if(p[6]==0&&
                             (present_flags&~PresentFlipVFlag)==PresentBaseFlags&&
                             pref[4]==7&&supported_present_format&&
@@ -1796,6 +1809,17 @@ private:
                                         if(connected)producer->Disconnect(android::NativeWindowApi::Egl);
                                     }
                                 }else result=ResultSuccess;
+#ifdef PS5_NATIVE
+                                if (!result.IsSuccess()) {
+                                    static std::atomic<u32> producer_reject{};
+                                    const auto n = producer_reject.fetch_add(1, std::memory_order_relaxed) + 1;
+                                    if (n <= 8 || (n & (n - 1)) == 0)
+                                        std::fprintf(stderr,
+                                            "EDEN_NS2_PRESENT_REJECT count=%u reason=producer slot=%u result=%08X producer=%u\n",
+                                            n, slot, static_cast<unsigned>(result.raw),
+                                            c->producer ? 1u : 0u);
+                                }
+#endif
                                 // Release polling must be ready BEFORE
                                 // QueueBuffer publishes its producer slot.
                                 // If CreateEvent/Schedule throws afterwards,
@@ -1864,6 +1888,19 @@ private:
                                     // unbacked guest image to the compositor.
                                     if (!graphic.HasValidNvMapBacking()) {
                                         result=Kernel::ResultInvalidState;
+#ifdef PS5_NATIVE
+                                        {
+                                            static std::atomic<u32> nvmap_reject{};
+                                            const auto n = nvmap_reject.fetch_add(1, std::memory_order_relaxed) + 1;
+                                            if (n <= 8 || (n & (n - 1)) == 0)
+                                                std::fprintf(stderr,
+                                                    "EDEN_NS2_PRESENT_REJECT count=%u reason=nvmap slot=%u p5=%u pref5=%u pref6=%u %ux%u out=%ux%u buffer_id=%llu offset=%llu\n",
+                                                    n, slot, p[5], pref[5], pref[6], width, height,
+                                                    outw, outh,
+                                                    static_cast<unsigned long long>(img->buffer_id),
+                                                    static_cast<unsigned long long>(img->offset));
+                                        }
+#endif
                                     } else {
                                     std::shared_ptr<android::GraphicBuffer> buffer(std::move(storage), &graphic);
                                     s32 idx{};result=Kernel::ResultOutOfResource;
@@ -1913,6 +1950,21 @@ private:
                                             c->previous_present_fence_id = fence;
                                             c->previous_present_fence_value =
                                                 fence == ~u32{0} ? 0 : p[24];
+#ifdef PS5_NATIVE
+                                            {
+                                                static std::atomic<u32> present_accept{};
+                                                const auto n = present_accept.fetch_add(1, std::memory_order_relaxed) + 1;
+                                                if (n <= 8 || (n & (n - 1)) == 0)
+                                                    std::fprintf(stderr,
+                                                        "EDEN_NS2_PRESENT_ACCEPT count=%u slot=%u idx=%d p5=%u %ux%u out=%ux%u pf=%u stride=%d pref5=%u fence=%u flags=%08X transform=%08X buffer_id=%llu offset=%llu\n",
+                                                        n, slot, idx, p[5], width, height, outw, outh,
+                                                        pref[6], native->stride, pref[5], fence,
+                                                        present_flags,
+                                                        static_cast<unsigned>(input.transform),
+                                                        static_cast<unsigned long long>(img->buffer_id),
+                                                        static_cast<unsigned long long>(img->offset));
+                                            }
+#endif
                                         }else{
 #if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
                                             std::fputs("EDEN_HOST_FRAME stage=vi2_queue_rejected\n", stderr);
@@ -1928,13 +1980,43 @@ private:
                                                 c->producer->CancelBuffer(idx,input.fence);
                                             }
                                             result=Kernel::ResultInvalidState;
+#ifdef PS5_NATIVE
+                                            {
+                                                static std::atomic<u32> queue_reject{};
+                                                const auto n = queue_reject.fetch_add(1, std::memory_order_relaxed) + 1;
+                                                if (n <= 8 || (n & (n - 1)) == 0)
+                                                    std::fprintf(stderr,
+                                                        "EDEN_NS2_PRESENT_REJECT count=%u reason=queue slot=%u idx=%d p5=%u pf=%u\n",
+                                                        n, slot, idx, p[5], pref[6]);
+                                            }
+#endif
                                         }
                                     }else if(attached==android::Status::WouldBlock){
                                         // A busy native producer is transient, not a
                                         // failed NVMap allocation. No slot was attached.
                                         result=Kernel::ResultBusy;
+#ifdef PS5_NATIVE
+                                        {
+                                            static std::atomic<u32> attach_busy_reject{};
+                                            const auto n = attach_busy_reject.fetch_add(1, std::memory_order_relaxed) + 1;
+                                            if (n <= 8 || (n & (n - 1)) == 0)
+                                                std::fprintf(stderr,
+                                                    "EDEN_NS2_PRESENT_REJECT count=%u reason=attach_busy slot=%u result=%08X\n",
+                                                    n, slot, static_cast<unsigned>(result.raw));
+                                        }
+#endif
                                     }else{
                                         result=Kernel::ResultInvalidState;
+#ifdef PS5_NATIVE
+                                        {
+                                            static std::atomic<u32> attach_reject{};
+                                            const auto n = attach_reject.fetch_add(1, std::memory_order_relaxed) + 1;
+                                            if (n <= 8 || (n & (n - 1)) == 0)
+                                                std::fprintf(stderr,
+                                                    "EDEN_NS2_PRESENT_REJECT count=%u reason=attach slot=%u status=%u\n",
+                                                    n, slot, static_cast<unsigned>(attached));
+                                        }
+#endif
                                     }
                                     }
                                 }
@@ -1945,6 +2027,17 @@ private:
                 mask=c->available;
             }
         }
+#ifdef PS5_NATIVE
+        if (!result.IsSuccess()) {
+            static std::atomic<u32> present_rejects{};
+            const auto n = present_rejects.fetch_add(1, std::memory_order_relaxed) + 1;
+            if (n <= 8 || (n & (n - 1)) == 0)
+                std::fprintf(stderr,
+                    "EDEN_NS2_PRESENT_REJECT count=%u result=%08X cmd=%08X,%08X p4=%08X p5=%08X p6=%08X p7=%08X p8=%08X\n",
+                    n, static_cast<unsigned>(result.raw), p[0], p[1], p[4], p[5],
+                    p[6], p[7], p[8]);
+        }
+#endif
         IPC::ResponseBuilder rb{ctx,8};rb.Push(result.raw);rb.Push(mask);
         for(const u32 word:dependency)rb.Push(word);
     }

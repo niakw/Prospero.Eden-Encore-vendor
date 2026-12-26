@@ -7,6 +7,10 @@
 #if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
 #include <cstdio>
 #endif
+#ifdef PS5_NATIVE
+#include <atomic>
+#include <cstdio>
+#endif
 #include <algorithm>
 #include <limits>
 
@@ -41,6 +45,16 @@ Tegra::BlendMode ConvertBlending(Service::Nvnflinger::LayerBlending blending) {
     }
 }
 
+#ifdef PS5_NATIVE
+void NvdispLog(std::atomic<u32>& counter, const char* line) {
+    const u32 n = counter.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n <= 8 || (n & (n - 1)) == 0) {
+        std::fprintf(stderr, "%s count=%u\n", line, n);
+    }
+    std::fflush(stderr);
+}
+#endif
+
 } // namespace
 
 nvdisp_disp0::nvdisp_disp0(Core::System& system_, NvCore::Container& core)
@@ -73,6 +87,15 @@ void nvdisp_disp0::Composite(std::span<const Nvnflinger::HwcLayer> sorted_layers
     std::vector<Service::Nvidia::NvFence> output_fences;
     output_layers.reserve(sorted_layers.size());
     output_fences.reserve(sorted_layers.size());
+#ifdef PS5_NATIVE
+    {
+        static std::atomic<u32> composite_enter{};
+        char diag[192];
+        std::snprintf(diag, sizeof(diag),
+                      "EDEN_NVDISP_COMPOSITE_ENTER layers=%zu", sorted_layers.size());
+        NvdispLog(composite_enter, diag);
+    }
+#endif
 
     for (auto& layer : sorted_layers) {
         // A guest fence can have a nonnegative ID outside Host1x's legacy
@@ -85,6 +108,22 @@ void nvdisp_disp0::Composite(std::span<const Nvnflinger::HwcLayer> sorted_layers
         const auto& acquire = layer.acquire_fence;
         const size_t num_fences = static_cast<size_t>(acquire.num_fences);
         if (num_fences > acquire.fences.size()) {
+#ifdef PS5_NATIVE
+            {
+                static std::atomic<u32> fence_count_reject{};
+                char diag[256];
+                std::snprintf(diag, sizeof(diag),
+                    "EDEN_NVDISP_REJECT reason=fence_count num=%zu max=%zu handle=%llu fmt=%u %lldx%lld stride=%lld off=%llu",
+                    num_fences, acquire.fences.size(),
+                    static_cast<unsigned long long>(layer.buffer_handle),
+                    static_cast<unsigned>(layer.format),
+                    static_cast<long long>(layer.width),
+                    static_cast<long long>(layer.height),
+                    static_cast<long long>(layer.stride),
+                    static_cast<unsigned long long>(layer.offset));
+                NvdispLog(fence_count_reject, diag);
+            }
+#endif
             continue;
         }
         const size_t first_fence = output_fences.size();
@@ -96,6 +135,18 @@ void nvdisp_disp0::Composite(std::span<const Nvnflinger::HwcLayer> sorted_layers
             }
             if (static_cast<u32>(fence.id) >=
                 Tegra::Host1x::SyncpointManager::NUM_MAX_SYNCPOINTS) {
+#ifdef PS5_NATIVE
+                {
+                    static std::atomic<u32> fence_id_reject{};
+                    char diag[224];
+                    std::snprintf(diag, sizeof(diag),
+                        "EDEN_NVDISP_REJECT reason=fence_id id=%d num=%zu handle=%llu fmt=%u",
+                        fence.id, num_fences,
+                        static_cast<unsigned long long>(layer.buffer_handle),
+                        static_cast<unsigned>(layer.format));
+                    NvdispLog(fence_id_reject, diag);
+                }
+#endif
                 invalid_fence = true;
                 break;
             }
@@ -116,8 +167,24 @@ void nvdisp_disp0::Composite(std::span<const Nvnflinger::HwcLayer> sorted_layers
         const auto handle = nvmap.GetHandle(layer.buffer_handle);
         u64 buffer_address{};
         NvCore::SessionId session_id{};
+#ifdef PS5_NATIVE
+        bool diag_has_handle = false;
+        bool diag_allocated = false;
+        bool diag_native_retired = false;
+        u64 diag_pins = 0;
+        u64 diag_size = 0;
+        u64 diag_daddr = 0;
+#endif
         if (handle) {
             std::scoped_lock lock{handle->mutex};
+#ifdef PS5_NATIVE
+            diag_has_handle = true;
+            diag_allocated = handle->allocated;
+            diag_native_retired = handle->native_retired;
+            diag_pins = static_cast<u64>(handle->pins);
+            diag_size = handle->size;
+            diag_daddr = handle->d_address;
+#endif
             // An unpinned NVMap SMMU address can remain nonzero in the
             // eviction queue, but its mapping is reclaimable by any new
             // pin. Never submit that stale address to async presentation.
@@ -130,6 +197,26 @@ void nvdisp_disp0::Composite(std::span<const Nvnflinger::HwcLayer> sorted_layers
             }
         }
         if (!buffer_address) {
+#ifdef PS5_NATIVE
+            {
+                static std::atomic<u32> nvmap_reject{};
+                char diag[320];
+                std::snprintf(diag, sizeof(diag),
+                    "EDEN_NVDISP_REJECT reason=nvmap handle=%llu off=%llu has=%u alloc=%u retired=%u pins=%llu size=%llu daddr=%llx fmt=%u %lldx%lld stride=%lld",
+                    static_cast<unsigned long long>(layer.buffer_handle),
+                    static_cast<unsigned long long>(layer.offset),
+                    diag_has_handle ? 1u : 0u, diag_allocated ? 1u : 0u,
+                    diag_native_retired ? 1u : 0u,
+                    static_cast<unsigned long long>(diag_pins),
+                    static_cast<unsigned long long>(diag_size),
+                    static_cast<unsigned long long>(diag_daddr),
+                    static_cast<unsigned>(layer.format),
+                    static_cast<long long>(layer.width),
+                    static_cast<long long>(layer.height),
+                    static_cast<long long>(layer.stride));
+                NvdispLog(nvmap_reject, diag);
+            }
+#endif
             // Reject the whole frame layer, including the fences already
             // staged for it; other valid layers retain their dependencies.
             output_fences.resize(first_fence);
@@ -157,6 +244,23 @@ void nvdisp_disp0::Composite(std::span<const Nvnflinger::HwcLayer> sorted_layers
             .native_tiling = native_tiling,
             .layer_stack_mask = layer.layer_stack_mask,
         });
+#ifdef PS5_NATIVE
+        {
+            static std::atomic<u32> layer_trace{};
+            char diag[256];
+            std::snprintf(diag, sizeof(diag),
+                "EDEN_NVDISP_LAYER handle=%llu addr=%llx off=%llu %lldx%lld stride=%lld fmt=%u native=%u stack=%u",
+                static_cast<unsigned long long>(layer.buffer_handle),
+                static_cast<unsigned long long>(buffer_address),
+                static_cast<unsigned long long>(layer.offset),
+                static_cast<long long>(layer.width),
+                static_cast<long long>(layer.height),
+                static_cast<long long>(layer.stride),
+                static_cast<unsigned>(layer.format),
+                native_tiling ? 1u : 0u, layer.layer_stack_mask);
+            NvdispLog(layer_trace, diag);
+        }
+#endif
 
     }
 
@@ -165,9 +269,29 @@ void nvdisp_disp0::Composite(std::span<const Nvnflinger::HwcLayer> sorted_layers
     // renderer composite: the native R08 draws a blank swapchain frame for
     // an empty layer stack, and a rejected guest frame is not a present.
     if (output_layers.empty()) {
+#ifdef PS5_NATIVE
+        {
+            static std::atomic<u32> empty_reject{};
+            char diag[160];
+            std::snprintf(diag, sizeof(diag),
+                          "EDEN_NVDISP_REJECT reason=empty layers=%zu fences=%zu",
+                          sorted_layers.size(), output_fences.size());
+            NvdispLog(empty_reject, diag);
+        }
+#endif
         return;
     }
 
+#ifdef PS5_NATIVE
+    {
+        static std::atomic<u32> request_trace{};
+        char diag[192];
+        std::snprintf(diag, sizeof(diag),
+                      "EDEN_NVDISP_COMPOSITE layers=%zu fences=%zu",
+                      output_layers.size(), output_fences.size());
+        NvdispLog(request_trace, diag);
+    }
+#endif
 #if defined(EDEN_HOST_FRAME_TRACE) && !defined(PS5_NATIVE)
     std::fputs("EDEN_HOST_FRAME stage=nvdisp_request_enter\n", stderr);
 #endif
