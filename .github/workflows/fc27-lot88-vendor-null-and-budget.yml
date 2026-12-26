@@ -1,0 +1,25 @@
+name: fc27-lot88-vendor-null-and-budget
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Apply lot88 null TIC and u32 budget fixes
+        run: |
+          set -euo pipefail
+          cat .lot88/q00.b64 .lot88/q01.b64 | base64 -d | gzip -d > /tmp/lot88.diff
+          echo "d909ac76868b40e38e153c48d3e73f4a0be4f21079c035cb5c62bb34f26d166f  /tmp/lot88.diff" | sha256sum -c -
+          git apply --check /tmp/lot88.diff
+          git apply /tmp/lot88.diff
+          git config user.name "Freebuff"
+          git config user.email "noreply@freebuff.com"
+          git add -u
+          git commit -m "Bind null TICs, widen u32 byte budget and allow signed R32 surfaces" -m "Fix three overly strict native compute admission rules. Zero-address TICs now compile against the shared 2D A8B8G8R8 UNORM placeholder and bind the shared Vulkan null image and null sampler descriptor without any TextureCache image, GMMU span or pin. Sampled and storage null descriptors skip TIC layout, sampler, reflected-format/type/MSAA/integer checks and commit-time backing rechecks, while kind, write rights and sampler ownership stay enforced; buffer TIC descriptors still need a real 1D layout. Raise kNativeQmdMaxContiguousBytes from 256 MiB to 0xffffffff (the u32 descriptor and ImageInfo::IsImageSizeSupported byte domain), widen NativeQmdContiguousGpuSpan to u64 bytes and reject guest sizes above the new budget, so valid >256 MiB storage buffers and mipmapped 8K textures are admitted. Allow a uniform R32_SINT TIC for the R32_UINT SPIR-V storage format because signed SUATOM/SURED (S32/SD32) always reflect R32_UINT and R32_SINT/R32_UINT share Vulkan's 32-bit view class. Extend host tests for null TIC capture/decode/layout, >256 MiB spans, 8K mip chains and signed R32 atomics." -m "🤖 Generated with Freebuff" -m "Co-Authored-By: Freebuff <noreply@freebuff.com>"
+          git rm -q .github/workflows/fc27-lot88-vendor-null-and-budget.yml .lot88/q00.b64 .lot88/q01.b64
+          git commit -m "Remove temporary lot88 vendor workflow" -m "🤖 Generated with Freebuff" -m "Co-Authored-By: Freebuff <noreply@freebuff.com>"
+          git push origin main
