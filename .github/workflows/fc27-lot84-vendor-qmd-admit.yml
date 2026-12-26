@@ -1,34 +1,6 @@
 name: fc27-lot84-vendor-qmd-admit
 on:
   workflow_dispatch:
-    inputs:
-      p1a:
-        description: gzip base64 vendor diff p1a
-        required: true
-      p1b:
-        description: gzip base64 vendor diff p1b
-        required: true
-      p2a:
-        description: gzip base64 vendor diff p2a
-        required: true
-      p2b:
-        description: gzip base64 vendor diff p2b
-        required: true
-      p3a:
-        description: gzip base64 vendor diff p3a
-        required: true
-      p3b:
-        description: gzip base64 vendor diff p3b
-        required: true
-      p4a:
-        description: gzip base64 vendor diff p4a
-        required: true
-      p4b:
-        description: gzip base64 vendor diff p4b
-        required: true
-      sha256:
-        description: expected vendor diff sha256
-        required: true
 permissions:
   contents: write
 jobs:
@@ -38,26 +10,16 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Apply lot84 guarded null SSBO admission and QMD reject diagnostics
-        env:
-          A1: ${{ inputs.p1a }}
-          B1: ${{ inputs.p1b }}
-          A2: ${{ inputs.p2a }}
-          B2: ${{ inputs.p2b }}
-          A3: ${{ inputs.p3a }}
-          B3: ${{ inputs.p3b }}
-          A4: ${{ inputs.p4a }}
-          B4: ${{ inputs.p4b }}
-          SHA: ${{ inputs.sha256 }}
         run: |
           set -euo pipefail
-          printf '%s%s%s%s%s%s%s%s' "$A1" "$B1" "$A2" "$B2" "$A3" "$B3" "$A4" "$B4" | base64 -d | gzip -d > /tmp/lot84.diff
-          echo "$SHA  /tmp/lot84.diff" | sha256sum -c -
+          cat .lot84/p1.b64 .lot84/p2.b64 .lot84/p3.b64 .lot84/p4.b64 | base64 -d | gzip -d > /tmp/lot84.diff
+          echo "3a051313a7e00c84af52ce4a1cf12659011fd01752c77315fbd2aec556b6de8b  /tmp/lot84.diff" | sha256sum -c -
           git apply --check /tmp/lot84.diff
           git apply /tmp/lot84.diff
           git config user.name "Freebuff"
           git config user.email "noreply@freebuff.com"
           git add -u
           git commit -m "Admit guarded null SSBO records and diagnose QMD rejects" -m "Map the S8Z24 UNORM/UINT/UNORM/UNORM texture format to D24_UNORM_S8_UINT so the captured graphics pipeline stops failing format lookup. Admit clean null SSBO descriptor records only when the compiler proved every IR access to that slot is a runtime-guarded storage atomic, staging a null Vulkan descriptor and skipping mapping, snapshot validation, write publication and commit for that slot. Add bounded diagnostics for the remaining native compute reject paths: detailed Compute TIC layout exceptions, typed image layout mismatch fields, graphics capture reject reasons, and atomic span raw record words." -m "🤖 Generated with Freebuff" -m "Co-Authored-By: Freebuff <noreply@freebuff.com>"
-          git rm -q .github/workflows/fc27-lot84-vendor-qmd-admit.yml
+          git rm -q .github/workflows/fc27-lot84-vendor-qmd-admit.yml .lot84/p1.b64 .lot84/p2.b64 .lot84/p3.b64 .lot84/p4.b64
           git commit -m "Remove temporary lot84 vendor workflow" -m "🤖 Generated with Freebuff" -m "Co-Authored-By: Freebuff <noreply@freebuff.com>"
           git push origin main
