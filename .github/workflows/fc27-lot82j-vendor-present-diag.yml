@@ -1,22 +1,6 @@
 name: fc27-lot82j-vendor-present-diag
 on:
   workflow_dispatch:
-    inputs:
-      payload1:
-        description: gzip base64 vendor diff part 1
-        required: true
-      payload2:
-        description: gzip base64 vendor diff part 2
-        required: true
-      payload3:
-        description: gzip base64 vendor diff part 3
-        required: true
-      payload4:
-        description: gzip base64 vendor diff part 4
-        required: true
-      sha256:
-        description: expected vendor diff sha256
-        required: true
 permissions:
   contents: write
 jobs:
@@ -26,16 +10,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Apply lot82j black-frame diagnostics
-        env:
-          P1: ${{ inputs.payload1 }}
-          P2: ${{ inputs.payload2 }}
-          P3: ${{ inputs.payload3 }}
-          P4: ${{ inputs.payload4 }}
-          SHA: ${{ inputs.sha256 }}
         run: |
           set -euo pipefail
-          printf '%s%s%s%s' "$P1" "$P2" "$P3" "$P4" | base64 -d | gzip -d > /tmp/lot82j.diff
-          echo "$SHA  /tmp/lot82j.diff" | sha256sum -c -
+          curl -fsSL https://raw.githubusercontent.com/niakw/ProsperoEden-Encore/217dffa9ae0005e176e839553b0a8ce14f51b6ee/lot82j_vendor_payload.diff -o /tmp/lot82j.diff
+          echo "f07289378145e680481857a92ab9c327e998f3e72e68640274e57bb6db897985  /tmp/lot82j.diff" | sha256sum -c -
           git apply --check /tmp/lot82j.diff
           git apply /tmp/lot82j.diff
           git config user.name "Freebuff"
