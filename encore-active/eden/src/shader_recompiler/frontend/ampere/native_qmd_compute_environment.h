@@ -958,6 +958,39 @@ inline void NativeQmdClearTicBaseLayer(Tegra::Texture::TICEntry& tic) {
             reduction == SamplerReduction::Max);
 }
 
+// First failing NativeQmdSamplerSupported predicate, for bounded
+// diagnostics only. Mirrors the predicate above and never admits anything.
+[[nodiscard]] inline const char* NativeQmdSamplerFailureReason(
+    const Tegra::Texture::TSCEntry& sampler) noexcept {
+    using namespace Tegra::Texture;
+    const auto filter_ok = [](TextureFilter value) {
+        return value == TextureFilter::Nearest || value == TextureFilter::Linear;
+    };
+    const auto mip_ok = [](TextureMipmapFilter value) {
+        return value == TextureMipmapFilter::None ||
+               value == TextureMipmapFilter::Nearest ||
+               value == TextureMipmapFilter::Linear;
+    };
+    if (sampler.mipmap_filter.Value() != TextureMipmapFilter::None &&
+        sampler.min_lod_clamp.Value() > sampler.max_lod_clamp.Value())
+        return "lod";
+    const auto wrap_ok = [](WrapMode value) {
+        return value != WrapMode::MirrorOnceBorder;
+    };
+    if (!wrap_ok(sampler.wrap_u.Value()) || !wrap_ok(sampler.wrap_v.Value()) ||
+        !wrap_ok(sampler.wrap_p.Value()))
+        return "wrap";
+    if (!filter_ok(sampler.mag_filter.Value()) ||
+        !filter_ok(sampler.min_filter.Value()))
+        return "filter";
+    if (!mip_ok(sampler.mipmap_filter.Value())) return "mip";
+    const auto reduction = sampler.reduction_filter.Value();
+    if (reduction != SamplerReduction::WeightedAverage &&
+        reduction != SamplerReduction::Min && reduction != SamplerReduction::Max)
+        return "reduction";
+    return "ok";
+}
+
 // P2.2: an authenticated GPU channel owns the TIC/TSC table registers.
 // Capture actual 32-byte guest entries through the channel's checked GMMU
 // reader; never interpret a CBUF handle as an image or sampler by itself.
@@ -1449,6 +1482,35 @@ struct NativeQmdDecodeDiagnostic {
     u32 tsc_srgb{};
 };
 
+struct NativeQmdAdmitDiagnostic {
+    const char* check{"none"};
+    const char* layout{"none"};
+    const char* sampler{"none"};
+    u32 index{0xffffffffU};
+    u32 records{};
+    u32 raw_handle{};
+    u32 tic_header{};
+    u32 tic_type{};
+    u32 tic_format{};
+    u32 tic_r{};
+    u32 tic_g{};
+    u32 tic_b{};
+    u32 tic_a{};
+    u32 tic_width{};
+    u32 tic_height{};
+    u32 tic_depth{};
+    u32 tic_base{};
+    u32 tic_mips{}; // res_min | res_max << 4 | max << 8
+    u32 tic_msaa{};
+    u32 tic_srgb{};
+    u32 tsc_wrap{}; // u | v << 3 | p << 6
+    u32 tsc_filter{}; // mag | min << 2 | mip << 4
+    u32 tsc_reduction{};
+    u32 tsc_min_lod{};
+    u32 tsc_max_lod{};
+    u32 tsc_srgb{};
+};
+
 struct NativeQmdTextureTables {
     u64 tic_base{};
     u64 tsc_base{};
@@ -1708,15 +1770,53 @@ struct NativeQmdTextureTables {
     template <typename Read, typename Admit>
     [[nodiscard]] std::optional<std::vector<NativeQmdImageTableRecord>>
     CaptureAdmissible(const NativeQmdResourcePlan& plan, Read&& read,
-                      Admit&& admit_image) const {
+                      Admit&& admit_image,
+                      NativeQmdAdmitDiagnostic* diagnostic = nullptr) const {
+        const auto fail = [&](const char* check)
+            -> std::optional<std::vector<NativeQmdImageTableRecord>> {
+            if (diagnostic) diagnostic->check = check;
+            return std::nullopt;
+        };
         auto records = Capture(plan, std::forward<Read>(read));
-        if (!records) return std::nullopt;
-        for (const auto& record : *records) {
+        if (!records) return fail("capture");
+        if (diagnostic) diagnostic->records = static_cast<u32>(records->size());
+        for (std::size_t index = 0; index < records->size(); ++index) {
+            const auto& record = (*records)[index];
             Tegra::Texture::TICEntry tic{};
             static_assert(sizeof(tic) == sizeof(record.tic_words));
             std::memcpy(&tic, record.tic_words.data(), sizeof(tic));
+            if (diagnostic) {
+                diagnostic->index = static_cast<u32>(index);
+                diagnostic->raw_handle = record.raw_handle;
+                diagnostic->tic_header =
+                    static_cast<u32>(tic.header_version.Value());
+                diagnostic->tic_type =
+                    static_cast<u32>(tic.texture_type.Value());
+                diagnostic->tic_format =
+                    static_cast<u32>(tic.format.Value());
+                diagnostic->tic_r = static_cast<u32>(tic.r_type.Value());
+                diagnostic->tic_g = static_cast<u32>(tic.g_type.Value());
+                diagnostic->tic_b = static_cast<u32>(tic.b_type.Value());
+                diagnostic->tic_a = static_cast<u32>(tic.a_type.Value());
+                diagnostic->tic_width = tic.Width();
+                diagnostic->tic_height = tic.Height();
+                diagnostic->tic_depth = tic.Depth();
+                diagnostic->tic_base = static_cast<u32>(tic.BaseLayer());
+                diagnostic->tic_mips =
+                    static_cast<u32>(tic.res_min_mip_level.Value()) |
+                    (static_cast<u32>(tic.res_max_mip_level.Value()) << 4) |
+                    (static_cast<u32>(tic.max_mip_level.Value()) << 8);
+                diagnostic->tic_msaa =
+                    static_cast<u32>(tic.msaa_mode.Value());
+                diagnostic->tic_srgb =
+                    static_cast<u32>(tic.srgb_conversion.Value());
+            }
             if (plan.native_tiling) NativeQmdClearTicBaseLayer(tic);
-            if (!NativeQmdTicLayoutSupported(tic)) return std::nullopt;
+            if (!NativeQmdTicLayoutSupported(tic)) {
+                if (diagnostic)
+                    diagnostic->layout = NativeQmdTicLayoutFailureReason(tic);
+                return fail("tic_layout");
+            }
             if (record.has_sampler) {
                 // A nonzero TSC is not necessarily a supported Vulkan
                 // sampler. Decode the same TSCEntry ABI as TextureCache
@@ -1724,14 +1824,35 @@ struct NativeQmdTextureTables {
                 Tegra::Texture::TSCEntry sampler{};
                 static_assert(sizeof(sampler) == sizeof(record.tsc_words));
                 std::memcpy(&sampler, record.tsc_words.data(), sizeof(sampler));
-                if (!NativeQmdSamplerSupported(sampler))
-                    return std::nullopt;
+                if (diagnostic) {
+                    diagnostic->tsc_wrap =
+                        static_cast<u32>(sampler.wrap_u.Value()) |
+                        (static_cast<u32>(sampler.wrap_v.Value()) << 3) |
+                        (static_cast<u32>(sampler.wrap_p.Value()) << 6);
+                    diagnostic->tsc_filter =
+                        static_cast<u32>(sampler.mag_filter.Value()) |
+                        (static_cast<u32>(sampler.min_filter.Value()) << 2) |
+                        (static_cast<u32>(sampler.mipmap_filter.Value()) << 4);
+                    diagnostic->tsc_reduction =
+                        static_cast<u32>(sampler.reduction_filter.Value());
+                    diagnostic->tsc_min_lod =
+                        static_cast<u32>(sampler.min_lod_clamp.Value());
+                    diagnostic->tsc_max_lod =
+                        static_cast<u32>(sampler.max_lod_clamp.Value());
+                    diagnostic->tsc_srgb =
+                        static_cast<u32>(sampler.srgb_conversion.Value());
+                }
+                if (!NativeQmdSamplerSupported(sampler)) {
+                    if (diagnostic)
+                        diagnostic->sampler = NativeQmdSamplerFailureReason(sampler);
+                    return fail("sampler");
+                }
             }
-            if (!admit_image(tic)) return std::nullopt;
+            if (!admit_image(tic)) return fail("admit_image");
         }
         // Texture layout probing can take time. Detect guest table writes
         // during that interval before the renderer accepts the plan.
-        if (!MatchesSnapshot(plan, *records, read)) return std::nullopt;
+        if (!MatchesSnapshot(plan, *records, read)) return fail("snapshot");
         return records;
     }
 };

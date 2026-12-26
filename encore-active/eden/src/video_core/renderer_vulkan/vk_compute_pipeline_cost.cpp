@@ -9,6 +9,7 @@
 #include <array>
 #include "common/scope_exit.h"
 #include "performance.h"
+#include <cstdio>
 #include <cstring>
 #include <memory>
 #include <vector>
@@ -781,6 +782,17 @@ bool ComputePipeline::ConfigureNative(
     std::span<const NativeComputeImageBinding> images,
     std::span<const NativeComputeTexelBinding> texels,
     std::vector<NativeComputeBufferBinding>& buffer_bindings) {
+    static std::atomic<u32> configure_rejects{};
+    const auto configure_reject = [](const char* reason) {
+        const u32 n = configure_rejects.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (n <= 16 || (n & (n - 1)) == 0) {
+            std::fprintf(stderr,
+                         "EDEN_NS2_COMPUTE_CONFIGURE_REJECT count=%u reason=%s\n",
+                         n, reason);
+            std::fflush(stderr);
+        }
+        return false;
+    };
     buffer_bindings.clear();
     // Exactly the shared NS1 descriptor layout: CBUF, SSBO, sampled texel,
     // storage texel, sampled image, storage image. Native QMD3 owns guest
@@ -796,7 +808,7 @@ bool ComputePipeline::ConfigureNative(
         images.size() != sampled + storage ||
         resources.uniform_buffers.size() + resources.storage_buffers.size() +
             images.size() + texels.size() != num_descriptor_entries)
-        return false;
+        return configure_reject("layout");
     // Shared SPIR-V global load/store masks NVN SSBO addresses to this
     // physical device's alignment. Reject a native QMD record whose
     // BufferCache base would differ from the address seen in the shader.
@@ -806,7 +818,7 @@ bool ComputePipeline::ConfigureNative(
         (!device.IsShaderInt64Supported() ||
          !Shader::Ampere::NativeQmdGlobalMemoryLayoutMatches(
              info, resources, device.GetStorageBufferAlignment())))
-        return false;
+        return configure_reject("global_layout");
     for (size_t i = 0; i < images.size(); ++i) {
         const auto& image = images[i];
         const bool expected_storage = i >= sampled;
@@ -815,7 +827,7 @@ bool ComputePipeline::ConfigureNative(
             image.storage != expected_storage ||
             (!expected_storage && (!image.sampler || !image.sampler_pin)) ||
             (expected_storage && image.sampler != VK_NULL_HANDLE))
-            return false;
+            return configure_reject("image_binding");
     }
     // Refuse a mismatched TIC-backed texel span before allocating a Vulkan
     // descriptor. Only buffer-mode TIC views can arrive through this path.
@@ -824,7 +836,7 @@ bool ComputePipeline::ConfigureNative(
         if (!texel.guest_gpu_address || !texel.guest_bytes ||
             texel.format == VideoCore::Surface::PixelFormat::Invalid ||
             texel.storage != (i >= sampled_texel))
-            return false;
+            return configure_reject("texel_binding");
     }
     // Never bind the wrong bank. Layout order is fixed by the compiled SPIR-V
     // descriptor vectors; QMD CBUF bank indices are not contiguous in general.
@@ -833,11 +845,11 @@ bool ComputePipeline::ConfigureNative(
         for (u32 n = 0; n < entry.count; ++n) {
             if (uniform_pos >= resources.uniform_buffers.size() ||
                 resources.uniform_buffers[uniform_pos++].qmd_index != entry.index + n)
-                return false;
+                return configure_reject("uniform_layout");
         }
     }
     if (uniform_pos != resources.uniform_buffers.size())
-        return false;
+        return configure_reject("uniform_count");
     // Match the same flattened SPIR-V layout used by Switch 1. Native GPU
     // VA mapping/epoch safety still belongs to its QMD3 owner below.
     size_t storage_count{};
@@ -851,10 +863,10 @@ bool ComputePipeline::ConfigureNative(
     if (!native_layout_valid || storage_count != resources.storage_buffers.size() ||
         storage_count > device.GetMaxPerStageDescriptorStorageBuffers() ||
         storage_count > device.GetMaxDescriptorSetStorageBuffers())
-        return false;
+        return configure_reject("storage_layout");
     for (const auto& buffer : resources.storage_buffers) {
         if (buffer.bytes > device.GetMaxStorageBufferRange())
-            return false;
+            return configure_reject("storage_range");
     }
 
     // CBUF/SSBO and TIC images share ONE 49-bit GMMU admission policy.
@@ -867,12 +879,12 @@ bool ComputePipeline::ConfigureNative(
             });
     };
     if (!resources.ValidateGpuBufferMappings(mapped))
-        return false;
+        return configure_reject("buffer_mappings");
     for (const auto& texel : texels) {
         const auto cpu = gpu_memory.GpuToCpuAddress(texel.guest_gpu_address);
         if (!cpu || *cpu != texel.guest_cpu_address ||
             !mapped(texel.guest_gpu_address, texel.guest_bytes))
-            return false;
+            return configure_reject("texel_mapping");
     }
 
     // Avoid declaring a pending asynchronous pipeline successful. Unlike the
@@ -889,7 +901,7 @@ bool ComputePipeline::ConfigureNative(
         // Empty shaders are allowed to omit a descriptor-set layout.
         if (!pipeline || !pipeline_layout ||
             (num_descriptor_entries && !descriptor_set_layout))
-            return false;
+            return configure_reject("pipeline_missing");
     }
 
     using BoundBuffer = NativeComputeBufferBinding;
@@ -910,7 +922,7 @@ bool ComputePipeline::ConfigureNative(
         }
         const auto cpu = gpu_memory.GpuToCpuAddress(address);
         if (!cpu || !mapped(address, size)) {
-            return false;
+            return configure_reject("resolve_mapping");
         }
         auto [buffer, offset] = buffer_cache.ObtainBuffer(
             address, size, VideoCommon::ObtainBufferSynchronize::FullSynchronize,
@@ -919,7 +931,7 @@ bool ComputePipeline::ConfigureNative(
             size == 0 || !buffer->IsInBounds(*cpu, size) ||
             offset != *cpu - buffer->CpuAddr() ||
             (uses_descriptor_buffer && buffer->DeviceAddress() == 0)) {
-            return false;
+            return configure_reject("resolve_obtain");
         }
         buffer->MarkUsage(offset, size);
         output.push_back({buffer->Handle(), buffer->DeviceAddress(),
@@ -959,7 +971,7 @@ bool ComputePipeline::ConfigureNative(
     if (!ready || staged.size() !=
                       num_descriptor_entries - images.size() - texels.size() ||
         staged_texels.size() != texels.size()) {
-        return false;
+        return configure_reject("staging");
     }
     // Reauthenticate the actual final owner, not merely GMMU continuity.
     // No new buffer acquisition or descriptor allocation can repair a stale
@@ -977,14 +989,14 @@ bool ComputePipeline::ConfigureNative(
         return buffer;
     };
     if (!resources.ValidateGpuBufferMappings(mapped)) {
-        return false;
+        return configure_reject("buffer_mappings_recheck");
     }
     for (const auto& item : staged) {
         if (item.null_buffer) continue;
-        if (!stable_owner(item)) return false;
+        if (!stable_owner(item)) return configure_reject("stable_owner");
     }
     for (const auto& item : staged_texels) {
-        if (!stable_owner(item)) return false;
+        if (!stable_owner(item)) return configure_reject("stable_texel_owner");
     }
 
     std::vector<NativeComputeBufferBinding> accepted;
@@ -999,7 +1011,7 @@ bool ComputePipeline::ConfigureNative(
         const DescriptorBufferRing::Allocation allocation{
             descriptor_buffer_ring.Allocate(scheduler, descriptor_buffer_layout.size)};
         if (!allocation.host)
-            return false;
+            return configure_reject("descriptor_buffer_alloc");
         descriptor_buffer_offset = allocation.offset;
         descriptor_buffer_chunk = allocation.chunk;
         descriptor_buffer_host = allocation.host;
@@ -1022,7 +1034,7 @@ bool ComputePipeline::ConfigureNative(
     for (size_t i = 0; i < staged_texels.size(); ++i) {
         const auto& item = staged_texels[i];
         Buffer* const buffer = stable_owner(item);
-        if (!buffer) return false;
+        if (!buffer) return configure_reject("texel_owner");
         buffer_cache.runtime.BindTextureBuffer(
             *buffer, static_cast<u32>(item.offset), item.bytes, texels[i].format);
     }
@@ -1042,7 +1054,7 @@ bool ComputePipeline::ConfigureNative(
     if (guest_descriptor_queue.UpdateCount() != num_descriptor_entries) {
         LOG_CRITICAL(Render_Vulkan, "Native compute descriptor count mismatch: expected {}, got {}",
                      num_descriptor_entries, guest_descriptor_queue.UpdateCount());
-        return false;
+        return configure_reject("descriptor_count");
     }
     const DescriptorUpdateEntry* const data = guest_descriptor_queue.UpdateData();
     const bool bind_descriptor_buffer =
