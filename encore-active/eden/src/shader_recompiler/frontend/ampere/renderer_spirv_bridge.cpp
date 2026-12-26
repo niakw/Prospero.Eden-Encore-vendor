@@ -47,9 +47,13 @@ NativeSpirvResult CompileReviewedNativeGraphicsSpirv(
         Shader::Optimization::LimitSampledTextureArrays(ir, host_info);
         auto words = Shader::Backend::SPIRV::EmitSPIRV(profile, runtime_info, ir,
                                                         bindings);
-        if (words.size() <= 5 || words.size() > 262144 ||
-            words[0] != 0x07230203U || words[3] == 0)
-            return {NativeSpirvStatus::InvalidModule, {}};
+        std::string header_diagnostic;
+        if (!ValidateNativeSpirvModuleHeader(words, &header_diagnostic)) {
+            NativeSpirvResult result;
+            result.status = NativeSpirvStatus::InvalidModule;
+            result.diagnostic = std::move(header_diagnostic);
+            return result;
+        }
         return {NativeSpirvStatus::Ready, std::move(words),
                 std::move(ir.info), bindings, env.ShaderStage()};
     } catch (const std::exception&) {
@@ -94,9 +98,13 @@ NativeSpirvResult CompileReviewedNativeMergedVertexSpirv(
         Shader::Optimization::LimitSampledTextureArrays(merged, host_info);
         auto words=Shader::Backend::SPIRV::EmitSPIRV(
             profile,runtime_info,merged,bindings);
-        if (words.size()<=5 || words.size()>262144 ||
-            words[0]!=0x07230203U || words[3]==0)
-            return {NativeSpirvStatus::InvalidModule, {}};
+        std::string header_diagnostic;
+        if (!ValidateNativeSpirvModuleHeader(words, &header_diagnostic)) {
+            NativeSpirvResult result;
+            result.status = NativeSpirvStatus::InvalidModule;
+            result.diagnostic = std::move(header_diagnostic);
+            return result;
+        }
         return {NativeSpirvStatus::Ready,std::move(words),
                 std::move(merged.info),bindings, Shader::Stage::VertexB};
     } catch (const std::exception&) {
@@ -265,9 +273,10 @@ NativeSpirvResult CompileReviewedNativeComputeSpirv(
         NativeSpirvCbufBoundsScope native_bounds;
         Shader::Optimization::LimitSampledTextureArrays(ir, host_info);
         auto words = Shader::Backend::SPIRV::EmitSPIRV(profile, runtime_info, ir, bindings);
-        if (words.size() <= 5 || words.size() > 262144 ||
-            words[0] != 0x07230203U || words[3] == 0)
-            return failed(NativeSpirvStatus::InvalidModule, "invalid SPIR-V module header");
+        std::string header_diagnostic;
+        if (!ValidateNativeSpirvModuleHeader(words, &header_diagnostic))
+            return failed(NativeSpirvStatus::InvalidModule,
+                          std::move(header_diagnostic));
         NativeSpirvResult result{NativeSpirvStatus::Ready, std::move(words),
                                  std::move(ir.info), bindings, Shader::Stage::Compute,
                                  std::move(*atomic_spans)};

@@ -5,6 +5,9 @@
 #include <vector>
 #include <string>
 #include <optional>
+#include <cstddef>
+#include <cstdio>
+#include <span>
 #include "common/common_types.h"
 #include "shader_recompiler/backend/bindings.h"
 #include "shader_recompiler/shader_info.h"
@@ -57,6 +60,35 @@ struct NativeSpirvResult {
         return status == NativeSpirvStatus::Ready && !words.empty();
     }
 };
+
+// Validate the fixed five-word SPIR-V module header. SPIR-V and Vulkan do
+// not limit the total module word count, so large valid modules are not
+// refused here. On failure, diagnostic (when non-null) receives a short,
+// bounded description with size, magic, version, bound and schema.
+[[nodiscard]] inline bool ValidateNativeSpirvModuleHeader(
+    std::span<const u32> words, std::string* diagnostic = nullptr) {
+    constexpr u32 magic_number = 0x07230203U;
+    const u32 magic = words.size() > 0 ? words[0] : 0U;
+    const u32 version = words.size() > 1 ? words[1] : 0U;
+    const u32 bound = words.size() > 3 ? words[3] : 0U;
+    const u32 schema = words.size() > 4 ? words[4] : 0U;
+    if (words.size() > 5 && magic == magic_number && bound != 0) {
+        return true;
+    }
+    if (diagnostic) {
+        char text[160];
+        std::snprintf(text, sizeof(text),
+                      "invalid SPIR-V module header size=%zu magic=0x%08x "
+                      "version=0x%08x bound=0x%08x schema=0x%08x",
+                      static_cast<std::size_t>(words.size()),
+                      static_cast<unsigned>(magic),
+                      static_cast<unsigned>(version),
+                      static_cast<unsigned>(bound),
+                      static_cast<unsigned>(schema));
+        *diagnostic = text;
+    }
+    return false;
+}
 
 // Call only from an explicitly identified NS2 graphics session after the
 // NS2 GPU mapping and shader SPH have been captured and verified.
