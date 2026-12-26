@@ -822,6 +822,17 @@ bool ComputePipeline::ConfigureNative(
     for (size_t i = 0; i < images.size(); ++i) {
         const auto& image = images[i];
         const bool expected_storage = i >= sampled;
+        if (image.null_image) {
+            if (image.storage != expected_storage ||
+                image.cache_view != VideoCommon::NULL_IMAGE_VIEW_ID ||
+                image.image_pin || image.view_pin ||
+                image.guest_gpu_address || image.guest_cpu_address ||
+                image.guest_bytes ||
+                (expected_storage ? (image.sampler != VK_NULL_HANDLE || image.sampler_pin)
+                                  : (!image.sampler || image.sampler_pin)))
+                return configure_reject("null_image_binding");
+            continue;
+        }
         if (!image.view || !image.image_pin || !image.view_pin ||
             !image.guest_gpu_address || !image.guest_bytes ||
             image.storage != expected_storage ||

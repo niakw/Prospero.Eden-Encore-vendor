@@ -520,14 +520,17 @@ void RetainNativeComputeUntilGpuTick(Scheduler& scheduler,
     }
 }
 
-inline constexpr u64 kNativeQmdMaxContiguousBytes = 256ULL * 1024 * 1024;
+// Match the u32 guest descriptor length and TextureCache::IsImageSizeSupported()
+// byte domain. An artificial 256 MiB cap rejected valid storage buffers and
+// mipmapped 8K textures without protecting any narrower arithmetic step.
+inline constexpr u64 kNativeQmdMaxContiguousBytes = 0xffffffffULL;
 
 // Shared NS2 GMMU preflight for real guest buffers and texture image spans.
 // GpuToCpuAddress(addr, size) in the older memory manager merely searches for
 // ANY mapped page, not full coverage. Check all 4 KiB boundaries and the
 // final byte, including physical contiguity. Do not truncate 49-bit VAs.
 template <typename Map>
-[[nodiscard]] bool NativeQmdContiguousGpuSpan(u64 gpu_addr, u32 bytes,
+[[nodiscard]] bool NativeQmdContiguousGpuSpan(u64 gpu_addr, u64 bytes,
                                                Map&& map) {
     constexpr u64 gpu_limit = u64{1} << 49;
     if (!bytes || bytes > kNativeQmdMaxContiguousBytes || !gpu_addr ||
@@ -653,10 +656,10 @@ struct NativeQmdPhysicalBufferSnapshot final {
 
 // The memory manager's CalculateGuestSizeInBytes returns u32 and multiplies
 // layer stride, pitch and buffer width without overflow checks. Reject raw
-// TIC image extents that exceed the actual 256 MiB Vulkan/GMMU admission
-// budget BEFORE doing those narrower multiplications. For a block-linear
-// single-layer image the caller supplies its minimum level-zero byte count;
-// it must separately check the computed guest size against that lower bound.
+// TIC image extents that exceed the u32 Vulkan/GMMU admission budget BEFORE
+// doing those narrower multiplications. For a block-linear single-layer
+// image the caller supplies its minimum level-zero byte count; it must
+// separately check the computed guest size against that lower bound.
 [[nodiscard]] constexpr bool NativeQmdWithinByteBudget(
     u64 width_blocks, u64 height_blocks, u64 depth, u64 layers,
     u64 bytes_per_block) noexcept {
@@ -703,6 +706,14 @@ inline void NativeQmdClearTicBaseLayer(Tegra::Texture::TICEntry& tic) {
     tic.layer_base_0_2.Assign(0);
     tic.layer_base_3_7.Assign(0);
     tic.layer_base_8_10.Assign(0);
+}
+
+// An unbound TIC has no guest base address. Native binding maps it to the
+// shared Vulkan null image and null sampler descriptor; no TextureCache
+// image, GMMU span or guest backing is created or dereferenced.
+[[nodiscard]] inline bool NativeQmdTicIsNull(
+    const Tegra::Texture::TICEntry& tic) noexcept {
+    return tic.Address() == 0;
 }
 
 // ImageInfo multiplies width/height by NumSamplesX/Y for multisampled TICs.
@@ -1058,6 +1069,9 @@ struct NativeQmdTypedTextureRecord {
 // An incorrect but dimension-compatible image would otherwise bind with
 // the wrong storage format. Typeless shaders retain their separate runtime
 // format policy; this helper does not publish Vulkan descriptors.
+// R32_UINT also accepts a uniform R32_SINT TIC: signed SUATOM/SURED
+// (S32/SD32) always reflect R32_UINT in the shared IR, and both formats
+// belong to Vulkan's 32-bit view-compatibility class.
 [[nodiscard]] inline bool NativeQmdStorageImageFormatMatches(
     Shader::ImageFormat expected, const Tegra::Texture::TICEntry& tic) {
     using Tegra::Texture::ComponentType;
@@ -1087,7 +1101,8 @@ struct NativeQmdTypedTextureRecord {
     case Shader::ImageFormat::R16_SINT:
         return channels_are(TextureFormat::R16, ComponentType::SINT);
     case Shader::ImageFormat::R32_UINT:
-        return channels_are(TextureFormat::R32, ComponentType::UINT);
+        return channels_are(TextureFormat::R32, ComponentType::UINT) ||
+               channels_are(TextureFormat::R32, ComponentType::SINT);
     case Shader::ImageFormat::R32G32_UINT:
         return channels_are(TextureFormat::R32G32, ComponentType::UINT);
     case Shader::ImageFormat::R32G32B32A32_UINT:
@@ -1199,9 +1214,15 @@ struct NativeQmdTypedTextureRecord {
                 }();
                 if (record.kind != kind || record.is_written != writable ||
                     record.sampler.has_value() !=
-                        (kind == NativeQmdImageKind::SampledTexture) ||
-                    !NativeQmdTicLayoutSupported(record.tic))
+                        (kind == NativeQmdImageKind::SampledTexture))
                     return false;
+                const bool null_image =
+                    NativeQmdTicIsNull(record.tic) &&
+                    (kind == NativeQmdImageKind::SampledTexture ||
+                     kind == NativeQmdImageKind::StorageImage);
+                if (!null_image && !NativeQmdTicLayoutSupported(record.tic))
+                    return false;
+                if (null_image) continue;
                 bool byte_addressed = false;
                 if constexpr (std::is_same_v<Descriptor, Shader::ImageDescriptor>) {
                     byte_addressed = desc.is_byte_addressed;
@@ -1382,8 +1403,14 @@ struct NativeQmdTypedLayoutDiagnostic {
                 if (record.sampler.has_value() !=
                     (kind == NativeQmdImageKind::SampledTexture))
                     return fail("sampler");
-                if (std::strcmp(NativeQmdTicLayoutFailureReason(record.tic), "ok") != 0)
+                const bool null_image =
+                    NativeQmdTicIsNull(record.tic) &&
+                    (kind == NativeQmdImageKind::SampledTexture ||
+                     kind == NativeQmdImageKind::StorageImage);
+                if (!null_image &&
+                    std::strcmp(NativeQmdTicLayoutFailureReason(record.tic), "ok") != 0)
                     return fail("tic_layout");
+                if (null_image) continue;
                 bool byte_addressed = false;
                 if constexpr (std::is_same_v<Descriptor, Shader::ImageDescriptor>) {
                     byte_addressed = desc.is_byte_addressed;
@@ -1725,9 +1752,15 @@ struct NativeQmdTextureTables {
             // other header data. Clear them before the same policy the
             // shared TextureViewHeader() applies to ImageInfo.
             if (plan.native_tiling) NativeQmdClearTicBaseLayer(entry.tic);
+            const bool null_image =
+                NativeQmdTicIsNull(entry.tic) &&
+                (entry.kind == NativeQmdImageKind::SampledTexture ||
+                 entry.kind == NativeQmdImageKind::StorageImage);
             // The same layout, MSAA and texel-budget policy is checked on
-            // both captured and replayed typed guest TIC records.
-            if (!NativeQmdTicLayoutSupported(entry.tic)) return fail("tic_layout");
+            // both captured and replayed typed guest TIC records. A null
+            // image descriptor carries no backing layout to validate.
+            if (!null_image && !NativeQmdTicLayoutSupported(entry.tic))
+                return fail("tic_layout");
             if (sampled) {
                 Tegra::Texture::TSCEntry sampler{};
                 static_assert(sizeof(sampler) == sizeof(src.tsc_words));
@@ -1750,7 +1783,8 @@ struct NativeQmdTextureTables {
                     diagnostic->tsc_srgb =
                         static_cast<u32>(sampler.srgb_conversion.Value());
                 }
-                if (!NativeQmdSamplerSupported(sampler)) return fail("sampler");
+                if (!null_image && !NativeQmdSamplerSupported(sampler))
+                    return fail("sampler");
                 entry.sampler = sampler;
             }
             typed.emplace_back(std::move(entry));
@@ -1812,7 +1846,11 @@ struct NativeQmdTextureTables {
                     static_cast<u32>(tic.srgb_conversion.Value());
             }
             if (plan.native_tiling) NativeQmdClearTicBaseLayer(tic);
-            if (!NativeQmdTicLayoutSupported(tic)) {
+            const bool null_image =
+                NativeQmdTicIsNull(tic) &&
+                (record.kind == NativeQmdImageKind::SampledTexture ||
+                 record.kind == NativeQmdImageKind::StorageImage);
+            if (!null_image && !NativeQmdTicLayoutSupported(tic)) {
                 if (diagnostic)
                     diagnostic->layout = NativeQmdTicLayoutFailureReason(tic);
                 return fail("tic_layout");
@@ -1842,13 +1880,14 @@ struct NativeQmdTextureTables {
                     diagnostic->tsc_srgb =
                         static_cast<u32>(sampler.srgb_conversion.Value());
                 }
-                if (!NativeQmdSamplerSupported(sampler)) {
+                if (!null_image && !NativeQmdSamplerSupported(sampler)) {
                     if (diagnostic)
                         diagnostic->sampler = NativeQmdSamplerFailureReason(sampler);
                     return fail("sampler");
                 }
             }
-            if (!admit_image(tic)) return fail("admit_image");
+            if (!null_image && !admit_image(tic))
+                return fail("admit_image");
         }
         // Texture layout probing can take time. Detect guest table writes
         // during that interval before the renderer accepts the plan.

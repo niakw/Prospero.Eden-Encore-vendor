@@ -67,6 +67,8 @@ struct NativeComputeImageBinding {
     VkSampler sampler{VK_NULL_HANDLE};
     bool storage{};
     bool is_written{};
+    // Zero-address TIC bound as the shared Vulkan null image descriptor.
+    bool null_image{};
     VideoCommon::ImageViewId cache_view{};
     // Authenticated guest TIC layout, pinned to the exact physical mapping.
     // Metadata is revalidated after Vulkan descriptor staging.
