@@ -981,6 +981,23 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipelineForMsaa(
         Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance()
             .CaptureGraphicsTicket(maxwell3d);
     const bool native = native_ticket.has_value();
+    const auto graphics_reject = [&](const char* reason, u32 stage, u64 address,
+                                     u32 status, u32 image_status, u32 lowering,
+                                     u32 failed_offset, u32 first_error,
+                                     bool has_key, bool current, u32 mask) {
+        static std::atomic<u32> rejects{};
+        const auto n = rejects.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (n <= 16 || (n & (n - 1)) == 0) {
+            std::fprintf(stderr,
+                "EDEN_NS2_GRAPHICS_REJECT count=%u reason=%s stage=%u "
+                "address=%016llx status=%u image=%u lowering=%u failed=%u "
+                "first=%u key=%u current=%u mask=%02x mesh=%u\n",
+                n, reason, stage, static_cast<unsigned long long>(address),
+                status, image_status, lowering, failed_offset, first_error,
+                has_key ? 1u : 0u, current ? 1u : 0u, mask,
+                (maxwell3d->regs.reg_array[0x114c / 4] & 1U) ? 1u : 0u);
+        }
+    };
     // One bounded, engine-epoch-owned lowering cache, never a cross-title
     // static. The GMMU reader still checks ALL original bytes on every hit.
     auto native_translation_cache = native
@@ -988,6 +1005,7 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipelineForMsaa(
               .AcquireGraphicsTranslationCache(maxwell3d, *native_ticket)
         : std::shared_ptr<Shader::Ampere::NativeTranslationCache>{};
     if (native && !native_translation_cache) {
+        graphics_reject("no_cache", 0, 0, 0, 0, 0, 0, 0, false, false, 0);
         current_pipeline = nullptr;
         return nullptr;
     }
@@ -1010,6 +1028,8 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipelineForMsaa(
         // sole executable owner; the slot itself emits no SPIR-V module.
         if (!Shader::Ampere::NativeMeshGraphicsStageMaskSupported(
                 configured_stages, mesh_control)) {
+            graphics_reject("stage_mask", 0, 0, 0, 0, 0, 0, 0, false, true,
+                            configured_stages);
             current_pipeline = nullptr;
             return nullptr;
         }
@@ -1051,9 +1071,22 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipelineForMsaa(
             const auto captured = VideoCommon::CaptureNs2GraphicsShaderFromGpu(
                 *gpu_memory, address, static_cast<u32>(stage),
                 native_translation_cache.get(), &cbuf_context);
+            const bool capture_current =
+                Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance()
+                    .IsGraphicsCurrent(maxwell3d, *native_ticket);
             if (!captured.Ready() || !captured.image.diagnostic_cache_key ||
-                !Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance()
-                    .IsGraphicsCurrent(maxwell3d, *native_ticket)) {
+                !capture_current) {
+                const char* reason = !captured.Ready() ? "capture" :
+                                     !captured.image.diagnostic_cache_key ? "key" :
+                                     "epoch";
+                graphics_reject(reason, static_cast<u32>(stage), address,
+                                static_cast<u32>(captured.status),
+                                static_cast<u32>(captured.image.status),
+                                static_cast<u32>(captured.image.lowering_status),
+                                captured.image.failed_native_offset,
+                                captured.first_error_offset,
+                                captured.image.diagnostic_cache_key != 0,
+                                capture_current, configured_stages);
                 stages_valid = false;
                 break;
             }

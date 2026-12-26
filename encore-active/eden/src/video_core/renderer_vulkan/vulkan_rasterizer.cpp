@@ -1835,8 +1835,27 @@ private:
         // Shader metadata must not be translated from a TIC the later
         // shared TextureCache cannot admit. Reject an invalid format layout,
         // MSAA mode or overflow budget before spending CPU on native SPIR-V.
-        if (!Shader::Ampere::NativeQmdTicLayoutSupported(entry))
-            throw std::runtime_error{"unsupported native Compute TIC layout"};
+        if (!Shader::Ampere::NativeQmdTicLayoutSupported(entry)) {
+            throw std::runtime_error(
+                std::string{"unsupported native Compute TIC layout reason="} +
+                Shader::Ampere::NativeQmdTicLayoutFailureReason(entry) +
+                " hdr=" + std::to_string(static_cast<u32>(entry.header_version.Value())) +
+                " type=" + std::to_string(static_cast<u32>(entry.texture_type.Value())) +
+                " addr=" + std::to_string(entry.Address()) +
+                " dim=" + std::to_string(entry.Width()) + "x" +
+                std::to_string(entry.Height()) + "x" + std::to_string(entry.Depth()) +
+                " mips=" + std::to_string(static_cast<u32>(entry.res_min_mip_level.Value())) +
+                "/" + std::to_string(static_cast<u32>(entry.res_max_mip_level.Value())) +
+                "/" + std::to_string(static_cast<u32>(entry.max_mip_level.Value())) +
+                " base=" + std::to_string(static_cast<u32>(entry.BaseLayer())) +
+                " msaa=" + std::to_string(static_cast<u32>(entry.msaa_mode.Value())) +
+                " fmt=" + std::to_string(static_cast<u32>(entry.format.Value())) +
+                " r=" + std::to_string(static_cast<u32>(entry.r_type.Value())) +
+                " g=" + std::to_string(static_cast<u32>(entry.g_type.Value())) +
+                " b=" + std::to_string(static_cast<u32>(entry.b_type.Value())) +
+                " a=" + std::to_string(static_cast<u32>(entry.a_type.Value())) +
+                " srgb=" + std::to_string(static_cast<u32>(entry.srgb_conversion.Value())));
+        }
         return entry;
     }
     Tegra::MemoryManager& gpu_memory;
@@ -2142,6 +2161,8 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
         }
         Shader::Ampere::NativeQmdPlanDiagnostic plan_diag{};
         auto resources = resource_owner->BuildResourcePlan(*compiled.info, &plan_diag);
+        if (resources)
+            resources->null_storage_allowed = compiled.native_guarded_only_storage;
         const bool compute_current =
             registry.IsComputeCurrent(kepler_compute, *ticket);
         if (!resources || !compute_current) {
@@ -2185,7 +2206,7 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
                 std::span<const Shader::Ampere::NativeAtomicSpan>{
                     compiled.native_atomic_spans.data(),
                     compiled.native_atomic_spans.size()},
-                resources->storage_buffers)) {
+                resources->storage_buffers, resources->null_storage_allowed)) {
 #ifdef PS5_NATIVE
             static std::atomic<u32> span_rejects{};
             const auto n = span_rejects.fetch_add(1, std::memory_order_relaxed) + 1;
@@ -2211,26 +2232,35 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
                     }
                     const auto& storage = bindings[span.binding];
                     constexpr u64 gpu_limit = u64{1} << 49;
+                    const bool null_allowed =
+                        span.binding < 64 &&
+                        ((resources->null_storage_allowed >> span.binding) & 1U) != 0 &&
+                        !storage.known_size && storage.is_written &&
+                        storage.gpu_address == 0 && storage.bytes == 0;
                     const bool fits =
                         (span.width == 4 || span.width == 8) &&
                         (span.offset & (span.width - 1U)) == 0 &&
-                        storage.known_size && storage.is_written &&
-                        storage.gpu_address &&
-                        (storage.gpu_address & (span.width - 1U)) == 0 &&
-                        storage.gpu_address < gpu_limit &&
-                        storage.bytes <= gpu_limit - storage.gpu_address &&
-                        storage.bytes >= span.width &&
-                        (span.runtime_guarded ||
-                         span.offset <= storage.bytes - span.width);
+                        (null_allowed ? span.runtime_guarded :
+                         (storage.known_size && storage.is_written &&
+                          storage.gpu_address &&
+                          (storage.gpu_address & (span.width - 1U)) == 0 &&
+                          storage.gpu_address < gpu_limit &&
+                          storage.bytes <= gpu_limit - storage.gpu_address &&
+                          storage.bytes >= span.width &&
+                          (span.runtime_guarded ||
+                           span.offset <= storage.bytes - span.width)));
                     std::fprintf(stderr,
                         "EDEN_NS2_COMPUTE_ATOMIC_SPAN[%zu] binding=%u width=%u "
                         "offset=%u runtime=%u guarded=%u known=%u written=%u "
+                        "null=%u rec=%08x,%08x "
                         "addr=%016llx bytes=%u fits=%u\n",
                         i, span.binding, span.width, span.offset,
                         span.runtime_bounded ? 1U : 0U,
                         span.runtime_guarded ? 1U : 0U,
                         storage.known_size ? 1U : 0U,
                         storage.is_written ? 1U : 0U,
+                        null_allowed ? 1U : 0U,
+                        storage.record_bytes, storage.record_tag,
                         static_cast<unsigned long long>(storage.gpu_address),
                         storage.bytes, fits ? 1U : 0U);
                 }
@@ -2373,11 +2403,51 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
             // exact bytes under the current TextureCache channel lock.
             const auto typed_descriptors = tables.DecodeAdmitted(
                 *resources, *descriptors);
-            if (!typed_descriptors ||
-                !Shader::Ampere::NativeQmdTypedImageLayoutMatches(
-                    *compiled.info, *typed_descriptors, true) ||
-                !registry.IsComputeCurrent(kepler_compute, *ticket))
+            Shader::Ampere::NativeQmdTypedLayoutDiagnostic typed_diag{};
+            const bool typed_ok = typed_descriptors.has_value();
+            bool layout_ok = false;
+            if (typed_ok) {
+                layout_ok = Shader::Ampere::NativeQmdTypedImageLayoutMatches(
+                    *compiled.info, *typed_descriptors, true);
+                if (!layout_ok) {
+                    (void)Shader::Ampere::NativeQmdTypedImageLayoutFirstMismatch(
+                        *compiled.info, *typed_descriptors, true, typed_diag);
+                }
+            }
+            const bool image_current =
+                registry.IsComputeCurrent(kepler_compute, *ticket);
+            if (!typed_ok || !layout_ok || !image_current) {
+#ifdef PS5_NATIVE
+                static std::atomic<u32> image_rejects{};
+                const auto n =
+                    image_rejects.fetch_add(1, std::memory_order_relaxed) + 1;
+                if (n <= 16 || (n & (n - 1)) == 0) {
+                    std::fprintf(stderr,
+                        "EDEN_NS2_COMPUTE_IMAGE_REJECT count=%u program=%016llx "
+                        "typed=%u layout=%u current=%u check=%s index=%u kind=%u "
+                        "rec_kind=%u desc_type=%u desc_fmt=%u desc_int=%u "
+                        "desc_wr=%u desc_msaa=%u desc_ba=%u desc_count=%u "
+                        "tic_fmt=%u tic_type=%u tic_r=%u tic_g=%u tic_b=%u "
+                        "tic_a=%u tic_msaa=%u tic_srgb=%u tic_norm=%u "
+                        "tic_size=%ux%ux%u typed_size=%u\n",
+                        n, static_cast<unsigned long long>(launch.program_address),
+                        typed_ok ? 1U : 0U, layout_ok ? 1U : 0U,
+                        image_current ? 1U : 0U, typed_diag.check,
+                        typed_diag.index, typed_diag.kind,
+                        typed_diag.record_kind, typed_diag.desc_type,
+                        typed_diag.desc_format, typed_diag.desc_integer,
+                        typed_diag.desc_written, typed_diag.desc_msaa,
+                        typed_diag.desc_byte_addressed, typed_diag.desc_count,
+                        typed_diag.tic_format, typed_diag.tic_type,
+                        typed_diag.tic_r, typed_diag.tic_g, typed_diag.tic_b,
+                        typed_diag.tic_a, typed_diag.tic_msaa,
+                        typed_diag.tic_srgb, typed_diag.tic_norm,
+                        typed_diag.tic_width, typed_diag.tic_height,
+                        typed_diag.tic_depth, typed_diag.typed_size);
+                }
+#endif
                 return NativeComputeReject(__LINE__);
+            }
             // The native process ticket alone is insufficient: the shared
             // TextureCache may currently belong to another Maxwell/Ampere
             // GPU channel or address space. Check the exact cache owner
@@ -2886,8 +2956,12 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
                 };
                 for (const auto& uniform : resources->uniform_buffers)
                     if (!disjoint(uniform.gpu_address, uniform.bytes)) return NativeComputeReject(__LINE__);
-                for (const auto& storage : resources->storage_buffers)
-                    if (!disjoint(storage.gpu_address, storage.bytes)) return NativeComputeReject(__LINE__);
+                for (std::size_t i = 0; i < resources->storage_buffers.size(); ++i) {
+                    if (resources->StorageNullAllowed(i)) continue;
+                    const auto& storage = resources->storage_buffers[i];
+                    if (!disjoint(storage.gpu_address, storage.bytes))
+                        return NativeComputeReject(__LINE__);
+                }
                 for (const auto& texel : native_texels)
                     if (!disjoint(texel.guest_gpu_address, texel.guest_bytes)) return NativeComputeReject(__LINE__);
                 // Reject a repeated binding of the same view as well as a
@@ -2904,6 +2978,7 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
                     resources->storage_buffers.size() + native_texels.size())
                 return NativeComputeReject(__LINE__);
             for (const auto& binding : staged_native_buffers) {
+                if (binding.null_buffer) continue;
                 const auto cpu = gpu_memory->GpuToCpuAddress(binding.gpu);
                 if (!cpu || *cpu != binding.physical ||
                     !Shader::Ampere::NativeQmdContiguousGpuSpan(
@@ -2938,7 +3013,7 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
         // cache locks remain held: rejected submission never dirties RAM,
         // and no lookup may allocate or change the validated VkBuffer.
         for (const auto& binding : staged_native_buffers) {
-            if (binding.is_written)
+            if (binding.is_written && !binding.null_buffer)
                 buffer_cache.CommitRegisteredBufferWrite(binding.physical, binding.bytes);
         }
         for (const auto id : native_written_images)

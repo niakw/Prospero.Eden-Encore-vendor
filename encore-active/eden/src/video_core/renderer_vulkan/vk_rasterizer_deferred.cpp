@@ -1036,8 +1036,27 @@ private:
         // Shader metadata must not be translated from a TIC the later
         // shared TextureCache cannot admit. Reject an invalid format layout,
         // MSAA mode or overflow budget before spending CPU on native SPIR-V.
-        if (!Shader::Ampere::NativeQmdTicLayoutSupported(entry))
-            throw std::runtime_error{"unsupported native Compute TIC layout"};
+        if (!Shader::Ampere::NativeQmdTicLayoutSupported(entry)) {
+            throw std::runtime_error(
+                std::string{"unsupported native Compute TIC layout reason="} +
+                Shader::Ampere::NativeQmdTicLayoutFailureReason(entry) +
+                " hdr=" + std::to_string(static_cast<u32>(entry.header_version.Value())) +
+                " type=" + std::to_string(static_cast<u32>(entry.texture_type.Value())) +
+                " addr=" + std::to_string(entry.Address()) +
+                " dim=" + std::to_string(entry.Width()) + "x" +
+                std::to_string(entry.Height()) + "x" + std::to_string(entry.Depth()) +
+                " mips=" + std::to_string(static_cast<u32>(entry.res_min_mip_level.Value())) +
+                "/" + std::to_string(static_cast<u32>(entry.res_max_mip_level.Value())) +
+                "/" + std::to_string(static_cast<u32>(entry.max_mip_level.Value())) +
+                " base=" + std::to_string(static_cast<u32>(entry.BaseLayer())) +
+                " msaa=" + std::to_string(static_cast<u32>(entry.msaa_mode.Value())) +
+                " fmt=" + std::to_string(static_cast<u32>(entry.format.Value())) +
+                " r=" + std::to_string(static_cast<u32>(entry.r_type.Value())) +
+                " g=" + std::to_string(static_cast<u32>(entry.g_type.Value())) +
+                " b=" + std::to_string(static_cast<u32>(entry.b_type.Value())) +
+                " a=" + std::to_string(static_cast<u32>(entry.a_type.Value())) +
+                " srgb=" + std::to_string(static_cast<u32>(entry.srgb_conversion.Value())));
+        }
         return entry;
     }
     Tegra::MemoryManager& gpu_memory;

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "shader_recompiler/frontend/ampere/renderer_spirv_bridge.h"
+#include <array>
 #include <cstddef>
 #include <exception>
 #include <utility>
@@ -163,6 +164,53 @@ NativeSpirvResult CompileReviewedNativeComputeSpirv(
         if (!atomic_spans)
             return failed(NativeSpirvStatus::CompilationFailed,
                           "CollectNativeQmdAtomicSpans");
+        // Per-slot proof for clean null SSBO descriptors: every IR access
+        // to the slot must be a storage atomic with a non-immediate U32
+        // offset, which the SPIR-V emitter guards against the live CBUF
+        // length word. Any plain LoadStorage/WriteStorage (or immediate
+        // offset) access marks the slot unguarded.
+        u64 guarded_only_storage{};
+        {
+            std::array<bool, 64> accessed{};
+            std::array<bool, 64> unguarded{};
+            for (const Shader::IR::Block* const block : ir.blocks) {
+                if (!block) {
+                    accessed.fill(true);
+                    unguarded.fill(true);
+                    break;
+                }
+                for (const Shader::IR::Inst& inst : block->Instructions()) {
+                    const auto op = inst.GetOpcode();
+                    bool storage_access = false;
+                    bool guarded = false;
+                    if (op >= Shader::IR::Opcode::LoadStorageU8 &&
+                        op <= Shader::IR::Opcode::WriteStorage128) {
+                        storage_access = true;
+                    } else if (op >= Shader::IR::Opcode::StorageAtomicIAdd32 &&
+                               op <= Shader::IR::Opcode::StorageAtomicMaxF32x2) {
+                        storage_access = true;
+                        const auto offset = inst.Arg(1);
+                        guarded = !offset.IsImmediate() &&
+                                  offset.Type() == Shader::IR::Type::U32;
+                    }
+                    if (!storage_access) continue;
+                    const auto binding = inst.Arg(0);
+                    if (!binding.IsImmediate() ||
+                        binding.Type() != Shader::IR::Type::U32) {
+                        accessed.fill(true);
+                        unguarded.fill(true);
+                        break;
+                    }
+                    if (binding.U32() >= accessed.size()) continue;
+                    accessed[binding.U32()] = true;
+                    if (!guarded) unguarded[binding.U32()] = true;
+                }
+            }
+            for (std::size_t i = 0; i < accessed.size(); ++i) {
+                if (accessed[i] && !unguarded[i])
+                    guarded_only_storage |= u64{1} << i;
+            }
+        }
         // The shared SPIR-V global load/store accessor directly reads
         // cbufs[bank].U32x2 (address) and .U32 (length). Those uniform
         // types must exist even when the Ampere guest's direct LDC usage
@@ -220,9 +268,11 @@ NativeSpirvResult CompileReviewedNativeComputeSpirv(
         if (words.size() <= 5 || words.size() > 262144 ||
             words[0] != 0x07230203U || words[3] == 0)
             return failed(NativeSpirvStatus::InvalidModule, "invalid SPIR-V module header");
-        return {NativeSpirvStatus::Ready, std::move(words),
-                std::move(ir.info), bindings, Shader::Stage::Compute,
-                std::move(*atomic_spans)};
+        NativeSpirvResult result{NativeSpirvStatus::Ready, std::move(words),
+                                 std::move(ir.info), bindings, Shader::Stage::Compute,
+                                 std::move(*atomic_spans)};
+        result.native_guarded_only_storage = guarded_only_storage;
+        return result;
     } catch (const std::exception& e) {
         return failed(NativeSpirvStatus::CompilationFailed,
                       std::string("exception: ") + e.what());

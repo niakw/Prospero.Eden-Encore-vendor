@@ -135,6 +135,7 @@ Shader::Ampere::NativeSpirvResult CompileCapturedNs2QmdComputeSpirvWithResources
         if (!registry.IsCurrent(*session))
             return {NativeSpirvStatus::InactiveSession, {}};
         if (!plan) return {NativeSpirvStatus::InvalidImage, {}};
+        plan->null_storage_allowed = compiled.native_guarded_only_storage;
         // Even a correctly reflected writable SSBO is not proof that
         // every atomic byte lies within its live QMD3 descriptor length.
         // The shared SPIR-V emitter has no general dynamic bounds check.
@@ -147,7 +148,7 @@ Shader::Ampere::NativeSpirvResult CompileCapturedNs2QmdComputeSpirvWithResources
         if (!Shader::Ampere::NativeQmdAtomicSpansFitBindings(
                 std::span<const Shader::Ampere::NativeAtomicSpan>{
                     compiled.native_atomic_spans.data(), compiled.native_atomic_spans.size()},
-                plan->storage_buffers))
+                plan->storage_buffers, plan->null_storage_allowed))
             return {NativeSpirvStatus::InvalidImage, {}};
         // The caller receives owned metadata, NOT a borrowed guest pointer.
         // Shader dispatch is still forbidden until Vulkan binds/validates

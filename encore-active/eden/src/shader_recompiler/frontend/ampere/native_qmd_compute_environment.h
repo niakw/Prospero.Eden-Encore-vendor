@@ -42,6 +42,14 @@ struct NativeQmdStorageBinding {
     u32 bytes{};
     bool is_written{};
     bool known_size{};
+    // A clean null SSBO descriptor (target and length words both zero).
+    // Only the live-size-guarded atomic path may bind such a record, and
+    // only when the compiled IR proves every access to the slot is guarded.
+    bool null_record{};
+    // Raw record words: a guest rewrite of an unknown descriptor must not
+    // leave SameBufferBindings() true.
+    u32 record_bytes{};
+    u32 record_tag{};
 };
 // Descriptor words, NOT guest TIC/TSC table entries and NOT Vulkan image views.
 // Keep Maxwell/Ampere interpretation outside this QMD CBUF reader.
@@ -109,6 +117,11 @@ struct NativeQmdResourcePlan {
     // global SSBO descriptors. A manually flipped global flag is not proof
     // of real SPIR-V/GMMU backing.
     bool global_layout_resolved{};
+    // Bit i allows storage slot i to be a clean null record. The renderer
+    // sets this ONLY from the compiler's IR proof that every access to the
+    // slot is a runtime-guarded storage atomic; the emitted SPIR-V then
+    // skips each access against the live zero CBUF size word.
+    u64 null_storage_allowed{};
 
     // This only validates the CPU-facing descriptor plan. The Vulkan owner
     // MUST still create/upload buffer objects, acquire image views, publish
@@ -137,7 +150,9 @@ struct NativeQmdResourcePlan {
             const auto& a = storage_buffers[i];
             const auto& b = other.storage_buffers[i];
             if (a.gpu_address != b.gpu_address || a.bytes != b.bytes ||
-                a.is_written != b.is_written || a.known_size != b.known_size)
+                a.is_written != b.is_written || a.known_size != b.known_size ||
+                a.null_record != b.null_record ||
+                a.record_bytes != b.record_bytes || a.record_tag != b.record_tag)
                 return false;
         }
         // The QMD image-handle words also live in mutable guest CBUFs.
@@ -158,13 +173,27 @@ struct NativeQmdResourcePlan {
         return true;
     }
 
+    // A clean null SSBO record is admissible only when the compiler proved
+    // every IR access to that slot is a runtime-guarded atomic. The live
+    // CBUF length word is zero, so the emitted SPIR-V guard skips the access.
+    [[nodiscard]] bool StorageNullAllowed(std::size_t index) const noexcept {
+        if (index >= storage_buffers.size() || index >= 64 ||
+            ((null_storage_allowed >> index) & 1U) == 0)
+            return false;
+        const auto& storage = storage_buffers[index];
+        return !storage.known_size && storage.null_record &&
+               storage.is_written && storage.gpu_address == 0 &&
+               storage.bytes == 0 && storage.record_bytes == 0;
+    }
+
     // Images still require a real pinned TextureCache owner. Unknown
     // SSBO lengths remain unsupported; indirect CBUFs require genuine QMD3 banks. Global memory is
     // admitted ONLY through the reflected, bounded SSBO layout below.
     [[nodiscard]] bool HasResolvedGpuBufferBindings() const noexcept {
-        if (requires_memory_layout ||
+        if ((requires_memory_layout && null_storage_allowed == 0) ||
             (uses_global_memory &&
-             (!global_layout_resolved || storage_buffers.empty())))
+             (!global_layout_resolved || requires_memory_layout ||
+              storage_buffers.empty())))
             return false;
         // Zero is the unmapped/null guest buffer sentinel. Shader CBUFs
         // are required real bindings, not optional descriptors: never
@@ -183,9 +212,13 @@ struct NativeQmdResourcePlan {
                 return false;
             seen_cbuf_banks |= u32{1} << cbuf.qmd_index;
         }
-        for (const auto& storage : storage_buffers)
-            if (!storage.known_size || !storage.bytes || !storage.gpu_address)
+        for (std::size_t i = 0; i < storage_buffers.size(); ++i) {
+            if (StorageNullAllowed(i)) continue;
+            const auto& storage = storage_buffers[i];
+            if (!storage.known_size || !storage.bytes || !storage.gpu_address ||
+                storage.null_record)
                 return false;
+        }
         return true;
     }
 
@@ -204,7 +237,9 @@ struct NativeQmdResourcePlan {
                     !mapped(cbuf.gpu_address, cbuf.bytes))
                     return false;
             }
-            for (const auto& storage : storage_buffers) {
+            for (std::size_t i = 0; i < storage_buffers.size(); ++i) {
+                if (StorageNullAllowed(i)) continue;
+                const auto& storage = storage_buffers[i];
                 if (storage.gpu_address >= gpu_limit ||
                     storage.bytes > gpu_limit - storage.gpu_address ||
                     !mapped(storage.gpu_address, storage.bytes))
@@ -275,10 +310,14 @@ struct NativeQmdResourcePlan {
                 }
             }
             descriptor_index = 0;
+            std::size_t storage_index{};
             for (const auto& storage : storage_buffers) {
+                const bool null_storage = StorageNullAllowed(storage_index++);
                 staged = true;
-                if (!bind_storage(descriptor_index++, storage.gpu_address,
-                                  storage.bytes, storage.is_written)) {
+                if (!bind_storage(descriptor_index++,
+                                  null_storage ? 0 : storage.gpu_address,
+                                  null_storage ? 0U : storage.bytes,
+                                  storage.is_written)) {
                     rollback_once();
                     return false;
                 }
@@ -544,11 +583,14 @@ struct NativeQmdPhysicalBufferSnapshot final {
                     count = 0;
                     return false;
                 }
-            for (const auto& storage : plan.storage_buffers)
+            for (std::size_t i = 0; i < plan.storage_buffers.size(); ++i) {
+                if (plan.StorageNullAllowed(i)) continue;
+                const auto& storage = plan.storage_buffers[i];
                 if (!bind(storage.gpu_address, storage.bytes)) {
                     count = 0;
                     return false;
                 }
+            }
         } catch (...) {
             count = 0;
             return false;
@@ -559,9 +601,12 @@ struct NativeQmdPhysicalBufferSnapshot final {
 
     template <typename Map>
     [[nodiscard]] bool Matches(const NativeQmdResourcePlan& plan, Map&& map) const {
-        if (!captured || !plan.HasResolvedGpuBufferBindings() ||
-            plan.uniform_buffers.size() + plan.storage_buffers.size() != count)
+        if (!captured || !plan.HasResolvedGpuBufferBindings())
             return false;
+        std::size_t expected{plan.uniform_buffers.size()};
+        for (std::size_t i = 0; i < plan.storage_buffers.size(); ++i)
+            if (!plan.StorageNullAllowed(i)) ++expected;
+        if (expected != count) return false;
         try {
             std::size_t pos{};
             const auto same = [&](u64 address, u32 bytes) {
@@ -575,8 +620,11 @@ struct NativeQmdPhysicalBufferSnapshot final {
             };
             for (const auto& uniform : plan.uniform_buffers)
                 if (!same(uniform.gpu_address, uniform.bytes)) return false;
-            for (const auto& storage : plan.storage_buffers)
+            for (std::size_t i = 0; i < plan.storage_buffers.size(); ++i) {
+                if (plan.StorageNullAllowed(i)) continue;
+                const auto& storage = plan.storage_buffers[i];
                 if (!same(storage.gpu_address, storage.bytes)) return false;
+            }
             return pos == count;
         } catch (...) {
             return false;
@@ -639,6 +687,94 @@ struct NativeQmdPhysicalBufferSnapshot final {
         depth = depth > 1 ? depth >> 1 : 1;
     }
     return true;
+}
+
+// First failing NativeQmdTicLayoutSupported predicate, for bounded
+// diagnostics only. Mirror the exact predicate order of the admission
+// function below; this helper never admits or rejects anything itself.
+[[nodiscard]] inline const char* NativeQmdTicLayoutFailureReason(
+    const Tegra::Texture::TICEntry& tic) {
+    using Tegra::Texture::MsaaMode;
+    using Tegra::Texture::TextureType;
+    if (static_cast<u32>(tic.header_version.Value()) >
+        static_cast<u32>(Tegra::Texture::TICHeaderVersion::BlockLinearColorKey))
+        return "header";
+    if (static_cast<u32>(tic.texture_type.Value()) >
+        static_cast<u32>(TextureType::TextureCubeArray))
+        return "type";
+    if (!tic.Address() || tic.Address() >= (u64{1} << 49)) return "address";
+    if (tic.is_sparse) return "sparse";
+    if (!tic.Width() || !tic.Height() || !tic.Depth()) return "extent";
+    if (tic.res_min_mip_level > tic.res_max_mip_level ||
+        tic.res_max_mip_level > tic.max_mip_level)
+        return "mips";
+    if (tic.IsBuffer() != (tic.texture_type == TextureType::Texture1DBuffer))
+        return "buffer_type";
+    const auto type = static_cast<u32>(tic.texture_type.Value());
+    if (((type == static_cast<u32>(TextureType::Texture2D) ||
+          type == static_cast<u32>(TextureType::Texture2DNoMipmap) ||
+          type == static_cast<u32>(TextureType::TextureCubemap)) &&
+         tic.Depth() != 1) ||
+        (type == static_cast<u32>(TextureType::Texture3D) && tic.BaseLayer() != 0))
+        return "depth_base";
+    if (tic.IsPitchLinear() &&
+        ((type != static_cast<u32>(TextureType::Texture2D) &&
+          type != static_cast<u32>(TextureType::Texture2DNoMipmap)) ||
+         !tic.pitch_high.Value() ||
+         u64{tic.pitch_high.Value()} * 32U * tic.Height() > ~u32{0}))
+        return "pitch";
+    const auto sample_mode = tic.msaa_mode.Value();
+    switch (sample_mode) {
+    case MsaaMode::Msaa1x1:
+    case MsaaMode::Msaa2x1:
+    case MsaaMode::Msaa2x2:
+    case MsaaMode::Msaa4x2:
+    case MsaaMode::Msaa4x2_D3D:
+    case MsaaMode::Msaa2x1_D3D:
+    case MsaaMode::Msaa4x4:
+    case MsaaMode::Msaa2x2_VC4:
+    case MsaaMode::Msaa2x2_VC12:
+    case MsaaMode::Msaa4x2_VC8:
+    case MsaaMode::Msaa4x2_VC24:
+        break;
+    default:
+        return "msaa";
+    }
+    const u64 budget = sample_mode == MsaaMode::Msaa1x1
+        ? 64ULL * 1024 * 1024 : 4ULL * 1024 * 1024;
+    const u64 base_layer = tic.BaseLayer();
+    const u64 depth = tic.Depth();
+    const u64 layers = [&]() -> u64 {
+        switch (tic.texture_type.Value()) {
+        case TextureType::Texture1D:
+        case TextureType::Texture1DArray:
+        case TextureType::Texture2DArray:
+            return base_layer + depth;
+        case TextureType::Texture2D:
+        case TextureType::Texture2DNoMipmap:
+            return base_layer + 1;
+        case TextureType::TextureCubemap:
+            return base_layer + 6;
+        case TextureType::TextureCubeArray:
+            return base_layer + depth * 6;
+        case TextureType::Texture3D:
+        case TextureType::Texture1DBuffer:
+            return 1;
+        default:
+            return 0;
+        }
+    }();
+    const bool one_dimensional =
+        type == static_cast<u32>(TextureType::Texture1D) ||
+        type == static_cast<u32>(TextureType::Texture1DArray) ||
+        type == static_cast<u32>(TextureType::Texture1DBuffer);
+    const u64 image_height = one_dimensional ? 1 : tic.Height();
+    const u64 image_depth =
+        type == static_cast<u32>(TextureType::Texture3D) ? depth : 1;
+    if (!NativeQmdWithinTexelBudget(
+            tic.Width(), image_height, image_depth, layers, budget))
+        return "texel_budget";
+    return "ok";
 }
 
 // The raw guest TIC policy is shared by both initial capture and later
@@ -1011,6 +1147,185 @@ struct NativeQmdTypedTextureRecord {
            matches(info.image_descriptors,
                    NativeQmdImageKind::StorageImage) &&
            pos == typed.size();
+}
+
+// Diagnostic-only mirror of NativeQmdTypedImageLayoutMatches: reports the
+// first failing predicate and descriptor/TIC fields. Never admits anything.
+struct NativeQmdTypedLayoutDiagnostic {
+    const char* check{"none"};
+    u32 index{0xffffffffU};
+    u32 kind{};
+    u32 record_kind{};
+    u32 desc_type{0xffffffffU};
+    u32 desc_format{0xffffffffU};
+    u32 desc_integer{};
+    u32 desc_written{};
+    u32 desc_msaa{};
+    u32 desc_byte_addressed{};
+    u32 desc_count{};
+    u32 tic_format{};
+    u32 tic_type{};
+    u32 tic_r{};
+    u32 tic_g{};
+    u32 tic_b{};
+    u32 tic_a{};
+    u32 tic_msaa{};
+    u32 tic_srgb{};
+    u32 tic_norm{};
+    u32 tic_width{};
+    u32 tic_height{};
+    u32 tic_depth{};
+    u32 typed_size{};
+};
+
+[[nodiscard]] inline bool NativeQmdTypedImageLayoutFirstMismatch(
+    const Shader::Info& info,
+    const std::vector<NativeQmdTypedTextureRecord>& typed,
+    bool allow_packed_r16, NativeQmdTypedLayoutDiagnostic& diagnostic) {
+    using namespace Tegra::Texture;
+    const auto fail = [&](const char* check) {
+        diagnostic.check = check;
+        return false;
+    };
+    diagnostic = {};
+    diagnostic.typed_size = static_cast<u32>((std::min)(
+        typed.size(), std::size_t{0xffffffffU}));
+    if (typed.size() > 256) return fail("typed_size");
+    std::size_t pos{};
+    bool packed_seen = false;
+    const auto matches = [&](const auto& descriptions,
+                             NativeQmdImageKind kind) {
+        for (const auto& desc : descriptions) {
+            if (!desc.count || desc.count > typed.size() - pos)
+                return fail("count");
+            using Descriptor = std::remove_cvref_t<decltype(desc)>;
+            constexpr bool has_type =
+                std::is_same_v<Descriptor, Shader::TextureDescriptor> ||
+                std::is_same_v<Descriptor, Shader::ImageDescriptor>;
+            constexpr bool has_write =
+                std::is_same_v<Descriptor, Shader::ImageBufferDescriptor> ||
+                std::is_same_v<Descriptor, Shader::ImageDescriptor>;
+            for (u32 index = 0; index < desc.count; ++index) {
+                const auto& record = typed[pos];
+                diagnostic.index = static_cast<u32>(pos);
+                diagnostic.kind = static_cast<u32>(kind);
+                diagnostic.record_kind = static_cast<u32>(record.kind);
+                diagnostic.desc_count = desc.count;
+                diagnostic.tic_format = static_cast<u32>(record.tic.format.Value());
+                diagnostic.tic_type =
+                    static_cast<u32>(record.tic.texture_type.Value());
+                diagnostic.tic_r = static_cast<u32>(record.tic.r_type.Value());
+                diagnostic.tic_g = static_cast<u32>(record.tic.g_type.Value());
+                diagnostic.tic_b = static_cast<u32>(record.tic.b_type.Value());
+                diagnostic.tic_a = static_cast<u32>(record.tic.a_type.Value());
+                diagnostic.tic_msaa =
+                    static_cast<u32>(record.tic.msaa_mode.Value());
+                diagnostic.tic_srgb =
+                    static_cast<u32>(record.tic.srgb_conversion.Value());
+                diagnostic.tic_norm =
+                    static_cast<u32>(record.tic.normalized_coords.Value());
+                diagnostic.tic_width = record.tic.Width();
+                diagnostic.tic_height = record.tic.Height();
+                diagnostic.tic_depth = record.tic.Depth();
+                if constexpr (has_type) {
+                    diagnostic.desc_type = static_cast<u32>(desc.type);
+                }
+                if constexpr (has_write)
+                    diagnostic.desc_written = desc.is_written ? 1U : 0U;
+                if constexpr (std::is_same_v<Descriptor, Shader::ImageDescriptor> ||
+                              std::is_same_v<Descriptor, Shader::ImageBufferDescriptor>) {
+                    diagnostic.desc_format = static_cast<u32>(desc.format);
+                }
+                if constexpr (std::is_same_v<Descriptor, Shader::ImageDescriptor>) {
+                    diagnostic.desc_byte_addressed =
+                        desc.is_byte_addressed ? 1U : 0U;
+                }
+                if constexpr (std::is_same_v<Descriptor, Shader::TextureDescriptor> ||
+                              std::is_same_v<Descriptor, Shader::ImageDescriptor> ||
+                              std::is_same_v<Descriptor, Shader::ImageBufferDescriptor>) {
+                    diagnostic.desc_integer = desc.is_integer ? 1U : 0U;
+                }
+                if constexpr (std::is_same_v<Descriptor, Shader::TextureDescriptor>) {
+                    diagnostic.desc_msaa = desc.is_multisample ? 1U : 0U;
+                }
+                ++pos;
+                const bool writable = [&] {
+                    if constexpr (has_write) return desc.is_written;
+                    return false;
+                }();
+                if (record.kind != kind) return fail("kind");
+                if (record.is_written != writable) return fail("write");
+                if (record.sampler.has_value() !=
+                    (kind == NativeQmdImageKind::SampledTexture))
+                    return fail("sampler");
+                if (std::strcmp(NativeQmdTicLayoutFailureReason(record.tic), "ok") != 0)
+                    return fail("tic_layout");
+                bool byte_addressed = false;
+                if constexpr (std::is_same_v<Descriptor, Shader::ImageDescriptor>) {
+                    byte_addressed = desc.is_byte_addressed;
+                    if (byte_addressed) {
+                        if (!NativeQmdByteAddressedB32TicMatches(
+                                desc, record.tic, allow_packed_r16))
+                            return fail("byte_b32");
+                        if (record.tic.format.Value() == Tegra::Texture::TextureFormat::R16) {
+                            if (packed_seen || info.uses_global_memory)
+                                return fail("packed_r16");
+                            packed_seen = true;
+                        }
+                    }
+                }
+                if constexpr (std::is_same_v<Descriptor, Shader::TextureDescriptor> ||
+                              std::is_same_v<Descriptor, Shader::ImageDescriptor> ||
+                              std::is_same_v<Descriptor, Shader::ImageBufferDescriptor>) {
+                    const auto channel_type = record.tic.r_type.Value();
+                    const bool tic_integer =
+                        channel_type == Tegra::Texture::ComponentType::UINT ||
+                        channel_type == Tegra::Texture::ComponentType::SINT;
+                    if (!byte_addressed && desc.is_integer != tic_integer)
+                        return fail("integer");
+                }
+                if constexpr (std::is_same_v<Descriptor, Shader::ImageDescriptor> ||
+                              std::is_same_v<Descriptor, Shader::ImageBufferDescriptor>) {
+                    if (!byte_addressed &&
+                        !NativeQmdStorageImageFormatMatches(desc.format, record.tic))
+                        return fail("storage_format");
+                }
+                if constexpr (has_type) {
+                    if (!byte_addressed &&
+                        !NativeQmdTicMatchesShaderType(desc.type, record.tic))
+                        return fail("shader_type");
+                    const bool tic_msaa = record.tic.msaa_mode.Value() !=
+                                          Tegra::Texture::MsaaMode::Msaa1x1;
+                    if constexpr (std::is_same_v<Descriptor, Shader::TextureDescriptor>) {
+                        if (desc.is_multisample != tic_msaa) return fail("msaa");
+                    } else if (tic_msaa) {
+                        return fail("msaa");
+                    }
+                } else if (record.tic.texture_type !=
+                               Tegra::Texture::TextureType::Texture1DBuffer ||
+                           record.tic.msaa_mode.Value() !=
+                               Tegra::Texture::MsaaMode::Msaa1x1) {
+                    return fail("buffer_type");
+                }
+            }
+        }
+        return true;
+    };
+    if (!matches(info.texture_buffer_descriptors,
+                 NativeQmdImageKind::TextureBuffer))
+        return false;
+    if (!matches(info.image_buffer_descriptors,
+                 NativeQmdImageKind::ImageBuffer))
+        return false;
+    if (!matches(info.texture_descriptors,
+                 NativeQmdImageKind::SampledTexture))
+        return false;
+    if (!matches(info.image_descriptors,
+                 NativeQmdImageKind::StorageImage))
+        return false;
+    if (pos != typed.size()) return fail("trailing");
+    diagnostic.check = "ok";
+    return true;
 }
 
 struct NativeQmdTextureTables {
@@ -1550,6 +1865,7 @@ public:
                     if (bytes && bytes > gpu_limit - target)
                         return fail("storage_bytes_invalid");
                     const bool known_size = tag == 0 && bytes != 0;
+                    const bool null_record = target == 0 && bytes == 0;
                     if (!known_size) {
                         if (diagnostic && diagnostic->unknown_index == 0xffffffffU) {
                             diagnostic->unknown_index =
@@ -1562,7 +1878,8 @@ public:
                         result.requires_memory_layout = true;
                     }
                     result.storage_buffers.push_back(
-                        {target, known_size ? bytes : 0U, desc.is_written, known_size});
+                        {target, known_size ? bytes : 0U, desc.is_written, known_size,
+                         null_record, bytes, tag});
                 }
             }
         } catch (const std::exception&) {

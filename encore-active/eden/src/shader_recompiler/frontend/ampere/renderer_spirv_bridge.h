@@ -43,6 +43,9 @@ struct NativeSpirvResult {
     std::vector<NativeAtomicSpan> native_atomic_spans{};
     // Exact rejection reason for diagnostics; never part of pipeline identity.
     std::string diagnostic{};
+    // Bit i: every IR storage access to SSBO slot i is a runtime-guarded
+    // storage atomic. Only such slots may bind a clean null QMD record.
+    u64 native_guarded_only_storage{};
     [[nodiscard]] bool PipelineMetadataReady() const noexcept {
         return Ready() && info.has_value() && stage.has_value() &&
                (*stage == Shader::Stage::VertexB || *stage == Shader::Stage::Fragment);

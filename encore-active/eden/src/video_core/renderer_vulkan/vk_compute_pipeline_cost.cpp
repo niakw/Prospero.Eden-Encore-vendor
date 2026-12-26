@@ -899,6 +899,15 @@ bool ComputePipeline::ConfigureNative(
     staged_texels.reserve(texels.size());
     const auto resolve = [&](u64 address, u32 size, bool written,
                              std::vector<BoundBuffer>& output) {
+        if (address == 0 && size == 0) {
+            // A clean null SSBO descriptor proven guarded-only by the
+            // compiler: never resolve guest memory. Stage a null Vulkan
+            // descriptor; the emitted live-size guard skips every access.
+            output.push_back({});
+            output.back().is_written = written;
+            output.back().null_buffer = true;
+            return true;
+        }
         const auto cpu = gpu_memory.GpuToCpuAddress(address);
         if (!cpu || !mapped(address, size)) {
             return false;
@@ -971,6 +980,7 @@ bool ComputePipeline::ConfigureNative(
         return false;
     }
     for (const auto& item : staged) {
+        if (item.null_buffer) continue;
         if (!stable_owner(item)) return false;
     }
     for (const auto& item : staged_texels) {

@@ -52,6 +52,7 @@ struct NativeComputeBufferBinding {
     u64 gpu{};
     DAddr physical{};
     bool is_written{};
+    bool null_buffer{};
 };
 struct NativeComputeTexelBinding {
     u64 guest_gpu_address{};

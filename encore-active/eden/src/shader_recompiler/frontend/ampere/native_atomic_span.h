@@ -236,13 +236,30 @@ CollectNativeQmdAtomicSpans(const Shader::IR::Program& program,
 // checks MUST still execute before Vulkan submission.
 template <typename StorageBindings>
 [[nodiscard]] bool NativeQmdAtomicSpansFitBindings(
-    std::span<const NativeAtomicSpan> spans, const StorageBindings& bindings) noexcept {
+    std::span<const NativeAtomicSpan> spans, const StorageBindings& bindings,
+    u64 null_storage_allowed = 0) noexcept {
     for (const auto& span : spans) {
         if (span.binding >= bindings.size() ||
             (span.width != 4 && span.width != 8) ||
             (span.offset & (span.width - 1U)))
             return false;
         const auto& storage = bindings[span.binding];
+        // A clean null SSBO descriptor proven guarded-only by the compiler:
+        // every access reads the live zero length word and is skipped. Only
+        // dynamic offsets (runtime_guarded) have that emitted SPIR-V guard.
+        bool raw_null_ok = true;
+        if constexpr (requires { storage.null_record; storage.record_bytes; }) {
+            raw_null_ok = storage.null_record && storage.record_bytes == 0;
+        }
+        const bool null_storage =
+            raw_null_ok && span.binding < 64 &&
+            ((null_storage_allowed >> span.binding) & 1U) != 0 &&
+            !storage.known_size && storage.is_written &&
+            storage.gpu_address == 0 && storage.bytes == 0;
+        if (null_storage) {
+            if (!span.runtime_guarded) return false;
+            continue;
+        }
         constexpr u64 gpu_limit = u64{1} << 49;
         // An aligned byte offset is insufficient if the SSBO's actual
         // GMMU base itself is misaligned. Check the full native address
