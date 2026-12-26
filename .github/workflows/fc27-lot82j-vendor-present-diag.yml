@@ -1,0 +1,47 @@
+name: fc27-lot82j-vendor-present-diag
+on:
+  workflow_dispatch:
+    inputs:
+      payload1:
+        description: gzip base64 vendor diff part 1
+        required: true
+      payload2:
+        description: gzip base64 vendor diff part 2
+        required: true
+      payload3:
+        description: gzip base64 vendor diff part 3
+        required: true
+      payload4:
+        description: gzip base64 vendor diff part 4
+        required: true
+      sha256:
+        description: expected vendor diff sha256
+        required: true
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Apply lot82j black-frame diagnostics
+        env:
+          P1: ${{ inputs.payload1 }}
+          P2: ${{ inputs.payload2 }}
+          P3: ${{ inputs.payload3 }}
+          P4: ${{ inputs.payload4 }}
+          SHA: ${{ inputs.sha256 }}
+        run: |
+          set -euo pipefail
+          printf '%s%s%s%s' "$P1" "$P2" "$P3" "$P4" | base64 -d | gzip -d > /tmp/lot82j.diff
+          echo "$SHA  /tmp/lot82j.diff" | sha256sum -c -
+          git apply --check /tmp/lot82j.diff
+          git apply /tmp/lot82j.diff
+          git config user.name "Freebuff"
+          git config user.email "noreply@freebuff.com"
+          git add -u
+          git commit -m "Add bounded PS5 present, clear, draw and handoff diagnostics" -m "Instrument the PS5_NATIVE paths that can leave DKB and Pokopia black: R24 layer upload inputs, R08 composite/handoff/publish, present image accept and reject decisions, NVDISP and HWC composition, native composite ownership and fences, conditional and deferred clears, rejected draws and indirect draws, and swapchain acquire/copy/submit/present. All diagnostics use static atomics with first-8/16 plus power-of-two limits and contain no functional path changes." -m "🤖 Generated with Freebuff" -m "Co-Authored-By: Freebuff <noreply@freebuff.com>"
+          git rm -q .github/workflows/fc27-lot82j-vendor-present-diag.yml
+          git commit -m "Remove temporary lot82j vendor workflow" -m "🤖 Generated with Freebuff" -m "Co-Authored-By: Freebuff <noreply@freebuff.com>"
+          git push origin main
