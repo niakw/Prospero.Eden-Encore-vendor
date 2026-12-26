@@ -781,7 +781,8 @@ bool ComputePipeline::ConfigureNative(
     BufferCache& buffer_cache,
     std::span<const NativeComputeImageBinding> images,
     std::span<const NativeComputeTexelBinding> texels,
-    std::vector<NativeComputeBufferBinding>& buffer_bindings) {
+    std::vector<NativeComputeBufferBinding>& buffer_bindings,
+    Shader::Ampere::NativeQmdContiguousSpanCache* span_cache) {
     static std::atomic<u32> configure_rejects{};
     const auto configure_reject = [](const char* reason) {
         const u32 n = configure_rejects.fetch_add(1, std::memory_order_relaxed) + 1;
@@ -883,18 +884,23 @@ bool ComputePipeline::ConfigureNative(
     // CBUF/SSBO and TIC images share ONE 49-bit GMMU admission policy.
     // Only physically contiguous full spans are admitted; sparse mappings
     // must be handled by their dedicated residency owner, never guessed.
-    const auto mapped = [&](u64 addr, u32 bytes) {
-        return Shader::Ampere::NativeQmdContiguousGpuSpan(
-            addr, bytes, [&](u64 page) {
-                return gpu_memory.GpuToCpuAddress(page);
-            });
+    const auto mapped = [&](u64 addr, u32 bytes, u64* cpu_out = nullptr) {
+        const auto map = [&](u64 page) {
+            return gpu_memory.GpuToCpuAddress(page);
+        };
+        if (span_cache)
+            return span_cache->Validate(addr, bytes, map, cpu_out);
+        if (cpu_out)
+            return Shader::Ampere::NativeQmdContiguousGpuSpanAddress(
+                addr, bytes, map, cpu_out);
+        return Shader::Ampere::NativeQmdContiguousGpuSpan(addr, bytes, map);
     };
     if (!resources.ValidateGpuBufferMappings(mapped))
         return configure_reject("buffer_mappings");
     for (const auto& texel : texels) {
-        const auto cpu = gpu_memory.GpuToCpuAddress(texel.guest_gpu_address);
-        if (!cpu || *cpu != texel.guest_cpu_address ||
-            !mapped(texel.guest_gpu_address, texel.guest_bytes))
+        u64 cpu{};
+        if (!mapped(texel.guest_gpu_address, texel.guest_bytes, &cpu) ||
+            cpu != texel.guest_cpu_address)
             return configure_reject("texel_mapping");
     }
 
@@ -931,8 +937,9 @@ bool ComputePipeline::ConfigureNative(
             output.back().null_buffer = true;
             return true;
         }
+        u64 mapped_cpu{};
         const auto cpu = gpu_memory.GpuToCpuAddress(address);
-        if (!cpu || !mapped(address, size)) {
+        if (!cpu || !mapped(address, size, &mapped_cpu) || *cpu != mapped_cpu) {
             return configure_reject("resolve_mapping");
         }
         auto [buffer, offset] = buffer_cache.ObtainBuffer(
@@ -970,8 +977,9 @@ bool ComputePipeline::ConfigureNative(
             return;
         }
         for (const auto& texel : texels) {
-            const auto cpu = gpu_memory.GpuToCpuAddress(texel.guest_gpu_address);
-            if (!cpu || *cpu != texel.guest_cpu_address ||
+            u64 cpu{};
+            if (!mapped(texel.guest_gpu_address, texel.guest_bytes, &cpu) ||
+                cpu != texel.guest_cpu_address ||
                 !resolve(texel.guest_gpu_address, texel.guest_bytes, texel.is_written, staged_texels) ||
                 staged_texels.back().offset > u64{~u32{0}}) {
                 ready = false;
@@ -989,7 +997,10 @@ bool ComputePipeline::ConfigureNative(
     // staged handle after publication. This lookup is strictly non-allocating.
     const auto stable_owner = [&](const BoundBuffer& item) -> Buffer* {
         const auto physical = gpu_memory.GpuToCpuAddress(item.gpu);
-        if (!physical || *physical != item.physical || !mapped(item.gpu, item.bytes)) {
+        u64 mapped_cpu{};
+        if (!physical || *physical != item.physical ||
+            !mapped(item.gpu, item.bytes, &mapped_cpu) ||
+            mapped_cpu != item.physical) {
             return nullptr;
         }
         const auto [buffer, offset] = buffer_cache.LookupCPUBuffer(*physical, item.bytes);

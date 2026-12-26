@@ -530,8 +530,9 @@ inline constexpr u64 kNativeQmdMaxContiguousBytes = 0xffffffffULL;
 // ANY mapped page, not full coverage. Check all 4 KiB boundaries and the
 // final byte, including physical contiguity. Do not truncate 49-bit VAs.
 template <typename Map>
-[[nodiscard]] bool NativeQmdContiguousGpuSpan(u64 gpu_addr, u64 bytes,
-                                               Map&& map) {
+[[nodiscard]] bool NativeQmdContiguousGpuSpanAddress(
+    u64 gpu_addr, u64 bytes, Map&& map, u64* cpu_addr) {
+    if (cpu_addr) *cpu_addr = 0;
     constexpr u64 gpu_limit = u64{1} << 49;
     if (!bytes || bytes > kNativeQmdMaxContiguousBytes || !gpu_addr ||
         gpu_addr >= gpu_limit || bytes > gpu_limit - gpu_addr)
@@ -548,11 +549,75 @@ template <typename Map>
             if (!page || *page != *start + delta) return false;
         }
         const auto last = map(gpu_addr + bytes - 1);
-        return last && *last == *start + bytes - 1;
+        if (!last || *last != *start + bytes - 1) return false;
+        if (cpu_addr) *cpu_addr = *start;
+        return true;
     } catch (...) {
         return false;
     }
 }
+
+template <typename Map>
+[[nodiscard]] bool NativeQmdContiguousGpuSpan(u64 gpu_addr, u64 bytes,
+                                               Map&& map) {
+    return NativeQmdContiguousGpuSpanAddress(
+        gpu_addr, bytes, std::forward<Map>(map), nullptr);
+}
+
+// Per-dispatch cache for the O(bytes / 4 KiB) GMMU page walk. One dispatch
+// validates the same CBUF/SSBO/TIC backing in admission, ConfigureNative,
+// post-staging and write-commit. Cache exact (gpu_addr, bytes) tuples in
+// bounded storage so a 4 GiB span is walked once per phase, never once per
+// descriptor or helper call. Every hit still rechecks the first page against
+// the live mapper (O(1)); clear the cache before the locked write-commit
+// phase so that phase always proves the complete span afresh.
+class NativeQmdContiguousSpanCache final {
+public:
+    static constexpr std::size_t kMaxEntries = 384;
+    struct Entry {
+        u64 gpu_addr{};
+        u64 bytes{};
+        u64 cpu_addr{};
+        bool valid{};
+    };
+    std::array<Entry, kMaxEntries> entries{};
+    std::size_t count{};
+
+    void Clear() noexcept { count = 0; }
+
+    template <typename Map>
+    [[nodiscard]] bool Validate(u64 gpu_addr, u64 bytes, Map&& map,
+                                u64* cpu_addr = nullptr) {
+        if (cpu_addr) *cpu_addr = 0;
+        try {
+            for (std::size_t i = 0; i < count; ++i) {
+                auto& entry = entries[i];
+                if (entry.gpu_addr != gpu_addr || entry.bytes != bytes)
+                    continue;
+                if (entry.valid) {
+                    // Detect a same-VA first-page remap between stages even
+                    // when the cached interior pages remain contiguous.
+                    const auto live = map(gpu_addr);
+                    if (!live || *live != entry.cpu_addr) {
+                        entry.valid = false;
+                        return false;
+                    }
+                }
+                if (cpu_addr && entry.valid) *cpu_addr = entry.cpu_addr;
+                return entry.valid;
+            }
+            u64 cpu{};
+            const bool valid = NativeQmdContiguousGpuSpanAddress(
+                gpu_addr, bytes, map, &cpu);
+            if (count < entries.size())
+                entries[count++] = {gpu_addr, bytes, cpu, valid};
+            if (cpu_addr && valid) *cpu_addr = cpu;
+            return valid;
+        } catch (...) {
+            return false;
+        }
+    }
+};
 
 // A guest can remap QMD CBUF or SSBO GPU VAs without rewriting any of the
 // descriptor words. ConfigureNative would then bind the old Vulkan BufferCache
@@ -570,21 +635,23 @@ struct NativeQmdPhysicalBufferSnapshot final {
     bool captured{};
 
     template <typename Map>
-    [[nodiscard]] bool Capture(const NativeQmdResourcePlan& plan, Map&& map) {
+    [[nodiscard]] bool Capture(const NativeQmdResourcePlan& plan, Map&& map,
+                               NativeQmdContiguousSpanCache* cache = nullptr) {
         captured = false;
         count = 0;
         if (!plan.HasResolvedGpuBufferBindings() ||
             plan.uniform_buffers.size() + plan.storage_buffers.size() > bound.size())
             return false;
         try {
+            const auto validate = [&](u64 address, u32 bytes, u64* cpu) {
+                if (cache) return cache->Validate(address, bytes, map, cpu);
+                return NativeQmdContiguousGpuSpanAddress(address, bytes, map, cpu);
+            };
             const auto bind = [&](u64 address, u32 bytes) {
                 if (count >= bound.size()) return false;
-                const auto first = map(address);
-                if (!first || !NativeQmdContiguousGpuSpan(address, bytes, map))
-                    return false;
-                const auto last = map(address);
-                if (!last || *first != *last) return false;
-                bound[count++] = {address, *first, bytes};
+                u64 cpu{};
+                if (!validate(address, bytes, &cpu)) return false;
+                bound[count++] = {address, cpu, bytes};
                 return true;
             };
             for (const auto& uniform : plan.uniform_buffers)
@@ -609,7 +676,8 @@ struct NativeQmdPhysicalBufferSnapshot final {
     }
 
     template <typename Map>
-    [[nodiscard]] bool Matches(const NativeQmdResourcePlan& plan, Map&& map) const {
+    [[nodiscard]] bool Matches(const NativeQmdResourcePlan& plan, Map&& map,
+                               NativeQmdContiguousSpanCache* cache = nullptr) const {
         if (!captured || !plan.HasResolvedGpuBufferBindings())
             return false;
         std::size_t expected{plan.uniform_buffers.size()};
@@ -617,15 +685,19 @@ struct NativeQmdPhysicalBufferSnapshot final {
             if (!plan.StorageNullAllowed(i)) ++expected;
         if (expected != count) return false;
         try {
+            const auto validate = [&](u64 address, u32 bytes, u64* cpu) {
+                if (cache) return cache->Validate(address, bytes, map, cpu);
+                return NativeQmdContiguousGpuSpanAddress(address, bytes, map, cpu);
+            };
             std::size_t pos{};
             const auto same = [&](u64 address, u32 bytes) {
                 if (pos >= count) return false;
                 const auto& original = bound[pos++];
                 if (address != original.guest_gpu || bytes != original.bytes)
                     return false;
-                const auto current = map(address);
-                return current && *current == original.guest_cpu &&
-                       NativeQmdContiguousGpuSpan(address, bytes, map);
+                u64 cpu{};
+                if (!validate(address, bytes, &cpu)) return false;
+                return cpu == original.guest_cpu;
             };
             for (const auto& uniform : plan.uniform_buffers)
                 if (!same(uniform.gpu_address, uniform.bytes)) return false;
@@ -758,7 +830,8 @@ inline void NativeQmdClearTicBaseLayer(Tegra::Texture::TICEntry& tic) {
         static_cast<u32>(TextureType::TextureCubeArray))
         return "type";
     if (!tic.Address() || tic.Address() >= (u64{1} << 49)) return "address";
-    if (tic.is_sparse) return "sparse";
+    // A sparse TIC is still admissible when the native GMMU admission gate
+    // proves one complete contiguous CPU-backed span for the whole image.
     if (!tic.Width() || !tic.Height() || !tic.Depth()) return "extent";
     if (tic.res_min_mip_level > tic.res_max_mip_level ||
         tic.res_max_mip_level > tic.max_mip_level)
@@ -842,7 +915,7 @@ inline void NativeQmdClearTicBaseLayer(Tegra::Texture::TICEntry& tic) {
                 static_cast<u32>(tic.texture_type.Value()) >
                     static_cast<u32>(Tegra::Texture::TextureType::TextureCubeArray) ||
                 !tic.Address() || tic.Address() >= (u64{1} << 49) ||
-                tic.is_sparse || !tic.Width() || !tic.Height() || !tic.Depth() ||
+                !tic.Width() || !tic.Height() || !tic.Depth() ||
                 tic.res_min_mip_level > tic.res_max_mip_level ||
                 tic.res_max_mip_level > tic.max_mip_level ||
                 (tic.IsBuffer() != (tic.texture_type == Tegra::Texture::TextureType::Texture1DBuffer)))
@@ -1047,8 +1120,13 @@ struct NativeQmdTypedTextureRecord {
         // texture_pass already reads the TIC normalized_coords bit for its
         // rect-coordinate patching, so that bit must not reject a matching
         // 2D TIC here. Byte-addressed stores keep their own exact check.
+        // A 2D-array TIC with Depth()==1 is viewed as a single 2D layer by
+        // MakeView (layerCount=1); binding a Color2D shader image to it is
+        // valid and was observed in NS2 (R16_FLOAT program 114cc69f00).
         return type == Tegra::Texture::TextureType::Texture2D ||
-               type == Tegra::Texture::TextureType::Texture2DNoMipmap;
+               type == Tegra::Texture::TextureType::Texture2DNoMipmap ||
+               (type == Tegra::Texture::TextureType::Texture2DArray &&
+                tic.Depth() == 1);
     case TextureType::ColorArray2D:
         return type == Tegra::Texture::TextureType::Texture2DArray;
     case TextureType::Color3D:
@@ -1069,44 +1147,62 @@ struct NativeQmdTypedTextureRecord {
 // An incorrect but dimension-compatible image would otherwise bind with
 // the wrong storage format. Typeless shaders retain their separate runtime
 // format policy; this helper does not publish Vulkan descriptors.
-// R32_UINT also accepts a uniform R32_SINT TIC: signed SUATOM/SURED
-// (S32/SD32) always reflect R32_UINT in the shared IR, and both formats
-// belong to Vulkan's 32-bit view-compatibility class.
+// Explicitly typed storage views create a VkImageView with the shader's
+// chosen Vulkan format (R8/R16/R32/R32G32/R32G32B32A32, signed or unsigned).
+// Vulkan view-compatibility classes allow the integer view over any uniform
+// same-component-width guest format, including R32_SINT/R32_FLOAT for
+// R32_UINT and R16_FLOAT/UNORM for R16_UINT. R32_UINT also accepts uniform
+// R32_SINT because signed SUATOM/SURED always reflect R32_UINT. Every key in
+// format_lookup_table.cpp is Hash(format, kind), so all four TIC channel
+// types must be equal; a mixed TIC decodes to A8B8G8R8_UNORM instead.
 [[nodiscard]] inline bool NativeQmdStorageImageFormatMatches(
     Shader::ImageFormat expected, const Tegra::Texture::TICEntry& tic) {
     using Tegra::Texture::ComponentType;
     using Tegra::Texture::TextureFormat;
-    // Every integer SurfaceFormat key in format_lookup_table.cpp is
-    // Hash(format, kind), i.e. all four TIC channel types equal kind.
-    // A TIC with a different unused channel type falls back to
-    // A8B8G8R8_UNORM, so a typed integer storage view would be incompatible
-    // with that backing image. Require the exact key, not only the used
-    // channels.
-    const auto channels_are = [&](TextureFormat format, ComponentType kind) {
+    const auto uniform_channels = [&](TextureFormat format) {
         return tic.format.Value() == format &&
-               tic.r_type.Value() == kind &&
-               tic.g_type.Value() == kind &&
-               tic.b_type.Value() == kind &&
-               tic.a_type.Value() == kind;
+               tic.r_type.Value() == tic.g_type.Value() &&
+               tic.g_type.Value() == tic.b_type.Value() &&
+               tic.b_type.Value() == tic.a_type.Value();
+    };
+    const auto uniform_are = [&](TextureFormat format, ComponentType kind) {
+        return uniform_channels(format) && tic.r_type.Value() == kind;
     };
     switch (expected) {
     case Shader::ImageFormat::Typeless:
         return true;
+    default:
+        break;
+    }
+    // sRGB guest formats are not integer view-class aliases; Typeless
+    // storage above keeps its existing integer-category check.
+    if (tic.srgb_conversion) return false;
+    switch (expected) {
     case Shader::ImageFormat::R8_UINT:
-        return channels_are(TextureFormat::R8, ComponentType::UINT);
     case Shader::ImageFormat::R8_SINT:
-        return channels_are(TextureFormat::R8, ComponentType::SINT);
+        return uniform_are(TextureFormat::R8, ComponentType::UINT) ||
+               uniform_are(TextureFormat::R8, ComponentType::SINT) ||
+               uniform_are(TextureFormat::R8, ComponentType::UNORM) ||
+               uniform_are(TextureFormat::R8, ComponentType::SNORM);
     case Shader::ImageFormat::R16_UINT:
-        return channels_are(TextureFormat::R16, ComponentType::UINT);
     case Shader::ImageFormat::R16_SINT:
-        return channels_are(TextureFormat::R16, ComponentType::SINT);
+        return uniform_are(TextureFormat::R16, ComponentType::UINT) ||
+               uniform_are(TextureFormat::R16, ComponentType::SINT) ||
+               uniform_are(TextureFormat::R16, ComponentType::FLOAT) ||
+               uniform_are(TextureFormat::R16, ComponentType::UNORM) ||
+               uniform_are(TextureFormat::R16, ComponentType::SNORM);
     case Shader::ImageFormat::R32_UINT:
-        return channels_are(TextureFormat::R32, ComponentType::UINT) ||
-               channels_are(TextureFormat::R32, ComponentType::SINT);
+        return uniform_are(TextureFormat::R32, ComponentType::UINT) ||
+               uniform_are(TextureFormat::R32, ComponentType::SINT) ||
+               uniform_are(TextureFormat::R32, ComponentType::FLOAT);
     case Shader::ImageFormat::R32G32_UINT:
-        return channels_are(TextureFormat::R32G32, ComponentType::UINT);
+        return uniform_are(TextureFormat::R32G32, ComponentType::UINT) ||
+               uniform_are(TextureFormat::R32G32, ComponentType::SINT) ||
+               uniform_are(TextureFormat::R32G32, ComponentType::FLOAT);
     case Shader::ImageFormat::R32G32B32A32_UINT:
-        return channels_are(TextureFormat::R32G32B32A32, ComponentType::UINT);
+        return uniform_are(TextureFormat::R32G32B32A32, ComponentType::UINT) ||
+               uniform_are(TextureFormat::R32G32B32A32, ComponentType::SINT) ||
+               uniform_are(TextureFormat::R32G32B32A32, ComponentType::FLOAT);
     default:
         return false;
     }
@@ -1237,8 +1333,11 @@ struct NativeQmdTypedTextureRecord {
                 }
                 // SPIR-V's element type is distinct from its image
                 // dimension and explicit format. An integer guest TIC may
-                // not be bound to a reflected float image (or vice versa).
-                // Texture buffers carry no is_integer metadata in this ABI.
+                // not be bound to a reflected float sampled/Typeless image
+                // (or vice versa). Texture buffers carry no is_integer
+                // metadata in this ABI. Explicit typed storage views choose
+                // their Vulkan format and are governed by the uniform-width
+                // alias check below instead.
                 if constexpr (std::is_same_v<Descriptor, Shader::TextureDescriptor> ||
                               std::is_same_v<Descriptor, Shader::ImageDescriptor> ||
                               std::is_same_v<Descriptor, Shader::ImageBufferDescriptor>) {
@@ -1250,7 +1349,17 @@ struct NativeQmdTypedTextureRecord {
                     if constexpr (std::is_same_v<Descriptor, Shader::TextureDescriptor>) {
                         if (desc.is_depth) desc_integer = false;
                     }
-                    if (!byte_addressed && desc_integer != tic_integer)
+                    const bool explicit_storage_format = [&]() {
+                        if constexpr (std::is_same_v<Descriptor, Shader::ImageDescriptor> ||
+                                      std::is_same_v<Descriptor, Shader::ImageBufferDescriptor>) {
+                            return !byte_addressed &&
+                                   desc.format != Shader::ImageFormat::Typeless;
+                        } else {
+                            return false;
+                        }
+                    }();
+                    if (!byte_addressed && !explicit_storage_format &&
+                        desc_integer != tic_integer)
                         return false;
                 }
                 if constexpr (std::is_same_v<Descriptor, Shader::ImageDescriptor> ||
@@ -1434,7 +1543,17 @@ struct NativeQmdTypedLayoutDiagnostic {
                     if constexpr (std::is_same_v<Descriptor, Shader::TextureDescriptor>) {
                         if (desc.is_depth) desc_integer = false;
                     }
-                    if (!byte_addressed && desc_integer != tic_integer)
+                    const bool explicit_storage_format = [&]() {
+                        if constexpr (std::is_same_v<Descriptor, Shader::ImageDescriptor> ||
+                                      std::is_same_v<Descriptor, Shader::ImageBufferDescriptor>) {
+                            return !byte_addressed &&
+                                   desc.format != Shader::ImageFormat::Typeless;
+                        } else {
+                            return false;
+                        }
+                    }();
+                    if (!byte_addressed && !explicit_storage_format &&
+                        desc_integer != tic_integer)
                         return fail("integer");
                 }
                 if constexpr (std::is_same_v<Descriptor, Shader::ImageDescriptor> ||

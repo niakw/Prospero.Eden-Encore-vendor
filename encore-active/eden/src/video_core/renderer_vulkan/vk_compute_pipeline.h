@@ -31,7 +31,10 @@ class ShaderNotify;
 }
 
 #ifdef PS5_NATIVE
-namespace Shader::Ampere { struct NativeQmdResourcePlan; }
+namespace Shader::Ampere {
+struct NativeQmdResourcePlan;
+class NativeQmdContiguousSpanCache;
+}
 #endif
 namespace Vulkan {
 
@@ -136,7 +139,8 @@ public:
         BufferCache& buffer_cache,
         std::span<const NativeComputeImageBinding> images,
         std::span<const NativeComputeTexelBinding> texels,
-        std::vector<NativeComputeBufferBinding>& buffer_bindings);
+        std::vector<NativeComputeBufferBinding>& buffer_bindings,
+        Shader::Ampere::NativeQmdContiguousSpanCache* span_cache = nullptr);
 #endif
     bool IsBound() const noexcept {
         return static_cast<bool>(pipeline);
