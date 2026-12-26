@@ -123,6 +123,12 @@ struct NativeQmdResourcePlan {
     // skips each access against the live zero CBUF size word.
     u64 null_storage_allowed{};
 
+    // Enabled ONLY when the renderer proves the active GMMU uses Switch 2
+    // native tiling. Native TICs reuse the legacy base-layer bit fields for
+    // other header data, so capture/replay must ignore them exactly like
+    // TextureViewHeader() does for the shared cache.
+    bool native_tiling{};
+
     // This only validates the CPU-facing descriptor plan. The Vulkan owner
     // MUST still create/upload buffer objects, acquire image views, publish
     // the compute pipeline and fence the dispatch before reporting success.
@@ -689,6 +695,16 @@ struct NativeQmdPhysicalBufferSnapshot final {
     return true;
 }
 
+// Native-tiled (Switch 2) TICs reuse the legacy base-layer bit fields for
+// other header data. TextureViewHeader() clears them before ImageInfo();
+// the native compute admission policy must apply the identical view before
+// it counts layers or rejects a 3D base layer.
+inline void NativeQmdClearTicBaseLayer(Tegra::Texture::TICEntry& tic) {
+    tic.layer_base_0_2.Assign(0);
+    tic.layer_base_3_7.Assign(0);
+    tic.layer_base_8_10.Assign(0);
+}
+
 // First failing NativeQmdTicLayoutSupported predicate, for bounded
 // diagnostics only. Mirror the exact predicate order of the admission
 // function below; this helper never admits or rejects anything itself.
@@ -1012,6 +1028,36 @@ struct NativeQmdTypedTextureRecord {
     }
 }
 
+// The reflected integer category follows the shared format lookup table
+// and IsPixelFormatInteger(), not r_type alone: Z24S8/G24R8 use
+// r_type=UINT but decode to the depth/stencil surface S8_UINT_D24_UNORM,
+// and any sRGB/unknown TIC format falls back to a non-integer format.
+[[nodiscard]] inline bool NativeQmdTicPixelFormatIsInteger(
+    const Tegra::Texture::TICEntry& tic) {
+    using Tegra::Texture::ComponentType;
+    using Tegra::Texture::TextureFormat;
+    if (tic.srgb_conversion) return false;
+    const auto kind = tic.r_type.Value();
+    if (kind != ComponentType::UINT && kind != ComponentType::SINT)
+        return false;
+    switch (tic.format.Value()) {
+    case TextureFormat::A8B8G8R8:
+    case TextureFormat::R8:
+    case TextureFormat::G8R8:
+    case TextureFormat::R16G16B16A16:
+    case TextureFormat::R16G16:
+    case TextureFormat::R16:
+    case TextureFormat::R32G32B32A32:
+    case TextureFormat::R32G32:
+    case TextureFormat::R32:
+        return true;
+    case TextureFormat::A2B10G10R10:
+        return kind == ComponentType::UINT;
+    default:
+        return false;
+    }
+}
+
 // Byte-addressed B32 SUST writes the physical bits of one 32-bit color texel.
 // The SPIR-V storage view is R32ui even when the guest TIC is float/normalized.
 // Match the exact linear TIC keys of format_lookup_table.cpp; its generic
@@ -1101,11 +1147,15 @@ struct NativeQmdTypedTextureRecord {
                 if constexpr (std::is_same_v<Descriptor, Shader::TextureDescriptor> ||
                               std::is_same_v<Descriptor, Shader::ImageDescriptor> ||
                               std::is_same_v<Descriptor, Shader::ImageBufferDescriptor>) {
-                    const auto channel_type = record.tic.r_type.Value();
                     const bool tic_integer =
-                        channel_type == Tegra::Texture::ComponentType::UINT ||
-                        channel_type == Tegra::Texture::ComponentType::SINT;
-                    if (!byte_addressed && desc.is_integer != tic_integer)
+                        NativeQmdTicPixelFormatIsInteger(record.tic);
+                    // The compiler never reflects a depth-compare sampled
+                    // texture as an integer image, whatever r_type says.
+                    bool desc_integer = desc.is_integer;
+                    if constexpr (std::is_same_v<Descriptor, Shader::TextureDescriptor>) {
+                        if (desc.is_depth) desc_integer = false;
+                    }
+                    if (!byte_addressed && desc_integer != tic_integer)
                         return false;
                 }
                 if constexpr (std::is_same_v<Descriptor, Shader::ImageDescriptor> ||
@@ -1277,11 +1327,13 @@ struct NativeQmdTypedLayoutDiagnostic {
                 if constexpr (std::is_same_v<Descriptor, Shader::TextureDescriptor> ||
                               std::is_same_v<Descriptor, Shader::ImageDescriptor> ||
                               std::is_same_v<Descriptor, Shader::ImageBufferDescriptor>) {
-                    const auto channel_type = record.tic.r_type.Value();
                     const bool tic_integer =
-                        channel_type == Tegra::Texture::ComponentType::UINT ||
-                        channel_type == Tegra::Texture::ComponentType::SINT;
-                    if (!byte_addressed && desc.is_integer != tic_integer)
+                        NativeQmdTicPixelFormatIsInteger(record.tic);
+                    bool desc_integer = desc.is_integer;
+                    if constexpr (std::is_same_v<Descriptor, Shader::TextureDescriptor>) {
+                        if (desc.is_depth) desc_integer = false;
+                    }
+                    if (!byte_addressed && desc_integer != tic_integer)
                         return fail("integer");
                 }
                 if constexpr (std::is_same_v<Descriptor, Shader::ImageDescriptor> ||
@@ -1327,6 +1379,34 @@ struct NativeQmdTypedLayoutDiagnostic {
     diagnostic.check = "ok";
     return true;
 }
+
+// Diagnostic-only detail for DecodeAdmitted failures. Never admits anything;
+// values are bounded integers copied from the candidate raw record.
+struct NativeQmdDecodeDiagnostic {
+    const char* check{"none"};
+    u32 index{0xffffffffU};
+    u32 records{};
+    u32 tic_header{};
+    u32 tic_type{};
+    u32 tic_format{};
+    u32 tic_r{};
+    u32 tic_g{};
+    u32 tic_b{};
+    u32 tic_a{};
+    u32 tic_width{};
+    u32 tic_height{};
+    u32 tic_depth{};
+    u32 tic_base{};
+    u32 tic_mips{}; // res_min | res_max << 4 | max << 8
+    u32 tic_msaa{};
+    u32 tic_srgb{};
+    u32 tsc_wrap{}; // u | v << 3 | p << 6
+    u32 tsc_filter{}; // mag | min << 2 | mip << 4
+    u32 tsc_reduction{};
+    u32 tsc_min_lod{};
+    u32 tsc_max_lod{};
+    u32 tsc_srgb{};
+};
 
 struct NativeQmdTextureTables {
     u64 tic_base{};
@@ -1461,39 +1541,52 @@ struct NativeQmdTextureTables {
     // No cached image or Vulkan descriptor is created here.
     [[nodiscard]] std::optional<std::vector<NativeQmdTypedTextureRecord>>
     DecodeAdmitted(const NativeQmdResourcePlan& plan,
-                   const std::vector<NativeQmdImageTableRecord>& records) const {
-        if (plan.image_handles.size() != records.size() ||
-            records.size() > 256 ||
-            plan.requires_tic_tsc != !records.empty())
+                   const std::vector<NativeQmdImageTableRecord>& records,
+                   NativeQmdDecodeDiagnostic* diagnostic = nullptr) const {
+        const auto fail = [&](const char* check)
+            -> std::optional<std::vector<NativeQmdTypedTextureRecord>> {
+            if (diagnostic) diagnostic->check = check;
             return std::nullopt;
+        };
+        if (diagnostic) {
+            *diagnostic = {};
+            diagnostic->records = static_cast<u32>((std::min)(
+                records.size(), std::size_t{0xffffffffU}));
+        }
+        if (plan.image_handles.size() != records.size()) return fail("count");
+        if (records.size() > 256) return fail("too_many");
+        if (plan.requires_tic_tsc != !records.empty())
+            return fail("requires_tic_tsc");
         try {
         std::vector<NativeQmdTypedTextureRecord> typed;
         typed.reserve(records.size());
         for (std::size_t index = 0; index < records.size(); ++index) {
             const auto& src = records[index];
             const auto& wanted = plan.image_handles[index];
+            if (diagnostic) diagnostic->index = static_cast<u32>(index);
             const bool sampled = wanted.kind == NativeQmdImageKind::SampledTexture;
             if (src.kind != wanted.kind || src.is_written != wanted.is_written ||
                 src.has_sampler != sampled)
-                return std::nullopt;
+                return fail("record_kind");
             // A captured 32-byte TIC/TSC snapshot belongs to one exact
             // reflected QMD handle, not merely a descriptor of the same
             // texture kind. Refuse a stale/mixed plan before decoding it
             // into the shared TextureCache ABI.
             if (!Shader::ValidTextureHandleShift(wanted.primary_shift) ||
                 (wanted.has_secondary && !Shader::ValidTextureHandleShift(wanted.secondary_shift)))
-                return std::nullopt;
+                return fail("handle_shift");
             const u64 primary = Shader::TransformTextureHandleWordWide(
                 wanted.primary_word, ~0U, wanted.primary_shift);
             const u64 secondary = wanted.has_secondary
                 ? Shader::TransformTextureHandleWordWide(wanted.secondary_word, ~0U, wanted.secondary_shift) : 0;
             const u64 raw64 = primary | secondary | wanted.literal_bits;
-            if (raw64 > 0xffffffffU) return std::nullopt;
+            if (raw64 > 0xffffffffU) return fail("handle_width");
             const u32 raw = static_cast<u32>(raw64);
-            if (src.raw_handle != raw ||
-                src.tic_index != (linked_tsc ? raw : (raw & 0xfffffU)) ||
-                src.tsc_index != (linked_tsc ? raw : (raw >> 20)))
-                return std::nullopt;
+            if (src.raw_handle != raw) return fail("raw_handle");
+            if (src.tic_index != (linked_tsc ? raw : (raw & 0xfffffU)))
+                return fail("tic_index");
+            if (src.tsc_index != (linked_tsc ? raw : (raw >> 20)))
+                return fail("tsc_index");
             NativeQmdTypedTextureRecord entry{};
             entry.kind = src.kind;
             entry.tic_index = src.tic_index;
@@ -1501,15 +1594,60 @@ struct NativeQmdTextureTables {
             entry.is_written = src.is_written;
             static_assert(sizeof(entry.tic) == sizeof(src.tic_words));
             std::memcpy(&entry.tic, src.tic_words.data(), sizeof(entry.tic));
+            if (diagnostic) {
+                diagnostic->tic_header =
+                    static_cast<u32>(entry.tic.header_version.Value());
+                diagnostic->tic_type =
+                    static_cast<u32>(entry.tic.texture_type.Value());
+                diagnostic->tic_format =
+                    static_cast<u32>(entry.tic.format.Value());
+                diagnostic->tic_r = static_cast<u32>(entry.tic.r_type.Value());
+                diagnostic->tic_g = static_cast<u32>(entry.tic.g_type.Value());
+                diagnostic->tic_b = static_cast<u32>(entry.tic.b_type.Value());
+                diagnostic->tic_a = static_cast<u32>(entry.tic.a_type.Value());
+                diagnostic->tic_width = entry.tic.Width();
+                diagnostic->tic_height = entry.tic.Height();
+                diagnostic->tic_depth = entry.tic.Depth();
+                diagnostic->tic_base = static_cast<u32>(entry.tic.BaseLayer());
+                diagnostic->tic_mips =
+                    static_cast<u32>(entry.tic.res_min_mip_level.Value()) |
+                    (static_cast<u32>(entry.tic.res_max_mip_level.Value()) << 4) |
+                    (static_cast<u32>(entry.tic.max_mip_level.Value()) << 8);
+                diagnostic->tic_msaa =
+                    static_cast<u32>(entry.tic.msaa_mode.Value());
+                diagnostic->tic_srgb =
+                    static_cast<u32>(entry.tic.srgb_conversion.Value());
+            }
+            // Native-tiled TICs reuse the legacy base-layer fields for
+            // other header data. Clear them before the same policy the
+            // shared TextureViewHeader() applies to ImageInfo.
+            if (plan.native_tiling) NativeQmdClearTicBaseLayer(entry.tic);
             // The same layout, MSAA and texel-budget policy is checked on
             // both captured and replayed typed guest TIC records.
-            if (!NativeQmdTicLayoutSupported(entry.tic)) return std::nullopt;
+            if (!NativeQmdTicLayoutSupported(entry.tic)) return fail("tic_layout");
             if (sampled) {
                 Tegra::Texture::TSCEntry sampler{};
                 static_assert(sizeof(sampler) == sizeof(src.tsc_words));
                 std::memcpy(&sampler, src.tsc_words.data(), sizeof(sampler));
-                if (!NativeQmdSamplerSupported(sampler))
-                    return std::nullopt;
+                if (diagnostic) {
+                    diagnostic->tsc_wrap =
+                        static_cast<u32>(sampler.wrap_u.Value()) |
+                        (static_cast<u32>(sampler.wrap_v.Value()) << 3) |
+                        (static_cast<u32>(sampler.wrap_p.Value()) << 6);
+                    diagnostic->tsc_filter =
+                        static_cast<u32>(sampler.mag_filter.Value()) |
+                        (static_cast<u32>(sampler.min_filter.Value()) << 2) |
+                        (static_cast<u32>(sampler.mipmap_filter.Value()) << 4);
+                    diagnostic->tsc_reduction =
+                        static_cast<u32>(sampler.reduction_filter.Value());
+                    diagnostic->tsc_min_lod =
+                        static_cast<u32>(sampler.min_lod_clamp.Value());
+                    diagnostic->tsc_max_lod =
+                        static_cast<u32>(sampler.max_lod_clamp.Value());
+                    diagnostic->tsc_srgb =
+                        static_cast<u32>(sampler.srgb_conversion.Value());
+                }
+                if (!NativeQmdSamplerSupported(sampler)) return fail("sampler");
                 entry.sampler = sampler;
             }
             typed.emplace_back(std::move(entry));
@@ -1518,7 +1656,7 @@ struct NativeQmdTextureTables {
         } catch (const std::bad_alloc&) {
             // A decoded TIC/TSC record is only a pre-publication snapshot.
             // On OOM, refuse the plan without creating any Vulkan resource.
-            return std::nullopt;
+            return fail("oom");
         }
     }
 
@@ -1536,6 +1674,7 @@ struct NativeQmdTextureTables {
             Tegra::Texture::TICEntry tic{};
             static_assert(sizeof(tic) == sizeof(record.tic_words));
             std::memcpy(&tic, record.tic_words.data(), sizeof(tic));
+            if (plan.native_tiling) NativeQmdClearTicBaseLayer(tic);
             if (!NativeQmdTicLayoutSupported(tic)) return std::nullopt;
             if (record.has_sampler) {
                 // A nonzero TSC is not necessarily a supported Vulkan

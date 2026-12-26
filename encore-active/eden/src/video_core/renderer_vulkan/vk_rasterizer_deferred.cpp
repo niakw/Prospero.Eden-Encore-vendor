@@ -1033,6 +1033,10 @@ private:
         Tegra::Texture::TICEntry entry{};
         static_assert(sizeof(entry) == sizeof((*captured)[0].tic_words));
         std::memcpy(&entry, (*captured)[0].tic_words.data(), sizeof(entry));
+        // Native-tiled TICs reuse the legacy base-layer bit fields for
+        // other header data, exactly like TextureViewHeader() assumes.
+        if (gpu_memory.UsesNativeTiling())
+            Shader::Ampere::NativeQmdClearTicBaseLayer(entry);
         // Shader metadata must not be translated from a TIC the later
         // shared TextureCache cannot admit. Reject an invalid format layout,
         // MSAA mode or overflow budget before spending CPU on native SPIR-V.
@@ -1181,6 +1185,8 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
         }
         Shader::Ampere::NativeQmdPlanDiagnostic plan_diag{};
         auto resources = resource_owner->BuildResourcePlan(*compiled.info, &plan_diag);
+        if (resources)
+            resources->native_tiling = gpu_memory->UsesNativeTiling();
         const bool compute_current =
             registry.IsComputeCurrent(kepler_compute, *ticket);
         if (!resources || !compute_current) {

@@ -1832,6 +1832,10 @@ private:
         Tegra::Texture::TICEntry entry{};
         static_assert(sizeof(entry) == sizeof((*captured)[0].tic_words));
         std::memcpy(&entry, (*captured)[0].tic_words.data(), sizeof(entry));
+        // Native-tiled TICs reuse the legacy base-layer bit fields for
+        // other header data, exactly like TextureViewHeader() assumes.
+        if (gpu_memory.UsesNativeTiling())
+            Shader::Ampere::NativeQmdClearTicBaseLayer(entry);
         // Shader metadata must not be translated from a TIC the later
         // shared TextureCache cannot admit. Reject an invalid format layout,
         // MSAA mode or overflow budget before spending CPU on native SPIR-V.
@@ -2161,8 +2165,10 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
         }
         Shader::Ampere::NativeQmdPlanDiagnostic plan_diag{};
         auto resources = resource_owner->BuildResourcePlan(*compiled.info, &plan_diag);
-        if (resources)
+        if (resources) {
             resources->null_storage_allowed = compiled.native_guarded_only_storage;
+            resources->native_tiling = gpu_memory->UsesNativeTiling();
+        }
         const bool compute_current =
             registry.IsComputeCurrent(kepler_compute, *ticket);
         if (!resources || !compute_current) {
@@ -2401,8 +2407,9 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
             // Decode the real TICEntry/TSCEntry ABI with no slot allocation.
             // The second guest-table read below still authenticates these
             // exact bytes under the current TextureCache channel lock.
+            Shader::Ampere::NativeQmdDecodeDiagnostic decode_diag{};
             const auto typed_descriptors = tables.DecodeAdmitted(
-                *resources, *descriptors);
+                *resources, *descriptors, &decode_diag);
             Shader::Ampere::NativeQmdTypedLayoutDiagnostic typed_diag{};
             const bool typed_ok = typed_descriptors.has_value();
             bool layout_ok = false;
@@ -2429,7 +2436,12 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
                         "desc_wr=%u desc_msaa=%u desc_ba=%u desc_count=%u "
                         "tic_fmt=%u tic_type=%u tic_r=%u tic_g=%u tic_b=%u "
                         "tic_a=%u tic_msaa=%u tic_srgb=%u tic_norm=%u "
-                        "tic_size=%ux%ux%u typed_size=%u\n",
+                        "tic_size=%ux%ux%u typed_size=%u dec_check=%s "
+                        "dec_idx=%u dec_recs=%u dec_hdr=%u dec_fmt=%u "
+                        "dec_r=%u dec_g=%u dec_b=%u dec_a=%u "
+                        "dec_dim=%ux%ux%u dec_base=%u dec_mips=%u "
+                        "dec_msaa=%u dec_srgb=%u dec_wrap=%u dec_filt=%u "
+                        "dec_red=%u dec_lod=%u/%u dec_tsc_srgb=%u\n",
                         n, static_cast<unsigned long long>(launch.program_address),
                         typed_ok ? 1U : 0U, layout_ok ? 1U : 0U,
                         image_current ? 1U : 0U, typed_diag.check,
@@ -2443,7 +2455,18 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
                         typed_diag.tic_a, typed_diag.tic_msaa,
                         typed_diag.tic_srgb, typed_diag.tic_norm,
                         typed_diag.tic_width, typed_diag.tic_height,
-                        typed_diag.tic_depth, typed_diag.typed_size);
+                        typed_diag.tic_depth, typed_diag.typed_size,
+                        decode_diag.check, decode_diag.index,
+                        decode_diag.records, decode_diag.tic_header,
+                        decode_diag.tic_format, decode_diag.tic_r,
+                        decode_diag.tic_g, decode_diag.tic_b,
+                        decode_diag.tic_a, decode_diag.tic_width,
+                        decode_diag.tic_height, decode_diag.tic_depth,
+                        decode_diag.tic_base, decode_diag.tic_mips,
+                        decode_diag.tic_msaa, decode_diag.tic_srgb,
+                        decode_diag.tsc_wrap, decode_diag.tsc_filter,
+                        decode_diag.tsc_reduction, decode_diag.tsc_min_lod,
+                        decode_diag.tsc_max_lod, decode_diag.tsc_srgb);
                 }
 #endif
                 return NativeComputeReject(__LINE__);
