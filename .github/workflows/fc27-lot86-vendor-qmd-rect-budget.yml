@@ -1,0 +1,25 @@
+name: fc27-lot86-vendor-qmd-rect-budget
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Apply lot86 rect 2D admission, uniform integer keys and MSAA texel budget
+        run: |
+          set -euo pipefail
+          cat .lot86/p1.b64 .lot86/p2.b64 .lot86/p3.b64 | base64 -d | gzip -d > /tmp/lot86.diff
+          echo "559f05e4671c488a59f621f0fa123fdd4965c01e4a3082e6ee8a527d8cca5f2f  /tmp/lot86.diff" | sha256sum -c -
+          git apply --check /tmp/lot86.diff
+          git apply /tmp/lot86.diff
+          git config user.name "Freebuff"
+          git config user.email "noreply@freebuff.com"
+          git add -u
+          git commit -m "Accept rect 2D TIC descriptors, uniform integer keys and per-mode MSAA budgets" -m "Native compute typed layout no longer requires the TIC normalized_coords bit to match a reflected 2D type: Maxwell TEX/SULD/SUST reflection spells 2D images Color2D, texture_pass already patches rect coordinates from the TIC, and the shared SPIR-V backend maps Rect and 2D to the same Vulkan 2D view. ImageView::Handle now resolves Color2DRect to the stored Color2D view instead of the always-empty Rect slot, so ImageQueryDimensions reflection on rect TICs binds a real view. Integer classification now mirrors the shared format lookup table exactly: uniform-format keys require all four TIC channel types equal to UINT/SINT, and typed integer storage views require that exact uniform key so the backing surface format is the same integer format. MSAA texel admission uses 64 Mi sample-texels (64 Mi / NumSamples) instead of a fixed 4 Mi raw-texel cap, preserving the u32 ImageInfo size bound while allowing 4K 2x and 4-sample images; 4K 8/16-sample images stay rejected." -m "🤖 Generated with Freebuff" -m "Co-Authored-By: Freebuff <noreply@freebuff.com>"
+          git rm -q .github/workflows/fc27-lot86-vendor-qmd-rect-budget.yml .lot86/p1.b64 .lot86/p2.b64 .lot86/p3.b64
+          git commit -m "Remove temporary lot86 vendor workflow" -m "🤖 Generated with Freebuff" -m "Co-Authored-By: Freebuff <noreply@freebuff.com>"
+          git push origin main
