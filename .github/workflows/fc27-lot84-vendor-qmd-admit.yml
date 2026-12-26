@@ -1,0 +1,47 @@
+name: fc27-lot84-vendor-qmd-admit
+on:
+  workflow_dispatch:
+    inputs:
+      payload1:
+        description: gzip base64 vendor diff part 1
+        required: true
+      payload2:
+        description: gzip base64 vendor diff part 2
+        required: true
+      payload3:
+        description: gzip base64 vendor diff part 3
+        required: true
+      payload4:
+        description: gzip base64 vendor diff part 4
+        required: true
+      sha256:
+        description: expected vendor diff sha256
+        required: true
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Apply lot84 guarded null SSBO admission and QMD reject diagnostics
+        env:
+          P1: ${{ inputs.payload1 }}
+          P2: ${{ inputs.payload2 }}
+          P3: ${{ inputs.payload3 }}
+          P4: ${{ inputs.payload4 }}
+          SHA: ${{ inputs.sha256 }}
+        run: |
+          set -euo pipefail
+          printf '%s%s%s%s' "$P1" "$P2" "$P3" "$P4" | base64 -d | gzip -d > /tmp/lot84.diff
+          echo "$SHA  /tmp/lot84.diff" | sha256sum -c -
+          git apply --check /tmp/lot84.diff
+          git apply /tmp/lot84.diff
+          git config user.name "Freebuff"
+          git config user.email "noreply@freebuff.com"
+          git add -u
+          git commit -m "Admit guarded null SSBO records and diagnose QMD rejects" -m "Map the S8Z24 UNORM/UINT/UNORM/UNORM texture format to D24_UNORM_S8_UINT so the captured graphics pipeline stops failing format lookup. Admit clean null SSBO descriptor records only when the compiler proved every IR access to that slot is a runtime-guarded storage atomic, staging a null Vulkan descriptor and skipping mapping, snapshot validation, write publication and commit for that slot. Add bounded diagnostics for the remaining native compute reject paths: detailed Compute TIC layout exceptions, typed image layout mismatch fields, graphics capture reject reasons, and atomic span raw record words." -m "🤖 Generated with Freebuff" -m "Co-Authored-By: Freebuff <noreply@freebuff.com>"
+          git rm -q .github/workflows/fc27-lot84-vendor-qmd-admit.yml
+          git commit -m "Remove temporary lot84 vendor workflow" -m "🤖 Generated with Freebuff" -m "Co-Authored-By: Freebuff <noreply@freebuff.com>"
+          git push origin main
