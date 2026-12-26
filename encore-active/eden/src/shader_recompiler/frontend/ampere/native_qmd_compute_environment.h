@@ -705,6 +705,34 @@ inline void NativeQmdClearTicBaseLayer(Tegra::Texture::TICEntry& tic) {
     tic.layer_base_8_10.Assign(0);
 }
 
+// ImageInfo multiplies width/height by NumSamplesX/Y for multisampled TICs.
+// Keep the amplified sample-texel product inside the same 64M budget as
+// Msaa1x1 so u32 ImageInfo size math cannot wrap, without rejecting 2x/4x/8x
+// images that fit once their real sample count is accounted for.
+[[nodiscard]] constexpr u64 NativeQmdMsaaTexelBudget(
+    Tegra::Texture::MsaaMode mode) noexcept {
+    using Tegra::Texture::MsaaMode;
+    constexpr u64 kBase = 64ULL * 1024 * 1024;
+    switch (mode) {
+    case MsaaMode::Msaa2x1:
+    case MsaaMode::Msaa2x1_D3D:
+        return kBase / 2;
+    case MsaaMode::Msaa2x2:
+    case MsaaMode::Msaa2x2_VC4:
+    case MsaaMode::Msaa2x2_VC12:
+        return kBase / 4;
+    case MsaaMode::Msaa4x2:
+    case MsaaMode::Msaa4x2_D3D:
+    case MsaaMode::Msaa4x2_VC8:
+    case MsaaMode::Msaa4x2_VC24:
+        return kBase / 8;
+    case MsaaMode::Msaa4x4:
+        return kBase / 16;
+    default:
+        return kBase;
+    }
+}
+
 // First failing NativeQmdTicLayoutSupported predicate, for bounded
 // diagnostics only. Mirror the exact predicate order of the admission
 // function below; this helper never admits or rejects anything itself.
@@ -756,8 +784,7 @@ inline void NativeQmdClearTicBaseLayer(Tegra::Texture::TICEntry& tic) {
     default:
         return "msaa";
     }
-    const u64 budget = sample_mode == MsaaMode::Msaa1x1
-        ? 64ULL * 1024 * 1024 : 4ULL * 1024 * 1024;
+    const u64 budget = NativeQmdMsaaTexelBudget(sample_mode);
     const u64 base_layer = tic.BaseLayer();
     const u64 depth = tic.Depth();
     const u64 layers = [&]() -> u64 {
@@ -851,8 +878,7 @@ inline void NativeQmdClearTicBaseLayer(Tegra::Texture::TICEntry& tic) {
             default:
                 return false;
             }
-            const u64 budget = sample_mode == MsaaMode::Msaa1x1
-                ? 64ULL * 1024 * 1024 : 4ULL * 1024 * 1024;
+            const u64 budget = NativeQmdMsaaTexelBudget(sample_mode);
             // Match ImageInfo::ImageInfo(TICEntry) dimensions exactly:
             // arrays put TIC Depth in the layer count, 3D puts it in the
             // image depth, and 1D/buffer images have height 1. Counting both
@@ -971,9 +997,14 @@ struct NativeQmdTypedTextureRecord {
         return type == Tegra::Texture::TextureType::Texture1DArray;
     case TextureType::Color2D:
     case TextureType::Color2DRect:
-        return (type == Tegra::Texture::TextureType::Texture2D ||
-                type == Tegra::Texture::TextureType::Texture2DNoMipmap) &&
-               bool(tic.normalized_coords) == (reflected == TextureType::Color2D);
+        // TEX/SULD/SUST reflection spells 2D images Color2D even when the
+        // TIC clears normalized_coords (Rect), and the shared SPIR-V
+        // backend maps both spellings to the same 2D Vulkan image view.
+        // texture_pass already reads the TIC normalized_coords bit for its
+        // rect-coordinate patching, so that bit must not reject a matching
+        // 2D TIC here. Byte-addressed stores keep their own exact check.
+        return type == Tegra::Texture::TextureType::Texture2D ||
+               type == Tegra::Texture::TextureType::Texture2DNoMipmap;
     case TextureType::ColorArray2D:
         return type == Tegra::Texture::TextureType::Texture2DArray;
     case TextureType::Color3D:
@@ -998,31 +1029,36 @@ struct NativeQmdTypedTextureRecord {
     Shader::ImageFormat expected, const Tegra::Texture::TICEntry& tic) {
     using Tegra::Texture::ComponentType;
     using Tegra::Texture::TextureFormat;
-    const auto channels_are = [&](TextureFormat format, ComponentType kind,
-                                  u32 components) {
+    // Every integer SurfaceFormat key in format_lookup_table.cpp is
+    // Hash(format, kind), i.e. all four TIC channel types equal kind.
+    // A TIC with a different unused channel type falls back to
+    // A8B8G8R8_UNORM, so a typed integer storage view would be incompatible
+    // with that backing image. Require the exact key, not only the used
+    // channels.
+    const auto channels_are = [&](TextureFormat format, ComponentType kind) {
         return tic.format.Value() == format &&
                tic.r_type.Value() == kind &&
-               (components < 2 || tic.g_type.Value() == kind) &&
-               (components < 3 || tic.b_type.Value() == kind) &&
-               (components < 4 || tic.a_type.Value() == kind);
+               tic.g_type.Value() == kind &&
+               tic.b_type.Value() == kind &&
+               tic.a_type.Value() == kind;
     };
     switch (expected) {
     case Shader::ImageFormat::Typeless:
         return true;
     case Shader::ImageFormat::R8_UINT:
-        return channels_are(TextureFormat::R8, ComponentType::UINT, 1);
+        return channels_are(TextureFormat::R8, ComponentType::UINT);
     case Shader::ImageFormat::R8_SINT:
-        return channels_are(TextureFormat::R8, ComponentType::SINT, 1);
+        return channels_are(TextureFormat::R8, ComponentType::SINT);
     case Shader::ImageFormat::R16_UINT:
-        return channels_are(TextureFormat::R16, ComponentType::UINT, 1);
+        return channels_are(TextureFormat::R16, ComponentType::UINT);
     case Shader::ImageFormat::R16_SINT:
-        return channels_are(TextureFormat::R16, ComponentType::SINT, 1);
+        return channels_are(TextureFormat::R16, ComponentType::SINT);
     case Shader::ImageFormat::R32_UINT:
-        return channels_are(TextureFormat::R32, ComponentType::UINT, 1);
+        return channels_are(TextureFormat::R32, ComponentType::UINT);
     case Shader::ImageFormat::R32G32_UINT:
-        return channels_are(TextureFormat::R32G32, ComponentType::UINT, 2);
+        return channels_are(TextureFormat::R32G32, ComponentType::UINT);
     case Shader::ImageFormat::R32G32B32A32_UINT:
-        return channels_are(TextureFormat::R32G32B32A32, ComponentType::UINT, 4);
+        return channels_are(TextureFormat::R32G32B32A32, ComponentType::UINT);
     default:
         return false;
     }
@@ -1031,7 +1067,9 @@ struct NativeQmdTypedTextureRecord {
 // The reflected integer category follows the shared format lookup table
 // and IsPixelFormatInteger(), not r_type alone: Z24S8/G24R8 use
 // r_type=UINT but decode to the depth/stencil surface S8_UINT_D24_UNORM,
-// and any sRGB/unknown TIC format falls back to a non-integer format.
+// any sRGB/unknown TIC format falls back to a non-integer format, and a
+// uniform-format key only matches when all four TIC channel types equal
+// the same UINT/SINT kind. A mixed TIC decodes to A8B8G8R8_UNORM.
 [[nodiscard]] inline bool NativeQmdTicPixelFormatIsInteger(
     const Tegra::Texture::TICEntry& tic) {
     using Tegra::Texture::ComponentType;
@@ -1039,6 +1077,9 @@ struct NativeQmdTypedTextureRecord {
     if (tic.srgb_conversion) return false;
     const auto kind = tic.r_type.Value();
     if (kind != ComponentType::UINT && kind != ComponentType::SINT)
+        return false;
+    if (tic.g_type.Value() != kind || tic.b_type.Value() != kind ||
+        tic.a_type.Value() != kind)
         return false;
     switch (tic.format.Value()) {
     case TextureFormat::A8B8G8R8:

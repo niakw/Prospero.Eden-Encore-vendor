@@ -589,7 +589,13 @@ public:
     [[nodiscard]] bool IsRescaled() const noexcept;
 
     [[nodiscard]] VkImageView Handle(Shader::TextureType texture_type) const noexcept {
-        return *image_views[static_cast<size_t>(texture_type)];
+        // The constructor stores the shared 2D view under Color2D for both
+        // normalized and Rect descriptors, and SPIR-V maps both to the same
+        // 2D image type. Do not index the always-empty Color2DRect slot.
+        const auto slot = texture_type == Shader::TextureType::Color2DRect
+                              ? Shader::TextureType::Color2D
+                              : texture_type;
+        return *image_views[static_cast<size_t>(slot)];
     }
 
     [[nodiscard]] VkImage ImageHandle() const noexcept {
