@@ -2,17 +2,29 @@ name: fc27-lot84-vendor-qmd-admit
 on:
   workflow_dispatch:
     inputs:
-      payload1:
-        description: gzip base64 vendor diff part 1
+      p1a:
+        description: gzip base64 vendor diff p1a
         required: true
-      payload2:
-        description: gzip base64 vendor diff part 2
+      p1b:
+        description: gzip base64 vendor diff p1b
         required: true
-      payload3:
-        description: gzip base64 vendor diff part 3
+      p2a:
+        description: gzip base64 vendor diff p2a
         required: true
-      payload4:
-        description: gzip base64 vendor diff part 4
+      p2b:
+        description: gzip base64 vendor diff p2b
+        required: true
+      p3a:
+        description: gzip base64 vendor diff p3a
+        required: true
+      p3b:
+        description: gzip base64 vendor diff p3b
+        required: true
+      p4a:
+        description: gzip base64 vendor diff p4a
+        required: true
+      p4b:
+        description: gzip base64 vendor diff p4b
         required: true
       sha256:
         description: expected vendor diff sha256
@@ -27,14 +39,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Apply lot84 guarded null SSBO admission and QMD reject diagnostics
         env:
-          P1: ${{ inputs.payload1 }}
-          P2: ${{ inputs.payload2 }}
-          P3: ${{ inputs.payload3 }}
-          P4: ${{ inputs.payload4 }}
+          A1: ${{ inputs.p1a }}
+          B1: ${{ inputs.p1b }}
+          A2: ${{ inputs.p2a }}
+          B2: ${{ inputs.p2b }}
+          A3: ${{ inputs.p3a }}
+          B3: ${{ inputs.p3b }}
+          A4: ${{ inputs.p4a }}
+          B4: ${{ inputs.p4b }}
           SHA: ${{ inputs.sha256 }}
         run: |
           set -euo pipefail
-          printf '%s%s%s%s' "$P1" "$P2" "$P3" "$P4" | base64 -d | gzip -d > /tmp/lot84.diff
+          printf '%s%s%s%s%s%s%s%s' "$A1" "$B1" "$A2" "$B2" "$A3" "$B3" "$A4" "$B4" | base64 -d | gzip -d > /tmp/lot84.diff
           echo "$SHA  /tmp/lot84.diff" | sha256sum -c -
           git apply --check /tmp/lot84.diff
           git apply /tmp/lot84.diff
