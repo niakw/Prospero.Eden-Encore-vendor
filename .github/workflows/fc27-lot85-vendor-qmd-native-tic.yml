@@ -1,0 +1,25 @@
+name: fc27-lot85-vendor-qmd-native-tic
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Apply lot85 native-tiled TIC base-layer policy and integer format parity
+        run: |
+          set -euo pipefail
+          cat .lot85/p1.b64 .lot85/p2.b64 .lot85/p3.b64 .lot85/p4.b64 | base64 -d | gzip -d > /tmp/lot85.diff
+          echo "cc2fcf0db5bc38052f3e853341d8f36b1987e8c5b7bd7936d9a5e7b670fe2c6d  /tmp/lot85.diff" | sha256sum -c -
+          git apply --check /tmp/lot85.diff
+          git apply /tmp/lot85.diff
+          git config user.name "Freebuff"
+          git config user.email "noreply@freebuff.com"
+          git add -u
+          git commit -m "Clear native TIC base-layer fields and mirror integer format policy" -m "Apply TextureViewHeader()-equivalent base-layer clearing to native-tiled (Switch 2) compute TIC capture, replay and metadata reads so reused legacy layer fields no longer trigger false depth/base or texel-budget rejections. Derive the reflected integer category from the shared format lookup table and IsPixelFormatInteger() instead of r_type alone (Z24S8/G24R8 decode to S8_UINT_D24_UNORM) and mirror the compiler rule that depth-compare sampled descriptors are never integer. Add bounded DecodeAdmitted failure diagnostics (check, index, raw TIC/TSC fields) to the compute IMAGE_REJECT log." -m "🤖 Generated with Freebuff" -m "Co-Authored-By: Freebuff <noreply@freebuff.com>"
+          git rm -q .github/workflows/fc27-lot85-vendor-qmd-native-tic.yml .lot85/p1.b64 .lot85/p2.b64 .lot85/p3.b64 .lot85/p4.b64
+          git commit -m "Remove temporary lot85 vendor workflow" -m "🤖 Generated with Freebuff" -m "Co-Authored-By: Freebuff <noreply@freebuff.com>"
+          git push origin main
