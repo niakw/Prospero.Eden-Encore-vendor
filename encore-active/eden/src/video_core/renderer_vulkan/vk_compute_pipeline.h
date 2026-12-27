@@ -78,6 +78,9 @@ struct NativeComputeImageBinding {
     u64 guest_gpu_address{};
     u64 guest_cpu_address{};
     u64 guest_bytes{};
+    // True when the image spans several physical GMMU segments. Such a
+    // view is tracked by TextureCache as sparse and revalidated page by page.
+    bool guest_noncontiguous{};
     std::shared_ptr<u8> image_pin;
     std::shared_ptr<u8> view_pin;
     std::shared_ptr<u8> sampler_pin;

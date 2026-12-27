@@ -570,6 +570,39 @@ template <typename Map>
         gpu_addr, bytes, std::forward<Map>(map), nullptr);
 }
 
+// TextureCache uploads guest images through the page-walking MemoryManager
+// reader and tracks non-contiguous images as sparse segments. Native compute
+// images therefore require complete 49-bit GMMU coverage, not a single
+// physically contiguous allocation. Every 4 KiB page and the final byte must
+// still map; buffers and texels keep the stricter contiguous guard.
+template <typename Map>
+[[nodiscard]] bool NativeQmdMappedGpuSpanAddress(
+    u64 gpu_addr, u64 bytes, Map&& map, u64* cpu_addr = nullptr) {
+    if (cpu_addr) *cpu_addr = 0;
+    constexpr u64 gpu_limit = u64{1} << 49;
+    if (!bytes || bytes > kNativeQmdMaxContiguousBytes || !gpu_addr ||
+        gpu_addr >= gpu_limit || bytes > gpu_limit - gpu_addr)
+        return false;
+    try {
+        const auto start = map(gpu_addr);
+        if (!start) return false;
+        for (u64 delta = 4096 - (gpu_addr & 4095U); delta < bytes; delta += 4096) {
+            if (!map(gpu_addr + delta)) return false;
+        }
+        if (!map(gpu_addr + bytes - 1)) return false;
+        if (cpu_addr) *cpu_addr = *start;
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+template <typename Map>
+[[nodiscard]] bool NativeQmdMappedGpuSpan(u64 gpu_addr, u64 bytes, Map&& map) {
+    return NativeQmdMappedGpuSpanAddress(
+        gpu_addr, bytes, std::forward<Map>(map), nullptr);
+}
+
 // Per-dispatch cache for the O(bytes / 4 KiB) GMMU page walk. One dispatch
 // validates the same CBUF/SSBO/TIC backing in admission, ConfigureNative,
 // post-staging and write-commit. Cache exact (gpu_addr, bytes) tuples in
@@ -593,9 +626,14 @@ public:
         bool valid{};
     };
     std::array<Entry, kMaxEntries> entries{};
+    std::array<Entry, kMaxEntries> mapped_entries{};
     std::size_t count{};
+    std::size_t mapped_count{};
 
-    void Clear() noexcept { count = 0; }
+    void Clear() noexcept {
+        count = 0;
+        mapped_count = 0;
+    }
 
     template <typename Map>
     [[nodiscard]] bool Validate(u64 gpu_addr, u64 bytes, Map&& map,
@@ -623,6 +661,37 @@ public:
                 gpu_addr, bytes, map, &cpu);
             if (count < entries.size())
                 entries[count++] = {gpu_addr, bytes, cpu, valid};
+            if (cpu_addr && valid) *cpu_addr = cpu;
+            return valid;
+        } catch (...) {
+            return false;
+        }
+    }
+
+    template <typename Map>
+    [[nodiscard]] bool ValidateMapped(u64 gpu_addr, u64 bytes, Map&& map,
+                                      u64* cpu_addr = nullptr) {
+        if (cpu_addr) *cpu_addr = 0;
+        try {
+            for (std::size_t i = 0; i < mapped_count; ++i) {
+                auto& entry = mapped_entries[i];
+                if (entry.gpu_addr != gpu_addr || entry.bytes != bytes)
+                    continue;
+                if (entry.valid) {
+                    const auto live = map(gpu_addr);
+                    if (!live || *live != entry.cpu_addr) {
+                        entry.valid = false;
+                        return false;
+                    }
+                }
+                if (cpu_addr && entry.valid) *cpu_addr = entry.cpu_addr;
+                return entry.valid;
+            }
+            u64 cpu{};
+            const bool valid = NativeQmdMappedGpuSpanAddress(
+                gpu_addr, bytes, map, &cpu);
+            if (mapped_count < mapped_entries.size())
+                mapped_entries[mapped_count++] = {gpu_addr, bytes, cpu, valid};
             if (cpu_addr && valid) *cpu_addr = cpu;
             return valid;
         } catch (...) {

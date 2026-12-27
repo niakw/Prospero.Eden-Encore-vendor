@@ -49,6 +49,10 @@ constexpr IsaRow ReviewedF2IP{"F2IP.U8/ported", {0xffffffffU, 0x000000ffU, 0x000
 constexpr IsaRow ReviewedSustByte{"SUST.BYTE/ported", {0xffffffffU, 0xffffffffU, 0x0010a900U, 0xfffffe00U}};
 constexpr IsaRow ReviewedTmmlUniform{"TMML.ULOD/ported", {0xffffffffU, 0xffffffffU, 0x0c000fffU, 0xfffffe00U}};
 constexpr IsaRow ReviewedTxdUniform{"TXD.UGRAD/ported", {0xffffffffU, 0xffffffffU, 0x0c1e0fffU, 0xfffffe00U}};
+// NAK lacks the uniform indexed interpolation form. The lowerer validates
+// its exact mode and uniform index register before emitting Maxwell IPA.
+constexpr IsaRow ReviewedIpaUniform{"IPA.INDEXED/verified",
+    {0x3fffffffU, 0x000000ffU, 0x080e40ffU, 0xfffffe00U}};
 } // namespace
 
 const IsaRow* FindOpcodeRow(u32 op12) {
@@ -65,6 +69,7 @@ const IsaRow* FindOpcodeRow(u32 op12) {
     case 0xb9d: return &ReviewedSustByte;
     case 0xf69: return &ReviewedTmmlUniform;
     case 0xf6c: return &ReviewedTxdUniform;
+    case 0x526: return &ReviewedIpaUniform;
     default: return Opcodes.slots[op12 & 0xfff];
     }
 }

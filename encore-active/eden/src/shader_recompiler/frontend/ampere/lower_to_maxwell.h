@@ -4529,7 +4529,8 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
                 return fail(index, "native computed branch mode");
             const u64 raw = insn.words[1] | (u64{insn.words[2] & 0x3ffff} << 32);
             const s64 relative = static_cast<s64>(raw << 14) >> 14;
-            if (s64{index} * 16 + 16 + relative != 0)
+            const s64 relative_base = s64{index} * 16 + 16 + relative;
+            if (relative_base != 0 && relative_base != -s64{0x80})
                 return fail(index, "native computed branch relative base");
             const s64 offset = -s64{address_of(static_cast<u32>(result.instructions.size()))} - 8;
             if (offset < -0x800000) return fail(index, "native computed branch range");
@@ -4538,6 +4539,9 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
             const auto plan = std::find_if(indirect_dispatch.begin(), indirect_dispatch.end(),
                 [&](const auto& item) { return item.branch_instruction_index == index; });
             if (plan != indirect_dispatch.end()) {
+                if ((plan->raw_pc_base != 0 && plan->raw_pc_base != 0x80U) ||
+                    relative_base != -static_cast<s64>(plan->raw_pc_base))
+                    return fail(index, "native computed branch table base");
                 // Native LDC still loads the original u32 PC. Compare
                 // against snapshot values and jump to relocated native source
                 // indices, never raw Ampere byte offsets. Dynamic BRX cannot
@@ -4579,6 +4583,8 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
                 }
                 break;
             }
+            if (relative_base != 0)
+                return fail(index, "native computed branch table base");
             emit(0xe25000000000000fULL | predicate | (u64{source} << 8) |
                  ((static_cast<u64>(offset) & 0xffffff) << 20));
             break;

@@ -206,64 +206,47 @@ NativeCaptureResult CaptureNativeShader(
                     }
                     return inst.words;
                 };
-                // Games may encode CBUF jump targets from the beginning
-                // of native code (0) or after the graphics header (0x80).
-                // Never infer the convention from just one CBUF word:
-                // resolve both independently and accept ONLY one complete,
-                // mapping-checked interpretation. Two valid origins are
-                // ambiguous and therefore must not publish a pipeline.
-                const auto attempt = [&](CaptureIndirectValueOrigin origin) {
-                    auto candidate_code = native;
-                    auto candidate_state = capture;
-                    auto candidate = ResolveCaptureIndirectBranchesChecked(
-                        candidate_code, candidate_state, origin,
-                        read_instruction, checked_cbuf);
-                    return std::pair{std::move(candidate_code),
-                                     std::move(candidate)};
-                };
-                bool with_header = false;
-                std::optional<CaptureIndirectResult> resolved;
-                if (compute) {
-                    // Compute starts at the QMD program address with no
-                    // 0x80 graphics header. Only code-relative jump-table
-                    // entries are defined; never reinterpret them as
-                    // header-relative and never guess an origin.
-                    auto [code_code, code_table] = attempt(
-                        CaptureIndirectValueOrigin::NativeCode);
-                    if (!code_table) {
-                        result.status =
-                            NativeCaptureStatus::UnresolvedIndirectBranch;
-                        result.first_error_offset = header_bytes +
-                            index * static_cast<u32>(sizeof(Instruction));
-                        result.failed_lowering_instruction =
-                            indirect_failure_instruction(native);
-                        return result;
-                    }
-                    native = std::move(code_code);
-                    resolved = std::move(code_table);
-                } else {
-                    auto [header_code, header_table] = attempt(
-                        CaptureIndirectValueOrigin::GraphicsHeader);
-                    auto [code_code, code_table] = attempt(
-                        CaptureIndirectValueOrigin::NativeCode);
-                    if (bool(header_table) == bool(code_table)) {
-                        result.status =
-                            NativeCaptureStatus::UnresolvedIndirectBranch;
-                        result.first_error_offset = header_bytes +
-                            index * static_cast<u32>(sizeof(Instruction));
-                        result.failed_lowering_instruction =
-                            indirect_failure_instruction(native);
-                        return result;
-                    }
-                    with_header = bool(header_table);
-                    auto& selected = with_header ? header_table : code_table;
-                    resolved = std::move(selected);
-                    native = with_header ? std::move(header_code)
-                                         : std::move(code_code);
+                // The BRX encoding fixes the table base: a computed PC
+                // base of 0 addresses code offsets, while -0x80 addresses
+                // offsets that include the graphics header. Never guess
+                // between both interpretations from CBUF values; a shader
+                // whose branches disagree on that base fails closed.
+                const auto tracked_branches = TrackCaptureIndirectBranches(native);
+                const bool tracked_ok = !tracked_branches.empty() &&
+                    std::ranges::all_of(tracked_branches, [&](const auto& branch) {
+                        return branch.pc_base == tracked_branches.front().pc_base;
+                    });
+                const s64 pc_base = tracked_ok
+                    ? tracked_branches.front().pc_base : s64{1};
+                const bool header_origin = pc_base == -s64{0x80};
+                if (!tracked_ok || (pc_base != 0 && !header_origin) ||
+                    (compute && header_origin)) {
+                    result.status =
+                        NativeCaptureStatus::UnresolvedIndirectBranch;
+                    result.first_error_offset = header_bytes +
+                        index * static_cast<u32>(sizeof(Instruction));
+                    result.failed_lowering_instruction =
+                        indirect_failure_instruction(native);
+                    return result;
                 }
-                const auto origin = with_header
+                const auto origin = header_origin
                     ? CaptureIndirectValueOrigin::GraphicsHeader
                     : CaptureIndirectValueOrigin::NativeCode;
+                auto candidate_code = native;
+                auto candidate_state = capture;
+                auto resolved = ResolveCaptureIndirectBranchesChecked(
+                    candidate_code, candidate_state, origin,
+                    read_instruction, checked_cbuf);
+                if (!resolved) {
+                    result.status =
+                        NativeCaptureStatus::UnresolvedIndirectBranch;
+                    result.first_error_offset = header_bytes +
+                        index * static_cast<u32>(sizeof(Instruction));
+                    result.failed_lowering_instruction =
+                        indirect_failure_instruction(native);
+                    return result;
+                }
+                native = std::move(candidate_code);
                 const auto plans = MakeNativeIndirectBranchPlans(*resolved,native);
                 if (!plans) {
                     result.status = NativeCaptureStatus::UnresolvedIndirectBranch;

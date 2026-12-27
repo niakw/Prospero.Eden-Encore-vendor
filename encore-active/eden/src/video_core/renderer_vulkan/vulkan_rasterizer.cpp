@@ -2530,12 +2530,16 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
                         admit_reason = "guest_size";
                         return NativeComputeReject(__LINE__);
                     }
+                    const auto map_image_page = [this](u64 address) {
+                        return gpu_memory->GpuToCpuAddress(address);
+                    };
                     const bool contiguous = contiguous_spans.Validate(
-                        image_base, bytes, [this](u64 address) {
-                            return gpu_memory->GpuToCpuAddress(address);
-                        });
-                    if (!contiguous) admit_reason = "gmmu_span";
-                    return contiguous;
+                        image_base, bytes, map_image_page);
+                    if (contiguous) return true;
+                    const bool mapped = contiguous_spans.ValidateMapped(
+                        image_base, bytes, map_image_page);
+                    if (!mapped) admit_reason = "gmmu_span";
+                    return mapped;
                 }, &admit_diag);
             if (!descriptors) {
 #ifdef PS5_NATIVE
@@ -2864,11 +2868,18 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
                         const u64 guest_bytes =
                             VideoCommon::CalculateGuestSizeInBytes(pinned_info);
                         u64 guest_cpu_base{};
-                        if (!guest_bytes || !contiguous_spans.Validate(
-                                guest_base, guest_bytes,
-                                [this](u64 page) {
-                                    return gpu_memory->GpuToCpuAddress(page);
-                                }, &guest_cpu_base)) {
+                        const auto map_image_page = [this](u64 page) {
+                            return gpu_memory->GpuToCpuAddress(page);
+                        };
+                        bool noncontiguous = false;
+                        bool span_ok = contiguous_spans.Validate(
+                            guest_base, guest_bytes, map_image_page, &guest_cpu_base);
+                        if (!span_ok) {
+                            span_ok = contiguous_spans.ValidateMapped(
+                                guest_base, guest_bytes, map_image_page, &guest_cpu_base);
+                            noncontiguous = span_ok;
+                        }
+                        if (!guest_bytes || !span_ok) {
                             log_bind_reject("image", "guest_size", &item, id.index);
                             return NativeComputeReject(__LINE__);
                         }
@@ -2876,8 +2887,8 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
                         if (storage && byte_addressed &&
                             item.tic.format.Value() == Tegra::Texture::TextureFormat::R16) {
                             const auto* original = NativePackedR16Backing(view, device);
-                            if (packed_r16 || resources->uses_global_memory || !original ||
-                                original->gpu_addr != guest_base ||
+                            if (packed_r16 || noncontiguous || resources->uses_global_memory ||
+                                !original || original->gpu_addr != guest_base ||
                                 original->cpu_addr != guest_cpu_base ||
                                 original->guest_size_bytes != guest_bytes) {
                                 log_bind_reject("image", "packed_r16", &item, id.index);
@@ -2902,6 +2913,7 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
                         native.guest_gpu_address = guest_base;
                         native.guest_cpu_address = guest_cpu_base;
                         native.guest_bytes = guest_bytes;
+                        native.guest_noncontiguous = noncontiguous;
                         native.image_pin = pinned->backing_image;
                         native.view_pin = pinned->image_view;
                         if (!storage) {
@@ -3236,12 +3248,17 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
                 for (const auto& image : pinned_lifetime->images) {
                     if (image.null_image) continue;
                     u64 cpu{};
-                    if (!contiguous_spans.Validate(
-                            image.guest_gpu_address, image.guest_bytes,
-                            [this](u64 page) {
-                                return gpu_memory->GpuToCpuAddress(page);
-                            }, &cpu) ||
-                        cpu != image.guest_cpu_address) {
+                    const auto map_image_page = [this](u64 page) {
+                        return gpu_memory->GpuToCpuAddress(page);
+                    };
+                    const bool image_span = image.guest_noncontiguous
+                        ? contiguous_spans.ValidateMapped(
+                              image.guest_gpu_address, image.guest_bytes,
+                              map_image_page, &cpu)
+                        : contiguous_spans.Validate(
+                              image.guest_gpu_address, image.guest_bytes,
+                              map_image_page, &cpu);
+                    if (!image_span || cpu != image.guest_cpu_address) {
                         current_after_staging = false;
                         final_detail = 8;
                         break;
@@ -3344,10 +3361,17 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
                     const auto id = texture_cache.ResolveNativePinnedImage(
                         image.cache_view, image.image_pin, image.view_pin, image.is_written);
                     u64 cpu{};
-                    if (!id || !contiguous_spans.Validate(
-                            image.guest_gpu_address, image.guest_bytes,
-                            [this](u64 page) { return gpu_memory->GpuToCpuAddress(page); },
-                            &cpu) || cpu != image.guest_cpu_address)
+                    const auto map_image_page = [this](u64 page) {
+                        return gpu_memory->GpuToCpuAddress(page);
+                    };
+                    const bool image_span = image.guest_noncontiguous
+                        ? contiguous_spans.ValidateMapped(
+                              image.guest_gpu_address, image.guest_bytes,
+                              map_image_page, &cpu)
+                        : contiguous_spans.Validate(
+                              image.guest_gpu_address, image.guest_bytes,
+                              map_image_page, &cpu);
+                    if (!id || !image_span || cpu != image.guest_cpu_address)
                         return commit_reject("pinned_image");
                     if (packed_r16) {
                         const auto& live_view = texture_cache.GetImageView(image.cache_view);

@@ -3793,8 +3793,10 @@ ImageId TextureCache<P>::JoinImages(const ImageInfo& info, GPUVAddr gpu_addr, DA
 
     new_image.allocation_tick = frame_tick;
 
-    if (!gpu_memory->IsContinuousRange(new_image.gpu_addr, new_image.guest_size_bytes) &&
-        new_info.is_sparse) {
+    if (!gpu_memory->IsContinuousRange(new_image.gpu_addr, new_image.guest_size_bytes)) {
+        // Track every non-contiguous guest image by its real mapped segments,
+        // not only TIC-sparse images. The guest upload/read path already walks
+        // those segments page by page.
         new_image.flags |= ImageFlagBits::Sparse;
     }
 

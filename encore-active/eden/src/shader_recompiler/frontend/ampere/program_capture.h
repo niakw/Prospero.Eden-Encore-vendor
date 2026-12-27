@@ -106,6 +106,11 @@ struct CaptureIndirectBranch {
     u32 cbuf_index;  // constant bank holding the table
     u32 cbuf_offset; // byte offset of the first entry
     u32 entries;
+    // Signed base of the BRX PC relative to code start. Code-relative
+    // tables encode 0; tables whose words include the 0x80 graphics
+    // header encode -0x80. This is part of the branch encoding, never a
+    // guess made from CBUF values.
+    s64 pc_base{};
 };
 
 struct CaptureIndirectTable {
@@ -180,7 +185,18 @@ inline std::vector<CaptureIndirectBranch> TrackCaptureIndirectBranches(std::span
                     instruction.Bits(16, 8) == selector_register &&
                     instruction.words[1] == 4 && instruction.Bits(64, 8) == 255 &&
                     (instruction.words[2] & ~0x2ffU) == 0x078e0000U;
-                if (shift_left_two || multiply_by_four) {
+                const u32 scale_opcode = instruction.Bits(0, 12);
+                const bool lea_shift_left_two =
+                    (scale_opcode == 0x211 || scale_opcode == 0x811) &&
+                    instruction.Bits(12, 4) == 7 &&
+                    instruction.Bits(16, 8) == selector_register &&
+                    !instruction.Bits(80, 1) && instruction.Bits(75, 5) == 2 &&
+                    !instruction.Bits(72, 1) && !instruction.Bits(74, 1) &&
+                    instruction.Bits(81, 3) == 7 &&
+                    ((scale_opcode == 0x211 && instruction.Bits(32, 8) == 255 &&
+                      !instruction.Bits(62, 1)) ||
+                     (scale_opcode == 0x811 && instruction.words[1] == 0));
+                if (shift_left_two || multiply_by_four || lea_shift_left_two) {
                     scale_index = index;
                     bounded_register = instruction.Bits(24, 8);
                     break;
@@ -199,6 +215,48 @@ inline std::vector<CaptureIndirectBranch> TrackCaptureIndirectBranches(std::span
                 if (!transparent_gap(index + 1, bound_before)) return std::nullopt;
                 return instruction.words[1] + 1;
             }
+            // Canonical select clamp (ISETP + SEL): the same bound idiom
+            // LowerToMaxwell recognizes. Only a NOP gap may separate the
+            // comparison, the select, and the optional scale.
+            if (instruction.Bits(0, 12) == 0x807 && instruction.Bits(12, 4) == 7 &&
+                instruction.Bits(16, 8) == bounded_register &&
+                (instruction.words[1] >> 31) == 0 && instruction.words[1] <= 15 &&
+                transparent_gap(index + 1, bound_before)) {
+                const u32 condition = instruction.Bits(87, 3);
+                const bool negated = instruction.Bits(90, 1) != 0;
+                for (u32 j = index; j-- > 0;) {
+                    const auto& cmp = code[j];
+                    if (cmp.Bits(0, 12) == 0x918 && cmp.Bits(12, 4) == 7 &&
+                        !cmp.words[1] && !cmp.words[2] && !cmp.words[3])
+                        continue;
+                    if (!transparent_gap(j + 1, index)) break;
+                    if (cmp.Bits(0, 12) == 0x80c && cmp.Bits(12, 4) == 7 &&
+                        cmp.Bits(24, 8) == instruction.Bits(24, 8) &&
+                        !cmp.Bits(73, 1) && cmp.Bits(87, 4) == 7U &&
+                        !cmp.Bits(72, 1)) {
+                        const u32 cmp_op = cmp.Bits(76, 3);
+                        const bool normal_match =
+                            (cmp.Bits(81, 3) == condition && !negated) ||
+                            (cmp.Bits(84, 3) == condition && negated);
+                        const bool inverted_match =
+                            (cmp.Bits(81, 3) == condition && negated) ||
+                            (cmp.Bits(84, 3) == condition && !negated);
+                        const bool valid_lt =
+                            (cmp_op == 1U || cmp_op == 3U) && normal_match;
+                        const bool valid_ge =
+                            (cmp_op == 4U || cmp_op == 6U) && inverted_match;
+                        if (valid_lt || valid_ge) {
+                            const u32 max_val = cmp.words[1];
+                            const u32 sel_val = instruction.words[1];
+                            const u32 entries =
+                                (cmp_op == 1U && sel_val + 1U <= max_val)
+                                    ? max_val : (sel_val + 1U);
+                            if (entries >= 1 && entries <= 16) return entries;
+                        }
+                    }
+                    break;
+                }
+            }
         }
         return std::nullopt;
     };
@@ -208,32 +266,48 @@ inline std::vector<CaptureIndirectBranch> TrackCaptureIndirectBranches(std::span
     const auto uniform_selector_entries = [&](u32 before_index,
                                              u32 bounded_uniform) -> std::optional<u32> {
         if (bounded_uniform >= 63) return std::nullopt;
-        std::optional<u32> select_index;
-        u32 select_source = 63;
-        u32 select_bound = 0;
         for (u32 index = before_index; index-- > 0;) {
             const auto& instruction = code[index];
-            if (instruction.Bits(0, 12) == 0x887 && instruction.Bits(12, 4) == 7 &&
-                instruction.Bits(16, 8) == bounded_uniform &&
-                instruction.Bits(24, 8) < 63 && instruction.words[1] <= 15 &&
-                instruction.words[2] == 0x08000000U) {
-                select_index = index;
-                select_source = instruction.Bits(24, 8);
-                select_bound = instruction.words[1];
+            if (instruction.Bits(0, 12) != 0x887 || instruction.Bits(12, 4) != 7 ||
+                instruction.Bits(16, 8) != bounded_uniform ||
+                instruction.Bits(24, 8) >= 63 || instruction.words[1] > 15 ||
+                !transparent_gap(index + 1, before_index))
+                continue;
+            const u32 condition = instruction.Bits(87, 3);
+            const bool negated = instruction.Bits(90, 1) != 0;
+            for (u32 j = index; j-- > 0;) {
+                const auto& cmp = code[j];
+                if (cmp.Bits(0, 12) == 0x918 && cmp.Bits(12, 4) == 7 &&
+                    !cmp.words[1] && !cmp.words[2] && !cmp.words[3])
+                    continue;
+                if (!transparent_gap(j + 1, index)) break;
+                if (cmp.Bits(0, 12) == 0x88c && cmp.Bits(12, 4) == 7 &&
+                    cmp.Bits(24, 8) == instruction.Bits(24, 8) &&
+                    !cmp.Bits(73, 1) && cmp.Bits(87, 4) == 7U &&
+                    !cmp.Bits(72, 1)) {
+                    const u32 cmp_op = cmp.Bits(76, 3);
+                    const bool normal_match =
+                        (cmp.Bits(81, 3) == condition && !negated) ||
+                        (cmp.Bits(84, 3) == condition && negated);
+                    const bool inverted_match =
+                        (cmp.Bits(81, 3) == condition && negated) ||
+                        (cmp.Bits(84, 3) == condition && !negated);
+                    const bool valid_lt =
+                        (cmp_op == 1U || cmp_op == 3U) && normal_match;
+                    const bool valid_ge =
+                        (cmp_op == 4U || cmp_op == 6U) && inverted_match;
+                    if (valid_lt || valid_ge) {
+                        const u32 max_val = cmp.words[1];
+                        const u32 sel_val = instruction.words[1];
+                        const u32 entries =
+                            (cmp_op == 1U && sel_val + 1U <= max_val)
+                                ? max_val : (sel_val + 1U);
+                        if (entries >= 1 && entries <= 16) return entries;
+                    }
+                }
                 break;
             }
-        }
-        if (!select_index || !transparent_gap(*select_index + 1, before_index))
             return std::nullopt;
-        for (u32 index = *select_index; index-- > 0;) {
-            const auto& instruction = code[index];
-            if (instruction.Bits(0, 12) == 0x88c && instruction.Bits(12, 4) == 7 &&
-                instruction.Bits(24, 8) == select_source &&
-                instruction.words[1] == select_bound &&
-                instruction.words[2] == 0x0bf01070U) {
-                if (!transparent_gap(index + 1, *select_index)) return std::nullopt;
-                return select_bound + 1;
-            }
         }
         return std::nullopt;
     };
@@ -254,7 +328,7 @@ inline std::vector<CaptureIndirectBranch> TrackCaptureIndirectBranches(std::span
                     return std::nullopt;
                 return gpr_selector_entries(index, instruction.Bits(24, 8), true);
             }
-            if ((opcode == 0x899 || opcode == 0x8a4) &&
+            if ((opcode == 0x899 || opcode == 0x8a4 || opcode == 0x291 || opcode == 0x891) &&
                 instruction.Bits(16, 8) == index_uniform) {
                 const u32 scale_source = instruction.Bits(24, 8);
                 const bool shift_left_two =
@@ -264,7 +338,12 @@ inline std::vector<CaptureIndirectBranch> TrackCaptureIndirectBranches(std::span
                     opcode == 0x8a4 && scale_source < 63 &&
                     instruction.words[1] == 4 && instruction.Bits(64, 8) == 63 &&
                     (instruction.words[2] & ~0x080002ffU) == 0x078e0000U;
-                if ((!shift_left_two && !multiply_by_four) ||
+                const bool lea_shift_left_two =
+                    (opcode == 0x291 || opcode == 0x891) && scale_source < 63 &&
+                    !instruction.Bits(80, 1) && instruction.Bits(75, 5) == 2 &&
+                    ((opcode == 0x291 && instruction.Bits(32, 8) == 63) ||
+                     (opcode == 0x891 && instruction.words[1] == 0));
+                if ((!shift_left_two && !multiply_by_four && !lea_shift_left_two) ||
                     !transparent_gap(index + 1, before_index))
                     return std::nullopt;
                 for (u32 producer_index = index; producer_index-- > 0;) {
@@ -300,10 +379,13 @@ inline std::vector<CaptureIndirectBranch> TrackCaptureIndirectBranches(std::span
         if (branch_opcode != 0x949 && branch_opcode != 0x958)
             continue;
         const bool uniform_branch = branch_opcode == 0x958;
+        const s64 pc_base =
+            s64{branch_index} * s64{sizeof(Instruction)} + s64{sizeof(Instruction)} +
+            CaptureRelativeOffset48(branch);
         if (branch.Bits(12, 4) != 7 ||
             (branch.words[2] & ~0x3ffffU) !=
                 (uniform_branch ? 0x0b800000U : 0x03800000U) ||
-            s64{branch_index} * s64{sizeof(Instruction)} + s64{sizeof(Instruction)} + CaptureRelativeOffset48(branch) != 0)
+            (pc_base != 0 && pc_base != -s64{0x80}))
             continue;
         const u32 branch_source = branch.Bits(24, 8);
         if (uniform_branch) {
@@ -332,7 +414,8 @@ inline std::vector<CaptureIndirectBranch> TrackCaptureIndirectBranches(std::span
             result.push_back({.index = branch_index,
                               .cbuf_index = bank,
                               .cbuf_offset = offset,
-                              .entries = *entries});
+                              .entries = *entries,
+                              .pc_base = pc_base});
             continue;
         }
         std::optional<u32> load_index;
@@ -356,7 +439,8 @@ inline std::vector<CaptureIndirectBranch> TrackCaptureIndirectBranches(std::span
         result.push_back({.index = branch_index,
                           .cbuf_index = bank,
                           .cbuf_offset = offset,
-                          .entries = *entries});
+                          .entries = *entries,
+                          .pc_base = pc_base});
     }
     return result;
 }
@@ -541,6 +625,10 @@ template <typename ReadInstruction, typename ReadCbuf>
         branches.size() > 32) return std::nullopt;
     const u32 origin_bytes =
         origin == CaptureIndirectValueOrigin::GraphicsHeader ? 0x80U : 0U;
+    const s64 expected_pc_base = -static_cast<s64>(origin_bytes);
+    for (const auto& branch : branches) {
+        if (branch.pc_base != expected_pc_base) return std::nullopt;
+    }
     const std::size_t initial_size = native.size();
     const auto initial_state = state;
     const auto rollback = [&]() -> std::optional<CaptureIndirectResult> {
@@ -649,9 +737,12 @@ MakeNativeIndirectBranchPlans(const CaptureIndirectResult& capture,
         const auto motif = std::ranges::find_if(motifs, [&](const auto& entry) {
             return entry.index == table.branch;
         });
+        const s64 expected_pc_base =
+            capture.base == 0x80U ? -s64{0x80} : 0;
         if (motif == motifs.end() || table.values.size() != motif->entries ||
             table.cbuf_index != motif->cbuf_index ||
             table.cbuf_offset != motif->cbuf_offset ||
+            motif->pc_base != expected_pc_base ||
             std::ranges::any_of(plans, [&](const auto& plan) {
                 return plan.branch_instruction_index == table.branch;
             })) return std::nullopt;
