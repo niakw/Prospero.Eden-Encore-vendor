@@ -133,13 +133,13 @@ NativeCaptureResult CaptureNativeShader(
         // matching shader-visible index transform. Do not publish a partial
         // linear shader or silently accept uniform BRXU either.
         const u32 opcode = inst.Bits(0, 12);
-        if (opcode == 0x958 || (opcode == 0x949 && !read_cbuf)) {
+        if ((opcode == 0x949 || opcode == 0x958) && !read_cbuf) {
             result.status = NativeCaptureStatus::UnresolvedIndirectBranch;
             result.first_error_offset = header_bytes + index * static_cast<u32>(sizeof(Instruction));
             result.failed_lowering_instruction = inst.words;
             return result;
         }
-        saw_indirect |= opcode == 0x949;
+        saw_indirect |= opcode == 0x949 || opcode == 0x958;
         const auto observed = capture.Observe(inst, index);
         if (observed == ProgramCaptureState::Result::InvalidTarget) {
             result.status = NativeCaptureStatus::InvalidBranch;
@@ -196,6 +196,16 @@ NativeCaptureResult CaptureNativeShader(
                         return {};
                     }
                 };
+                const auto indirect_failure_instruction =
+                    [&](std::span<const Instruction> program)
+                    -> std::array<u32, 4> {
+                    for (const auto& instruction : program) {
+                        const u32 instruction_opcode = instruction.Bits(0, 12);
+                        if (instruction_opcode == 0x949 || instruction_opcode == 0x958)
+                            return instruction.words;
+                    }
+                    return inst.words;
+                };
                 // Games may encode CBUF jump targets from the beginning
                 // of native code (0) or after the graphics header (0x80).
                 // Never infer the convention from just one CBUF word:
@@ -225,7 +235,8 @@ NativeCaptureResult CaptureNativeShader(
                             NativeCaptureStatus::UnresolvedIndirectBranch;
                         result.first_error_offset = header_bytes +
                             index * static_cast<u32>(sizeof(Instruction));
-                        result.failed_lowering_instruction = inst.words;
+                        result.failed_lowering_instruction =
+                            indirect_failure_instruction(native);
                         return result;
                     }
                     native = std::move(code_code);
@@ -240,7 +251,8 @@ NativeCaptureResult CaptureNativeShader(
                             NativeCaptureStatus::UnresolvedIndirectBranch;
                         result.first_error_offset = header_bytes +
                             index * static_cast<u32>(sizeof(Instruction));
-                        result.failed_lowering_instruction = inst.words;
+                        result.failed_lowering_instruction =
+                            indirect_failure_instruction(native);
                         return result;
                     }
                     with_header = bool(header_table);
@@ -257,7 +269,8 @@ NativeCaptureResult CaptureNativeShader(
                     result.status = NativeCaptureStatus::UnresolvedIndirectBranch;
                     result.first_error_offset =
                         header_bytes + index * static_cast<u32>(sizeof(Instruction));
-                    result.failed_lowering_instruction = inst.words;
+                    result.failed_lowering_instruction =
+                        indirect_failure_instruction(native);
                     return result;
                 }
                 source.clear();
@@ -277,7 +290,8 @@ NativeCaptureResult CaptureNativeShader(
                         *resolved, result.image, origin)) {
                     result.status = NativeCaptureStatus::TranslationFailed;
                     result.image = {};
-                    result.failed_lowering_instruction = inst.words;
+                    result.failed_lowering_instruction =
+                        indirect_failure_instruction(native);
                     return result;
                 }
                 // A 4-KiB read-ahead cannot prove that the source bytes
@@ -326,6 +340,8 @@ NativeCaptureResult CaptureNativeShader(
                         if (!current || *current != table.values[entry]) {
                             result.status = NativeCaptureStatus::UnresolvedIndirectBranch;
                             result.image = {};
+                            result.failed_lowering_instruction =
+                                indirect_failure_instruction(native);
                             return result;
                         }
                     }

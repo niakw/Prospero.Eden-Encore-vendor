@@ -127,13 +127,26 @@ inline s64 CaptureRelativeOffset48(const Instruction& instruction) {
     return static_cast<s64>(raw << 14) >> 14;
 }
 
-// Recognises, for every self-relative BRX, the selector sequence of the jump tables: a value clamped to
-// [0, N-1] (IMNMX), scaled by 4 (SHF), loaded from a constant bank (LDC) and branched on. A BRX that does not
-// match is simply not tracked.
+// Ordinary CBUF banks use the 64-KiB Ampere window; the native NVN2
+// root-bank selectors 24..31 instead address eight independent 256-byte
+// register tables. Never treat a root index as a GMMU bank or let a jump
+// table wrap into the next root table.
+[[nodiscard]] inline bool TrackedIndirectTableInBounds(u32 bank, u32 offset,
+                                                      u32 entries) {
+    const bool root_table = bank >= 24 && bank <= 31;
+    const u32 window = root_table ? 256U : 0x10000U;
+    return entries >= 1 && entries <= 16 && (root_table || bank < 18) &&
+           !(offset & 3U) && offset <= window - entries * sizeof(u32);
+}
+
+// Recognises, for every self-relative BRX/BRXU, the selector sequence of the
+// jump tables: a value clamped to [0, N-1], scaled by 4 and loaded from a
+// constant bank (LDC for BRX, indexed ULDC for BRXU), then branched on. A
+// branch that does not match is simply not tracked.
 inline std::vector<CaptureIndirectBranch> TrackCaptureIndirectBranches(std::span<const Instruction> code) {
     std::vector<CaptureIndirectBranch> result;
     // We have no general native def-use proof for interleaved instructions.
-    // Never bind an older IMNMX/SHF/LDC sequence to a newer BRX after an
+    // Never bind an older clamp/scale/load sequence to a newer branch after an
     // intervening register write. Only canonical NOPs may separate the
     // reviewed operations; other instruction layouts fail closed.
     const auto transparent_gap = [&](u32 after, u32 before) {
@@ -146,14 +159,182 @@ inline std::vector<CaptureIndirectBranch> TrackCaptureIndirectBranches(std::span
         }
         return true;
     };
+    // Canonical GPR selector: IMNMX bounds the index to [0, N-1]; an optional
+    // SHF/IMAD scales the bounded index by four bytes for an indexed table
+    // load. The same selector feeds BRX (direct LDC) and BRXU (R2UR -> ULDC).
+    const auto gpr_selector_entries = [&](u32 before_index, u32 selector_register,
+                                          bool require_scale) -> std::optional<u32> {
+        if (selector_register >= 255) return std::nullopt;
+        u32 bounded_register = selector_register;
+        u32 bound_before = before_index;
+        if (require_scale) {
+            std::optional<u32> scale_index;
+            for (u32 index = bound_before; index-- > 0;) {
+                const auto& instruction = code[index];
+                const bool shift_left_two =
+                    instruction.Bits(0, 12) == 0x819 && instruction.Bits(12, 4) == 7 &&
+                    instruction.Bits(16, 8) == selector_register &&
+                    instruction.words[1] == 2 && instruction.words[2] == 0x000006ffU;
+                const bool multiply_by_four =
+                    instruction.Bits(0, 12) == 0x824 && instruction.Bits(12, 4) == 7 &&
+                    instruction.Bits(16, 8) == selector_register &&
+                    instruction.words[1] == 4 && instruction.Bits(64, 8) == 255 &&
+                    (instruction.words[2] & ~0x2ffU) == 0x078e0000U;
+                if (shift_left_two || multiply_by_four) {
+                    scale_index = index;
+                    bounded_register = instruction.Bits(24, 8);
+                    break;
+                }
+            }
+            if (!scale_index || bounded_register >= 255 ||
+                !transparent_gap(*scale_index + 1, bound_before))
+                return std::nullopt;
+            bound_before = *scale_index;
+        }
+        for (u32 index = bound_before; index-- > 0;) {
+            const auto& instruction = code[index];
+            if (instruction.Bits(0, 12) == 0x817 && instruction.Bits(12, 4) == 7 &&
+                instruction.Bits(16, 8) == bounded_register &&
+                instruction.words[1] <= 15 && instruction.words[2] == 0x03800000U) {
+                if (!transparent_gap(index + 1, bound_before)) return std::nullopt;
+                return instruction.words[1] + 1;
+            }
+        }
+        return std::nullopt;
+    };
+    // Canonical uniform clamp: UISETP + USEL with the same source and bound,
+    // the unsigned-min idiom LowerToMaxwell also recognizes. The clamp gives
+    // N = bound + 1 table entries.
+    const auto uniform_selector_entries = [&](u32 before_index,
+                                             u32 bounded_uniform) -> std::optional<u32> {
+        if (bounded_uniform >= 63) return std::nullopt;
+        std::optional<u32> select_index;
+        u32 select_source = 63;
+        u32 select_bound = 0;
+        for (u32 index = before_index; index-- > 0;) {
+            const auto& instruction = code[index];
+            if (instruction.Bits(0, 12) == 0x887 && instruction.Bits(12, 4) == 7 &&
+                instruction.Bits(16, 8) == bounded_uniform &&
+                instruction.Bits(24, 8) < 63 && instruction.words[1] <= 15 &&
+                instruction.words[2] == 0x08000000U) {
+                select_index = index;
+                select_source = instruction.Bits(24, 8);
+                select_bound = instruction.words[1];
+                break;
+            }
+        }
+        if (!select_index || !transparent_gap(*select_index + 1, before_index))
+            return std::nullopt;
+        for (u32 index = *select_index; index-- > 0;) {
+            const auto& instruction = code[index];
+            if (instruction.Bits(0, 12) == 0x88c && instruction.Bits(12, 4) == 7 &&
+                instruction.Bits(24, 8) == select_source &&
+                instruction.words[1] == select_bound &&
+                instruction.words[2] == 0x0bf01070U) {
+                if (!transparent_gap(index + 1, *select_index)) return std::nullopt;
+                return select_bound + 1;
+            }
+        }
+        return std::nullopt;
+    };
+    // Resolve the uniform byte index of an indexed ULDC. It is written either
+    // by R2UR (GPR clamp + scale) or by a uniform shift/multiply x4 whose
+    // source is a bounded GPR or uniform selector.
+    const auto uniform_index_entries = [&](u32 before_index, u32 index_uniform)
+        -> std::optional<u32> {
+        if (index_uniform >= 63) return std::nullopt;
+        for (u32 index = before_index; index-- > 0;) {
+            const auto& instruction = code[index];
+            if (instruction.Bits(12, 4) != 7) continue;
+            const u32 opcode = instruction.Bits(0, 12);
+            if (opcode == 0x3c2 && instruction.Bits(16, 8) == index_uniform) {
+                if (instruction.Bits(24, 8) >= 255 || instruction.words[1] ||
+                    instruction.words[2] != 0x000e0000U ||
+                    !transparent_gap(index + 1, before_index))
+                    return std::nullopt;
+                return gpr_selector_entries(index, instruction.Bits(24, 8), true);
+            }
+            if ((opcode == 0x899 || opcode == 0x8a4) &&
+                instruction.Bits(16, 8) == index_uniform) {
+                const u32 scale_source = instruction.Bits(24, 8);
+                const bool shift_left_two =
+                    opcode == 0x899 && scale_source < 63 &&
+                    instruction.words[1] == 2 && instruction.words[2] == 0x0800063fU;
+                const bool multiply_by_four =
+                    opcode == 0x8a4 && scale_source < 63 &&
+                    instruction.words[1] == 4 && instruction.Bits(64, 8) == 63 &&
+                    (instruction.words[2] & ~0x080002ffU) == 0x078e0000U;
+                if ((!shift_left_two && !multiply_by_four) ||
+                    !transparent_gap(index + 1, before_index))
+                    return std::nullopt;
+                for (u32 producer_index = index; producer_index-- > 0;) {
+                    const auto& producer = code[producer_index];
+                    if (producer.Bits(12, 4) != 7) continue;
+                    const u32 producer_opcode = producer.Bits(0, 12);
+                    if (producer_opcode == 0x3c2 &&
+                        producer.Bits(16, 8) == scale_source) {
+                        if (producer.Bits(24, 8) >= 255 || producer.words[1] ||
+                            producer.words[2] != 0x000e0000U ||
+                            !transparent_gap(producer_index + 1, index))
+                            return std::nullopt;
+                        return gpr_selector_entries(
+                            producer_index, producer.Bits(24, 8), false);
+                    }
+                    if (producer_opcode == 0x887 &&
+                        producer.Bits(16, 8) == scale_source) {
+                        if (producer.Bits(24, 8) >= 63 ||
+                            producer.words[1] > 15 ||
+                            producer.words[2] != 0x08000000U)
+                            return std::nullopt;
+                        return uniform_selector_entries(index, scale_source);
+                    }
+                }
+                return std::nullopt;
+            }
+        }
+        return std::nullopt;
+    };
     for (u32 branch_index = 0; branch_index < code.size(); ++branch_index) {
         const auto& branch = code[branch_index];
-        if (branch.Bits(0, 12) != 0x949)
+        const u32 branch_opcode = branch.Bits(0, 12);
+        if (branch_opcode != 0x949 && branch_opcode != 0x958)
             continue;
-        if (branch.Bits(12, 4) != 7 || (branch.words[2] & ~0x3ffffU) != 0x03800000U ||
+        const bool uniform_branch = branch_opcode == 0x958;
+        if (branch.Bits(12, 4) != 7 ||
+            (branch.words[2] & ~0x3ffffU) !=
+                (uniform_branch ? 0x0b800000U : 0x03800000U) ||
             s64{branch_index} * s64{sizeof(Instruction)} + s64{sizeof(Instruction)} + CaptureRelativeOffset48(branch) != 0)
             continue;
         const u32 branch_source = branch.Bits(24, 8);
+        if (uniform_branch) {
+            if (branch_source >= 63) continue;
+            std::optional<u32> load_index;
+            for (u32 index = branch_index; index-- > 0;) {
+                const auto& instruction = code[index];
+                if (instruction.Bits(0, 12) == 0xabb && instruction.Bits(12, 4) == 7 &&
+                    instruction.Bits(16, 8) == branch_source &&
+                    instruction.words[2] == 0x08000800U &&
+                    !(instruction.words[1] & ~((0x1fU << 22) | (0xffffU << 6))) &&
+                    !((instruction.words[1] >> 6) & 3U) &&
+                    instruction.Bits(24, 8) < 63) {
+                    load_index = index;
+                    break;
+                }
+            }
+            if (!load_index || !transparent_gap(*load_index + 1, branch_index))
+                continue;
+            const auto& load = code[*load_index];
+            const auto entries = uniform_index_entries(*load_index, load.Bits(24, 8));
+            if (!entries) continue;
+            const u32 bank = (load.words[1] >> 22) & 0x1f;
+            const u32 offset = (load.words[1] >> 6) & 0xffff;
+            if (!TrackedIndirectTableInBounds(bank, offset, *entries)) continue;
+            result.push_back({.index = branch_index,
+                              .cbuf_index = bank,
+                              .cbuf_offset = offset,
+                              .entries = *entries});
+            continue;
+        }
         std::optional<u32> load_index;
         for (u32 index = branch_index; index-- > 0;) {
             const auto& instruction = code[index];
@@ -167,51 +348,15 @@ inline std::vector<CaptureIndirectBranch> TrackCaptureIndirectBranches(std::span
         if (!load_index || !transparent_gap(*load_index + 1, branch_index))
             continue;
         const auto& load = code[*load_index];
-        const u32 selector = load.Bits(24, 8);
-        std::optional<u32> shift_index;
-        for (u32 index = *load_index; index-- > 0;) {
-            const auto& instruction = code[index];
-            if (instruction.Bits(0, 12) == 0x819 && instruction.Bits(12, 4) == 7 &&
-                instruction.Bits(16, 8) == selector && instruction.words[1] == 2 &&
-                instruction.words[2] == 0x000006ff) {
-                shift_index = index;
-                break;
-            }
-        }
-        if (!shift_index || !transparent_gap(*shift_index + 1, *load_index))
-            continue;
-        const u32 bounded_selector = code[*shift_index].Bits(24, 8);
-        std::optional<u32> maximum;
-        std::optional<u32> maximum_index;
-        for (u32 index = *shift_index; index-- > 0;) {
-            const auto& instruction = code[index];
-            if (instruction.Bits(0, 12) == 0x817 && instruction.Bits(12, 4) == 7 &&
-                instruction.Bits(16, 8) == bounded_selector &&
-                instruction.words[1] <= 15 && instruction.words[2] == 0x03800000) {
-                maximum = instruction.words[1];
-                maximum_index = index;
-                break;
-            }
-        }
-        if (!maximum || !maximum_index ||
-            !transparent_gap(*maximum_index + 1, *shift_index))
-            continue;
-        // Ordinary CBUF banks use the 64-KiB Ampere window; the native
-        // NVN2 root-bank selectors 24..31 instead address eight independent
-        // 256-byte register tables. Never treat a root index as a GMMU bank
-        // or let a jump table wrap into the next root table.
+        const auto entries = gpr_selector_entries(*load_index, load.Bits(24, 8), true);
+        if (!entries) continue;
         const u32 bank = (load.words[1] >> 22) & 0x1f;
         const u32 offset = (load.words[1] >> 6) & 0xffff;
-        const u32 entries = *maximum + 1;
-        const bool root_table = bank >= 24 && bank <= 31;
-        const u32 window = root_table ? 256U : 0x10000U;
-        if ((!root_table && bank >= 18) || (offset & 3U) ||
-            offset > window - entries * sizeof(u32))
-            continue;
+        if (!TrackedIndirectTableInBounds(bank, offset, *entries)) continue;
         result.push_back({.index = branch_index,
                           .cbuf_index = bank,
                           .cbuf_offset = offset,
-                          .entries = entries});
+                          .entries = *entries});
     }
     return result;
 }
@@ -339,10 +484,9 @@ TranslateCaptureIndirectTargets(const CaptureIndirectResult& capture,
     result.reserve(capture.tables.size());
     for (const auto& table : capture.tables) {
         const u32 count = static_cast<u32>(table.values.size());
-        if (count < 1 || count > 16 ||
+        if (!TrackedIndirectTableInBounds(table.cbuf_index, table.cbuf_offset,
+                                          count) ||
             table.branch >= image.consumed_native_bytes / sizeof(Instruction) ||
-            table.cbuf_index >= 18 || (table.cbuf_offset & 3U) ||
-            table.cbuf_offset > 0x10000U - count * sizeof(u32) ||
             std::any_of(result.begin(), result.end(),
                         [&](const auto& prior) { return prior.branch == table.branch; }))
             return std::nullopt;
@@ -391,8 +535,7 @@ template <typename ReadInstruction, typename ReadCbuf>
     u32 indirect_count{};
     for (const auto& instruction : native) {
         const u32 opcode = instruction.Bits(0, 12);
-        if (opcode == 0x958) return std::nullopt;
-        if (opcode == 0x949) ++indirect_count;
+        if (opcode == 0x949 || opcode == 0x958) ++indirect_count;
     }
     if (!indirect_count || indirect_count != branches.size() ||
         branches.size() > 32) return std::nullopt;
@@ -410,9 +553,9 @@ template <typename ReadInstruction, typename ReadCbuf>
     u32 furthest{};
     try {
         for (const auto& branch : branches) {
-            if (branch.entries < 1 || branch.entries > 16 ||
-                branch.cbuf_index >= 18 || (branch.cbuf_offset & 3U) ||
-                branch.cbuf_offset > 0x10000U - branch.entries * sizeof(u32))
+            if (!TrackedIndirectTableInBounds(branch.cbuf_index,
+                                              branch.cbuf_offset,
+                                              branch.entries))
                 return rollback();
             auto& table = result.tables.emplace_back();
             table.branch = branch.index;
@@ -495,8 +638,8 @@ MakeNativeIndirectBranchPlans(const CaptureIndirectResult& capture,
         return std::nullopt;
     u32 branch_count{};
     for (const auto& inst : native) {
-        if (inst.Bits(0, 12) == 0x958) return std::nullopt;
-        branch_count += inst.Bits(0, 12) == 0x949;
+        const u32 opcode = inst.Bits(0, 12);
+        if (opcode == 0x949 || opcode == 0x958) ++branch_count;
     }
     if (branch_count != capture.tables.size())
         return std::nullopt;

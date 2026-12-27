@@ -263,16 +263,17 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
     if (!indirect_dispatch.empty()) {
         u32 branch_count{};
         for (u32 i = 0; i < code.size(); ++i) {
-            if (code[i].Bits(0, 12) == 0x949) ++branch_count;
-            if (code[i].Bits(0, 12) == 0x958)
-                return fail(i, "uniform computed branch has no reviewed dispatch");
+            const u32 opcode = code[i].Bits(0, 12);
+            if (opcode == 0x949 || opcode == 0x958) ++branch_count;
         }
         if (branch_count != indirect_dispatch.size())
             return fail(0, "unresolved native computed branch in dispatch");
         for (u32 p = 0; p < indirect_dispatch.size(); ++p) {
             const auto& plan = indirect_dispatch[p];
+            const u32 branch_opcode = plan.branch_instruction_index < code.size()
+                ? code[plan.branch_instruction_index].Bits(0, 12) : 0U;
             if (plan.branch_instruction_index >= code.size() ||
-                code[plan.branch_instruction_index].Bits(0, 12) != 0x949 ||
+                (branch_opcode != 0x949 && branch_opcode != 0x958) ||
                 (plan.raw_pc_base != 0 && plan.raw_pc_base != 0x80U) ||
                 plan.targets.empty() || plan.targets.size() > 16)
                 return fail(0, "invalid native indirect dispatch table");

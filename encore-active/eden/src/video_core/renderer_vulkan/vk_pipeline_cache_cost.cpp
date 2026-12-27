@@ -984,18 +984,24 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipelineForMsaa(
     const auto graphics_reject = [&](const char* reason, u32 stage, u64 address,
                                      u32 status, u32 image_status, u32 lowering,
                                      u32 failed_offset, u32 first_error,
-                                     bool has_key, bool current, u32 mask) {
+                                     bool has_key, bool current, u32 mask,
+                                     const std::array<u32, 4>* instruction) {
         static std::atomic<u32> rejects{};
         const auto n = rejects.fetch_add(1, std::memory_order_relaxed) + 1;
         if (n <= 16 || (n & (n - 1)) == 0) {
+            const std::array<u32, 4> words =
+                instruction ? *instruction : std::array<u32, 4>{};
             std::fprintf(stderr,
                 "EDEN_NS2_GRAPHICS_REJECT count=%u reason=%s stage=%u "
                 "address=%016llx status=%u image=%u lowering=%u failed=%u "
-                "first=%u key=%u current=%u mask=%02x mesh=%u\n",
+                "first=%u key=%u current=%u mask=%02x mesh=%u instr=%u "
+                "opcode=%03x words=%08x,%08x,%08x,%08x\n",
                 n, reason, stage, static_cast<unsigned long long>(address),
                 status, image_status, lowering, failed_offset, first_error,
                 has_key ? 1u : 0u, current ? 1u : 0u, mask,
-                (maxwell3d->regs.reg_array[0x114c / 4] & 1U) ? 1u : 0u);
+                (maxwell3d->regs.reg_array[0x114c / 4] & 1U) ? 1u : 0u,
+                instruction ? 1u : 0u, words[0] & 0xfffU,
+                words[0], words[1], words[2], words[3]);
         }
     };
     // One bounded, engine-epoch-owned lowering cache, never a cross-title
@@ -1005,7 +1011,8 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipelineForMsaa(
               .AcquireGraphicsTranslationCache(maxwell3d, *native_ticket)
         : std::shared_ptr<Shader::Ampere::NativeTranslationCache>{};
     if (native && !native_translation_cache) {
-        graphics_reject("no_cache", 0, 0, 0, 0, 0, 0, 0, false, false, 0);
+        graphics_reject("no_cache", 0, 0, 0, 0, 0, 0, 0, false, false, 0,
+                        nullptr);
         current_pipeline = nullptr;
         return nullptr;
     }
@@ -1029,7 +1036,7 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipelineForMsaa(
         if (!Shader::Ampere::NativeMeshGraphicsStageMaskSupported(
                 configured_stages, mesh_control)) {
             graphics_reject("stage_mask", 0, 0, 0, 0, 0, 0, 0, false, true,
-                            configured_stages);
+                            configured_stages, nullptr);
             current_pipeline = nullptr;
             return nullptr;
         }
@@ -1086,7 +1093,10 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipelineForMsaa(
                                 captured.image.failed_native_offset,
                                 captured.first_error_offset,
                                 captured.image.diagnostic_cache_key != 0,
-                                capture_current, configured_stages);
+                                capture_current, configured_stages,
+                                captured.failed_lowering_instruction
+                                    ? &*captured.failed_lowering_instruction
+                                    : nullptr);
                 stages_valid = false;
                 break;
             }
