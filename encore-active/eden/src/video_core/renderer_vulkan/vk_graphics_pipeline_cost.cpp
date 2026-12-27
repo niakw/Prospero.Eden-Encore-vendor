@@ -44,6 +44,8 @@
 #include "video_core/vulkan_common/vulkan_device.h"
 #include "video_core/gpu_logging/gpu_logging.h"
 #include "common/settings.h"
+#include "core/hle/service/nvdrv/devices/native_gpu_channel_registry.h"
+#include "video_core/native_vprs.h"
 
 #if defined(_MSC_VER) && defined(NDEBUG)
 #define LAMBDA_FORCEINLINE [[msvc::forceinline]]
@@ -636,6 +638,56 @@ void GraphicsPipeline::PreflightDescriptorScratch() {
 
 template <typename Spec>
 bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
+    if (std::any_of(stage_infos.begin(), stage_infos.end(), [](const auto& info) {
+            return info.stores[Shader::IR::Attribute::VprsTableIndex];
+        })) {
+        const bool native_graphics =
+            Service::Nvidia::Devices::NativeGpuChannelRegistry::Instance()
+                .CaptureGraphicsTicket(maxwell3d)
+                .has_value();
+        if (!native_graphics) {
+            static thread_local u32 rejections{};
+            if (rejections++ < 8) {
+                LOG_WARNING(Render_Vulkan,
+                            "Rejecting draw: VPRS table-index output requires native graphics state");
+            }
+            return false;
+        }
+        std::array<u32, 16> controls{}, rates_a{}, rates_b{};
+        for (u32 table = 0; table < controls.size(); ++table) {
+            const u32 base = 0x2a00 / 4 + table * 4;
+            controls[table] = maxwell3d->regs.reg_array[base];
+            rates_a[table] = maxwell3d->regs.reg_array[base + 1];
+            rates_b[table] = maxwell3d->regs.reg_array[base + 2];
+        }
+        const auto state = Tegra::ClassifyNativeVprs(controls, rates_a, rates_b);
+        const auto& fragment = stage_infos.back();
+        const auto writable = [](const auto& descriptors) {
+            return std::any_of(descriptors.begin(), descriptors.end(),
+                               [](const auto& desc) { return desc.is_written; });
+        };
+        const bool writes = fragment.stores_global_memory ||
+                            writable(fragment.storage_buffers_descriptors) ||
+                            writable(fragment.image_descriptors) ||
+                            writable(fragment.image_buffer_descriptors);
+        if (!state.AllowsFullRate(writes)) {
+            static thread_local u32 rejections{};
+            if (rejections++ < 8) {
+                LOG_WARNING(Render_Vulkan,
+                            "Rejecting draw: unsafe native VPRS full-rate fallback "
+                            "enabled={:#x}, coarse={:#x}, unsupported={:#x}, fragment_writes={}",
+                            state.enabled, state.coarse, state.unsupported, writes);
+            }
+            return false;
+        }
+        static thread_local u32 traces{};
+        if (traces++ < 8) {
+            LOG_INFO(Render_Vulkan,
+                     "Native VPRS uses full pixel rate: enabled_tables={:#x}, "
+                     "coarse_tables={:#x}, select={:#x}",
+                     state.enabled, state.coarse, maxwell3d->regs.reg_array[0x2cc / 4]);
+        }
+    }
     // Reuse storage even for common <=64-descriptor draws: constructing two
     // inline small_vectors for every draw still churned ~1 KiB of stack and
     // capacity metadata while both guest GPU cache locks were held.

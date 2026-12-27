@@ -113,6 +113,11 @@ std::optional<OutAttr> OutputAttrPointer(EmitContext& ctx, IR::Attribute attr) {
         }
         return OutAttr{ctx.OpAccessChain(ctx.output_u32, ctx.viewport_mask, ctx.u32_zero_value),
                        ctx.U32[1]};
+    case IR::Attribute::VprsTableIndex:
+        // The per-primitive variable pixel-rate table index has no portable
+        // SPIR-V output. The graphics pipeline validates the conservative
+        // full-pixel-rate fallback before executing the draw.
+        return std::nullopt;
     default:
         throw NotImplementedException("Read attribute {}", attr);
     }
@@ -559,6 +564,12 @@ Id EmitGetAttributeU32(EmitContext& ctx, IR::Attribute attr, Id) {
 void EmitSetAttribute(EmitContext& ctx, IR::Attribute attr, Id value, [[maybe_unused]] Id vertex) {
     const std::optional<OutAttr> output{OutputAttrPointer(ctx, attr)};
     if (!output) {
+        // VprsTableIndex is consumed by the native graphics pipeline's
+        // full-pixel-rate safety gate. Dropping its SPIR-V store is only safe
+        // because ConfigureImpl rejects unsafe or non-native VPRS state.
+        if (attr == IR::Attribute::VprsTableIndex) {
+            return;
+        }
         // A native Ampere shader must not be accepted after silently
         // dropping an output that the host device or stage cannot provide.
         // Keep Maxwell/NS1's historical optional-output policy unchanged.
