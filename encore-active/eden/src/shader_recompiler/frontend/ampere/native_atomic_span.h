@@ -244,18 +244,19 @@ template <typename StorageBindings>
             (span.offset & (span.width - 1U)))
             return false;
         const auto& storage = bindings[span.binding];
-        // A clean null SSBO descriptor proven guarded-only by the compiler:
+        // A zero-length SSBO descriptor proven guarded-only by the compiler:
         // every access reads the live zero length word and is skipped. Only
         // dynamic offsets (runtime_guarded) have that emitted SPIR-V guard.
+        // The base may be non-zero (observed DKB 0x20); it is never used
+        // because staging binds the dedicated zero-filled null buffer.
         bool raw_null_ok = true;
-        if constexpr (requires { storage.null_record; storage.record_bytes; }) {
-            raw_null_ok = storage.null_record && storage.record_bytes == 0;
+        if constexpr (requires { storage.record_bytes; }) {
+            raw_null_ok = storage.record_bytes == 0;
         }
         const bool null_storage =
             raw_null_ok && span.binding < 64 &&
             ((null_storage_allowed >> span.binding) & 1U) != 0 &&
-            !storage.known_size && storage.is_written &&
-            storage.gpu_address == 0 && storage.bytes == 0;
+            !storage.known_size && storage.bytes == 0;
         if (null_storage) {
             if (!span.runtime_guarded) return false;
             continue;

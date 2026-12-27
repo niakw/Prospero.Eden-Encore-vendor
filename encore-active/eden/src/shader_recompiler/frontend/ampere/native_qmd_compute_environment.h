@@ -186,17 +186,19 @@ struct NativeQmdResourcePlan {
         return true;
     }
 
-    // A clean null SSBO record is admissible only when the compiler proved
-    // every IR access to that slot is a runtime-guarded atomic. The live
-    // CBUF length word is zero, so the emitted SPIR-V guard skips the access.
+    // A zero-length SSBO record is admissible only when the compiler proved
+    // every IR access to that slot is guarded by the live CBUF length word.
+    // That word is zero, so the emitted SPIR-V skips every load, store and
+    // runtime-offset atomic. NVN can keep a non-zero base (observed DKB 0x20)
+    // on such a record; it is never dereferenced and staging binds the
+    // dedicated zero-filled null storage buffer instead.
     [[nodiscard]] bool StorageNullAllowed(std::size_t index) const noexcept {
         if (index >= storage_buffers.size() || index >= 64 ||
             ((null_storage_allowed >> index) & 1U) == 0)
             return false;
         const auto& storage = storage_buffers[index];
-        return !storage.known_size && storage.null_record &&
-               storage.is_written && storage.gpu_address == 0 &&
-               storage.bytes == 0 && storage.record_bytes == 0;
+        return !storage.known_size && storage.bytes == 0 &&
+               storage.record_bytes == 0;
     }
 
     // Images still require a real pinned TextureCache owner. Unknown
