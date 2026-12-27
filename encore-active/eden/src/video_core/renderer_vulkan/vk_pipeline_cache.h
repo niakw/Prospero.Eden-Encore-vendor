@@ -47,6 +47,7 @@ class ShaderNotify;
 
 #ifdef PS5_NATIVE
 namespace Shader::Ampere { class NativeMaxwellEnvironment; struct NativeSpirvResult; }
+#include "video_core/renderer_vulkan/native_compute_reuse_cache.h"
 #endif
 namespace Vulkan {
 
@@ -184,7 +185,7 @@ private:
 #ifdef PS5_NATIVE
     // Authentic Ampere Compute is keyed by process and channel bind epoch
     // plus the complete SPIR-V words, never Maxwell's shader-cache key.
-    // Bounded 12-entry LRU; in-flight dispatches retain shared owners.
+    // Bounded by a byte budget; in-flight dispatches retain shared owners.
     struct NativeComputeReuse {
         const void* process{};
         u64 generation{};
@@ -193,7 +194,7 @@ private:
         std::vector<u32> words;
         std::shared_ptr<ComputePipeline> pipeline;
     };
-    std::vector<NativeComputeReuse> native_compute_reuse;
+    NativeComputeReuseCache<NativeComputeReuse> native_compute_reuse;
 #endif
 #ifdef PS5_NATIVE
     // GPU-owner-only: four fixed positive entries avoid repeatedly hashing

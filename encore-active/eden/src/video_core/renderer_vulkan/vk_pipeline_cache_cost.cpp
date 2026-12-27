@@ -1241,19 +1241,20 @@ std::shared_ptr<ComputePipeline> PipelineCache::CreateNativeComputePipeline(
     if (!ticket) return nullptr;
     // A hash is only a lookup hint. Require the same live GPU process,
     // channel bind epoch AND entire SPIR-V payload before reusing a Vulkan
-    // pipeline whose driver creation cost was already paid.
-    for (auto it = native_compute_reuse.begin(); it != native_compute_reuse.end(); ++it) {
-        if (it->process != ticket->process ||
-            it->generation != ticket->generation ||
-            it->channel_generation != ticket->channel_generation ||
-            it->hash != shader_hash || it->words.size() != shader.words.size() ||
-            !std::equal(it->words.begin(), it->words.end(), shader.words.begin()) ||
-            !it->pipeline || !it->pipeline->IsBound())
-            continue;
+    // pipeline whose driver creation cost was already paid. The cache is
+    // bounded by a memory budget, so a hit refreshes its LRU position.
+    if (auto* const reused = native_compute_reuse.Find([&](const auto& entry) {
+            return entry.process == ticket->process &&
+                   entry.generation == ticket->generation &&
+                   entry.channel_generation == ticket->channel_generation &&
+                   entry.hash == shader_hash &&
+                   entry.words.size() == shader.words.size() &&
+                   std::equal(entry.words.begin(), entry.words.end(),
+                              shader.words.begin()) &&
+                   entry.pipeline && entry.pipeline->IsBound();
+        })) {
         if (!registry.IsComputeCurrent(kepler_compute, *ticket)) return nullptr;
-        auto reused = it->pipeline;
-        std::rotate(it, it + 1, native_compute_reuse.end());
-        return reused;
+        return reused->pipeline;
     }
     try {
         vk::ShaderModule spv_module = BuildShader(device, shader.words);
@@ -1269,9 +1270,10 @@ std::shared_ptr<ComputePipeline> PipelineCache::CreateNativeComputePipeline(
         if (!registry.IsComputeCurrent(kepler_compute, *ticket) ||
             !pipeline->IsBound())
             return nullptr;
-        // A bounded successful cache, never a negative memo. Oversized
-        // shaders remain valid one-shot dispatches, not resident entries.
-        if (shader.words.size() <= 65536) {
+        // A successful cache bounded by a byte budget, never a negative
+        // memo. Modules above the whole budget remain valid one-shot
+        // dispatches instead of resident entries.
+        if (native_compute_reuse.Fits(shader.words.size())) {
             try {
                 NativeComputeReuse saved{
                     .process = ticket->process,
@@ -1281,9 +1283,7 @@ std::shared_ptr<ComputePipeline> PipelineCache::CreateNativeComputePipeline(
                     .words = {shader.words.begin(), shader.words.end()},
                     .pipeline = pipeline,
                 };
-                if (native_compute_reuse.size() == 12)
-                    native_compute_reuse.erase(native_compute_reuse.begin());
-                native_compute_reuse.push_back(std::move(saved));
+                native_compute_reuse.Insert(std::move(saved));
             } catch (const std::bad_alloc&) {
                 // Cache allocation must not reject an already valid dispatch.
             }

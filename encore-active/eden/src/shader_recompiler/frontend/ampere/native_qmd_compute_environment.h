@@ -67,6 +67,13 @@ struct NativeQmdImageHandle {
     u32 literal_bits{};
 };
 inline constexpr std::size_t kNativeQmdStorageSlots = Shader::Info::MAX_SSBOS;
+// Upper bound on reflected QMD image handles per native compute dispatch
+// (texel buffers, sampled/storage textures and images). This is a preflight
+// allocation bound, not a Vulkan limit: the pipeline layout builder enforces
+// the real device per-stage and per-set descriptor limits before creating a
+// descriptor set. It matches the SPIR-V compiler's 1024-element descriptor
+// array cap, so larger bindless layouts are no longer refused at 256.
+inline constexpr std::size_t kNativeQmdMaxImageHandles = 1024;
 
 // Optional diagnostic detail for BuildResourcePlan failures. Only filled when
 // the caller passes a pointer; no behavior change for production callers.
@@ -208,7 +215,7 @@ struct NativeQmdResourcePlan {
         // 64-KiB CBUF ABI as BuildResourcePlan and the Vulkan owner.
         // Reject duplicate slots before any GMMU probe or descriptor bind.
         if (uniform_buffers.size() > 8 || storage_buffers.size() > kNativeQmdStorageSlots ||
-            image_handles.size() > 256)
+            image_handles.size() > kNativeQmdMaxImageHandles)
             return false;
         u32 seen_cbuf_banks{};
         for (const auto& cbuf : uniform_buffers) {
@@ -428,8 +435,7 @@ struct NativeQmdResourcePlan {
 // preserving access direction and count; never silently reorder or truncate.
 [[nodiscard]] inline bool NativeQmdImageLayoutMatches(
     const Shader::Info& info, const NativeQmdResourcePlan& plan) {
-    constexpr std::size_t max_slots = 256;
-    if (plan.image_handles.size() > max_slots ||
+    if (plan.image_handles.size() > kNativeQmdMaxImageHandles ||
         plan.requires_tic_tsc != !plan.image_handles.empty())
         return false;
     std::size_t position{};
@@ -573,7 +579,13 @@ template <typename Map>
 // phase so that phase always proves the complete span afresh.
 class NativeQmdContiguousSpanCache final {
 public:
-    static constexpr std::size_t kMaxEntries = 384;
+    // One entry per distinct CBUF/SSBO/texel/image span plus room for the
+    // packed-R16 peer span, so a full admissible dispatch still walks each
+    // span once per phase after the image-handle cap was raised.
+    static constexpr std::size_t kMaxEntries =
+        kNativeQmdMaxImageHandles + kNativeQmdStorageSlots + 64;
+    static_assert(kMaxEntries >=
+                  kNativeQmdMaxImageHandles + kNativeQmdStorageSlots + 9);
     struct Entry {
         u64 gpu_addr{};
         u64 bytes{};
@@ -1289,7 +1301,7 @@ struct NativeQmdTypedTextureRecord {
     const Shader::Info& info,
     const std::vector<NativeQmdTypedTextureRecord>& typed,
     bool allow_packed_r16 = false) {
-    if (typed.size() > 256) return false;
+    if (typed.size() > kNativeQmdMaxImageHandles) return false;
     std::size_t pos{};
     bool packed_seen = false;
     const auto matches = [&](const auto& descriptions, NativeQmdImageKind kind) {
@@ -1444,7 +1456,7 @@ struct NativeQmdTypedLayoutDiagnostic {
     diagnostic = {};
     diagnostic.typed_size = static_cast<u32>((std::min)(
         typed.size(), std::size_t{0xffffffffU}));
-    if (typed.size() > 256) return fail("typed_size");
+    if (typed.size() > kNativeQmdMaxImageHandles) return fail("typed_size");
     std::size_t pos{};
     bool packed_seen = false;
     const auto matches = [&](const auto& descriptions,
@@ -1684,7 +1696,8 @@ struct NativeQmdTextureTables {
     [[nodiscard]] bool ForEachCapturedRecord(const NativeQmdResourcePlan& plan,
                                               Read&& read, Accept&& accept) const {
         if (plan.image_handles.empty()) return !plan.requires_tic_tsc;
-        if (!plan.requires_tic_tsc || plan.image_handles.size() > 256)
+        if (!plan.requires_tic_tsc ||
+            plan.image_handles.size() > kNativeQmdMaxImageHandles)
             return false;
         constexpr u64 gpu_limit = u64{1} << 49;
         constexpr u64 entry_bytes = 32;
@@ -1739,7 +1752,8 @@ struct NativeQmdTextureTables {
     template <typename Read>
     [[nodiscard]] std::optional<std::vector<NativeQmdImageTableRecord>>
     Capture(const NativeQmdResourcePlan& plan, Read&& read) const {
-        if (plan.image_handles.size() > 256) return std::nullopt;
+        if (plan.image_handles.size() > kNativeQmdMaxImageHandles)
+            return std::nullopt;
         try {
             std::vector<NativeQmdImageTableRecord> captured;
             captured.reserve(plan.image_handles.size());
@@ -1803,7 +1817,7 @@ struct NativeQmdTextureTables {
                 records.size(), std::size_t{0xffffffffU}));
         }
         if (plan.image_handles.size() != records.size()) return fail("count");
-        if (records.size() > 256) return fail("too_many");
+        if (records.size() > kNativeQmdMaxImageHandles) return fail("too_many");
         if (plan.requires_tic_tsc != !records.empty())
             return fail("requires_tic_tsc");
         try {
@@ -2357,7 +2371,6 @@ public:
                 return false;
             };
             for (const auto& desc : descriptors) {
-                constexpr u32 max_handles = 256; // preflight resource budget
                 const bool immediate = desc.cbuf_index == Shader::IMMEDIATE_HANDLE_CBUF_INDEX;
                 if (diagnostic) {
                     diagnostic->descriptor_count = 3;
@@ -2366,8 +2379,8 @@ public:
                     diagnostic->offset = desc.cbuf_offset;
                 }
                 if (!desc.count ||
-                    result.image_handles.size() > max_handles ||
-                    desc.count > max_handles - result.image_handles.size() ||
+                    result.image_handles.size() > kNativeQmdMaxImageHandles ||
+                    desc.count > kNativeQmdMaxImageHandles - result.image_handles.size() ||
                     desc.size_shift >= 32 || !Shader::ValidTextureHandleShift(desc.shift_left) ||
                     (immediate ? (desc.count != 1 || desc.shift_left != 0 || desc.primary_mask != ~0U || desc.literal_bits != 0)
                                : (desc.cbuf_offset & 3U) != 0))
