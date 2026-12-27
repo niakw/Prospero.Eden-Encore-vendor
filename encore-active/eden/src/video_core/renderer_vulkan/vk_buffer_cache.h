@@ -218,6 +218,11 @@ public:
         return device.IsExtTransformFeedbackSupported();
     }
 
+    // Real zero-filled storage substitute for guarded null SSBO records on
+    // devices without VK_EXT_robustness2 nullDescriptor (PS5 RADV). The
+    // emitted live-length guard skips every access at zero length.
+    [[nodiscard]] VkBuffer NullStorageBuffer();
+
     std::span<u8> BindMappedUniformBuffer([[maybe_unused]] size_t stage,
                                           [[maybe_unused]] u32 binding_index,
                                           u32 size) {

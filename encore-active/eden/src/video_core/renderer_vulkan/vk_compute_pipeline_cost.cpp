@@ -930,11 +930,28 @@ bool ComputePipeline::ConfigureNative(
                              std::vector<BoundBuffer>& output) {
         if (address == 0 && size == 0) {
             // A clean null SSBO descriptor proven guarded-only by the
-            // compiler: never resolve guest memory. Stage a null Vulkan
-            // descriptor; the emitted live-size guard skips every access.
+            // compiler: never resolve guest memory. The emitted live-size
+            // guard skips every access. Devices with nullDescriptor bind the
+            // shared null descriptor; PS5 RADV lacks VK_EXT_robustness2, so
+            // bind a real zero-filled substitute with STORAGE_BUFFER usage.
             output.push_back({});
-            output.back().is_written = written;
-            output.back().null_buffer = true;
+            auto& null_binding = output.back();
+            null_binding.is_written = written;
+            null_binding.null_buffer = true;
+            if (!device.HasNullDescriptor()) {
+                null_binding.handle = buffer_cache.runtime.NullStorageBuffer();
+                if (null_binding.handle == VK_NULL_HANDLE) {
+                    return configure_reject("null_storage_substitute");
+                }
+                null_binding.address = device.IsBufferDeviceAddressSupported()
+                    ? device.GetLogical().GetBufferDeviceAddress(null_binding.handle)
+                    : 0;
+                null_binding.offset = 0;
+                null_binding.bytes = FALLBACK_BUFFER_SIZE;
+                if (uses_descriptor_buffer && null_binding.address == 0) {
+                    return configure_reject("null_storage_substitute");
+                }
+            }
             return true;
         }
         u64 mapped_cpu{};

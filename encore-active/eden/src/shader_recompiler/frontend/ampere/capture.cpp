@@ -361,12 +361,24 @@ NativeCaptureResult CaptureNativeShader(
             }
             return result;
         }
-        // The capture may extend beyond the actual translation unit;
-        // never expose trailing unmapped shader data as a valid result.
-        if (result.image.consumed_native_bytes != result.captured_native_bytes) {
+        // LowerReviewedToMaxwell finishes only at a closed terminator with
+        // every branch, call and indirect target already covered, so it can
+        // stop before the end of a speculative read-ahead batch. Expose
+        // only the lowered translation unit: revalidation, source matching
+        // and caching must never require unreachable trailing bytes, which
+        // can be unmapped or reused by another shader. A zero or oversized
+        // consumed length is still an invalid lowering.
+        if (result.image.consumed_native_bytes == 0 ||
+            result.image.consumed_native_bytes > result.captured_native_bytes) {
             result.status = NativeCaptureStatus::TranslationFailed;
+            result.first_error_offset =
+                header_bytes + result.image.consumed_native_bytes;
             result.image = {};
             return result;
+        }
+        if (result.image.consumed_native_bytes < result.captured_native_bytes) {
+            result.captured_native_bytes = result.image.consumed_native_bytes;
+            source.resize(result.captured_native_bytes);
         }
         if (!saw_indirect) {
             // The first two instructions were read separately, but the

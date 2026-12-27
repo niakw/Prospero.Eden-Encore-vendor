@@ -173,11 +173,15 @@ NativeSpirvResult CompileReviewedNativeComputeSpirv(
             return failed(NativeSpirvStatus::CompilationFailed,
                           "CollectNativeQmdAtomicSpans");
         // Per-slot proof for clean null SSBO descriptors: every IR access
-        // to the slot must be a storage atomic with a non-immediate U32
-        // offset, which the SPIR-V emitter guards against the live CBUF
-        // length word. Any plain LoadStorage/WriteStorage (or immediate
-        // offset) access marks the slot unguarded.
+        // to the slot must be either a plain storage load/store or a storage
+        // atomic with a non-immediate U32 offset. Native Compute SPIR-V
+        // guards both against the live CBUF length word (plain loads return
+        // zero and plain stores are skipped when the element does not fit).
+        // An immediate-offset atomic skips that emitted guard and marks the
+        // slot unguarded; its span is checked statically at dispatch.
         u64 guarded_only_storage{};
+        bool has_plain_storage{};
+        bool plain_storage_cbuf_ok = true;
         {
             std::array<bool, 64> accessed{};
             std::array<bool, 64> unguarded{};
@@ -185,15 +189,19 @@ NativeSpirvResult CompileReviewedNativeComputeSpirv(
                 if (!block) {
                     accessed.fill(true);
                     unguarded.fill(true);
+                    plain_storage_cbuf_ok = false;
                     break;
                 }
                 for (const Shader::IR::Inst& inst : block->Instructions()) {
                     const auto op = inst.GetOpcode();
                     bool storage_access = false;
                     bool guarded = false;
+                    bool plain = false;
                     if (op >= Shader::IR::Opcode::LoadStorageU8 &&
                         op <= Shader::IR::Opcode::WriteStorage128) {
                         storage_access = true;
+                        guarded = true;
+                        plain = true;
                     } else if (op >= Shader::IR::Opcode::StorageAtomicIAdd32 &&
                                op <= Shader::IR::Opcode::StorageAtomicMaxF32x2) {
                         storage_access = true;
@@ -207,13 +215,52 @@ NativeSpirvResult CompileReviewedNativeComputeSpirv(
                         binding.Type() != Shader::IR::Type::U32) {
                         accessed.fill(true);
                         unguarded.fill(true);
+                        if (plain)
+                            plain_storage_cbuf_ok = false;
                         break;
                     }
-                    if (binding.U32() >= accessed.size()) continue;
+                    if (binding.U32() >= accessed.size()) {
+                        if (plain)
+                            plain_storage_cbuf_ok = false;
+                        continue;
+                    }
                     accessed[binding.U32()] = true;
                     if (!guarded) unguarded[binding.U32()] = true;
+                    if (!plain) continue;
+                    has_plain_storage = true;
+                    // The emitter reads the live 16-byte QMD CBUF descriptor
+                    // length word for this slot. Require a declared, enabled
+                    // bank and reflected record word, as for guarded atomics.
+                    if (binding.U32() >= ir.info.storage_buffers_descriptors.size()) {
+                        plain_storage_cbuf_ok = false;
+                        continue;
+                    }
+                    const auto& storage =
+                        ir.info.storage_buffers_descriptors[binding.U32()];
+                    bool bank_declared = false;
+                    for (const auto& cbuf : ir.info.constant_buffer_descriptors) {
+                        if (storage.cbuf_index >= cbuf.index &&
+                            storage.cbuf_index - cbuf.index < cbuf.count)
+                            bank_declared = true;
+                    }
+                    if (storage.count != 1 ||
+                        storage.cbuf_index >=
+                            Shader::Ampere::kNativeQmdIndirectCbufBanks ||
+                        !(ir.info.constant_buffer_mask &
+                          (u32{1} << storage.cbuf_index)) ||
+                        (storage.cbuf_offset & 7U) ||
+                        storage.cbuf_offset > 0x10000U - 16U ||
+                        ir.info.constant_buffer_used_sizes[storage.cbuf_index] <
+                            storage.cbuf_offset + 16U ||
+                        !bank_declared)
+                        plain_storage_cbuf_ok = false;
                 }
+                if (!plain_storage_cbuf_ok)
+                    break;
             }
+            if (!plain_storage_cbuf_ok)
+                return failed(NativeSpirvStatus::CompilationFailed,
+                              "plain storage CBUF bounds unavailable");
             for (std::size_t i = 0; i < accessed.size(); ++i) {
                 if (accessed[i] && !unguarded[i])
                     guarded_only_storage |= u64{1} << i;
@@ -265,9 +312,10 @@ NativeSpirvResult CompileReviewedNativeComputeSpirv(
             ir.info.used_constant_buffer_types |=
                 Shader::IR::Type::U32 | Shader::IR::Type::U32x2;
         }
-        // Runtime-bounded storage atomics read the CBUF size word through
-        // cbufs[bank].U32 even when the guest never loaded a U32 directly.
-        if (!atomic_spans->empty())
+        // Runtime-bounded storage atomics and guarded plain storage
+        // accesses read the CBUF size word through cbufs[bank].U32 even when
+        // the guest never loaded a U32 directly.
+        if (!atomic_spans->empty() || has_plain_storage)
             ir.info.used_constant_buffer_types |= Shader::IR::Type::U32;
         Shader::Backend::Bindings bindings{initial_bindings};
         NativeSpirvCbufBoundsScope native_bounds;

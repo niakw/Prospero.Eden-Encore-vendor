@@ -9,6 +9,7 @@
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
 #include "shader_recompiler/backend/spirv/emit_spirv_instructions.h"
 #include "shader_recompiler/backend/spirv/spirv_emit_context.h"
+#include "shader_recompiler/frontend/ampere/native_indirect_cbuf.h"
 
 namespace Shader::Backend::SPIRV {
 namespace {
@@ -41,12 +42,96 @@ Id StoragePointer(EmitContext& ctx, const IR::Value& binding, const IR::Value& o
     return ctx.OpAccessChain(type_def.element, ssbo, ctx.u32_zero_value, index);
 }
 
+// Native QMD3 Compute plain storage accesses (loads, stores and the CAS-loop
+// fallback) validate the element index against the live CBUF descriptor size
+// word before touching the SSBO, exactly like the dynamic atomic emitter. A
+// clean null descriptor record reads length zero: reads return zero and
+// stores are skipped. Other stages and non-native compiles keep their
+// original emission.
+[[nodiscard]] bool NativeComputeStorageGuardActive(const EmitContext& ctx) {
+    return Shader::Ampere::NativeSpirvCbufBoundsActive() &&
+           ctx.stage == Shader::Stage::Compute;
+}
+
+[[nodiscard]] Id NativeStorageLiveSize(EmitContext& ctx, const IR::Value& binding) {
+    if (!binding.IsImmediate() || binding.Type() != Shader::IR::Type::U32 ||
+        binding.U32() >= ctx.native_storage_bounds_ready.size() ||
+        !ctx.native_storage_bounds_ready[binding.U32()]) {
+        throw NotImplementedException("Native storage CBUF bounds unavailable");
+    }
+    const u32 slot = binding.U32();
+    const u32 bank = ctx.native_storage_cbuf_bank[slot];
+    const u32 cbuf_offset = ctx.native_storage_cbuf_offset[slot];
+    if (bank >= ctx.cbufs.size() || !Sirit::ValidId(ctx.cbufs[bank].U32) ||
+        !Sirit::ValidId(ctx.uniform_types.U32) || (cbuf_offset & 7U) ||
+        cbuf_offset > 65536U - 16U) {
+        throw NotImplementedException("Native storage CBUF size view unavailable");
+    }
+    const Id size_offset{ctx.Const(cbuf_offset / 4U + 2U)};
+    const Id size_pointer{ctx.OpAccessChain(ctx.uniform_types.U32, ctx.cbufs[bank].U32,
+                                             ctx.u32_zero_value, size_offset)};
+    return ctx.OpLoad(ctx.U32[1], size_pointer);
+}
+
+[[nodiscard]] Id NativeStorageAccessIndex(EmitContext& ctx, const IR::Value& offset,
+                                          u32 element_size, u32 index_offset) {
+    const u32 shift{static_cast<u32>(std::countr_zero(element_size))};
+    Id index{};
+    if (offset.IsImmediate()) {
+        index = ctx.Const((offset.U32() >> shift) + index_offset);
+    } else {
+        index = ctx.Def(offset);
+        if (shift != 0) {
+            index = ctx.OpShiftRightLogical(ctx.U32[1], index, ctx.Const(shift));
+        }
+        if (index_offset != 0) {
+            index = ctx.OpIAdd(ctx.U32[1], index, ctx.Const(index_offset));
+        }
+    }
+    return index;
+}
+
+[[nodiscard]] Id NativeStorageIndexFits(EmitContext& ctx, const IR::Value& binding, Id index,
+                                        u32 element_size) {
+    const Id size{NativeStorageLiveSize(ctx, binding)};
+    const u32 shift{static_cast<u32>(std::countr_zero(element_size))};
+    const Id enough{ctx.OpUGreaterThanEqual(ctx.U1, size, ctx.Const(element_size))};
+    const Id limit_bytes{ctx.OpISub(ctx.U32[1], size, ctx.Const(element_size))};
+    const Id limit_index{shift == 0
+                             ? limit_bytes
+                             : ctx.OpShiftRightLogical(ctx.U32[1], limit_bytes,
+                                                       ctx.Const(shift))};
+    const Id fits{ctx.OpULessThanEqual(ctx.U1, index, limit_index)};
+    return ctx.OpLogicalAnd(ctx.U1, enough, fits);
+}
+
 Id LoadStorage(EmitContext& ctx, const IR::Value& binding, const IR::Value& offset, Id result_type,
                const StorageTypeDefinition& type_def, size_t element_size,
                Id StorageDefinitions::*member_ptr, u32 index_offset = 0) {
-    const Id pointer{
-        StoragePointer(ctx, binding, offset, type_def, element_size, member_ptr, index_offset)};
-    return ctx.OpLoad(result_type, pointer);
+    const auto emit_load = [&]() -> Id {
+        const Id pointer{StoragePointer(ctx, binding, offset, type_def, element_size, member_ptr,
+                                        index_offset)};
+        return ctx.OpLoad(result_type, pointer);
+    };
+    if (!NativeComputeStorageGuardActive(ctx)) {
+        return emit_load();
+    }
+    const u32 size{static_cast<u32>(element_size)};
+    const Id index{NativeStorageAccessIndex(ctx, offset, size, index_offset)};
+    const Id ok{NativeStorageIndexFits(ctx, binding, index, size)};
+    const Id then_label{ctx.OpLabel()};
+    const Id else_label{ctx.OpLabel()};
+    const Id merge_label{ctx.OpLabel()};
+    ctx.OpSelectionMerge(merge_label, spv::SelectionControlMask::MaskNone);
+    ctx.OpBranchConditional(ok, then_label, else_label);
+    ctx.AddLabel(then_label);
+    const Id value{emit_load()};
+    ctx.OpBranch(merge_label);
+    ctx.AddLabel(else_label);
+    const Id skipped{ctx.ConstantNull(result_type)};
+    ctx.OpBranch(merge_label);
+    ctx.AddLabel(merge_label);
+    return ctx.OpPhi(result_type, value, then_label, skipped, else_label);
 }
 
 Id LoadStorage32(EmitContext& ctx, const IR::Value& binding, const IR::Value& offset,
@@ -58,9 +143,26 @@ Id LoadStorage32(EmitContext& ctx, const IR::Value& binding, const IR::Value& of
 void WriteStorage(EmitContext& ctx, const IR::Value& binding, const IR::Value& offset, Id value,
                   const StorageTypeDefinition& type_def, size_t element_size,
                   Id StorageDefinitions::*member_ptr, u32 index_offset = 0) {
-    const Id pointer{
-        StoragePointer(ctx, binding, offset, type_def, element_size, member_ptr, index_offset)};
-    ctx.OpStore(pointer, value);
+    const auto emit_store = [&] {
+        const Id pointer{StoragePointer(ctx, binding, offset, type_def, element_size, member_ptr,
+                                        index_offset)};
+        ctx.OpStore(pointer, value);
+    };
+    if (!NativeComputeStorageGuardActive(ctx)) {
+        emit_store();
+        return;
+    }
+    const u32 size{static_cast<u32>(element_size)};
+    const Id index{NativeStorageAccessIndex(ctx, offset, size, index_offset)};
+    const Id ok{NativeStorageIndexFits(ctx, binding, index, size)};
+    const Id then_label{ctx.OpLabel()};
+    const Id merge_label{ctx.OpLabel()};
+    ctx.OpSelectionMerge(merge_label, spv::SelectionControlMask::MaskNone);
+    ctx.OpBranchConditional(ok, then_label, merge_label);
+    ctx.AddLabel(then_label);
+    emit_store();
+    ctx.OpBranch(merge_label);
+    ctx.AddLabel(merge_label);
 }
 
 void WriteStorage32(EmitContext& ctx, const IR::Value& binding, const IR::Value& offset, Id value,
@@ -71,10 +173,26 @@ void WriteStorage32(EmitContext& ctx, const IR::Value& binding, const IR::Value&
 
 void WriteStorageByCasLoop(EmitContext& ctx, const IR::Value& binding, const IR::Value& offset,
                            Id value, Id bit_offset, Id bit_count) {
-    const Id pointer{StoragePointer(ctx, binding, offset, ctx.storage_types.U32, sizeof(u32),
-                                    &StorageDefinitions::U32)};
-    ctx.OpFunctionCall(ctx.TypeVoid(), ctx.write_storage_cas_loop_func, pointer, value, bit_offset,
-                       bit_count);
+    const auto emit_cas = [&] {
+        const Id pointer{StoragePointer(ctx, binding, offset, ctx.storage_types.U32, sizeof(u32),
+                                        &StorageDefinitions::U32)};
+        ctx.OpFunctionCall(ctx.TypeVoid(), ctx.write_storage_cas_loop_func, pointer, value,
+                           bit_offset, bit_count);
+    };
+    if (!NativeComputeStorageGuardActive(ctx)) {
+        emit_cas();
+        return;
+    }
+    const Id index{NativeStorageAccessIndex(ctx, offset, sizeof(u32), 0)};
+    const Id ok{NativeStorageIndexFits(ctx, binding, index, sizeof(u32))};
+    const Id then_label{ctx.OpLabel()};
+    const Id merge_label{ctx.OpLabel()};
+    ctx.OpSelectionMerge(merge_label, spv::SelectionControlMask::MaskNone);
+    ctx.OpBranchConditional(ok, then_label, merge_label);
+    ctx.AddLabel(then_label);
+    emit_cas();
+    ctx.OpBranch(merge_label);
+    ctx.AddLabel(merge_label);
 }
 } // Anonymous namespace
 
@@ -254,20 +372,54 @@ static Id LoadStorage32At(EmitContext& ctx, const IR::Value& binding, Id word_in
     if (!binding.IsImmediate()) {
         throw NotImplementedException("Dynamic storage buffer indexing");
     }
-    const Id ssbo{ctx.ssbos[binding.U32()].U32};
-    const Id pointer{ctx.OpAccessChain(ctx.storage_types.U32.element, ssbo, ctx.u32_zero_value,
-                                       word_index)};
-    return ctx.OpLoad(ctx.U32[1], pointer);
+    const auto emit_load = [&]() -> Id {
+        const Id ssbo{ctx.ssbos[binding.U32()].U32};
+        const Id pointer{ctx.OpAccessChain(ctx.storage_types.U32.element, ssbo,
+                                           ctx.u32_zero_value, word_index)};
+        return ctx.OpLoad(ctx.U32[1], pointer);
+    };
+    if (!NativeComputeStorageGuardActive(ctx)) {
+        return emit_load();
+    }
+    const Id ok{NativeStorageIndexFits(ctx, binding, word_index, sizeof(u32))};
+    const Id then_label{ctx.OpLabel()};
+    const Id else_label{ctx.OpLabel()};
+    const Id merge_label{ctx.OpLabel()};
+    ctx.OpSelectionMerge(merge_label, spv::SelectionControlMask::MaskNone);
+    ctx.OpBranchConditional(ok, then_label, else_label);
+    ctx.AddLabel(then_label);
+    const Id value{emit_load()};
+    ctx.OpBranch(merge_label);
+    ctx.AddLabel(else_label);
+    const Id skipped{ctx.ConstantNull(ctx.U32[1])};
+    ctx.OpBranch(merge_label);
+    ctx.AddLabel(merge_label);
+    return ctx.OpPhi(ctx.U32[1], value, then_label, skipped, else_label);
 }
 
 static void WriteStorage32At(EmitContext& ctx, const IR::Value& binding, Id word_index, Id value) {
     if (!binding.IsImmediate()) {
         throw NotImplementedException("Dynamic storage buffer indexing");
     }
-    const Id ssbo{ctx.ssbos[binding.U32()].U32};
-    const Id pointer{ctx.OpAccessChain(ctx.storage_types.U32.element, ssbo, ctx.u32_zero_value,
-                                       word_index)};
-    ctx.OpStore(pointer, value);
+    const auto emit_store = [&] {
+        const Id ssbo{ctx.ssbos[binding.U32()].U32};
+        const Id pointer{ctx.OpAccessChain(ctx.storage_types.U32.element, ssbo,
+                                           ctx.u32_zero_value, word_index)};
+        ctx.OpStore(pointer, value);
+    };
+    if (!NativeComputeStorageGuardActive(ctx)) {
+        emit_store();
+        return;
+    }
+    const Id ok{NativeStorageIndexFits(ctx, binding, word_index, sizeof(u32))};
+    const Id then_label{ctx.OpLabel()};
+    const Id merge_label{ctx.OpLabel()};
+    ctx.OpSelectionMerge(merge_label, spv::SelectionControlMask::MaskNone);
+    ctx.OpBranchConditional(ok, then_label, merge_label);
+    ctx.AddLabel(then_label);
+    emit_store();
+    ctx.OpBranch(merge_label);
+    ctx.AddLabel(merge_label);
 }
 
 Id EmitLoadStorage64(EmitContext& ctx, const IR::Value& binding, const IR::Value& offset) {

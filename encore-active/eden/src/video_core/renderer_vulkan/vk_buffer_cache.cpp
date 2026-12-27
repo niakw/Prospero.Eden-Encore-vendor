@@ -863,6 +863,11 @@ void BufferCacheRuntime::BindTransformFeedbackBuffers(VideoCommon::HostBindings<
     });
 }
 
+VkBuffer BufferCacheRuntime::NullStorageBuffer() {
+    ReserveNullBuffer();
+    return *null_buffer;
+}
+
 void BufferCacheRuntime::ReserveNullBuffer() {
     if (!null_buffer) {
         null_buffer = CreateNullBuffer();
