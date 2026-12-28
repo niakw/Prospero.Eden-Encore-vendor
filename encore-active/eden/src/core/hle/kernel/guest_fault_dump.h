@@ -153,9 +153,26 @@ inline void DumpStackMargin(Kernel::KProcess* process, u64 stack_top, u64 sp,
 // words of the mapped stack region. A repeated return address shows a deep
 // recursion and its stride; no continuous tracing and no guest state change.
 inline void DumpStackScan(Kernel::KProcess* process, u64 stack_top, u64 sp,
-                          u64 region_start, u64 region_size) {
+                          u64 sp_region_start, u64 sp_region_size) {
     if (!process) {
         return;
+    }
+    // Prefer the declared thread stack top: SP may be below the Stack region
+    // bottom or inside a neighbouring mapping, so the SP query passed by the
+    // caller is not necessarily the thread stack. Fatal path only.
+    constexpr u32 kStackState = static_cast<u32>(Kernel::KMemoryState::Stack);
+    u64 region_start = sp_region_start;
+    u64 region_size = sp_region_size;
+    if (stack_top > sizeof(u64)) {
+        Kernel::KMemoryInfo top_info{};
+        Kernel::Svc::PageInfo top_page{};
+        const bool top_query =
+            !process->GetPageTable().QueryInfo(&top_info, &top_page, stack_top - sizeof(u64))
+                 .IsError();
+        if (top_query && static_cast<u32>(top_info.m_state) == kStackState) {
+            region_start = static_cast<u64>(top_info.m_address);
+            region_size = static_cast<u64>(top_info.m_size);
+        }
     }
     std::fprintf(stderr,
                  "EDEN_GUEST_FAULT_THREAD_STACK top=0x%llx sp=0x%llx sp_below_top=0x%llx "
