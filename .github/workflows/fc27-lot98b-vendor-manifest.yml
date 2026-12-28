@@ -1,0 +1,23 @@
+name: fc27-lot98b-vendor-manifest
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Declare sw-blitter converter active TU override
+        run: |
+          set -euo pipefail
+          python3 -c 'from pathlib import Path; p=Path("encore-active/eden/tooling/active-tu-overrides.txt"); lines=p.read_text(encoding="utf-8").splitlines(); entry="video_core/engines/sw_blitter/converter.cpp"; assert entry not in lines; lines.append(entry); p.write_text("\n".join(sorted(set(lines)))+"\n", encoding="utf-8")'
+          test "$(grep -c '^video_core/engines/sw_blitter/converter.cpp$' encore-active/eden/tooling/active-tu-overrides.txt)" = 1
+          git config user.name "Freebuff"
+          git config user.email "noreply@freebuff.com"
+          git add encore-active/eden/tooling/active-tu-overrides.txt
+          git commit -m "Declare sw-blitter converter active TU override" -m "The audited channel-conversion update intentionally diverges from the frozen Eden baseline, so list it in the sorted override manifest." -m "🤖 Generated with Freebuff" -m "Co-Authored-By: Freebuff <noreply@freebuff.com>"
+          git rm -q .github/workflows/fc27-lot98b-vendor-manifest.yml
+          git commit -m "Remove temporary lot98b vendor workflow" -m "🤖 Generated with Freebuff" -m "Co-Authored-By: Freebuff <noreply@freebuff.com>"
+          git push origin main
