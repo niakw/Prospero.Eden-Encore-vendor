@@ -439,7 +439,7 @@ void TranslatorVisitor::IMAD32I(u64 insn) {
         throw NotImplementedException("IMAD32I CC modifier");
     }
     const ImadNegation negation{static_cast<ImadNegation>(imad.negation.Value())};
-    if (negation == ImadNegation::Reserved) {
+    if (negation == ImadNegation::PlusOne) {
         throw NotImplementedException("IMAD32I reserved PlusOne mode");
     }
 
