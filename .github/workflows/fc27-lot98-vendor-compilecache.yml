@@ -1,0 +1,25 @@
+name: fc27-lot98-vendor-compilecache
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Apply lot98 compile cache vendor payload
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 "https://raw.githubusercontent.com/niakw/ProsperoEden-Encore/vendor-patch-lot98-compilecache/tools/diag/lot98_vendor_compilecache.patch" -o /tmp/lot98cc.diff
+          echo "7d54080f08adbeffbade3061f248d8224cb9fa152c7f25700a5fe23cf94fb2bf  /tmp/lot98cc.diff" | sha256sum -c -
+          git apply --check /tmp/lot98cc.diff
+          git apply /tmp/lot98cc.diff
+          git config user.name "Freebuff"
+          git config user.email "noreply@freebuff.com"
+          git add -A
+          git commit -m "Cache native compute SPIR-V and instrument compile and graphics caches" -m "Key the native compute compile cache by the exact shader image, CBUF mask, environment scalars and recorded-compile settings, then replay the captured reads and fall back to the unchanged compile path on any mismatch or invalid trace. Log bounded compile cache hit, miss and not-stored outcomes plus sparse native graphics pipeline cache and translation-cache counters without changing cache behavior." -m "🤖 Generated with Freebuff" -m "Co-Authored-By: Freebuff <noreply@freebuff.com>"
+          git rm -q .github/workflows/fc27-lot98-vendor-compilecache.yml
+          git commit -m "Remove temporary lot98 compile cache vendor workflow" -m "🤖 Generated with Freebuff" -m "Co-Authored-By: Freebuff <noreply@freebuff.com>"
+          git push origin main
