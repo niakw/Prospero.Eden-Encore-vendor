@@ -651,8 +651,8 @@ Id EmitGetPatch(EmitContext& ctx, IR::Patch patch) {
     default:
         throw NotImplementedException("Unsupported tessellation patch {}", patch);
     }
-    // Do not manufacture levels when a TCS program did not declare the
-    // corresponding output. TES always declares the read-only inputs.
+    // Do not manufacture levels when a program did not declare the
+    // corresponding patch variable; TES inputs are declared on read.
     if (!ValidId(variable)) {
         throw NotImplementedException("Undeclared tessellation patch {}", patch);
     }

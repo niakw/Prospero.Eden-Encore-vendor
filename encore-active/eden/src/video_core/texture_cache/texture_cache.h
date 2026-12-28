@@ -1091,11 +1091,17 @@ ImageViewId TextureCache<P>::AcquireNativeImageView(
         if (fresh != pair->second) ++texture_bindings_serial;
         pair->second = fresh;
     }
-    if (pair->second != NULL_IMAGE_VIEW_ID)
+    ImageViewId view_id = pair->second;
+    if (view_id != NULL_IMAGE_VIEW_ID) {
         // Acquisition may be followed by a refused QMD or pipeline. Refresh
         // contents/aliases now, but publish shader writes only on enqueue.
-        PrepareImageView(pair->second, false, false);
-    return pair->second;
+        const ImageViewId prepared = PrepareOrRecreateImageView(descriptor, view_id);
+        if (prepared != view_id) {
+            ++texture_bindings_serial;
+            view_id = prepared;
+        }
+    }
+    return view_id;
 }
 
 template <class P>
@@ -1253,9 +1259,9 @@ ImageViewId TextureCache<P>::VisitImageView(u32 index, bool compute) {
             if (is_new_tc)
 #endif
                 pair->second = CreateImageView(descriptor);
-            PrepareImageView(pair->second, false, false);
-            channel_state->image_view_ids.insert_or_assign(map_index, pair->second);
-            return pair->second;
+            const ImageViewId view_id = PrepareOrRecreateImageView(descriptor, pair->second);
+            channel_state->image_view_ids.insert_or_assign(map_index, view_id);
+            return view_id;
         }
         channel_state->image_view_ids.insert_or_assign(map_index, NULL_IMAGE_VIEW_ID);
         return NULL_IMAGE_VIEW_ID;
@@ -1280,13 +1286,13 @@ ImageViewId TextureCache<P>::VisitImageView(u32 index, bool compute) {
         if (is_new_tc || pair->second == NULL_IMAGE_VIEW_ID ||
             is_remapped_view(pair->second))
             pair->second = CreateImageView(descriptor);
-        PrepareImageView(pair->second, false, false);
+        const ImageViewId view_id = PrepareOrRecreateImageView(descriptor, pair->second);
         // Publish both valid->NULL and NULL->valid generation transitions.
         // A failed reconstruction also retires the previously bound view.
-        if (pair->second != NULL_IMAGE_VIEW_ID || remapped_cached_view)
+        if (view_id != NULL_IMAGE_VIEW_ID || remapped_cached_view)
             ++texture_bindings_serial;
-        channel_state->image_view_ids.insert_or_assign(map_index, pair->second);
-        return pair->second;
+        channel_state->image_view_ids.insert_or_assign(map_index, view_id);
+        return view_id;
     }
     if (it == channel_state->image_view_ids.end() || remapped_cached_view) {
         // If its backing is not resident, publish NULL until it returns.
@@ -1297,9 +1303,16 @@ ImageViewId TextureCache<P>::VisitImageView(u32 index, bool compute) {
         return NULL_IMAGE_VIEW_ID;
     }
 #endif
-    if (it->second != NULL_IMAGE_VIEW_ID)
-        PrepareImageView(it->second, false, false);
-    return it->second;
+    const ImageViewId cached = it->second;
+    if (cached != NULL_IMAGE_VIEW_ID) {
+        const ImageViewId prepared = PrepareOrRecreateImageView(descriptor, cached);
+        if (prepared != cached) {
+            ++texture_bindings_serial;
+            channel_state->image_view_ids.insert_or_assign(map_index, prepared);
+        }
+        return prepared;
+    }
+    return cached;
 }
 
 template <class P>
@@ -4902,6 +4915,30 @@ void TextureCache<P>::PrepareImageView(ImageViewId image_view_id, bool is_modifi
         return;
     }
     PrepareImage(image_view.image_id, is_modification, invalidate);
+}
+
+template <class P>
+ImageViewId TextureCache<P>::PrepareOrRecreateImageView(const TICEntry& descriptor,
+                                                        ImageViewId image_view_id) {
+    for (u32 attempt = 0; attempt < 2; ++attempt) {
+        if (image_view_id == NULL_IMAGE_VIEW_ID) {
+            return NULL_IMAGE_VIEW_ID;
+        }
+        PrepareImageView(image_view_id, false, false);
+        if (slot_image_views.contains(image_view_id)) {
+            return image_view_id;
+        }
+        // Preparing can synchronize a newer alias and rescale the image, which
+        // retires all views of the old scale and erases their channel entries.
+        // Do not touch the erased iterator or return the retired view: build a
+        // view on the rescaled image and prepare it once more.
+        const auto [pair, is_new] = channel_state->image_views.try_emplace(descriptor);
+        if (is_new || pair->second == NULL_IMAGE_VIEW_ID) {
+            pair->second = CreateImageView(descriptor);
+        }
+        image_view_id = pair->second;
+    }
+    return NULL_IMAGE_VIEW_ID;
 }
 
 template <class P>

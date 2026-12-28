@@ -13,8 +13,8 @@ import tempfile
 root = pathlib.Path(__file__).resolve().parents[1]
 handle = (root / "encore-active/eden/src/video_core/shader_handle_program.h").read_text()
 info = (root / "encore-active/eden/src/shader_recompiler/shader_info.h").read_text()
-ops = info[info.index("enum class HandleOp"):info.index("/// Runs a handle program")]
-program = info[info.index("template <typename ReadCbuf, typename ReadStorage>"):
+ops = info[info.index("enum class HandleOp"):info.index("/// How many values EvaluateHandleProgram")]
+program = info[info.index("/// How many values EvaluateHandleProgram"):
                info.index("} // namespace Shader", info.index("EvaluateHandleProgram"))]
 resolver = handle[handle.index("template <typename CbufAddress>"):
                   handle.index("/// The address of storage buffer")]
@@ -26,13 +26,16 @@ assert "constexpr u32 failed_handle = ~u32{0};" in evaluate
 assert ".value_or(failed_handle);" in evaluate
 assert "return 0U;" not in evaluate
 cpp = r"""
+#include <algorithm>
 #include <array>
 #include <cassert>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <span>
 #include <type_traits>
 #include <vector>
+#define YUZU_NO_INLINE __attribute__((noinline))
 using u32 = std::uint32_t;
 using u64 = std::uint64_t;
 using s32 = std::int32_t;

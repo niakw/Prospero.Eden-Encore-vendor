@@ -35,6 +35,14 @@ namespace Shader::Maxwell {
     throw NotImplementedException("Instruction {} is not implemented", opcode);
 }
 
+void TranslatorVisitor::ATOM_status(u64) {
+    ThrowNotImplemented(Opcode::ATOM_status);
+}
+
+void TranslatorVisitor::LDG_status(u64) {
+    ThrowNotImplemented(Opcode::LDG_status);
+}
+
 namespace {
 // Maxwell GM107 IMUL encoding: envytools gm107.c tab5c38_{0,1}/tab1f00_{0,1}.
 // Algorithm adapted from carafe-nx/carafe-lab b1f10cef (GPL-3.0-or-later).
@@ -105,15 +113,15 @@ enum class ImadNegation : u32 {
     None = 0,
     Addend = 1,
     Multiplier = 2,
-    Reserved = 3,
+    PlusOne = 3,
 };
 
 // Maxwell GM107 IMAD: low multiplication is sign-independent modulo 2^32;
 // HI uses the same signed/unsigned high-word product as IMUL, then adds C.
 // AvgMode 51..52 is shared by the register/cbuf/immediate forms:
-// 1 negates the addend, 2 negates the multiplier, 3 is reserved.
-// X/SAT/CC have independent carry/saturation/flag semantics and remain
-// deliberately fail-closed until those contracts are implemented.
+// 1 negates the addend, 2 negates the multiplier, 3 adds one to the addend.
+// X adds the carry flag; SAT/CC have independent saturation/flag semantics
+// and remain deliberately fail-closed until those contracts are implemented.
 void TranslateIMad(TranslatorVisitor& v, u64 insn, const IR::U32& src_b,
                    const IR::U32& src_c) {
     union {
@@ -129,15 +137,11 @@ void TranslateIMad(TranslatorVisitor& v, u64 insn, const IR::U32& src_b,
         BitField<54, 1, u64> high;
     } const imad{insn};
 
-    if (imad.extended != 0 || imad.saturate != 0 || imad.cc != 0) {
-        throw NotImplementedException("IMAD X/SAT/CC modifiers");
+    if (imad.saturate != 0 || imad.cc != 0) {
+        throw NotImplementedException("IMAD SAT/CC modifiers");
     }
 
     const ImadNegation negation{static_cast<ImadNegation>(imad.negation.Value())};
-    if (negation == ImadNegation::Reserved) {
-        throw NotImplementedException("IMAD reserved PlusOne mode");
-    }
-
     const IR::U32 src_a{v.X(imad.src_reg_a)};
     IR::U32 multiplier{src_b};
     IR::U32 addend{src_c};
@@ -145,6 +149,12 @@ void TranslateIMad(TranslatorVisitor& v, u64 insn, const IR::U32& src_b,
         multiplier = v.ir.ISub(v.ir.Imm32(0), multiplier);
     } else if (negation == ImadNegation::Addend) {
         addend = v.ir.ISub(v.ir.Imm32(0), addend);
+    } else if (negation == ImadNegation::PlusOne) {
+        addend = v.ir.IAdd(addend, v.ir.Imm32(1));
+    }
+    if (imad.extended != 0) {
+        const IR::U32 carry{v.ir.Select(v.ir.GetCFlag(), v.ir.Imm32(1), v.ir.Imm32(0))};
+        addend = v.ir.IAdd(addend, carry);
     }
 
     const IR::U32 product{

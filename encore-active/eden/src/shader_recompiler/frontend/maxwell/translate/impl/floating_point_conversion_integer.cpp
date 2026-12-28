@@ -42,9 +42,9 @@ union F2I {
     BitField<39, 2, Rounding> rounding;
     BitField<41, 1, u64> half;
     BitField<44, 1, u64> ftz;
-    BitField<45, 1, u64> abs;
+    BitField<45, 1, u64> neg;
     BitField<47, 1, u64> cc;
-    BitField<49, 1, u64> neg;
+    BitField<49, 1, u64> abs;
 };
 
 size_t BitSize(DestFormat dest_format) {
@@ -133,6 +133,8 @@ void TranslateF2I(TranslatorVisitor& v, u64 insn, const IR::F16F32F64& src_a) {
     }()};
     const bool is_signed{f2i.is_signed != 0};
     const auto [max_bound, min_bound] = ClampBounds(f2i.dest_format, is_signed);
+    const bool unsigned_f32_i64{f2i.dest_format == DestFormat::I64 &&
+                                f2i.src_format == SrcFormat::F32 && !is_signed};
     const bool f64_i64{f2i.dest_format == DestFormat::I64 && f2i.src_format == SrcFormat::F64};
     // The 64-bit bounds as doubles are 2^63 and 2^64, which the conversion can't take. The
     // largest double below them isn't a safe clamp on its own either: when float64 is lowered and
@@ -143,13 +145,12 @@ void TranslateF2I(TranslatorVisitor& v, u64 insn, const IR::F16F32F64& src_a) {
     std::optional<IR::U1> at_limit;
     // Clamps a float32 operand for a 16-bit, 32-bit or 64-bit destination. The 32-bit and 64-bit
     // bounds as float32 round up to 2^31, 2^32, 2^63 or 2^64, which the conversion can't take.
-    // An operand at or above that limit, or NaN, is replaced by 0, the clamp's upper bound is
-    // the largest float32 below the limit, and the limit's saturated result is selected after
-    // the conversion.
+    // As F32 to U64 does below, an operand at or above that limit, or NaN, is replaced by 0, the
+    // clamp's upper bound is the largest float32 below the limit, and the limit's saturated
+    // result is selected after the conversion.
     const auto clamp_f32 = [&](IR::F32 value) -> IR::F32 {
         const IR::F32 min_val{v.ir.Imm32(static_cast<f32>(min_bound))};
-        if (f2i.dest_format == DestFormat::I16 ||
-            f2i.dest_format == DestFormat::I8) {
+        if (f2i.dest_format == DestFormat::I16) {
             const IR::F32 safe_value{v.ir.Select(v.ir.FPIsNan(value), min_val, value)};
             return v.ir.FPClamp(safe_value, min_val, v.ir.Imm32(static_cast<f32>(max_bound)));
         }
@@ -166,15 +167,44 @@ void TranslateF2I(TranslatorVisitor& v, u64 insn, const IR::F16F32F64& src_a) {
     IR::F16F32F64 intermediate;
     switch (f2i.src_format) {
     case SrcFormat::F16: {
-        intermediate = clamp_f32(v.ir.FPConvert(32, IR::F16{rounded_value}));
+        if (f2i.dest_format != DestFormat::I8) {
+            // Clamped as float32, which holds every float16 exactly: as float16, the 32-bit and
+            // 64-bit bounds and u16 max are infinity, and s16 max rounds up to 32768.
+            intermediate = clamp_f32(v.ir.FPConvert(32, IR::F16{rounded_value}));
+            break;
+        }
+        const IR::F16 max_val{v.ir.FPConvert(16, v.ir.Imm32(static_cast<f32>(max_bound)))};
+        const IR::F16 min_val{v.ir.FPConvert(16, v.ir.Imm32(static_cast<f32>(min_bound)))};
+        const IR::F32 widened{v.ir.FPConvert(32, IR::F16{rounded_value})};
+        const IR::F32 selected{
+            v.ir.Select(v.ir.FPIsNan(op_a), v.ir.Imm32(static_cast<f32>(min_bound)), widened)};
+        const IR::F16 safe_value{v.ir.FPConvert(16, selected)};
+        intermediate = v.ir.FPClamp(safe_value, min_val, max_val);
         break;
     }
     case SrcFormat::F32: {
-        intermediate = clamp_f32(IR::F32{rounded_value});
+        if (!unsigned_f32_i64 && f2i.dest_format != DestFormat::I8) {
+            intermediate = clamp_f32(IR::F32{rounded_value});
+            break;
+        }
+        const IR::F32 max_val{
+            v.ir.Imm32(unsigned_f32_i64 ? 0x1.fffffep63f : static_cast<f32>(max_bound))};
+        const IR::F32 min_val{v.ir.Imm32(static_cast<f32>(min_bound))};
+        IR::F32 safe_value{rounded_value};
+        if (unsigned_f32_i64 || f2i.dest_format == DestFormat::I8) {
+            safe_value = IR::F32{v.ir.Select(v.ir.FPIsNan(op_a), min_val, safe_value)};
+        }
+        intermediate = v.ir.FPClamp(safe_value, min_val, max_val);
         break;
     }
     case SrcFormat::F64: {
-        if (f64_i64) {
+        if (f2i.dest_format == DestFormat::I8) {
+            const IR::F32 max_val{v.ir.Imm32(static_cast<f32>(max_bound))};
+            const IR::F32 min_val{v.ir.Imm32(static_cast<f32>(min_bound))};
+            const IR::F32 narrowed{v.ir.FPConvert(32, rounded_value)};
+            const IR::F32 safe_value{v.ir.Select(v.ir.FPIsNan(op_a), min_val, narrowed)};
+            intermediate = v.ir.FPClamp(safe_value, min_val, max_val);
+        } else if (f64_i64) {
             // An operand at or above the limit, or NaN, is replaced before the clamp, so the
             // conversion only sees values below the limit, also with float64 lowered to float32;
             // the limit's saturated result is selected after it.
@@ -185,9 +215,7 @@ void TranslateF2I(TranslatorVisitor& v, u64 insn, const IR::F16F32F64& src_a) {
             const f64 below_limit{is_signed ? 0x1.fffffffffffffp62 : 0x1.fffffffffffffp63};
             intermediate = v.ir.FPClamp(in_range, v.ir.Imm64(min_bound), v.ir.Imm64(below_limit));
         } else {
-            const IR::F64 max_val{v.ir.Imm64(max_bound)};
-            const IR::F64 min_val{v.ir.Imm64(min_bound)};
-            intermediate = v.ir.FPClamp(rounded_value, min_val, max_val);
+            intermediate = v.ir.FPClamp(rounded_value, v.ir.Imm64(min_bound), v.ir.Imm64(max_bound));
         }
         break;
     }
@@ -207,6 +235,10 @@ void TranslateF2I(TranslatorVisitor& v, u64 insn, const IR::F16F32F64& src_a) {
                                           : (std::numeric_limits<u32>::max)()};
             result = IR::U32{v.ir.Select(*at_limit, v.ir.Imm32(saturated), result)};
         }
+    }
+    if (unsigned_f32_i64) {
+        result = IR::U64{v.ir.Select(v.ir.FPGreaterThanEqual(op_a, v.ir.Imm32(0x1p64f)),
+                                     v.ir.Imm64((std::numeric_limits<u64>::max)()), result)};
     }
 
     bool handled_special_case = false;

@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <exception>
 #include <optional>
@@ -1739,6 +1740,11 @@ thread_local u32 g_handle_slot_count{};
 thread_local int g_handle_depth{};
 thread_local bool g_handle_too_deep{};
 constexpr int MaxHandleDepth = 256;
+// Each level leaves at most three values on the evaluator's stack while it builds an operand (the
+// second mask of a BitFieldInsert), and the deepest one keeps at most four itself, so every
+// program a build within the bound gives can be evaluated.
+constexpr size_t MaxHandlePending = 3;
+static_assert(MaxHandleDepth * MaxHandlePending + 1 <= MAX_HANDLE_PROGRAM_STACK);
 
 bool BuildHandleNode(const IR::Value& value, std::vector<u32>& code, int& budget,
                      const IR::Block* block);
@@ -2175,6 +2181,19 @@ TextureInst MakeInst(Environment& env, IR::Block* block, IR::Inst& inst, const H
                 g_handle_failure = IR::Opcode::Void;
                 g_handle_too_deep = false;
                 built = BuildHandleProgram(inst.Arg(0), code, budget, block) && !g_handle_too_deep;
+                if (const size_t need{built ? HandleProgramStackNeed(code) : 0};
+                    need > MAX_HANDLE_PROGRAM_STACK) {
+                    // Can't happen while MaxHandlePending holds
+                    static std::atomic<int> refusals{};
+                    if (refusals.fetch_add(1, std::memory_order_relaxed) < 32) {
+                        LOG_WARNING(Shader,
+                                    "Bindless {} handle program needs {} stack entries, over {}: "
+                                    "not used",
+                                    inst.GetOpcode(), need, MAX_HANDLE_PROGRAM_STACK);
+                    }
+                    g_handle_failure = IR::Opcode::Void; // No operation stopped the build
+                    built = false;
+                }
                 if (built) {
                     auto& programs{*g_handle_programs};
                     auto it{std::ranges::find(programs, code)};
@@ -2458,8 +2477,10 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
             to_replace.push_back(MakeInst(env, block, inst, host_info));
         }
     }
-    // Sort instructions to visit textures by constant buffer index, then by offset
-    std::ranges::sort(to_replace, [](const auto& a, const auto& b) {
+    // Sort instructions to visit textures by constant buffer index, then by offset. The ones
+    // that share both stay in order: the numbers of their descriptors and the type of a size
+    // query depend on it, and must not depend on the standard library.
+    std::ranges::stable_sort(to_replace, [](const auto& a, const auto& b) {
         if (a.cbuf.index != b.cbuf.index) return a.cbuf.index < b.cbuf.index;
         if (a.cbuf.offset != b.cbuf.offset) return a.cbuf.offset < b.cbuf.offset;
         return a.cbuf.handle_program < b.cbuf.handle_program;

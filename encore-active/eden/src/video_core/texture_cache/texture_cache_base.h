@@ -515,6 +515,10 @@ private:
     /// Prepare an image view to be used
     void PrepareImageView(ImageViewId image_view_id, bool is_modification, bool invalidate);
 
+    /// Prepare a view and rebuild it on the rescaled image if preparing retired it
+    [[nodiscard]] ImageViewId PrepareOrRecreateImageView(const TICEntry& descriptor,
+                                                        ImageViewId image_view_id);
+
     /// Execute copies from one image to the other, even if they are incompatible
     void CopyImage(ImageId dst_id, ImageId src_id, std::vector<ImageCopy> copies);
 

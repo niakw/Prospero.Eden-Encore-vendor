@@ -794,7 +794,8 @@ void EmitContext::DefineSharedMemory(const IR::Program& program) {
     // shared memory must stay without layout as well.
     const bool plain_workgroup_variables{stage == Stage::Mesh};
     uses_explicit_workgroup_layout =
-        profile.support_explicit_workgroup_layout && !plain_workgroup_variables &&
+        profile.supported_spirv >= 0x00010400 && profile.support_explicit_workgroup_layout &&
+        !plain_workgroup_variables &&
         (!program.info.uses_int8 || profile.support_workgroup_layout_8bit_access) &&
         (!program.info.uses_int16 || profile.support_workgroup_layout_16bit_access);
     if (program.shared_memory_size == 0) {
@@ -2181,16 +2182,16 @@ void EmitContext::DefineInputs(const IR::Program& program) {
         }
     }
     if (stage == Stage::TessellationEval) {
-        // Tessellation level patch reads use built-in Input variables, not
-        // the TCS Output variables. All four outer and two inner slots are
-        // declared so that a dynamic IR patch selection cannot read an
-        // absent interface member.
-        input_tess_level_outer = DefineInput(
-            *this, TypeArray(F32[1], Const(4U)), false, spv::BuiltIn::TessLevelOuter);
-        Decorate(input_tess_level_outer, spv::Decoration::Patch);
-        input_tess_level_inner = DefineInput(
-            *this, TypeArray(F32[1], Const(2U)), false, spv::BuiltIn::TessLevelInner);
-        Decorate(input_tess_level_inner, spv::Decoration::Patch);
+        if (info.loads_tess_level_outer) {
+            const Id type{TypeArray(F32[1], Const(4U))};
+            input_tess_level_outer = DefineInput(*this, type, false, spv::BuiltIn::TessLevelOuter);
+            Decorate(input_tess_level_outer, spv::Decoration::Patch);
+        }
+        if (info.loads_tess_level_inner) {
+            const Id type{TypeArray(F32[1], Const(2U))};
+            input_tess_level_inner = DefineInput(*this, type, false, spv::BuiltIn::TessLevelInner);
+            Decorate(input_tess_level_inner, spv::Decoration::Patch);
+        }
         for (size_t index = 0; index < info.uses_patches.size(); ++index) {
             if (!info.uses_patches[index]) {
                 continue;
@@ -2414,13 +2415,13 @@ void EmitContext::DefineOutputs(const IR::Program& program) {
     }
     switch (stage) {
     case Stage::TessellationControl:
-        if (info.stores_tess_level_outer) {
+        if (info.stores_tess_level_outer || info.loads_tess_level_outer) {
             const Id type{TypeArray(F32[1], Const(4U))};
             output_tess_level_outer =
                 DefineOutput(*this, type, std::nullopt, spv::BuiltIn::TessLevelOuter);
             Decorate(output_tess_level_outer, spv::Decoration::Patch);
         }
-        if (info.stores_tess_level_inner) {
+        if (info.stores_tess_level_inner || info.loads_tess_level_inner) {
             const Id type{TypeArray(F32[1], Const(2U))};
             output_tess_level_inner =
                 DefineOutput(*this, type, std::nullopt, spv::BuiltIn::TessLevelInner);

@@ -235,6 +235,12 @@ NvResult nvhost_ctrl::IocCtrlEventWait(IocCtrlEventWaitParams& params, bool is_a
         return NvResult::BadParameter;
     }
 
+    // Adapted from ScarletNX src/nx/hle/services/nvdrv.c at e1ceb819bd2b48d11322bafc7852584c6c0a5c84
+    // The guest can wake before Signal returns. Join only that completed fence's callback
+    // so its final store cannot overwrite the next wait. It never takes events_mutex.
+    if (!is_allocation && event.status.load(std::memory_order_acquire) == EventState::Signalling) {
+        host1x_syncpoint_manager.DeregisterHostAction(event.assigned_syncpt, event.wait_handle);
+    }
     if (event.IsBeingUsed()) {
         return NvResult::BadParameter;
     }

@@ -234,6 +234,21 @@ public:
         block->SsaSeal();
     }
 
+    /// A reached block can come after one that isn't, which is never visited nor sealed: what was
+    /// read through that one is undefined. Call it once every reached block is sealed.
+    void DefineUnreachedReads() {
+        for (auto& [block, phis] : incomplete_phis) {
+            if (block->IsSsaSealed()) {
+                continue;
+            }
+            for (const auto& [variant, phi] : phis) {
+                const IR::Opcode undef_opcode{std::visit(
+                    [](const auto& variable) { return UndefOpcode(variable); }, variant)};
+                TryRemoveTrivialPhi(*phi, block, undef_opcode);
+            }
+        }
+    }
+
 private:
     template <typename Type>
     IR::Value AddPhiOperands(Type variable, IR::Inst& phi, IR::Block* block) {
@@ -381,6 +396,7 @@ void SsaRewritePass(IR::Program& program) {
     for (auto block = program.post_order_blocks.rbegin(); block != end; ++block) {
         VisitBlock(pass, *block);
     }
+    pass.DefineUnreachedReads();
     for (auto block = program.post_order_blocks.rbegin(); block != end; ++block) {
         for (IR::Inst& inst : (*block)->Instructions()) {
             if (inst.GetOpcode() == IR::Opcode::Phi) {

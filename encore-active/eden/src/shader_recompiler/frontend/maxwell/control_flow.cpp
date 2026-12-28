@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <limits>
 #include <optional>
 #include <string>
 #include <utility>
@@ -179,6 +180,7 @@ Function::Function(ObjectPool<Block>& block_pool, Location start_address)
     Label& label{labels.emplace_back()};
     label.address = start_address;
     label.block = block_pool.Create(Block{});
+    entry_block = label.block;
     label.block->begin = start_address;
     label.block->end = start_address;
     label.block->end_class = EndClass::Branch;
@@ -187,10 +189,25 @@ Function::Function(ObjectPool<Block>& block_pool, Location start_address)
     label.block->branch_false = nullptr;
 }
 
+// The instructions in this many bytes of code: every fourth 8-byte word is a scheduling word.
+static constexpr u32 NumInstructions(u32 bytes) {
+    return bytes / 32 * 3;
+}
+
+// The entries the indirect branch tables of a program may have, in all. The program sets their
+// size, and entries can repeat a target, so this is counted apart from the instructions.
+static constexpr u32 MaxTableReads(u32 program_size_limit) {
+    constexpr u64 factor = 4;
+    return static_cast<u32>((std::min)(u64{NumInstructions(program_size_limit)} * factor,
+                                       u64{(std::numeric_limits<u32>::max)()}));
+}
+
 CFG::CFG(Environment& env_, ObjectPool<Block>& block_pool_, Location start_address,
          bool exits_to_dispatcher_)
-    : env{env_}, block_pool{block_pool_}, program_start{start_address},
-      program_size_limit{env_.ProgramSizeLimit()}, exits_to_dispatcher{exits_to_dispatcher_} {
+    : env{env_}, block_pool{block_pool_}, program_start{start_address}, lowest_read{start_address},
+      program_size_limit{env_.ProgramSizeLimit()},
+      table_entries_left{MaxTableReads(program_size_limit)},
+      exits_to_dispatcher{exits_to_dispatcher_} {
     if (exits_to_dispatcher) {
         dispatch_block = block_pool.Create(Block{});
         dispatch_block->begin = {};
@@ -274,12 +291,17 @@ bool CFG::InspectVisitedBlocks(FunctionId function_id, const Label& label) {
 
 CFG::AnalysisState CFG::AnalyzeInst(Block* block, FunctionId function_id, Location pc) {
     // A program with no reachable exit would otherwise be analyzed on through memory without
-    // bound. The subtraction wraps for an address before the start, which is rejected too.
-    if (pc.Offset() - program_start.Offset() >= program_size_limit) {
+    // bound. Code may lie below the entry point (a called function or a branch target), but the
+    // whole range stays within program_size_limit bytes of the entry point.
+    const u32 pc_offset{pc.Offset()};
+    const u32 start_offset{program_start.Offset()};
+    const u32 distance{pc_offset < start_offset ? start_offset - pc_offset : pc_offset - start_offset};
+    if (distance >= program_size_limit) {
         throw RuntimeError("Program analysis reached {:#x}, outside {:#x} bytes from its start "
                            "{:#x}",
                            pc.Offset(), program_size_limit, program_start.Offset());
     }
+    lowest_read = (std::min)(lowest_read, pc);
     const Instruction inst{env.ReadInstruction(pc.Offset())};
     const Opcode opcode{Decode(inst.raw)};
     switch (opcode) {
@@ -448,9 +470,9 @@ void CFG::AnalyzeBRA(Block* block, FunctionId function_id, Location pc, Instruct
 
 CFG::AnalysisState CFG::AnalyzeBRX(Block* block, Location pc, Instruction inst, bool is_absolute,
                                    FunctionId function_id) {
-    const std::optional brx_table{TrackIndirectBranchTable(env, pc, program_start)};
+    const std::optional brx_table{TrackIndirectBranchTable(env, pc, lowest_read)};
     if (!brx_table) {
-        TrackIndirectBranchTable(env, pc, program_start);
+        TrackIndirectBranchTable(env, pc, lowest_read);
         throw NotImplementedException("Failed to track indirect branch");
     }
     if (brx_table->cbuf_index >= 18) {
@@ -463,6 +485,14 @@ CFG::AnalysisState CFG::AnalyzeBRX(Block* block, Location pc, Instruction inst, 
     if (flow_test != IR::FlowTest::T || pred != Predicate{true}) {
         throw NotImplementedException("Conditional indirect branch");
     }
+    // Counted before any is read
+    if (brx_table->num_entries > table_entries_left) {
+        throw RuntimeError("Program analysis from {:#x} found a table of {} entries for the "
+                           "indirect branch at {:#x}, with {} left of the {} for all its tables",
+                           program_start.Offset(), brx_table->num_entries, pc.Offset(),
+                           table_entries_left, MaxTableReads(program_size_limit));
+    }
+    table_entries_left -= brx_table->num_entries;
     std::vector<u32> targets;
     targets.reserve(brx_table->num_entries);
     for (u32 i = 0; i < brx_table->num_entries; ++i) {
@@ -656,7 +686,7 @@ std::string CFG::Dot() const {
         if (function.blocks.empty()) {
             dot += "Start;\n";
         } else {
-            dot += fmt::format("\tStart -> {};\n", NameOf(*function.blocks.begin()));
+            dot += fmt::format("\tStart -> {};\n", NameOf(*function.entry_block));
         }
         dot += fmt::format("\tStart [shape=diamond];\n");
     }
