@@ -46,7 +46,11 @@ class ShaderNotify;
 }
 
 #ifdef PS5_NATIVE
-namespace Shader::Ampere { class NativeMaxwellEnvironment; struct NativeSpirvResult; }
+namespace Shader::Ampere {
+class NativeMaxwellEnvironment;
+class NativeQmdComputeEnvironment;
+struct NativeSpirvResult;
+}
 #include "video_core/renderer_vulkan/native_compute_reuse_cache.h"
 #endif
 namespace Vulkan {
@@ -88,6 +92,9 @@ namespace Vulkan {
 class ComputePipeline;
 class DescriptorPool;
 class Device;
+#ifdef PS5_NATIVE
+class NativeComputeCompileCache;
+#endif
 class PipelineStatistics;
 class RenderPassCache;
 class Scheduler;
@@ -129,6 +136,12 @@ public:
     [[nodiscard]] Shader::Ampere::NativeSpirvResult CompileNativeComputeSpirv(
         Shader::Ampere::NativeMaxwellEnvironment& env,
         u32 qmd_enabled_cbuf_mask = 0xffU) const;
+    // Reuse the compiled module when the validated compute environment is
+    // unchanged. Only the direct native compute dispatch calls this path.
+    [[nodiscard]] Shader::Ampere::NativeSpirvResult CompileNativeComputeSpirvCached(
+        Shader::Ampere::NativeMaxwellEnvironment& env,
+        Shader::Ampere::NativeQmdComputeEnvironment& qmd_env,
+        u32 qmd_enabled_cbuf_mask);
     // Shared GPU timeline owner and bounded native pipeline reuse.
     [[nodiscard]] std::shared_ptr<ComputePipeline> CreateNativeComputePipeline(
         const Shader::Ampere::NativeSpirvResult& shader, u64 shader_hash);
@@ -195,6 +208,7 @@ private:
         std::shared_ptr<ComputePipeline> pipeline;
     };
     NativeComputeReuseCache<NativeComputeReuse> native_compute_reuse;
+    std::unique_ptr<NativeComputeCompileCache> native_compute_compile_cache;
 #endif
 #ifdef PS5_NATIVE
     // GPU-owner-only: four fixed positive entries avoid repeatedly hashing

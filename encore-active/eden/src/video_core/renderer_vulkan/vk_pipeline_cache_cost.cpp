@@ -93,6 +93,8 @@
 #endif
 #ifdef PS5_NATIVE
 #include "shader_recompiler/frontend/ampere/renderer_spirv_bridge.h"
+#include "shader_recompiler/frontend/ampere/translation_cache.h"
+#include "video_core/renderer_vulkan/native_compute_compile_cache.h"
 #endif
 #include "video_core/gpu_logging/gpu_logging.h"
 
@@ -622,6 +624,117 @@ bool GraphicsPipelineCacheKey::operator==(const GraphicsPipelineCacheKey& rhs) c
     return std::memcmp(&rhs, this, Size()) == 0;
 }
 
+#ifdef PS5_NATIVE
+namespace {
+[[nodiscard]] std::optional<NativeComputeCompileSettings>
+CaptureNativeComputeCompileSettings() noexcept {
+    try {
+        NativeComputeCompileSettings settings;
+        settings.disable_loop_safety_checks =
+            Settings::values.disable_shader_loop_safety_checks.GetValue();
+        settings.renderer_debug = Settings::values.renderer_debug.GetValue();
+        settings.rescale_hack = Settings::values.rescale_hack.GetValue();
+        const auto& resolution = Settings::values.resolution_info;
+        settings.resolution_up_scale = resolution.up_scale;
+        settings.resolution_down_shift = resolution.down_shift;
+        settings.resolution_up_factor_bits =
+            std::bit_cast<u32>(resolution.up_factor);
+        settings.resolution_down_factor_bits =
+            std::bit_cast<u32>(resolution.down_factor);
+        settings.resolution_active = resolution.active;
+        return settings;
+    } catch (...) {
+        return std::nullopt;
+    }
+}
+
+// Sparse counters keep console diagnostics bounded without changing the
+// compile, cache or validation path.
+void LogNativeComputeCompileCache(std::atomic<u32>& counter, const char* event,
+                                  const char* reason) noexcept {
+    const u32 n = counter.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n <= 16 || (n & (n - 1)) == 0) {
+        std::fprintf(stderr,
+                     "EDEN_NS2_COMPUTE_COMPILE_CACHE count=%u event=%s reason=%s\n",
+                     n, event, reason);
+        std::fflush(stderr);
+    }
+}
+
+[[nodiscard]] const char* NativeComputeLookupMissReason(
+    NativeComputeCacheLookup lookup) noexcept {
+    switch (lookup) {
+    case NativeComputeCacheLookup::KeyMismatch:
+        return "key";
+    case NativeComputeCacheLookup::ReplayMismatch:
+        return "replay";
+    case NativeComputeCacheLookup::CaptureFailed:
+        return "scalar_capture";
+    case NativeComputeCacheLookup::Hit:
+        break;
+    }
+    return "unknown";
+}
+
+[[nodiscard]] const char* NativeComputeStoreFailureReason(
+    NativeComputeCacheStore store) noexcept {
+    switch (store) {
+    case NativeComputeCacheStore::TraceInvalid:
+        return "trace_invalid";
+    case NativeComputeCacheStore::TooLarge:
+        return "too_large";
+    case NativeComputeCacheStore::CaptureFailed:
+        return "scalar_capture";
+    case NativeComputeCacheStore::Stored:
+        break;
+    }
+    return "unknown";
+}
+
+// Sparse graphics cache counters: one bounded line per event at the first
+// 16 occurrences and at every power of two. They never alter cache state.
+void LogNativeGraphicsPipelineCache(std::atomic<u32>& counter,
+                                    const char* event) noexcept {
+    const u32 n = counter.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n <= 16 || (n & (n - 1)) == 0) {
+        std::fprintf(stderr,
+                     "EDEN_NS2_GRAPHICS_PIPELINE_CACHE count=%u event=%s\n",
+                     n, event);
+        std::fflush(stderr);
+    }
+}
+
+void LogNativeGraphicsTranslationCache(
+    std::atomic<u32>& counter,
+    const Shader::Ampere::NativeTranslationCache& cache) noexcept {
+    const u32 n = counter.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n > 16 && (n & (n - 1)) != 0) return;
+    try {
+        const auto stats = cache.Stats();
+        std::fprintf(stderr,
+                     "EDEN_NS2_GRAPHICS_TRANSLATION_CACHE count=%u hits=%llu "
+                     "misses=%llu translations=%llu rejected=%llu "
+                     "negative_hits=%llu evictions=%llu invalidations=%llu "
+                     "invalidated_translations=%llu entries=%llu bytes=%llu\n",
+                     n, static_cast<unsigned long long>(stats.hits),
+                     static_cast<unsigned long long>(stats.misses),
+                     static_cast<unsigned long long>(stats.translations),
+                     static_cast<unsigned long long>(stats.rejected),
+                     static_cast<unsigned long long>(stats.negative_hits),
+                     static_cast<unsigned long long>(stats.evictions),
+                     static_cast<unsigned long long>(stats.invalidations),
+                     static_cast<unsigned long long>(
+                         stats.invalidated_translations),
+                     static_cast<unsigned long long>(stats.entries),
+                     static_cast<unsigned long long>(stats.bytes));
+        std::fflush(stderr);
+    } catch (...) {
+        // Diagnostics must never reject a valid graphics draw.
+    }
+}
+} // Anonymous namespace
+#endif
+
 PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
                              const Device& device_, Scheduler& scheduler_,
                              DescriptorPool& descriptor_pool_,
@@ -974,6 +1087,10 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipeline() {
 GraphicsPipeline* PipelineCache::CurrentGraphicsPipelineForMsaa(
     VkSampleCountFlagBits requested_samples) {
 #ifdef PS5_NATIVE
+    static std::atomic<u32> call_logs{};
+    static std::atomic<u32> next_logs{};
+    static std::atomic<u32> translation_logs{};
+    LogNativeGraphicsPipelineCache(call_logs, "call");
     // A real 0xC797 GPU bind, never title/firmware heuristics, chooses the
     // native 128-bit shader reader. RefreshStages interprets 64-bit Maxwell
     // words and must NOT touch an authenticated Ampere graphics channel.
@@ -1112,6 +1229,12 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipelineForMsaa(
         current_pipeline = nullptr;
         return nullptr;
     }
+#ifdef PS5_NATIVE
+    if (native_translation_cache) {
+        LogNativeGraphicsTranslationCache(translation_logs,
+                                          *native_translation_cache);
+    }
+#endif
     graphics_key.state.Refresh(*maxwell3d, dynamic_features);
     if (requested_samples != VK_SAMPLE_COUNT_1_BIT) {
         using Tegra::Texture::MsaaMode;
@@ -1193,6 +1316,7 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipelineForMsaa(
                 current_pipeline = nullptr;
                 return nullptr;
             }
+            LogNativeGraphicsPipelineCache(next_logs, "next_hit");
 #endif
             return BuiltPipeline(current_pipeline);
         }
@@ -1229,6 +1353,65 @@ Shader::Ampere::NativeSpirvResult PipelineCache::CompileNativeComputeSpirv(
     return Shader::Ampere::CompileReviewedNativeComputeSpirv(
         env, native_host_info, profile, Shader::RuntimeInfo{},
         Shader::Backend::Bindings{}, qmd_enabled_cbuf_mask);
+}
+
+Shader::Ampere::NativeSpirvResult PipelineCache::CompileNativeComputeSpirvCached(
+    Shader::Ampere::NativeMaxwellEnvironment& env,
+    Shader::Ampere::NativeQmdComputeEnvironment& qmd_env,
+    u32 qmd_enabled_cbuf_mask) {
+    static std::atomic<u32> hit_logs{};
+    static std::atomic<u32> miss_logs{};
+    static std::atomic<u32> store_logs{};
+    if (!native_compute_compile_cache) {
+        try {
+            native_compute_compile_cache =
+                std::make_unique<NativeComputeCompileCache>();
+        } catch (const std::bad_alloc&) {
+            // Cache allocation must not reject a valid dispatch.
+        }
+        if (!native_compute_compile_cache) {
+            LogNativeComputeCompileCache(miss_logs, "miss", "cache_alloc");
+            return CompileNativeComputeSpirv(env, qmd_enabled_cbuf_mask);
+        }
+    }
+    const auto settings = CaptureNativeComputeCompileSettings();
+    if (!settings) {
+        LogNativeComputeCompileCache(miss_logs, "miss", "settings");
+        return CompileNativeComputeSpirv(env, qmd_enabled_cbuf_mask);
+    }
+    NativeComputeCacheLookup lookup{};
+    if (const auto* cached = native_compute_compile_cache->Find(
+            env, qmd_env, qmd_enabled_cbuf_mask, *settings, &lookup)) {
+        try {
+            auto result = *cached;
+            LogNativeComputeCompileCache(hit_logs, "hit", "unchanged");
+            return result;
+        } catch (...) {
+            // A copy failure must fall through to the normal compiler.
+            LogNativeComputeCompileCache(miss_logs, "miss", "copy");
+        }
+    } else {
+        LogNativeComputeCompileCache(miss_logs, "miss",
+                                     NativeComputeLookupMissReason(lookup));
+    }
+    qmd_env.BeginCompileInputTrace();
+    auto compiled = CompileNativeComputeSpirv(env, qmd_enabled_cbuf_mask);
+    auto trace = qmd_env.EndCompileInputTrace();
+    if (compiled.ComputeMetadataReady()) {
+        try {
+            const auto store = native_compute_compile_cache->Insert(
+                env, qmd_enabled_cbuf_mask, *settings, std::move(trace), compiled);
+            if (store != NativeComputeCacheStore::Stored) {
+                LogNativeComputeCompileCache(
+                    store_logs, "not_stored",
+                    NativeComputeStoreFailureReason(store));
+            }
+        } catch (...) {
+            // Cache allocation must not reject an already valid dispatch.
+            LogNativeComputeCompileCache(store_logs, "not_stored", "exception");
+        }
+    }
+    return compiled;
 }
 
 std::shared_ptr<ComputePipeline> PipelineCache::CreateNativeComputePipeline(
@@ -1902,6 +2085,11 @@ void PipelineCache::QueueVulkanPipelineCacheFlush() {
 }
 
 GraphicsPipeline* PipelineCache::CurrentGraphicsPipelineSlowPath() {
+#ifdef PS5_NATIVE
+    static std::atomic<u32> cache_hit_logs{};
+    static std::atomic<u32> build_logs{};
+    static std::atomic<u32> retry_logs{};
+#endif
     const auto [pair, is_new]{graphics_cache.try_emplace(graphics_key)};
     auto& pipeline{pair->second};
     if (is_new) {
@@ -1917,6 +2105,7 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipelineSlowPath() {
 #ifdef PS5_NATIVE
         ColdShaderMissTrace cold_miss{"graphics", graphics_key.Hash(), false};
         GuestShaderRetryPolicy::BeginFirstUse();
+        LogNativeGraphicsPipelineCache(build_logs, "build");
 #endif
         pipeline = CreateGraphicsPipeline();
 #ifdef PS5_NATIVE
@@ -1951,6 +2140,7 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipelineSlowPath() {
             // Publish the attempted bit BEFORE the potentially expensive
             // guest IR/SPIR-V translation. Repeated failed HUD draws stay O(1).
             failed->second.attempted = true;
+            LogNativeGraphicsPipelineCache(retry_logs, "retry");
             ::Eden::Performance::CachePhaseTimer retry_cpu_cost{
                 ::Eden::Performance::CachePhase::GraphicsPipelineCreate,
                 ::Eden::Performance::detailed_gpu_profile.load(std::memory_order_relaxed)};
@@ -1963,6 +2153,8 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipelineSlowPath() {
             // exhaust the 64-key budget after unrelated transient failures.
             failed_graphics_retries.erase(failed);
         }
+    } else {
+        LogNativeGraphicsPipelineCache(cache_hit_logs, "cache_hit");
     }
 #endif
     if (!pipeline) {

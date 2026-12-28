@@ -2181,8 +2181,8 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
         auto environment = Shader::Ampere::NativeMaxwellEnvironment::CreateComputeOwned(
             std::move(qmd_context), std::move(captured.image));
         if (!environment) return NativeComputeReject(__LINE__);
-        auto compiled = pipeline_cache.CompileNativeComputeSpirv(
-            *environment, Tegra::NativeComputeEnabledCbufMask(launch));
+        auto compiled = pipeline_cache.CompileNativeComputeSpirvCached(
+            *environment, *resource_owner, Tegra::NativeComputeEnabledCbufMask(launch));
         if (!compiled.ComputeMetadataReady()) {
             static std::atomic<u32> compile_logs{};
             const auto count = compile_logs.fetch_add(1, std::memory_order_relaxed) + 1;

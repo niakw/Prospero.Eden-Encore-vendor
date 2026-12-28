@@ -2137,6 +2137,29 @@ struct NativeQmdComputeCbufCapture {
     void* context{};
 };
 
+// Exact compiler-visible guest observations. A successful native compute
+// compilation records these reads so an unchanged environment can reuse
+// its SPIR-V without retranslation; any changed value or failed replay
+// falls back to the normal compiler path.
+struct NativeQmdCompileInputEvent {
+    enum class Kind : std::uint8_t {
+        CbufValue,
+        TextureType,
+        TexturePixelFormat,
+        TextureFormatInteger,
+        ReplaceConstBuffer,
+    };
+    Kind kind{};
+    u32 a{};
+    u32 b{};
+    u64 value{};
+};
+
+struct NativeQmdCompileInputTrace {
+    std::vector<NativeQmdCompileInputEvent> events;
+    bool valid{true};
+};
+
 [[nodiscard]] inline std::optional<u32> ReadNativeQmdComputeCaptureCbuf(
     void* context, u32 bank, u32 offset) {
     const auto* const owner =
@@ -2197,17 +2220,28 @@ public:
         u32 value{};
         if (!read(context, cbuf.gpu_address + offset, &value, sizeof(value)))
             throw std::out_of_range{"native Compute CBUF GMMU is unmapped"};
+        RecordCompileInput(NativeQmdCompileInputEvent::Kind::CbufValue, index,
+                           offset, value);
         return value;
     }
 
     [[nodiscard]] Shader::TextureType ReadTextureType(u32 handle) override {
-        return texture_source->ReadTextureType(handle);
+        const auto result = texture_source->ReadTextureType(handle);
+        RecordCompileInput(NativeQmdCompileInputEvent::Kind::TextureType, handle,
+                           0, static_cast<u32>(result));
+        return result;
     }
     [[nodiscard]] Shader::TexturePixelFormat ReadTexturePixelFormat(u32 handle) override {
-        return texture_source->ReadTexturePixelFormat(handle);
+        const auto result = texture_source->ReadTexturePixelFormat(handle);
+        RecordCompileInput(NativeQmdCompileInputEvent::Kind::TexturePixelFormat,
+                           handle, 0, static_cast<u32>(result));
+        return result;
     }
     [[nodiscard]] bool IsTexturePixelFormatInteger(u32 handle) override {
-        return texture_source->IsTexturePixelFormatInteger(handle);
+        const bool result = texture_source->IsTexturePixelFormatInteger(handle);
+        RecordCompileInput(NativeQmdCompileInputEvent::Kind::TextureFormatInteger,
+                           handle, 0, result ? 1U : 0U);
+        return result;
     }
     [[nodiscard]] u32 ReadViewportTransformState() override {
         return texture_source->ReadViewportTransformState();
@@ -2232,7 +2266,12 @@ public:
     }
     [[nodiscard]] std::optional<Shader::ReplaceConstant> GetReplaceConstBuffer(
         u32 bank, u32 offset) override {
-        return texture_source->GetReplaceConstBuffer(bank, offset);
+        auto replacement = texture_source->GetReplaceConstBuffer(bank, offset);
+        const u64 encoded = replacement
+            ? (u64{1} << 32) | static_cast<u32>(*replacement) : 0;
+        RecordCompileInput(NativeQmdCompileInputEvent::Kind::ReplaceConstBuffer,
+                           bank, offset, encoded);
+        return replacement;
     }
     void Dump(u64, u64) override {
         // Never use the Switch 1 shader dumper on NS2 Ampere code.
@@ -2611,14 +2650,94 @@ public:
         return result;
     }
 
+    // Record the exact compiler-visible environment observations. A cache
+    // hit replays them against this live environment; every mismatch or
+    // exception is a miss, never a partial match. Inactive by default.
+    void BeginCompileInputTrace() noexcept {
+        compile_input_trace = {};
+        trace_active = true;
+    }
+    [[nodiscard]] NativeQmdCompileInputTrace EndCompileInputTrace() noexcept {
+        trace_active = false;
+        return std::move(compile_input_trace);
+    }
+    [[nodiscard]] bool MatchesCompileInputTrace(
+        const NativeQmdCompileInputTrace& expected) {
+        if (!expected.valid) return false;
+        const bool was_active = trace_active;
+        trace_active = false;
+        bool matches = true;
+        try {
+            for (const auto& event : expected.events) {
+                u64 value{};
+                switch (event.kind) {
+                case NativeQmdCompileInputEvent::Kind::CbufValue:
+                    value = ReadCbufValue(event.a, event.b);
+                    break;
+                case NativeQmdCompileInputEvent::Kind::TextureType:
+                    value = static_cast<u32>(ReadTextureType(event.a));
+                    break;
+                case NativeQmdCompileInputEvent::Kind::TexturePixelFormat:
+                    value = static_cast<u32>(ReadTexturePixelFormat(event.a));
+                    break;
+                case NativeQmdCompileInputEvent::Kind::TextureFormatInteger:
+                    value = IsTexturePixelFormatInteger(event.a) ? 1U : 0U;
+                    break;
+                case NativeQmdCompileInputEvent::Kind::ReplaceConstBuffer: {
+                    const auto replacement =
+                        GetReplaceConstBuffer(event.a, event.b);
+                    value = replacement
+                        ? (u64{1} << 32) | static_cast<u32>(*replacement) : 0;
+                    break;
+                }
+                default:
+                    matches = false;
+                    break;
+                }
+                if (!matches || value != event.value) {
+                    matches = false;
+                    break;
+                }
+            }
+        } catch (...) {
+            matches = false;
+        }
+        trace_active = was_active;
+        return matches;
+    }
+
     [[nodiscard]] const Tegra::NativeComputeLaunch& Launch() const noexcept {
         return launch;
     }
 
 private:
+    void FailCompileInputTrace() noexcept {
+        // Never cache a truncated or failed trace as an empty match.
+        compile_input_trace.valid = false;
+        compile_input_trace.events.clear();
+        trace_active = false;
+    }
+    void RecordCompileInput(NativeQmdCompileInputEvent::Kind kind, u32 a,
+                            u32 b, u64 value) noexcept {
+        if (!trace_active) return;
+        if (compile_input_trace.events.size() >= kMaxCompileInputEvents) {
+            FailCompileInputTrace();
+            return;
+        }
+        try {
+            compile_input_trace.events.push_back({kind, a, b, value});
+        } catch (...) {
+            // Recording failure must not reject an otherwise valid compile.
+            FailCompileInputTrace();
+        }
+    }
+
+    static constexpr std::size_t kMaxCompileInputEvents = 16 * 1024;
     Tegra::NativeComputeLaunch launch;
     NativeQmdRead read{};
     void* context{};
     std::unique_ptr<Shader::Environment> texture_source;
+    NativeQmdCompileInputTrace compile_input_trace;
+    bool trace_active{};
 };
 } // namespace Shader::Ampere
