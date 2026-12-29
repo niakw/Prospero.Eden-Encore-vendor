@@ -12,7 +12,7 @@ jobs:
       - name: Apply lot99 attach diag vendor payload
         run: |
           set -euo pipefail
-          curl -fsSL --retry 3 "https://raw.githubusercontent.com/niakw/ProsperoEden-Encore/vendor-patch-lot99-attach-diag/tools/diag/fc27_lot99_vendor_attach_diag.patch" -o /tmp/lot99ad.diff
+          curl -fsSL --retry 3 "https://raw.githubusercontent.com/niakw/ProsperoEden-Encore/4abd42c965c465f936e9ae7cb132e8615e480218/tools/diag/fc27_lot99_vendor_attach_diag.patch" -o /tmp/lot99ad.diff
           echo "6d76a32817ed0226ffe346db2382b15059d02565f8373c3425bf763332842e3e  /tmp/lot99ad.diff" | sha256sum -c -
           git apply --check /tmp/lot99ad.diff
           git apply /tmp/lot99ad.diff
