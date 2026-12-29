@@ -3,6 +3,10 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#ifdef PS5_NATIVE
+#include <atomic>
+#include <cstdio>
+#endif
 #include <exception>
 #include <limits>
 #include <utility>
@@ -221,6 +225,30 @@ NativeCaptureResult CaptureNativeShader(
                 const bool header_origin = pc_base == -s64{0x80};
                 if (!tracked_ok || (pc_base != 0 && !header_origin) ||
                     (compute && header_origin)) {
+#ifdef PS5_NATIVE
+                    {
+                        static std::atomic<u32> brx_trace{};
+                        const u32 n = brx_trace.fetch_add(
+                            1, std::memory_order_relaxed) + 1;
+                        if (n <= 8) {
+                            std::size_t brx = 0;
+                            while (brx < native.size() &&
+                                   native[brx].Bits(0, 12) != 0x949 &&
+                                   native[brx].Bits(0, 12) != 0x958)
+                                ++brx;
+                            std::fprintf(stderr,
+                                "EDEN_NS2_BRX_TRACK_REJECT count=%u native=%zu brx=%zu tracked=%zu\n",
+                                n, native.size(), brx, tracked_branches.size());
+                            const std::size_t begin = brx > 12 ? brx - 12 : 0;
+                            for (std::size_t i = begin;
+                                 i <= brx && i < native.size(); ++i)
+                                std::fprintf(stderr,
+                                    "EDEN_NS2_BRX_TRACK_INSN pos=%zu words=%08X,%08X,%08X,%08X\n",
+                                    i, native[i].words[0], native[i].words[1],
+                                    native[i].words[2], native[i].words[3]);
+                        }
+                    }
+#endif
                     result.status =
                         NativeCaptureStatus::UnresolvedIndirectBranch;
                     result.first_error_offset = header_bytes +

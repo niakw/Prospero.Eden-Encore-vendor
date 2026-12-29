@@ -150,17 +150,42 @@ inline s64 CaptureRelativeOffset48(const Instruction& instruction) {
 // branch that does not match is simply not tracked.
 inline std::vector<CaptureIndirectBranch> TrackCaptureIndirectBranches(std::span<const Instruction> code) {
     std::vector<CaptureIndirectBranch> result;
+    // A native NOP carries only scheduling control in word 3; LowerToMaxwell
+    // accepts it on words 1 and 2 alone (case 0x918), and real captured NOPs
+    // keep the standard control word (for example 0x000fea00).
+    const auto canonical_nop = [](const Instruction& instruction) {
+        return instruction.Bits(0, 12) == 0x918 && instruction.Bits(12, 4) == 7 &&
+               !instruction.words[1] && !instruction.words[2];
+    };
+    const auto bra_target = [](const Instruction& instruction, u32 index) {
+        u64 raw = (instruction.words[1] & ~3U) |
+                  (u64{instruction.words[2] & 0x3ffffU} << 32);
+        s64 relative = static_cast<s64>(raw << 14) >> 14;
+        if ((instruction.words[2] & ~0x3ffffU) == 0x0b800000U)
+            relative &= ~s64{3};
+        return s64{index} * s64{sizeof(Instruction)} + s64{sizeof(Instruction)} +
+               relative;
+    };
     // We have no general native def-use proof for interleaved instructions.
     // Never bind an older clamp/scale/load sequence to a newer branch after an
-    // intervening register write. Only canonical NOPs may separate the
-    // reviewed operations; other instruction layouts fail closed.
+    // intervening register write. Only canonical NOPs and branches that keep
+    // the register state may separate the reviewed operations; other
+    // instruction layouts fail closed.
     const auto transparent_gap = [&](u32 after, u32 before) {
         if (before < after || before - after > 32) return false;
         for (u32 i = after; i < before; ++i) {
             const auto& instruction = code[i];
-            if (instruction.words[0] != ((7U << 12) | 0x918U) ||
-                instruction.words[1] || instruction.words[2] ||
-                instruction.words[3]) return false;
+            if (canonical_nop(instruction)) continue;
+            if (instruction.Bits(0, 12) == 0x947) {
+                // A conditional BRA keeps its fallthrough edge into the next
+                // instruction with unchanged registers. An unconditional BRA
+                // is transparent only when it lands on that next instruction.
+                if (instruction.Bits(12, 4) != 7 ||
+                    bra_target(instruction, i) ==
+                        s64{before} * s64{sizeof(Instruction)})
+                    continue;
+            }
+            return false;
         }
         return true;
     };
@@ -226,8 +251,7 @@ inline std::vector<CaptureIndirectBranch> TrackCaptureIndirectBranches(std::span
                 const bool negated = instruction.Bits(90, 1) != 0;
                 for (u32 j = index; j-- > 0;) {
                     const auto& cmp = code[j];
-                    if (cmp.Bits(0, 12) == 0x918 && cmp.Bits(12, 4) == 7 &&
-                        !cmp.words[1] && !cmp.words[2] && !cmp.words[3])
+                    if (canonical_nop(cmp))
                         continue;
                     if (!transparent_gap(j + 1, index)) break;
                     if (cmp.Bits(0, 12) == 0x80c && cmp.Bits(12, 4) == 7 &&
@@ -277,8 +301,7 @@ inline std::vector<CaptureIndirectBranch> TrackCaptureIndirectBranches(std::span
             const bool negated = instruction.Bits(90, 1) != 0;
             for (u32 j = index; j-- > 0;) {
                 const auto& cmp = code[j];
-                if (cmp.Bits(0, 12) == 0x918 && cmp.Bits(12, 4) == 7 &&
-                    !cmp.words[1] && !cmp.words[2] && !cmp.words[3])
+                if (canonical_nop(cmp))
                     continue;
                 if (!transparent_gap(j + 1, index)) break;
                 if (cmp.Bits(0, 12) == 0x88c && cmp.Bits(12, 4) == 7 &&

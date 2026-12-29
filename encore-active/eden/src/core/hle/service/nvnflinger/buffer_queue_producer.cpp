@@ -23,6 +23,9 @@
 #include "core/hle/service/nvnflinger/consumer_listener.h"
 #include "core/hle/service/nvnflinger/parcel.h"
 #include "core/hle/service/nvnflinger/producer_listener.h"
+#include <atomic>
+#include <cstdio>
+#include <thread>
 #include <unordered_map>
 #include "core/hle/service/nvnflinger/ui/graphic_buffer.h"
 #include "core/hle/service/nvnflinger/window.h"
@@ -522,6 +525,58 @@ Status BufferQueueProducer::DetachNextBuffer(std::shared_ptr<GraphicBuffer>* out
     return Status::NoError;
 }
 
+#ifdef PS5_NATIVE
+namespace {
+// Bounded evidence for VI2 nonblocking AttachBuffer rejections. A failed
+// try_lock cannot inspect slots without owning core->mutex, so lock_busy
+// reports only that contention; no_slot/allocating dump the producer slots
+// while the queue mutex is still owned.
+void LogAttachBlocked(const char* reason, u32 retries, s32 max_buffer_count,
+                      const BufferSlot* slots) {
+    static std::atomic<u32> blocked_count{};
+    const auto count = blocked_count.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (count > 8 && (count & (count - 1)) != 0) return;
+    std::fprintf(stderr,
+                 "EDEN_NS2_ATTACH_BLOCK count=%u reason=%s retries=%u max=%d slots=",
+                 count, reason, retries, max_buffer_count);
+    if (slots == nullptr) {
+        std::fputs("na\n", stderr);
+        return;
+    }
+    const s32 limit = max_buffer_count < 0 ? 0 :
+        (max_buffer_count > BufferQueueDefs::NUM_BUFFER_SLOTS
+             ? BufferQueueDefs::NUM_BUFFER_SLOTS : max_buffer_count);
+    for (s32 slot = 0; slot < limit; ++slot) {
+        const auto& s = slots[slot];
+        char state = '?';
+        switch (s.buffer_state) {
+        case BufferState::Free: state = 'F'; break;
+        case BufferState::Dequeued: state = 'D'; break;
+        case BufferState::Queued: state = 'Q'; break;
+        case BufferState::Acquired: state = 'A'; break;
+        }
+        char flags[5]{};
+        u32 n = 0;
+        if (s.graphic_buffer) flags[n++] = 'g';
+        if (s.needs_cleanup_on_release) flags[n++] = 'c';
+        if (s.request_buffer_called) flags[n++] = 'r';
+        if (s.is_preallocated) flags[n++] = 'p';
+        std::fprintf(stderr, "%s%d:%c%s", slot == 0 ? "" : " ", slot, state,
+                     n == 0 ? "-" : flags);
+    }
+    std::fputc('\n', stderr);
+}
+
+void LogAttachRetry(u32 retries) {
+    static std::atomic<u32> retry_count{};
+    const auto count = retry_count.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (count > 8 && (count & (count - 1)) != 0) return;
+    std::fprintf(stderr, "EDEN_NS2_ATTACH_RETRY count=%u retries=%u\n",
+                 count, retries);
+}
+} // namespace
+#endif
+
 Status BufferQueueProducer::AttachBuffer(s32* out_slot,
                                          const std::shared_ptr<GraphicBuffer>& buffer,
                                          bool nonblocking) {
@@ -534,11 +589,33 @@ Status BufferQueueProducer::AttachBuffer(s32* out_slot,
     }
 
     std::unique_lock lock{core->mutex, std::defer_lock};
+    u32 lock_retries = 0;
     if (nonblocking) {
-        // Present holds the VI2 service lock: waiting for allocator progress
-        // here could starve the release poll that wakes the guest. The caller
-        // retries without publishing a slot or an incorrect release fence.
-        if (!lock.try_lock() || core->is_allocating) {
+        // Present holds the VI2 service lock: never sleep in this path, or
+        // the 1 ms release poll that wakes the guest cannot run. A failed
+        // try_lock is brief mutex contention, so retry it a bounded number
+        // of times with yield. Exhausted slots and an in-progress allocation
+        // are not transient lock contention and fail immediately, without
+        // publishing a slot or an incorrect release fence.
+        constexpr u32 MaxAttachLockAttempts = 8;
+        while (!lock.try_lock()) {
+            ++lock_retries;
+            if (lock_retries >= MaxAttachLockAttempts) {
+#ifdef PS5_NATIVE
+                LogAttachBlocked("lock_busy", lock_retries, -1, nullptr);
+#endif
+                return Status::WouldBlock;
+            }
+            std::this_thread::yield();
+        }
+#ifdef PS5_NATIVE
+        if (lock_retries > 0) LogAttachRetry(lock_retries);
+#endif
+        if (core->is_allocating) {
+#ifdef PS5_NATIVE
+            LogAttachBlocked("allocating", lock_retries,
+                             core->GetMaxBufferCountLocked(false), slots.data());
+#endif
             return Status::WouldBlock;
         }
     } else {
@@ -567,6 +644,9 @@ Status BufferQueueProducer::AttachBuffer(s32* out_slot,
     if (found == BufferQueueCore::INVALID_BUFFER_SLOT) {
         // The VI2 poll cannot acquire its service lock while AttachBuffer
         // is waiting. Fail without stealing a slot or blocking that poll.
+#ifdef PS5_NATIVE
+        LogAttachBlocked("no_slot", lock_retries, max_buffer_count, slots.data());
+#endif
         return Status::WouldBlock;
     }
 
