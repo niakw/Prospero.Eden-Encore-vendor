@@ -1,0 +1,25 @@
+name: fc27-lot100-vendor-brx-defuse
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Apply lot100 BRX def-use vendor payload
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 "https://raw.githubusercontent.com/niakw/ProsperoEden-Encore/7913dfe665c370dded0ace78715cc87795f742ce/tools/diag/fc27_lot100_vendor_brx_defuse.patch" -o /tmp/lot100brx.diff
+          echo "0cc8b130da74d4b5f4fb53c157b4b6cf0f125a05377fbc8bc1b1f82aed1af394  /tmp/lot100brx.diff" | sha256sum -c -
+          git apply --check /tmp/lot100brx.diff
+          git apply /tmp/lot100brx.diff
+          git config user.name "Freebuff"
+          git config user.email "noreply@freebuff.com"
+          git add -A
+          git commit -m "Track BRX/BRXU selectors by register def-use across interleaved work" -m "Step backward over instructions that do not write the tracked register (GPR, uniform or predicate) while keeping every selector encoding check and fail-closed guard. Log each distinct indirect-branch capture rejection motif once, and log resolve and plan failures so later shaders remain visible." -m "🤖 Generated with Freebuff" -m "Co-Authored-By: Freebuff <noreply@freebuff.com>"
+          git rm -q .github/workflows/fc27-lot100-vendor-brx-defuse.yml
+          git commit -m "Remove temporary lot100 BRX def-use vendor workflow" -m "🤖 Generated with Freebuff" -m "Co-Authored-By: Freebuff <noreply@freebuff.com>"
+          git push origin main
