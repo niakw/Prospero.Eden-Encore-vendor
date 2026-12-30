@@ -6,6 +6,7 @@
 #ifdef PS5_NATIVE
 #include <atomic>
 #include <cstdio>
+#include <mutex>
 #endif
 #include <exception>
 #include <limits>
@@ -26,6 +27,50 @@ constexpr std::size_t NativeShaderReadPage = 4096;
 // Do not speculatively read a full guest allocation. A successful bounded
 // read ahead may be reused only inside the same 4 KiB GPU page.
 static_assert(NativeShaderReadPage % sizeof(Instruction) == 0);
+#ifdef PS5_NATIVE
+// Bounded distinct-motif trace for indirect-branch capture rejections. A
+// rejected shader is retried every frame, so log each distinct motif once
+// (at most eight motifs) and keep the total event count in the count field.
+// The lock is taken only on the rejection path, never on a successful capture.
+struct BrxTraceState {
+    std::mutex mutex;
+    std::array<u64, 8> seen{};
+    u32 logged{};
+    std::atomic<u32> events{};
+};
+
+u64 BrxRejectionFingerprint(const std::vector<Instruction>& native, u32 tag,
+                            u32 indirect_count) {
+    u64 fingerprint = 1469598103934665603ULL;
+    const auto mix = [&](u32 value) {
+        fingerprint ^= value;
+        fingerprint *= 1099511628211ULL;
+    };
+    mix(tag);
+    mix(static_cast<u32>(native.size()));
+    mix(indirect_count);
+    std::size_t brx = 0;
+    while (brx < native.size() && native[brx].Bits(0, 12) != 0x949 &&
+           native[brx].Bits(0, 12) != 0x958)
+        ++brx;
+    const std::size_t begin = brx > 12 ? brx - 12 : 0;
+    for (std::size_t i = begin; i <= brx && i < native.size(); ++i)
+        for (const u32 word : native[i].words) mix(word);
+    return fingerprint;
+}
+
+template <typename Log>
+void TraceBrxRejectOnce(u64 fingerprint, Log&& log) {
+    static BrxTraceState state;
+    const u32 count = state.events.fetch_add(1, std::memory_order_relaxed) + 1;
+    const std::scoped_lock lock{state.mutex};
+    for (u32 i = 0; i < state.logged; ++i)
+        if (state.seen[i] == fingerprint) return;
+    if (state.logged >= state.seen.size()) return;
+    state.seen[state.logged++] = fingerprint;
+    log(count);
+}
+#endif
 } // namespace
 
 NativeCaptureResult CaptureNativeShader(
@@ -227,26 +272,27 @@ NativeCaptureResult CaptureNativeShader(
                     (compute && header_origin)) {
 #ifdef PS5_NATIVE
                     {
-                        static std::atomic<u32> brx_trace{};
-                        const u32 n = brx_trace.fetch_add(
-                            1, std::memory_order_relaxed) + 1;
-                        if (n <= 8) {
-                            std::size_t brx = 0;
-                            while (brx < native.size() &&
-                                   native[brx].Bits(0, 12) != 0x949 &&
-                                   native[brx].Bits(0, 12) != 0x958)
-                                ++brx;
-                            std::fprintf(stderr,
-                                "EDEN_NS2_BRX_TRACK_REJECT count=%u native=%zu brx=%zu tracked=%zu\n",
-                                n, native.size(), brx, tracked_branches.size());
-                            const std::size_t begin = brx > 12 ? brx - 12 : 0;
-                            for (std::size_t i = begin;
-                                 i <= brx && i < native.size(); ++i)
+                        std::size_t brx = 0;
+                        while (brx < native.size() &&
+                               native[brx].Bits(0, 12) != 0x949 &&
+                               native[brx].Bits(0, 12) != 0x958)
+                            ++brx;
+                        const std::size_t begin = brx > 12 ? brx - 12 : 0;
+                        TraceBrxRejectOnce(
+                            BrxRejectionFingerprint(native, 1,
+                                                    static_cast<u32>(tracked_branches.size())),
+                            [&](u32 count) {
                                 std::fprintf(stderr,
-                                    "EDEN_NS2_BRX_TRACK_INSN pos=%zu words=%08X,%08X,%08X,%08X\n",
-                                    i, native[i].words[0], native[i].words[1],
-                                    native[i].words[2], native[i].words[3]);
-                        }
+                                    "EDEN_NS2_BRX_TRACK_REJECT count=%u native=%zu brx=%zu tracked=%zu\n",
+                                    count, native.size(), brx, tracked_branches.size());
+                                for (std::size_t k = begin;
+                                     k <= brx && k < native.size(); ++k)
+                                    std::fprintf(stderr,
+                                        "EDEN_NS2_BRX_TRACK_INSN pos=%zu words=%08X,%08X,%08X,%08X\n",
+                                        k, native[k].words[0], native[k].words[1],
+                                        native[k].words[2], native[k].words[3]);
+                                std::fflush(stderr);
+                            });
                     }
 #endif
                     result.status =
@@ -266,6 +312,17 @@ NativeCaptureResult CaptureNativeShader(
                     candidate_code, candidate_state, origin,
                     read_instruction, checked_cbuf);
                 if (!resolved) {
+#ifdef PS5_NATIVE
+                    TraceBrxRejectOnce(
+                        BrxRejectionFingerprint(native, 2,
+                                                static_cast<u32>(tracked_branches.size())),
+                        [&](u32 count) {
+                            std::fprintf(stderr,
+                                "EDEN_NS2_BRX_RESOLVE_REJECT count=%u native=%zu branches=%zu\n",
+                                count, native.size(), tracked_branches.size());
+                            std::fflush(stderr);
+                        });
+#endif
                     result.status =
                         NativeCaptureStatus::UnresolvedIndirectBranch;
                     result.first_error_offset = header_bytes +
@@ -277,6 +334,17 @@ NativeCaptureResult CaptureNativeShader(
                 native = std::move(candidate_code);
                 const auto plans = MakeNativeIndirectBranchPlans(*resolved,native);
                 if (!plans) {
+#ifdef PS5_NATIVE
+                    TraceBrxRejectOnce(
+                        BrxRejectionFingerprint(native, 3,
+                                                static_cast<u32>(tracked_branches.size())),
+                        [&](u32 count) {
+                            std::fprintf(stderr,
+                                "EDEN_NS2_BRX_PLAN_REJECT count=%u native=%zu branches=%zu\n",
+                                count, native.size(), tracked_branches.size());
+                            std::fflush(stderr);
+                        });
+#endif
                     result.status = NativeCaptureStatus::UnresolvedIndirectBranch;
                     result.first_error_offset =
                         header_bytes + index * static_cast<u32>(sizeof(Instruction));

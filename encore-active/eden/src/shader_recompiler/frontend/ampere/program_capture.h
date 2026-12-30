@@ -144,6 +144,144 @@ inline s64 CaptureRelativeOffset48(const Instruction& instruction) {
            !(offset & 3U) && offset <= window - entries * sizeof(u32);
 }
 
+// Native Ampere register-write classification for jump-table selector
+// tracking, adapted from the reviewed Eglantine Ampere control-flow tracker
+// (WritesDouble, IsControlFlowOpcode, IsUniformRegWriterOpcode,
+// InstructionWritesUniform/Gpr/Pred). A false result must be a proof: only
+// reviewed opcodes whose destination fields are known are classified, and
+// control-flow or predicate-only writers never count as GPR writers.
+[[nodiscard]] inline bool CaptureWritesDouble(const Instruction& instruction) {
+    switch (instruction.Bits(0, 12)) {
+    case 0x310:
+        return instruction.Bits(75, 2) == 3U;
+    case 0x228: case 0xa28:
+    case 0x229: case 0x629:
+    case 0x22b: case 0x62b: case 0xa2b:
+        return true;
+    default:
+        return false;
+    }
+}
+
+[[nodiscard]] constexpr bool CaptureIsControlFlowOpcode(u32 opcode) noexcept {
+    return opcode == 0x947 || opcode == 0x944 || opcode == 0x950 || opcode == 0x949 ||
+           opcode == 0x958 || opcode == 0x94d || opcode == 0x95b || opcode == 0x95c ||
+           opcode == 0x945 || opcode == 0x941 || opcode == 0x942 || opcode == 0x948 ||
+           opcode == 0x348 || opcode == 0x918 || opcode == 0xf55 || opcode == 0xf56 ||
+           opcode == 0x357 || opcode == 0x957;
+}
+
+[[nodiscard]] constexpr bool CaptureIsUniformWriterOpcode(u32 opcode) noexcept {
+    switch (opcode) {
+    case 0x882: case 0xc82:
+    case 0xab9: case 0xabb:
+    case 0x9c3:
+    case 0x290: case 0x890:
+    case 0x291: case 0x891:
+    case 0x2a4: case 0x4a4: case 0x8a4:
+    case 0x2a5: case 0x8a5:
+    case 0x292: case 0x892:
+    case 0x299: case 0x499: case 0x899:
+    case 0x896:
+    case 0x2bd: case 0x2be: case 0x2bf:
+    case 0x287: case 0x887:
+    case 0x883:
+    case 0x886:
+    case 0x3c2:
+    case 0x3c4:
+        return true;
+    default:
+        return false;
+    }
+}
+
+[[nodiscard]] inline bool CaptureWritesUniform(const Instruction& instruction,
+                                               u32 uniform_reg) {
+    if (uniform_reg >= 63U || instruction.Bits(12, 4) == 15U) return false;
+    const u32 opcode = instruction.Bits(0, 12);
+    if (!CaptureIsUniformWriterOpcode(opcode)) return false;
+    const u32 rd = instruction.Bits(16, 8);
+    if (rd == uniform_reg) return true;
+    const bool writes_pair =
+        opcode == 0x2a5 || opcode == 0x8a5 ||
+        ((opcode == 0xab9 || opcode == 0xabb) && instruction.Bits(73, 3) == 5U);
+    return writes_pair && rd < 62U && rd + 1U == uniform_reg;
+}
+
+[[nodiscard]] inline bool CaptureWritesGpr(const Instruction& instruction, u32 reg) {
+    if (reg >= 255U || instruction.Bits(12, 4) == 15U) return false;
+    const u32 opcode = instruction.Bits(0, 12);
+    if (CaptureIsControlFlowOpcode(opcode) || CaptureIsUniformWriterOpcode(opcode))
+        return false;
+    switch (opcode) {
+    case 0x91a: case 0x992: case 0x9ab: case 0x9af: case 0xb1d:
+    case 0x28c: case 0x88c: case 0x89c:
+    case 0x20c: case 0x80c: case 0xa0c: case 0xc0c:
+    case 0x20b: case 0x80b: case 0xa0b: case 0xc0b:
+    case 0x234: case 0x434: case 0x634:
+    case 0x81c: case 0x804: case 0x80d:
+    case 0x386: case 0x986: case 0x387: case 0x983: case 0x987:
+    case 0x388: case 0x984: case 0x988:
+    case 0x322: case 0x324: case 0x924: case 0x927:
+    case 0x99c: case 0xb9b:
+    case 0xb9d:
+    case 0xf8c:
+    case 0xfae:
+        return false;
+    default:
+        break;
+    }
+    const u32 rd = instruction.Bits(16, 8);
+    if (rd == reg) return true;
+    if (rd >= 254U) return false;
+    if (opcode == 0x225 || opcode == 0x625 || opcode == 0x825 || opcode == 0x311 ||
+        opcode == 0x805 || opcode == 0x34e || CaptureWritesDouble(instruction) ||
+        (opcode == 0xb82 && instruction.Bits(73, 3) >= 5U)) {
+        return reg == rd + 1U;
+    }
+    if (opcode == 0x381 || opcode == 0x981 || opcode == 0xb97 || opcode == 0xb60 ||
+        opcode == 0xf60 || opcode == 0x361 || opcode == 0x364 || opcode == 0xb63 ||
+        opcode == 0xf63 || opcode == 0xb66 || opcode == 0xf66 || opcode == 0x367 ||
+        opcode == 0xb69 || opcode == 0xf69 || opcode == 0x36a || opcode == 0xb6c ||
+        opcode == 0xf6c || opcode == 0xb6f || opcode == 0x370) {
+        return reg >= rd && reg < rd + 4U;
+    }
+    return false;
+}
+
+[[nodiscard]] inline bool CaptureWritesPred(const Instruction& instruction, bool uniform,
+                                            u32 pred) {
+    if (pred >= 7U || instruction.Bits(12, 4) == 15U) return false;
+    const u32 opcode = instruction.Bits(0, 12);
+    if (uniform) {
+        if (opcode == 0x28c || opcode == 0x88c || opcode == 0x89c) {
+            return instruction.Bits(81, 3) == pred ||
+                   (opcode != 0x89c && instruction.Bits(84, 3) == pred);
+        }
+        if (opcode == 0x292 || opcode == 0x892 || opcode == 0x886 || opcode == 0x290 ||
+            opcode == 0x890 || opcode == 0x291 || opcode == 0x891) {
+            return instruction.Bits(81, 3) == pred;
+        }
+        return false;
+    }
+    switch (opcode) {
+    case 0x20c: case 0x80c: case 0xa0c: case 0xc0c:
+    case 0x20b: case 0x80b: case 0xa0b: case 0xc0b:
+    case 0x234: case 0x434: case 0x634:
+    case 0x81c: case 0x80d:
+    case 0x212: case 0x812: case 0xa12: case 0xc12:
+    case 0x210: case 0x810: case 0xa10: case 0xc10:
+    case 0x211: case 0x811: case 0xa11: case 0xc11:
+    case 0x225: case 0x625: case 0x825: case 0x227: case 0x827: case 0xa27:
+    case 0x806:
+        return instruction.Bits(81, 3) == pred || instruction.Bits(84, 3) == pred;
+    case 0x804:
+        return (instruction.words[1] & (1U << pred)) != 0U;
+    default:
+        return false;
+    }
+}
+
 // Recognises, for every self-relative BRX/BRXU, the selector sequence of the
 // jump tables: a value clamped to [0, N-1], scaled by 4 and loaded from a
 // constant bank (LDC for BRX, indexed ULDC for BRXU), then branched on. A
@@ -166,31 +304,94 @@ inline std::vector<CaptureIndirectBranch> TrackCaptureIndirectBranches(std::span
         return s64{index} * s64{sizeof(Instruction)} + s64{sizeof(Instruction)} +
                relative;
     };
-    // We have no general native def-use proof for interleaved instructions.
-    // Never bind an older clamp/scale/load sequence to a newer branch after an
-    // intervening register write. Only canonical NOPs and branches that keep
-    // the register state may separate the reviewed operations; other
-    // instruction layouts fail closed.
-    const auto transparent_gap = [&](u32 after, u32 before) {
-        if (before < after || before - after > 32) return false;
-        for (u32 i = after; i < before; ++i) {
-            const auto& instruction = code[i];
-            if (canonical_nop(instruction)) continue;
-            if (instruction.Bits(0, 12) == 0x947) {
-                // A conditional BRA keeps its fallthrough edge into the next
-                // instruction with unchanged registers. An unconditional BRA
-                // is transparent only when it lands on that next instruction.
-                if (instruction.Bits(12, 4) != 7 ||
-                    bra_target(instruction, i) ==
-                        s64{before} * s64{sizeof(Instruction)})
-                    continue;
-            }
-            return false;
+    // The selector sequence is proven by backward def-use over the tracked
+    // register: an instruction that writes a different register cannot change
+    // the value, so unrelated work scheduled between the reviewed stages is
+    // stepped over. The first write to the tracked register must still be the
+    // reviewed producer; any other writer, and any control-flow instruction
+    // other than a canonical NOP or the BRA cases below, fails closed.
+    const auto control_stops_scan = [&](u32 index, u32 before) {
+        const auto& instruction = code[index];
+        if (!CaptureIsControlFlowOpcode(instruction.Bits(0, 12))) return false;
+        if (canonical_nop(instruction)) return false;
+        if (instruction.Bits(0, 12) == 0x947) {
+            // A conditional BRA keeps its fallthrough edge into the next
+            // instruction with unchanged registers. An unconditional BRA is
+            // transparent only when it lands on the next scanned boundary.
+            if (instruction.Bits(12, 4) != 7 ||
+                bra_target(instruction, index) == s64{before} * s64{sizeof(Instruction)})
+                return false;
         }
         return true;
     };
+    // Register MOV forwarding accepts only the exact forms LowerToMaxwell
+    // lowers (no source modifiers, no immediate or constant-buffer source).
+    const auto gpr_move_source = [](const Instruction& instruction, u32& source) {
+        if (instruction.Bits(0, 12) != 0x202 || instruction.Bits(12, 4) != 7 ||
+            instruction.Bits(72, 4) != 15 || instruction.Bits(76, 16) != 0 ||
+            instruction.Bits(40, 24) != 0)
+            return false;
+        source = instruction.Bits(32, 8);
+        return source < 255;
+    };
+    const auto uniform_move_source = [](const Instruction& instruction, u32& source) {
+        if (instruction.Bits(0, 12) != 0xc82 || instruction.Bits(12, 4) != 7 ||
+            instruction.words[1] >= 63 || instruction.words[2] != 0x08000000U)
+            return false;
+        source = instruction.words[1];
+        return true;
+    };
+    struct Producer {
+        u32 index{};
+        u32 reg{};
+    };
+    const auto find_gpr_producer = [&](u32 before_index, u32 reg)
+        -> std::optional<Producer> {
+        if (reg >= 255) return std::nullopt;
+        for (u32 index = before_index; index-- > 0;) {
+            const auto& instruction = code[index];
+            if (!CaptureWritesGpr(instruction, reg)) {
+                if (control_stops_scan(index, before_index)) return std::nullopt;
+                continue;
+            }
+            u32 source = 0;
+            if (gpr_move_source(instruction, source)) {
+                reg = source;
+                continue;
+            }
+            return Producer{.index = index, .reg = reg};
+        }
+        return std::nullopt;
+    };
+    const auto find_uniform_producer = [&](u32 before_index, u32 reg)
+        -> std::optional<Producer> {
+        if (reg >= 63) return std::nullopt;
+        for (u32 index = before_index; index-- > 0;) {
+            const auto& instruction = code[index];
+            if (!CaptureWritesUniform(instruction, reg)) {
+                if (control_stops_scan(index, before_index)) return std::nullopt;
+                continue;
+            }
+            u32 source = 0;
+            if (uniform_move_source(instruction, source)) {
+                reg = source;
+                continue;
+            }
+            return Producer{.index = index, .reg = reg};
+        }
+        return std::nullopt;
+    };
+    const auto find_pred_producer = [&](u32 before_index, bool uniform, u32 pred)
+        -> std::optional<u32> {
+        if (pred >= 7) return std::nullopt;
+        for (u32 index = before_index; index-- > 0;) {
+            if (CaptureWritesPred(code[index], uniform, pred)) return index;
+            if (control_stops_scan(index, before_index)) return std::nullopt;
+        }
+        return std::nullopt;
+    };
     // Canonical GPR selector: IMNMX bounds the index to [0, N-1]; an optional
-    // SHF/IMAD scales the bounded index by four bytes for an indexed table
+    // SHF/IMAD/LEA scales the bounded index by four bytes for an indexed table
     // load. The same selector feeds BRX (direct LDC) and BRXU (R2UR -> ULDC).
     const auto gpr_selector_entries = [&](u32 before_index, u32 selector_register,
                                           bool require_scale) -> std::optional<u32> {
@@ -198,87 +399,74 @@ inline std::vector<CaptureIndirectBranch> TrackCaptureIndirectBranches(std::span
         u32 bounded_register = selector_register;
         u32 bound_before = before_index;
         if (require_scale) {
-            std::optional<u32> scale_index;
-            for (u32 index = bound_before; index-- > 0;) {
-                const auto& instruction = code[index];
-                const bool shift_left_two =
-                    instruction.Bits(0, 12) == 0x819 && instruction.Bits(12, 4) == 7 &&
-                    instruction.Bits(16, 8) == selector_register &&
-                    instruction.words[1] == 2 && instruction.words[2] == 0x000006ffU;
-                const bool multiply_by_four =
-                    instruction.Bits(0, 12) == 0x824 && instruction.Bits(12, 4) == 7 &&
-                    instruction.Bits(16, 8) == selector_register &&
-                    instruction.words[1] == 4 && instruction.Bits(64, 8) == 255 &&
-                    (instruction.words[2] & ~0x2ffU) == 0x078e0000U;
-                const u32 scale_opcode = instruction.Bits(0, 12);
-                const bool lea_shift_left_two =
-                    (scale_opcode == 0x211 || scale_opcode == 0x811) &&
-                    instruction.Bits(12, 4) == 7 &&
-                    instruction.Bits(16, 8) == selector_register &&
-                    !instruction.Bits(80, 1) && instruction.Bits(75, 5) == 2 &&
-                    !instruction.Bits(72, 1) && !instruction.Bits(74, 1) &&
-                    instruction.Bits(81, 3) == 7 &&
-                    ((scale_opcode == 0x211 && instruction.Bits(32, 8) == 255 &&
-                      !instruction.Bits(62, 1)) ||
-                     (scale_opcode == 0x811 && instruction.words[1] == 0));
-                if (shift_left_two || multiply_by_four || lea_shift_left_two) {
-                    scale_index = index;
-                    bounded_register = instruction.Bits(24, 8);
-                    break;
-                }
-            }
-            if (!scale_index || bounded_register >= 255 ||
-                !transparent_gap(*scale_index + 1, bound_before))
+            const auto scale = find_gpr_producer(bound_before, selector_register);
+            if (!scale) return std::nullopt;
+            const auto& instruction = code[scale->index];
+            const bool shift_left_two =
+                instruction.Bits(0, 12) == 0x819 && instruction.Bits(12, 4) == 7 &&
+                instruction.Bits(16, 8) == scale->reg &&
+                instruction.words[1] == 2 && instruction.words[2] == 0x000006ffU;
+            const bool multiply_by_four =
+                instruction.Bits(0, 12) == 0x824 && instruction.Bits(12, 4) == 7 &&
+                instruction.Bits(16, 8) == scale->reg &&
+                instruction.words[1] == 4 && instruction.Bits(64, 8) == 255 &&
+                (instruction.words[2] & ~0x2ffU) == 0x078e0000U;
+            const u32 scale_opcode = instruction.Bits(0, 12);
+            const bool lea_shift_left_two =
+                (scale_opcode == 0x211 || scale_opcode == 0x811) &&
+                instruction.Bits(12, 4) == 7 &&
+                instruction.Bits(16, 8) == scale->reg &&
+                !instruction.Bits(80, 1) && instruction.Bits(75, 5) == 2 &&
+                !instruction.Bits(72, 1) && !instruction.Bits(74, 1) &&
+                instruction.Bits(81, 3) == 7 &&
+                ((scale_opcode == 0x211 && instruction.Bits(32, 8) == 255 &&
+                  !instruction.Bits(62, 1)) ||
+                 (scale_opcode == 0x811 && instruction.words[1] == 0));
+            if (!shift_left_two && !multiply_by_four && !lea_shift_left_two)
                 return std::nullopt;
-            bound_before = *scale_index;
+            bounded_register = instruction.Bits(24, 8);
+            if (bounded_register >= 255) return std::nullopt;
+            bound_before = scale->index;
         }
-        for (u32 index = bound_before; index-- > 0;) {
-            const auto& instruction = code[index];
-            if (instruction.Bits(0, 12) == 0x817 && instruction.Bits(12, 4) == 7 &&
-                instruction.Bits(16, 8) == bounded_register &&
-                instruction.words[1] <= 15 && instruction.words[2] == 0x03800000U) {
-                if (!transparent_gap(index + 1, bound_before)) return std::nullopt;
-                return instruction.words[1] + 1;
-            }
-            // Canonical select clamp (ISETP + SEL): the same bound idiom
-            // LowerToMaxwell recognizes. Only a NOP gap may separate the
-            // comparison, the select, and the optional scale.
-            if (instruction.Bits(0, 12) == 0x807 && instruction.Bits(12, 4) == 7 &&
-                instruction.Bits(16, 8) == bounded_register &&
-                (instruction.words[1] >> 31) == 0 && instruction.words[1] <= 15 &&
-                transparent_gap(index + 1, bound_before)) {
-                const u32 condition = instruction.Bits(87, 3);
-                const bool negated = instruction.Bits(90, 1) != 0;
-                for (u32 j = index; j-- > 0;) {
-                    const auto& cmp = code[j];
-                    if (canonical_nop(cmp))
-                        continue;
-                    if (!transparent_gap(j + 1, index)) break;
-                    if (cmp.Bits(0, 12) == 0x80c && cmp.Bits(12, 4) == 7 &&
-                        cmp.Bits(24, 8) == instruction.Bits(24, 8) &&
-                        !cmp.Bits(73, 1) && cmp.Bits(87, 4) == 7U &&
-                        !cmp.Bits(72, 1)) {
-                        const u32 cmp_op = cmp.Bits(76, 3);
-                        const bool normal_match =
-                            (cmp.Bits(81, 3) == condition && !negated) ||
-                            (cmp.Bits(84, 3) == condition && negated);
-                        const bool inverted_match =
-                            (cmp.Bits(81, 3) == condition && negated) ||
-                            (cmp.Bits(84, 3) == condition && !negated);
-                        const bool valid_lt =
-                            (cmp_op == 1U || cmp_op == 3U) && normal_match;
-                        const bool valid_ge =
-                            (cmp_op == 4U || cmp_op == 6U) && inverted_match;
-                        if (valid_lt || valid_ge) {
-                            const u32 max_val = cmp.words[1];
-                            const u32 sel_val = instruction.words[1];
-                            const u32 entries =
-                                (cmp_op == 1U && sel_val + 1U <= max_val)
-                                    ? max_val : (sel_val + 1U);
-                            if (entries >= 1 && entries <= 16) return entries;
-                        }
-                    }
-                    break;
+        const auto bound = find_gpr_producer(bound_before, bounded_register);
+        if (!bound) return std::nullopt;
+        const auto& instruction = code[bound->index];
+        if (instruction.Bits(0, 12) == 0x817 && instruction.Bits(12, 4) == 7 &&
+            instruction.Bits(16, 8) == bound->reg &&
+            instruction.words[1] <= 15 && instruction.words[2] == 0x03800000U) {
+            return instruction.words[1] + 1;
+        }
+        // Canonical select clamp (ISETP + SEL): the same bound idiom
+        // LowerToMaxwell recognizes.
+        if (instruction.Bits(0, 12) == 0x807 && instruction.Bits(12, 4) == 7 &&
+            instruction.Bits(16, 8) == bound->reg &&
+            (instruction.words[1] >> 31) == 0 && instruction.words[1] <= 15) {
+            const u32 condition = instruction.Bits(87, 3);
+            const bool negated = instruction.Bits(90, 1) != 0;
+            const auto cmp_index = find_pred_producer(bound->index, false, condition);
+            if (!cmp_index) return std::nullopt;
+            const auto& cmp = code[*cmp_index];
+            if (cmp.Bits(0, 12) == 0x80c && cmp.Bits(12, 4) == 7 &&
+                cmp.Bits(24, 8) == instruction.Bits(24, 8) &&
+                !cmp.Bits(73, 1) && cmp.Bits(87, 4) == 7U && !cmp.Bits(72, 1)) {
+                const u32 cmp_op = cmp.Bits(76, 3);
+                const bool normal_match =
+                    (cmp.Bits(81, 3) == condition && !negated) ||
+                    (cmp.Bits(84, 3) == condition && negated);
+                const bool inverted_match =
+                    (cmp.Bits(81, 3) == condition && negated) ||
+                    (cmp.Bits(84, 3) == condition && !negated);
+                const bool valid_lt =
+                    (cmp_op == 1U || cmp_op == 3U) && normal_match;
+                const bool valid_ge =
+                    (cmp_op == 4U || cmp_op == 6U) && inverted_match;
+                if (valid_lt || valid_ge) {
+                    const u32 max_val = cmp.words[1];
+                    const u32 sel_val = instruction.words[1];
+                    const u32 entries =
+                        (cmp_op == 1U && sel_val + 1U <= max_val)
+                            ? max_val : (sel_val + 1U);
+                    if (entries >= 1 && entries <= 16) return entries;
                 }
             }
         }
@@ -290,47 +478,40 @@ inline std::vector<CaptureIndirectBranch> TrackCaptureIndirectBranches(std::span
     const auto uniform_selector_entries = [&](u32 before_index,
                                              u32 bounded_uniform) -> std::optional<u32> {
         if (bounded_uniform >= 63) return std::nullopt;
-        for (u32 index = before_index; index-- > 0;) {
-            const auto& instruction = code[index];
-            if (instruction.Bits(0, 12) != 0x887 || instruction.Bits(12, 4) != 7 ||
-                instruction.Bits(16, 8) != bounded_uniform ||
-                instruction.Bits(24, 8) >= 63 || instruction.words[1] > 15 ||
-                !transparent_gap(index + 1, before_index))
-                continue;
-            const u32 condition = instruction.Bits(87, 3);
-            const bool negated = instruction.Bits(90, 1) != 0;
-            for (u32 j = index; j-- > 0;) {
-                const auto& cmp = code[j];
-                if (canonical_nop(cmp))
-                    continue;
-                if (!transparent_gap(j + 1, index)) break;
-                if (cmp.Bits(0, 12) == 0x88c && cmp.Bits(12, 4) == 7 &&
-                    cmp.Bits(24, 8) == instruction.Bits(24, 8) &&
-                    !cmp.Bits(73, 1) && cmp.Bits(87, 4) == 7U &&
-                    !cmp.Bits(72, 1)) {
-                    const u32 cmp_op = cmp.Bits(76, 3);
-                    const bool normal_match =
-                        (cmp.Bits(81, 3) == condition && !negated) ||
-                        (cmp.Bits(84, 3) == condition && negated);
-                    const bool inverted_match =
-                        (cmp.Bits(81, 3) == condition && negated) ||
-                        (cmp.Bits(84, 3) == condition && !negated);
-                    const bool valid_lt =
-                        (cmp_op == 1U || cmp_op == 3U) && normal_match;
-                    const bool valid_ge =
-                        (cmp_op == 4U || cmp_op == 6U) && inverted_match;
-                    if (valid_lt || valid_ge) {
-                        const u32 max_val = cmp.words[1];
-                        const u32 sel_val = instruction.words[1];
-                        const u32 entries =
-                            (cmp_op == 1U && sel_val + 1U <= max_val)
-                                ? max_val : (sel_val + 1U);
-                        if (entries >= 1 && entries <= 16) return entries;
-                    }
-                }
-                break;
-            }
+        const auto select = find_uniform_producer(before_index, bounded_uniform);
+        if (!select) return std::nullopt;
+        const auto& instruction = code[select->index];
+        if (instruction.Bits(0, 12) != 0x887 || instruction.Bits(12, 4) != 7 ||
+            instruction.Bits(16, 8) != select->reg ||
+            instruction.Bits(24, 8) >= 63 || instruction.words[1] > 15)
             return std::nullopt;
+        const u32 condition = instruction.Bits(87, 3);
+        const bool negated = instruction.Bits(90, 1) != 0;
+        const auto cmp_index = find_pred_producer(select->index, true, condition);
+        if (!cmp_index) return std::nullopt;
+        const auto& cmp = code[*cmp_index];
+        if (cmp.Bits(0, 12) == 0x88c && cmp.Bits(12, 4) == 7 &&
+            cmp.Bits(24, 8) == instruction.Bits(24, 8) &&
+            !cmp.Bits(73, 1) && cmp.Bits(87, 4) == 7U && !cmp.Bits(72, 1)) {
+            const u32 cmp_op = cmp.Bits(76, 3);
+            const bool normal_match =
+                (cmp.Bits(81, 3) == condition && !negated) ||
+                (cmp.Bits(84, 3) == condition && negated);
+            const bool inverted_match =
+                (cmp.Bits(81, 3) == condition && negated) ||
+                (cmp.Bits(84, 3) == condition && !negated);
+            const bool valid_lt =
+                (cmp_op == 1U || cmp_op == 3U) && normal_match;
+            const bool valid_ge =
+                (cmp_op == 4U || cmp_op == 6U) && inverted_match;
+            if (valid_lt || valid_ge) {
+                const u32 max_val = cmp.words[1];
+                const u32 sel_val = instruction.words[1];
+                const u32 entries =
+                    (cmp_op == 1U && sel_val + 1U <= max_val)
+                        ? max_val : (sel_val + 1U);
+                if (entries >= 1 && entries <= 16) return entries;
+            }
         }
         return std::nullopt;
     };
@@ -340,59 +521,53 @@ inline std::vector<CaptureIndirectBranch> TrackCaptureIndirectBranches(std::span
     const auto uniform_index_entries = [&](u32 before_index, u32 index_uniform)
         -> std::optional<u32> {
         if (index_uniform >= 63) return std::nullopt;
-        for (u32 index = before_index; index-- > 0;) {
-            const auto& instruction = code[index];
-            if (instruction.Bits(12, 4) != 7) continue;
-            const u32 opcode = instruction.Bits(0, 12);
-            if (opcode == 0x3c2 && instruction.Bits(16, 8) == index_uniform) {
-                if (instruction.Bits(24, 8) >= 255 || instruction.words[1] ||
-                    instruction.words[2] != 0x000e0000U ||
-                    !transparent_gap(index + 1, before_index))
-                    return std::nullopt;
-                return gpr_selector_entries(index, instruction.Bits(24, 8), true);
-            }
-            if ((opcode == 0x899 || opcode == 0x8a4 || opcode == 0x291 || opcode == 0x891) &&
-                instruction.Bits(16, 8) == index_uniform) {
-                const u32 scale_source = instruction.Bits(24, 8);
-                const bool shift_left_two =
-                    opcode == 0x899 && scale_source < 63 &&
-                    instruction.words[1] == 2 && instruction.words[2] == 0x0800063fU;
-                const bool multiply_by_four =
-                    opcode == 0x8a4 && scale_source < 63 &&
-                    instruction.words[1] == 4 && instruction.Bits(64, 8) == 63 &&
-                    (instruction.words[2] & ~0x080002ffU) == 0x078e0000U;
-                const bool lea_shift_left_two =
-                    (opcode == 0x291 || opcode == 0x891) && scale_source < 63 &&
-                    !instruction.Bits(80, 1) && instruction.Bits(75, 5) == 2 &&
-                    ((opcode == 0x291 && instruction.Bits(32, 8) == 63) ||
-                     (opcode == 0x891 && instruction.words[1] == 0));
-                if ((!shift_left_two && !multiply_by_four && !lea_shift_left_two) ||
-                    !transparent_gap(index + 1, before_index))
-                    return std::nullopt;
-                for (u32 producer_index = index; producer_index-- > 0;) {
-                    const auto& producer = code[producer_index];
-                    if (producer.Bits(12, 4) != 7) continue;
-                    const u32 producer_opcode = producer.Bits(0, 12);
-                    if (producer_opcode == 0x3c2 &&
-                        producer.Bits(16, 8) == scale_source) {
-                        if (producer.Bits(24, 8) >= 255 || producer.words[1] ||
-                            producer.words[2] != 0x000e0000U ||
-                            !transparent_gap(producer_index + 1, index))
-                            return std::nullopt;
-                        return gpr_selector_entries(
-                            producer_index, producer.Bits(24, 8), false);
-                    }
-                    if (producer_opcode == 0x887 &&
-                        producer.Bits(16, 8) == scale_source) {
-                        if (producer.Bits(24, 8) >= 63 ||
-                            producer.words[1] > 15 ||
-                            producer.words[2] != 0x08000000U)
-                            return std::nullopt;
-                        return uniform_selector_entries(index, scale_source);
-                    }
-                }
+        const auto index = find_uniform_producer(before_index, index_uniform);
+        if (!index) return std::nullopt;
+        const auto& instruction = code[index->index];
+        if (instruction.Bits(12, 4) != 7) return std::nullopt;
+        const u32 opcode = instruction.Bits(0, 12);
+        if (opcode == 0x3c2 && instruction.Bits(16, 8) == index->reg) {
+            if (instruction.Bits(24, 8) >= 255 || instruction.words[1] ||
+                instruction.words[2] != 0x000e0000U)
                 return std::nullopt;
+            return gpr_selector_entries(index->index, instruction.Bits(24, 8), true);
+        }
+        if ((opcode == 0x899 || opcode == 0x8a4 || opcode == 0x291 || opcode == 0x891) &&
+            instruction.Bits(16, 8) == index->reg) {
+            const u32 scale_source = instruction.Bits(24, 8);
+            const bool shift_left_two =
+                opcode == 0x899 && scale_source < 63 &&
+                instruction.words[1] == 2 && instruction.words[2] == 0x0800063fU;
+            const bool multiply_by_four =
+                opcode == 0x8a4 && scale_source < 63 &&
+                instruction.words[1] == 4 && instruction.Bits(64, 8) == 63 &&
+                (instruction.words[2] & ~0x080002ffU) == 0x078e0000U;
+            const bool lea_shift_left_two =
+                (opcode == 0x291 || opcode == 0x891) && scale_source < 63 &&
+                !instruction.Bits(80, 1) && instruction.Bits(75, 5) == 2 &&
+                ((opcode == 0x291 && instruction.Bits(32, 8) == 63) ||
+                 (opcode == 0x891 && instruction.words[1] == 0));
+            if (!shift_left_two && !multiply_by_four && !lea_shift_left_two)
+                return std::nullopt;
+            const auto producer = find_uniform_producer(index->index, scale_source);
+            if (!producer) return std::nullopt;
+            const auto& producer_insn = code[producer->index];
+            if (producer_insn.Bits(12, 4) != 7) return std::nullopt;
+            const u32 producer_opcode = producer_insn.Bits(0, 12);
+            if (producer_opcode == 0x3c2 && producer_insn.Bits(16, 8) == producer->reg) {
+                if (producer_insn.Bits(24, 8) >= 255 || producer_insn.words[1] ||
+                    producer_insn.words[2] != 0x000e0000U)
+                    return std::nullopt;
+                return gpr_selector_entries(producer->index,
+                                            producer_insn.Bits(24, 8), false);
             }
+            if (producer_opcode == 0x887 && producer_insn.Bits(16, 8) == producer->reg) {
+                if (producer_insn.Bits(24, 8) >= 63 || producer_insn.words[1] > 15 ||
+                    producer_insn.words[2] != 0x08000000U)
+                    return std::nullopt;
+                return uniform_selector_entries(index->index, producer->reg);
+            }
+            return std::nullopt;
         }
         return std::nullopt;
     };
@@ -413,23 +588,17 @@ inline std::vector<CaptureIndirectBranch> TrackCaptureIndirectBranches(std::span
         const u32 branch_source = branch.Bits(24, 8);
         if (uniform_branch) {
             if (branch_source >= 63) continue;
-            std::optional<u32> load_index;
-            for (u32 index = branch_index; index-- > 0;) {
-                const auto& instruction = code[index];
-                if (instruction.Bits(0, 12) == 0xabb && instruction.Bits(12, 4) == 7 &&
-                    instruction.Bits(16, 8) == branch_source &&
-                    instruction.words[2] == 0x08000800U &&
-                    !(instruction.words[1] & ~((0x1fU << 22) | (0xffffU << 6))) &&
-                    !((instruction.words[1] >> 6) & 3U) &&
-                    instruction.Bits(24, 8) < 63) {
-                    load_index = index;
-                    break;
-                }
-            }
-            if (!load_index || !transparent_gap(*load_index + 1, branch_index))
+            const auto load_producer = find_uniform_producer(branch_index, branch_source);
+            if (!load_producer) continue;
+            const auto& load = code[load_producer->index];
+            if (load.Bits(0, 12) != 0xabb || load.Bits(12, 4) != 7 ||
+                load.Bits(16, 8) != load_producer->reg ||
+                load.words[2] != 0x08000800U ||
+                (load.words[1] & ~((0x1fU << 22) | (0xffffU << 6))) ||
+                ((load.words[1] >> 6) & 3U) || load.Bits(24, 8) >= 63)
                 continue;
-            const auto& load = code[*load_index];
-            const auto entries = uniform_index_entries(*load_index, load.Bits(24, 8));
+            const auto entries =
+                uniform_index_entries(load_producer->index, load.Bits(24, 8));
             if (!entries) continue;
             const u32 bank = (load.words[1] >> 22) & 0x1f;
             const u32 offset = (load.words[1] >> 6) & 0xffff;
@@ -441,20 +610,16 @@ inline std::vector<CaptureIndirectBranch> TrackCaptureIndirectBranches(std::span
                               .pc_base = pc_base});
             continue;
         }
-        std::optional<u32> load_index;
-        for (u32 index = branch_index; index-- > 0;) {
-            const auto& instruction = code[index];
-            if (instruction.Bits(0, 12) == 0xb82 && instruction.Bits(12, 4) == 7 &&
-                instruction.Bits(16, 8) == branch_source && instruction.words[2] == 0x00000800 &&
-                !(instruction.words[1] & ~((0x1fU << 22) | (0xffffU << 6))) && !((instruction.words[1] >> 6) & 3)) {
-                load_index = index;
-                break;
-            }
-        }
-        if (!load_index || !transparent_gap(*load_index + 1, branch_index))
+        const auto load_producer = find_gpr_producer(branch_index, branch_source);
+        if (!load_producer) continue;
+        const auto& load = code[load_producer->index];
+        if (load.Bits(0, 12) != 0xb82 || load.Bits(12, 4) != 7 ||
+            load.Bits(16, 8) != load_producer->reg || load.words[2] != 0x00000800 ||
+            (load.words[1] & ~((0x1fU << 22) | (0xffffU << 6))) ||
+            ((load.words[1] >> 6) & 3))
             continue;
-        const auto& load = code[*load_index];
-        const auto entries = gpr_selector_entries(*load_index, load.Bits(24, 8), true);
+        const auto entries =
+            gpr_selector_entries(load_producer->index, load.Bits(24, 8), true);
         if (!entries) continue;
         const u32 bank = (load.words[1] >> 22) & 0x1f;
         const u32 offset = (load.words[1] >> 6) & 0xffff;
