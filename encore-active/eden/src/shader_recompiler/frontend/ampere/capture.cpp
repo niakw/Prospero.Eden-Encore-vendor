@@ -40,7 +40,8 @@ struct BrxTraceState {
 };
 
 u64 BrxRejectionFingerprint(const std::vector<Instruction>& native, u32 tag,
-                            u32 indirect_count) {
+                            u32 indirect_count,
+                            const std::array<u32, 5>& detail = {}) {
     u64 fingerprint = 1469598103934665603ULL;
     const auto mix = [&](u32 value) {
         fingerprint ^= value;
@@ -49,6 +50,7 @@ u64 BrxRejectionFingerprint(const std::vector<Instruction>& native, u32 tag,
     mix(tag);
     mix(static_cast<u32>(native.size()));
     mix(indirect_count);
+    for (const u32 value : detail) mix(value);
     std::size_t brx = 0;
     while (brx < native.size() && native[brx].Bits(0, 12) != 0x949 &&
            native[brx].Bits(0, 12) != 0x958)
@@ -69,6 +71,33 @@ void TraceBrxRejectOnce(u64 fingerprint, Log&& log) {
     if (state.logged >= state.seen.size()) return;
     state.seen[state.logged++] = fingerprint;
     log(count);
+}
+
+const char* BrxRejectReasonName(IndirectBranchRejectKind kind) {
+    switch (kind) {
+    case IndirectBranchRejectKind::SourceShape: return "source-shape";
+    case IndirectBranchRejectKind::BranchCount: return "branch-count";
+    case IndirectBranchRejectKind::PcBase: return "pc-base";
+    case IndirectBranchRejectKind::TableBounds: return "table-bounds";
+    case IndirectBranchRejectKind::CbufMissing: return "cbuf-missing";
+    case IndirectBranchRejectKind::ValueBelowOrigin: return "value-below-origin";
+    case IndirectBranchRejectKind::ValueMisaligned: return "value-misaligned";
+    case IndirectBranchRejectKind::TargetOutOfCapture:
+        return "target-out-of-capture";
+    case IndirectBranchRejectKind::TailUnmapped: return "tail-unmapped";
+    case IndirectBranchRejectKind::TailUntrackedBranch: return "tail-brx";
+    case IndirectBranchRejectKind::TailInvalidBranch:
+        return "tail-invalid-branch";
+    case IndirectBranchRejectKind::TailNoTerminator:
+        return "tail-no-terminator";
+    case IndirectBranchRejectKind::CbufChanged: return "cbuf-changed";
+    case IndirectBranchRejectKind::Exception: return "exception";
+    case IndirectBranchRejectKind::PlanShape: return "plan-shape";
+    case IndirectBranchRejectKind::MotifMismatch: return "motif-mismatch";
+    case IndirectBranchRejectKind::PlanMismatch: return "plan-mismatch";
+    case IndirectBranchRejectKind::None: return "none";
+    }
+    return "unknown";
 }
 #endif
 } // namespace
@@ -308,18 +337,35 @@ NativeCaptureResult CaptureNativeShader(
                     : CaptureIndirectValueOrigin::NativeCode;
                 auto candidate_code = native;
                 auto candidate_state = capture;
+                IndirectBranchRejection resolve_rejection{};
                 auto resolved = ResolveCaptureIndirectBranchesChecked(
                     candidate_code, candidate_state, origin,
-                    read_instruction, checked_cbuf);
+                    read_instruction, checked_cbuf, &resolve_rejection);
                 if (!resolved) {
 #ifdef PS5_NATIVE
                     TraceBrxRejectOnce(
-                        BrxRejectionFingerprint(native, 2,
-                                                static_cast<u32>(tracked_branches.size())),
+                        BrxRejectionFingerprint(
+                            native, 2,
+                            static_cast<u32>(tracked_branches.size()),
+                            std::array<u32, 5>{
+                                static_cast<u32>(resolve_rejection.kind),
+                                resolve_rejection.branch,
+                                resolve_rejection.entry,
+                                resolve_rejection.value,
+                                resolve_rejection.target}),
                         [&](u32 count) {
                             std::fprintf(stderr,
-                                "EDEN_NS2_BRX_RESOLVE_REJECT count=%u native=%zu branches=%zu\n",
-                                count, native.size(), tracked_branches.size());
+                                "EDEN_NS2_BRX_RESOLVE_REJECT count=%u native=%zu "
+                                "branches=%zu reason=%s branch=%d bank=%u "
+                                "offset=0x%04X entry=%d value=0x%08X target=%d\n",
+                                count, native.size(), tracked_branches.size(),
+                                BrxRejectReasonName(resolve_rejection.kind),
+                                static_cast<s32>(resolve_rejection.branch),
+                                resolve_rejection.bank,
+                                resolve_rejection.offset,
+                                static_cast<s32>(resolve_rejection.entry),
+                                resolve_rejection.value,
+                                static_cast<s32>(resolve_rejection.target));
                             std::fflush(stderr);
                         });
 #endif
@@ -332,16 +378,33 @@ NativeCaptureResult CaptureNativeShader(
                     return result;
                 }
                 native = std::move(candidate_code);
-                const auto plans = MakeNativeIndirectBranchPlans(*resolved,native);
+                IndirectBranchRejection plan_rejection{};
+                const auto plans = MakeNativeIndirectBranchPlans(
+                    *resolved, native, &plan_rejection);
                 if (!plans) {
 #ifdef PS5_NATIVE
                     TraceBrxRejectOnce(
-                        BrxRejectionFingerprint(native, 3,
-                                                static_cast<u32>(tracked_branches.size())),
+                        BrxRejectionFingerprint(
+                            native, 3,
+                            static_cast<u32>(tracked_branches.size()),
+                            std::array<u32, 5>{
+                                static_cast<u32>(plan_rejection.kind),
+                                plan_rejection.branch,
+                                plan_rejection.entry,
+                                plan_rejection.value,
+                                plan_rejection.target}),
                         [&](u32 count) {
                             std::fprintf(stderr,
-                                "EDEN_NS2_BRX_PLAN_REJECT count=%u native=%zu branches=%zu\n",
-                                count, native.size(), tracked_branches.size());
+                                "EDEN_NS2_BRX_PLAN_REJECT count=%u native=%zu "
+                                "branches=%zu reason=%s branch=%d bank=%u "
+                                "offset=0x%04X entry=%d value=0x%08X target=%d\n",
+                                count, native.size(), tracked_branches.size(),
+                                BrxRejectReasonName(plan_rejection.kind),
+                                static_cast<s32>(plan_rejection.branch),
+                                plan_rejection.bank, plan_rejection.offset,
+                                static_cast<s32>(plan_rejection.entry),
+                                plan_rejection.value,
+                                static_cast<s32>(plan_rejection.target));
                             std::fflush(stderr);
                         });
 #endif
@@ -417,6 +480,33 @@ NativeCaptureResult CaptureNativeShader(
                         const auto current = checked_cbuf(
                             table.cbuf_index, table.cbuf_offset + entry * 4);
                         if (!current || *current != table.values[entry]) {
+#ifdef PS5_NATIVE
+                            const auto kind = !current
+                                ? IndirectBranchRejectKind::CbufMissing
+                                : IndirectBranchRejectKind::CbufChanged;
+                            TraceBrxRejectOnce(
+                                BrxRejectionFingerprint(
+                                    native, 2,
+                                    static_cast<u32>(tracked_branches.size()),
+                                    std::array<u32, 5>{
+                                        static_cast<u32>(kind), table.branch,
+                                        entry, current.value_or(0), 0}),
+                                [&](u32 count) {
+                                    std::fprintf(stderr,
+                                        "EDEN_NS2_BRX_RESOLVE_REJECT count=%u "
+                                        "native=%zu branches=%zu reason=%s "
+                                        "branch=%d bank=%u offset=0x%04X "
+                                        "entry=%d value=0x%08X target=-1\n",
+                                        count, native.size(),
+                                        tracked_branches.size(),
+                                        BrxRejectReasonName(kind),
+                                        static_cast<s32>(table.branch),
+                                        table.cbuf_index, table.cbuf_offset,
+                                        static_cast<s32>(entry),
+                                        current.value_or(0));
+                                    std::fflush(stderr);
+                                });
+#endif
                             result.status = NativeCaptureStatus::UnresolvedIndirectBranch;
                             result.image = {};
                             result.failed_lowering_instruction =

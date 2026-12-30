@@ -790,6 +790,39 @@ TranslateCaptureIndirectTargets(const CaptureIndirectResult& capture,
     return result;
 }
 
+// First failure recorded by the strict indirect-branch resolver/planner.
+// Diagnostic only: each call still returns nullopt exactly as before.
+enum class IndirectBranchRejectKind : u8 {
+    None,
+    SourceShape,
+    BranchCount,
+    PcBase,
+    TableBounds,
+    CbufMissing,
+    ValueBelowOrigin,
+    ValueMisaligned,
+    TargetOutOfCapture,
+    TailUnmapped,
+    TailUntrackedBranch,
+    TailInvalidBranch,
+    TailNoTerminator,
+    CbufChanged,
+    Exception,
+    PlanShape,
+    MotifMismatch,
+    PlanMismatch,
+};
+struct IndirectBranchRejection {
+    IndirectBranchRejectKind kind{IndirectBranchRejectKind::None};
+    u32 branch{~0U};
+    u32 branches{};
+    u32 bank{};
+    u32 offset{};
+    u32 entry{~0U};
+    u32 value{};
+    u32 target{~0U};
+};
+
 // Strict capture of recognized native jump tables. Unlike the legacy
 // advisory resolver, this API never ignores a missing/unaligned target, never
 // guesses whether table entries include the SPH, and never keeps a partially
@@ -800,9 +833,26 @@ template <typename ReadInstruction, typename ReadCbuf>
 [[nodiscard]] std::optional<CaptureIndirectResult> ResolveCaptureIndirectBranchesChecked(
     std::vector<Instruction>& native, ProgramCaptureState& state,
     CaptureIndirectValueOrigin origin,
-    ReadInstruction&& read_instruction, ReadCbuf&& read_cbuf) {
+    ReadInstruction&& read_instruction, ReadCbuf&& read_cbuf,
+    IndirectBranchRejection* rejection = nullptr) {
     constexpr u32 MaximumCaptured = ProgramCaptureState::MaximumInstructions;
-    if (native.empty() || native.size() > MaximumCaptured) return std::nullopt;
+    const auto record = [&](IndirectBranchRejectKind kind, u32 branch = ~0U,
+                            u32 branches = 0, u32 bank = 0, u32 offset = 0,
+                            u32 entry = ~0U, u32 value = 0, u32 target = ~0U) {
+        if (!rejection) return;
+        rejection->kind = kind;
+        rejection->branch = branch;
+        rejection->branches = branches;
+        rejection->bank = bank;
+        rejection->offset = offset;
+        rejection->entry = entry;
+        rejection->value = value;
+        rejection->target = target;
+    };
+    if (native.empty() || native.size() > MaximumCaptured) {
+        record(IndirectBranchRejectKind::SourceShape);
+        return std::nullopt;
+    }
     const auto branches = TrackCaptureIndirectBranches(native);
     u32 indirect_count{};
     for (const auto& instruction : native) {
@@ -810,12 +860,21 @@ template <typename ReadInstruction, typename ReadCbuf>
         if (opcode == 0x949 || opcode == 0x958) ++indirect_count;
     }
     if (!indirect_count || indirect_count != branches.size() ||
-        branches.size() > 32) return std::nullopt;
+        branches.size() > 32) {
+        record(IndirectBranchRejectKind::BranchCount, ~0U,
+               static_cast<u32>(branches.size()));
+        return std::nullopt;
+    }
     const u32 origin_bytes =
         origin == CaptureIndirectValueOrigin::GraphicsHeader ? 0x80U : 0U;
     const s64 expected_pc_base = -static_cast<s64>(origin_bytes);
     for (const auto& branch : branches) {
-        if (branch.pc_base != expected_pc_base) return std::nullopt;
+        if (branch.pc_base != expected_pc_base) {
+            record(IndirectBranchRejectKind::PcBase, branch.index,
+                   static_cast<u32>(branches.size()), branch.cbuf_index,
+                   branch.cbuf_offset);
+            return std::nullopt;
+        }
     }
     const std::size_t initial_size = native.size();
     const auto initial_state = state;
@@ -823,6 +882,14 @@ template <typename ReadInstruction, typename ReadCbuf>
         native.resize(initial_size);
         state = initial_state;
         return std::nullopt;
+    };
+    const auto fail = [&](IndirectBranchRejectKind kind, u32 branch = ~0U,
+                          u32 bank = 0, u32 offset = 0, u32 entry = ~0U,
+                          u32 value = 0, u32 target = ~0U)
+        -> std::optional<CaptureIndirectResult> {
+        record(kind, branch, static_cast<u32>(branches.size()), bank, offset,
+               entry, value, target);
+        return rollback();
     };
     CaptureIndirectResult result;
     result.base = origin_bytes;
@@ -832,7 +899,9 @@ template <typename ReadInstruction, typename ReadCbuf>
             if (!TrackedIndirectTableInBounds(branch.cbuf_index,
                                               branch.cbuf_offset,
                                               branch.entries))
-                return rollback();
+                return fail(IndirectBranchRejectKind::TableBounds,
+                            branch.index, branch.cbuf_index,
+                            branch.cbuf_offset);
             auto& table = result.tables.emplace_back();
             table.branch = branch.index;
             table.cbuf_index = branch.cbuf_index;
@@ -840,11 +909,23 @@ template <typename ReadInstruction, typename ReadCbuf>
             for (u32 i = 0; i < branch.entries; ++i) {
                 const auto maybe_word =
                     read_cbuf(branch.cbuf_index, branch.cbuf_offset + i * 4);
-                if (!maybe_word || *maybe_word < origin_bytes ||
-                    (*maybe_word - origin_bytes) % sizeof(Instruction))
-                    return rollback();
+                if (!maybe_word)
+                    return fail(IndirectBranchRejectKind::CbufMissing,
+                                branch.index, branch.cbuf_index,
+                                branch.cbuf_offset, i);
+                if (*maybe_word < origin_bytes)
+                    return fail(IndirectBranchRejectKind::ValueBelowOrigin,
+                                branch.index, branch.cbuf_index,
+                                branch.cbuf_offset, i, *maybe_word);
+                if ((*maybe_word - origin_bytes) % sizeof(Instruction))
+                    return fail(IndirectBranchRejectKind::ValueMisaligned,
+                                branch.index, branch.cbuf_index,
+                                branch.cbuf_offset, i, *maybe_word);
                 const u32 index = (*maybe_word - origin_bytes) / sizeof(Instruction);
-                if (index >= MaximumCaptured) return rollback();
+                if (index >= MaximumCaptured)
+                    return fail(IndirectBranchRejectKind::TargetOutOfCapture,
+                                branch.index, branch.cbuf_index,
+                                branch.cbuf_offset, i, *maybe_word, index);
                 furthest = (std::max)(furthest, index);
                 table.values.push_back(*maybe_word);
                 table.targets.push_back(index);
@@ -862,24 +943,30 @@ template <typename ReadInstruction, typename ReadCbuf>
             for (u32 index = static_cast<u32>(native.size());
                  index < MaximumCaptured; ++index) {
                 const auto instruction = read_instruction(index);
-                if (!instruction) return rollback();
+                if (!instruction)
+                    return fail(IndirectBranchRejectKind::TailUnmapped, ~0U,
+                                0, 0, ~0U, 0, index);
                 // A new indirect branch beyond the first EXIT needs its
                 // own resolved table. Never validate a tail containing an
                 // untracked native BRX or BRXU.
                 if (instruction->Bits(0, 12) == 0x949 ||
                     instruction->Bits(0, 12) == 0x958)
-                    return rollback();
+                    return fail(IndirectBranchRejectKind::TailUntrackedBranch,
+                                ~0U, 0, 0, ~0U, instruction->words[0], index);
                 native.push_back(*instruction);
                 const auto observed = state.Observe(*instruction, index);
                 if (observed == ProgramCaptureState::Result::InvalidTarget)
-                    return rollback();
+                    return fail(IndirectBranchRejectKind::TailInvalidBranch,
+                                ~0U, 0, 0, ~0U, instruction->words[0], index);
                 if (observed == ProgramCaptureState::Result::Complete &&
                     index >= furthest) {
                     terminated = true;
                     break;
                 }
             }
-            if (!terminated) return rollback();
+            if (!terminated)
+                return fail(IndirectBranchRejectKind::TailNoTerminator, ~0U,
+                            0, 0, ~0U, 0, furthest);
             result.extended = true;
         }
         // The CBUF table may be concurrently changed between the first
@@ -888,10 +975,17 @@ template <typename ReadInstruction, typename ReadCbuf>
             for (u32 i = 0; i < table.values.size(); ++i) {
                 const auto live =
                     read_cbuf(table.cbuf_index, table.cbuf_offset + i * 4);
-                if (!live || *live != table.values[i]) return rollback();
+                if (!live)
+                    return fail(IndirectBranchRejectKind::CbufMissing,
+                                table.branch, table.cbuf_index,
+                                table.cbuf_offset, i);
+                if (*live != table.values[i])
+                    return fail(IndirectBranchRejectKind::CbufChanged,
+                                table.branch, table.cbuf_index,
+                                table.cbuf_offset, i, *live);
             }
     } catch (const std::exception&) {
-        return rollback();
+        return fail(IndirectBranchRejectKind::Exception);
     }
     return result;
 }
@@ -903,22 +997,42 @@ template <typename ReadInstruction, typename ReadCbuf>
 // memory snapshot to the GPU execution epoch.
 [[nodiscard]] inline std::optional<std::vector<NativeIndirectBranchPlan>>
 MakeNativeIndirectBranchPlans(const CaptureIndirectResult& capture,
-                              std::span<const Instruction> native) {
+                              std::span<const Instruction> native,
+                              IndirectBranchRejection* rejection = nullptr) {
+    const auto record = [&](IndirectBranchRejectKind kind, u32 branch = ~0U,
+                            u32 bank = 0, u32 offset = 0, u32 entry = ~0U,
+                            u32 value = 0, u32 target = ~0U) {
+        if (!rejection) return;
+        rejection->kind = kind;
+        rejection->branch = branch;
+        rejection->branches = static_cast<u32>(capture.tables.size());
+        rejection->bank = bank;
+        rejection->offset = offset;
+        rejection->entry = entry;
+        rejection->value = value;
+        rejection->target = target;
+    };
     if (native.empty() ||
         native.size() > ProgramCaptureState::MaximumInstructions ||
         capture.tables.empty() || capture.tables.size() > 32 ||
-        (capture.base != 0 && capture.base != 0x80U))
+        (capture.base != 0 && capture.base != 0x80U)) {
+        record(IndirectBranchRejectKind::PlanShape);
         return std::nullopt;
+    }
     const auto motifs = TrackCaptureIndirectBranches(native);
-    if (motifs.size() != capture.tables.size())
+    if (motifs.size() != capture.tables.size()) {
+        record(IndirectBranchRejectKind::MotifMismatch);
         return std::nullopt;
+    }
     u32 branch_count{};
     for (const auto& inst : native) {
         const u32 opcode = inst.Bits(0, 12);
         if (opcode == 0x949 || opcode == 0x958) ++branch_count;
     }
-    if (branch_count != capture.tables.size())
+    if (branch_count != capture.tables.size()) {
+        record(IndirectBranchRejectKind::MotifMismatch);
         return std::nullopt;
+    }
     std::vector<NativeIndirectBranchPlan> plans;
     plans.reserve(capture.tables.size());
     for (const auto& table : capture.tables) {
@@ -927,22 +1041,41 @@ MakeNativeIndirectBranchPlans(const CaptureIndirectResult& capture,
         });
         const s64 expected_pc_base =
             capture.base == 0x80U ? -s64{0x80} : 0;
+        const bool duplicate = std::ranges::any_of(plans, [&](const auto& plan) {
+            return plan.branch_instruction_index == table.branch;
+        });
         if (motif == motifs.end() || table.values.size() != motif->entries ||
             table.cbuf_index != motif->cbuf_index ||
             table.cbuf_offset != motif->cbuf_offset ||
-            motif->pc_base != expected_pc_base ||
-            std::ranges::any_of(plans, [&](const auto& plan) {
-                return plan.branch_instruction_index == table.branch;
-            })) return std::nullopt;
+            motif->pc_base != expected_pc_base || duplicate) {
+            record(IndirectBranchRejectKind::PlanMismatch, table.branch,
+                   table.cbuf_index, table.cbuf_offset);
+            return std::nullopt;
+        }
         auto& plan = plans.emplace_back();
         plan.branch_instruction_index = table.branch;
         plan.raw_pc_base = capture.base;
-        for (const u32 value : table.values) {
-            if (value < capture.base ||
-                (value - capture.base) % sizeof(Instruction))
+        for (std::size_t entry = 0; entry < table.values.size(); ++entry) {
+            const u32 value = table.values[entry];
+            if (value < capture.base) {
+                record(IndirectBranchRejectKind::ValueBelowOrigin, table.branch,
+                       table.cbuf_index, table.cbuf_offset,
+                       static_cast<u32>(entry), value);
                 return std::nullopt;
+            }
+            if ((value - capture.base) % sizeof(Instruction)) {
+                record(IndirectBranchRejectKind::ValueMisaligned, table.branch,
+                       table.cbuf_index, table.cbuf_offset,
+                       static_cast<u32>(entry), value);
+                return std::nullopt;
+            }
             const u32 target = (value - capture.base) / sizeof(Instruction);
-            if (target >= native.size()) return std::nullopt;
+            if (target >= native.size()) {
+                record(IndirectBranchRejectKind::TargetOutOfCapture,
+                       table.branch, table.cbuf_index, table.cbuf_offset,
+                       static_cast<u32>(entry), value, target);
+                return std::nullopt;
+            }
             plan.targets.push_back({value,target});
         }
     }
