@@ -65,7 +65,32 @@ struct NativeQmdImageHandle {
     bool has_secondary{};
     bool is_written{};
     u32 literal_bits{};
+    // A draw-time handle program already produced the final raw handle
+    // word. It replaces the CBUF word/shift/literal machinery below.
+    bool word_resolved{};
 };
+[[nodiscard]] inline std::optional<u32> NativeQmdResolvedImageWord(
+    const NativeQmdImageHandle& handle) noexcept {
+    if (handle.word_resolved) {
+        if (handle.primary_shift != 0 || handle.has_secondary ||
+            handle.literal_bits != 0)
+            return std::nullopt;
+        return handle.primary_word;
+    }
+    if (!Shader::ValidTextureHandleShift(handle.primary_shift) ||
+        (handle.has_secondary &&
+         !Shader::ValidTextureHandleShift(handle.secondary_shift)))
+        return std::nullopt;
+    const u64 primary = Shader::TransformTextureHandleWordWide(
+        handle.primary_word, ~0U, handle.primary_shift);
+    const u64 secondary = handle.has_secondary
+        ? Shader::TransformTextureHandleWordWide(
+              handle.secondary_word, ~0U, handle.secondary_shift)
+        : 0;
+    const u64 raw64 = primary | secondary | handle.literal_bits;
+    if (raw64 > 0xffffffffU) return std::nullopt;
+    return static_cast<u32>(raw64);
+}
 inline constexpr std::size_t kNativeQmdStorageSlots = Shader::Info::MAX_SSBOS;
 // Upper bound on reflected QMD image handles per native compute dispatch
 // (texel buffers, sampled/storage textures and images). This is a preflight
@@ -180,7 +205,8 @@ struct NativeQmdResourcePlan {
                 a.primary_shift != b.primary_shift ||
                 a.secondary_shift != b.secondary_shift ||
                 a.has_secondary != b.has_secondary ||
-                a.is_written != b.is_written || a.literal_bits != b.literal_bits)
+                a.is_written != b.is_written || a.literal_bits != b.literal_bits ||
+                a.word_resolved != b.word_resolved)
                 return false;
         }
         return true;
@@ -1814,16 +1840,9 @@ struct NativeQmdTextureTables {
             return base + offset;
         };
         for (const auto& handle : plan.image_handles) {
-            if (!Shader::ValidTextureHandleShift(handle.primary_shift) ||
-                (handle.has_secondary && !Shader::ValidTextureHandleShift(handle.secondary_shift)))
-                return false;
-            const u64 primary = Shader::TransformTextureHandleWordWide(
-                handle.primary_word, ~0U, handle.primary_shift);
-            const u64 secondary = handle.has_secondary
-                ? Shader::TransformTextureHandleWordWide(handle.secondary_word, ~0U, handle.secondary_shift) : 0;
-            const u64 raw64 = primary | secondary | handle.literal_bits;
-            if (raw64 > 0xffffffffU) return false;
-            const u32 raw = static_cast<u32>(raw64);
+            const auto raw_word = NativeQmdResolvedImageWord(handle);
+            if (!raw_word) return false;
+            const u32 raw = *raw_word;
             const u32 tic = linked_tsc ? raw : (raw & 0xfffffU);
             const u32 tsc = linked_tsc ? raw : (raw >> 20);
             const auto tic_addr = entry_address(tic_base, tic_limit, tic);
@@ -1936,16 +1955,16 @@ struct NativeQmdTextureTables {
             // reflected QMD handle, not merely a descriptor of the same
             // texture kind. Refuse a stale/mixed plan before decoding it
             // into the shared TextureCache ABI.
-            if (!Shader::ValidTextureHandleShift(wanted.primary_shift) ||
-                (wanted.has_secondary && !Shader::ValidTextureHandleShift(wanted.secondary_shift)))
-                return fail("handle_shift");
-            const u64 primary = Shader::TransformTextureHandleWordWide(
-                wanted.primary_word, ~0U, wanted.primary_shift);
-            const u64 secondary = wanted.has_secondary
-                ? Shader::TransformTextureHandleWordWide(wanted.secondary_word, ~0U, wanted.secondary_shift) : 0;
-            const u64 raw64 = primary | secondary | wanted.literal_bits;
-            if (raw64 > 0xffffffffU) return fail("handle_width");
-            const u32 raw = static_cast<u32>(raw64);
+            const auto resolved = NativeQmdResolvedImageWord(wanted);
+            if (!resolved) {
+                const bool invalid_shift =
+                    !wanted.word_resolved &&
+                    (!Shader::ValidTextureHandleShift(wanted.primary_shift) ||
+                     (wanted.has_secondary &&
+                      !Shader::ValidTextureHandleShift(wanted.secondary_shift)));
+                return fail(invalid_shift ? "handle_shift" : "handle_width");
+            }
+            const u32 raw = *resolved;
             if (src.raw_handle != raw) return fail("raw_handle");
             if (src.tic_index != (linked_tsc ? raw : (raw & 0xfffffU)))
                 return fail("tic_index");
@@ -2539,6 +2558,55 @@ public:
                         (separate && (!Shader::ValidTextureHandleShift(desc.secondary_shift_left) ||
                                       (desc.secondary_cbuf_offset & 3U))))
                         return image_fail("image_secondary_invalid");
+                }
+                // Bindless handles computed at compile time are symbolic
+                // handle programs. Evaluate them against the same live QMD
+                // CBUF before resolving TIC/TSC, instead of reading the
+                // placeholder CBUF[0][0] word.
+                if (desc.handle_program != ~0U) {
+                    bool has_secondary_fields = false;
+                    if constexpr (has_pair)
+                        has_secondary_fields =
+                            desc.has_secondary || desc.secondary_is_dynamic;
+                    if (desc.handle_program >= shader_info.handle_programs.size())
+                        return image_fail("handle_program_index");
+                    if (desc.count != 1 || immediate || desc.cbuf_index != 0 ||
+                        desc.cbuf_offset != 0 || desc.shift_left != 0 ||
+                        desc.primary_mask != ~0U || desc.literal_bits != 0 ||
+                        has_secondary_fields)
+                        return image_fail("handle_program_shape");
+                    const auto& program =
+                        shader_info.handle_programs[desc.handle_program];
+                    bool read_failed = false;
+                    bool storage_read = false;
+                    const auto evaluated = Shader::EvaluateHandleProgram(
+                        program,
+                        [&](u32 bank, u32 offset) -> u32 {
+                            try {
+                                return ReadCbufValue(bank, offset);
+                            } catch (const std::exception&) {
+                                read_failed = true;
+                                return 0U;
+                            }
+                        },
+                        [&](u32, u32) -> u32 {
+                            storage_read = true;
+                            return 0U;
+                        },
+                        0U);
+                    if (storage_read)
+                        return image_fail("handle_program_storage");
+                    if (read_failed) return image_fail("handle_program_read");
+                    if (!evaluated) return image_fail("handle_program_invalid");
+                    NativeQmdImageHandle record{};
+                    record.kind = kind;
+                    record.primary_word = *evaluated;
+                    record.word_resolved = true;
+                    if constexpr (std::is_same_v<Descriptor, Shader::ImageDescriptor> ||
+                                  std::is_same_v<Descriptor, Shader::ImageBufferDescriptor>)
+                        record.is_written = desc.is_written;
+                    result.image_handles.push_back(record);
+                    continue;
                 }
                 for (u32 index = 0; index < desc.count; ++index) {
                     const u64 stride = u64{index} << desc.size_shift;

@@ -110,6 +110,7 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
     struct Relocation { u32 output_index; s64 target; bool call = false; u32 output_target = ~0U; };
     std::vector<Relocation> relocations;
     std::vector<u32> barrier_tokens;
+    std::vector<u32> barrier_starts;
     std::vector<bool> barrier_sync_scopes;
     std::vector<u32> cancellation_parent_scopes;
     std::vector<s64> barrier_targets;
@@ -4544,11 +4545,26 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
                     return fail(index, "native computed branch table base");
                 // Native LDC still loads the original u32 PC. Compare
                 // against snapshot values and jump to relocated native source
-                // indices, never raw Ampere byte offsets. Dynamic BRX cannot
-                // escape a live barrier/reconvergence stack with a synthetic
-                // per-thread predicate, so reject that combination for now.
-                if (!barrier_tokens.empty())
-                    return fail(index, "native indirect branch through barrier scope");
+                // indices, never raw Ampere byte offsets. A compiled switch
+                // normally executes inside a BSSY/BSYNC scope; allow the
+                // synthetic direct dispatch only when every target stays
+                // inside the innermost active scope, so the BSYNC
+                // convergence point is still reached. A target leaving the
+                // scope would bypass the pending barrier stack.
+                if (!barrier_tokens.empty()) {
+                    if (barrier_starts.size() != barrier_tokens.size() ||
+                        barrier_targets.size() != barrier_tokens.size())
+                        return fail(index, "native indirect branch through barrier scope");
+                    const s64 join = barrier_targets.back() / 16 - 1;
+                    if (join < 0 || static_cast<u64>(join) >= code.size())
+                        return fail(index, "native indirect branch through barrier scope");
+                    for (const auto& entry : plan->targets) {
+                        const u32 target = entry.native_instruction_index;
+                        if (target <= barrier_starts.back() ||
+                            static_cast<s64>(target) > join)
+                            return fail(index, "native indirect branch through barrier scope");
+                    }
+                }
                 // P6 is *not* scratch: the native program may read it later.
                 // Preserve it in reserved R253 and branch to local stubs
                 // that restore it before transferring to real targets.
@@ -4863,7 +4879,15 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
                 last_outer_sync_target != s64{index} * 16) {
                 // A full-mask WARPSYNC outside every reconvergence scope that no
                 // branch or call reaches has nothing to join; lanes are emulated together.
+                // Inside a scope or at a loop head (MKW's character face programs) it is
+                // likewise only a convergence hint for Eden, which runs the lanes as written:
+                // rejected, the program's draws were dropped (half-closed eyelids, darker
+                // characters). EDEN_NATIVE_LOWER_DISABLE=warpsync_nop rejects it there again.
                 bool reached = full_mask_sync ? !barrier_tokens.empty() : true;
+                if (full_mask_sync && !LowerGroupDisabled("warpsync_nop")) {
+                    emit(0x50b0000000000f00ULL | predicate);
+                    break;
+                }
                 for (u32 previous = 0; !reached && previous < code.size(); ++previous) {
                     const auto& branch = code[previous];
                     const u32 op = branch.Bits(0, 12);
@@ -5115,6 +5139,7 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
                 }
                 barrier_targets.pop_back();
                 barrier_tokens.pop_back();
+                barrier_starts.pop_back();
                 barrier_sync_scopes.pop_back();
                 emit(inner ? 0xe34000000007000fULL : 0xf0f800000007000fULL);
                 break;
@@ -5129,6 +5154,7 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
                 barrier_sync_scopes.push_back(!has_barrier_break || barrier_tokens.empty() ||
                     std::ranges::find(cancellation_parent_scopes, index) != cancellation_parent_scopes.end());
                 barrier_tokens.push_back(insn.Bits(16, 4));
+                barrier_starts.push_back(index);
                 barrier_targets.push_back(s64{index + 1} * 16 + static_cast<s32>(insn.words[1]));
             }
             s64 relative = static_cast<s32>(insn.words[1]);
