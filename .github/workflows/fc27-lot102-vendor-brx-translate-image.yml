@@ -12,7 +12,9 @@ jobs:
       - name: Apply lot102 BRX translate/image vendor payload
         run: |
           set -euo pipefail
-          curl -fsSL --retry 3 "https://raw.githubusercontent.com/niakw/ProsperoEden-Encore/e6a261bfb4a923ede2bc37c1e3121413f9cac254/tools/diag/fc27_lot102_vendor_brx_translate_image.patch" -o /tmp/lot102brx.diff
+          curl -fsSL --retry 3 "https://raw.githubusercontent.com/niakw/ProsperoEden-Encore/e6a261bfb4a923ede2bc37c1e3121413f9cac254/tools/diag/fc27_lot102_vendor_brx_translate_image.patch" -o /tmp/lot102raw.diff
+          sed -i 's/^ diff --git/diff --git/' /tmp/lot102raw.diff
+          cp /tmp/lot102raw.diff /tmp/lot102brx.diff
           echo "000a4ef92f71e4def841aa3a14d2c293b61c3a4b694a3b318d112edf2832fe4e  /tmp/lot102brx.diff" | sha256sum -c -
           git apply --check /tmp/lot102brx.diff
           git apply /tmp/lot102brx.diff
