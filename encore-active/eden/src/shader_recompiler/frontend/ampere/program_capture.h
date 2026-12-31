@@ -734,6 +734,19 @@ struct CaptureTranslatedIndirectTable {
     std::vector<CaptureTranslatedIndirectEntry> entries;
 };
 
+// First failing predicate of TranslateCaptureIndirectTargets, for bounded
+// diagnostics only. Never admits or rewrites a branch table by itself.
+struct CaptureIndirectTranslateDiagnostic {
+    const char* check{"none"};
+    u32 branch{~0U};
+    u32 cbuf_index{};
+    u32 cbuf_offset{};
+    u32 entry{~0U};
+    u32 value{};
+    u32 native_offset{};
+    u32 maxwell_offset{~0U};
+};
+
 // Resolve *every* entry using the actual lowered-program map. Reject a
 // mixed-origin, unmapped, misaligned, or beyond-capture target as a whole;
 // do not publish a partially remapped branch table. Zero is a valid target
@@ -744,11 +757,31 @@ struct CaptureTranslatedIndirectTable {
 TranslateCaptureIndirectTargets(const CaptureIndirectResult& capture,
                                 const MaxwellShaderImage& image,
                                 CaptureIndirectValueOrigin origin,
-                                u32 graphics_header_bytes = 0x80) {
-    if (!image.ValidForCompiler() || capture.tables.empty() ||
-        (origin == CaptureIndirectValueOrigin::GraphicsHeader &&
-         graphics_header_bytes != 0x80))
+                                u32 graphics_header_bytes = 0x80,
+                                CaptureIndirectTranslateDiagnostic* diagnostic = nullptr) {
+    const auto fail = [&](const char* check, u32 branch = ~0U,
+                          u32 cbuf_index = 0, u32 cbuf_offset = 0,
+                          u32 entry = ~0U, u32 value = 0,
+                          u32 native_offset = 0, u32 maxwell_offset = ~0U)
+        -> std::optional<std::vector<CaptureTranslatedIndirectTable>> {
+        if (diagnostic) {
+            diagnostic->check = check;
+            diagnostic->branch = branch;
+            diagnostic->cbuf_index = cbuf_index;
+            diagnostic->cbuf_offset = cbuf_offset;
+            diagnostic->entry = entry;
+            diagnostic->value = value;
+            diagnostic->native_offset = native_offset;
+            diagnostic->maxwell_offset = maxwell_offset;
+        }
         return std::nullopt;
+    };
+    if (diagnostic) *diagnostic = {};
+    if (!image.ValidForCompiler()) return fail("image");
+    if (capture.tables.empty()) return fail("no-tables");
+    if (origin == CaptureIndirectValueOrigin::GraphicsHeader &&
+        graphics_header_bytes != 0x80)
+        return fail("graphics-header");
     const u32 origin_bytes =
         origin == CaptureIndirectValueOrigin::GraphicsHeader
             ? graphics_header_bytes : 0;
@@ -757,24 +790,40 @@ TranslateCaptureIndirectTargets(const CaptureIndirectResult& capture,
     for (const auto& table : capture.tables) {
         const u32 count = static_cast<u32>(table.values.size());
         if (!TrackedIndirectTableInBounds(table.cbuf_index, table.cbuf_offset,
-                                          count) ||
-            table.branch >= image.consumed_native_bytes / sizeof(Instruction) ||
-            std::any_of(result.begin(), result.end(),
+                                          count))
+            return fail("table-bounds", table.branch, table.cbuf_index,
+                        table.cbuf_offset);
+        if (table.branch >= image.consumed_native_bytes / sizeof(Instruction))
+            return fail("branch-range", table.branch, table.cbuf_index,
+                        table.cbuf_offset);
+        if (std::any_of(result.begin(), result.end(),
                         [&](const auto& prior) { return prior.branch == table.branch; }))
-            return std::nullopt;
+            return fail("duplicate-table", table.branch, table.cbuf_index,
+                        table.cbuf_offset);
         auto& mapped = result.emplace_back();
         mapped.branch = table.branch;
         mapped.cbuf_index = table.cbuf_index;
         mapped.cbuf_offset = table.cbuf_offset;
-        for (const u32 value : table.values) {
-            if (value < origin_bytes || (value - origin_bytes) % sizeof(Instruction))
-                return std::nullopt;
+        for (std::size_t entry = 0; entry < table.values.size(); ++entry) {
+            const u32 value = table.values[entry];
+            if (value < origin_bytes)
+                return fail("value-below-origin", table.branch,
+                            table.cbuf_index, table.cbuf_offset,
+                            static_cast<u32>(entry), value);
+            if ((value - origin_bytes) % sizeof(Instruction))
+                return fail("value-misaligned", table.branch,
+                            table.cbuf_index, table.cbuf_offset,
+                            static_cast<u32>(entry), value, value - origin_bytes);
             const u32 native_offset = value - origin_bytes;
             if (native_offset >= image.consumed_native_bytes)
-                return std::nullopt;
+                return fail("target-beyond-consumed", table.branch,
+                            table.cbuf_index, table.cbuf_offset,
+                            static_cast<u32>(entry), value, native_offset);
             const auto maxwell = image.TranslateNativeAddress(native_offset);
             if (!maxwell)
-                return std::nullopt;
+                return fail("target-unmapped", table.branch,
+                            table.cbuf_index, table.cbuf_offset,
+                            static_cast<u32>(entry), value, native_offset);
             // Some native instructions produce no Maxwell words. Two
             // distinct native PCs mapping to one emitted instruction would
             // make a computed jump skip source-level effects or enter the
@@ -783,10 +832,14 @@ TranslateCaptureIndirectTargets(const CaptureIndirectResult& capture,
                 for (const auto& prior : prior_table.entries)
                     if (prior.native_code_offset != native_offset &&
                         prior.maxwell_byte_offset == *maxwell)
-                        return std::nullopt;
+                        return fail("duplicate-maxwell", table.branch,
+                                    table.cbuf_index, table.cbuf_offset,
+                                    static_cast<u32>(entry), value,
+                                    native_offset, *maxwell);
             mapped.entries.push_back({value, native_offset, *maxwell});
         }
     }
+    if (diagnostic) diagnostic->check = "ok";
     return result;
 }
 

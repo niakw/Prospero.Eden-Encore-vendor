@@ -2614,7 +2614,11 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
                         "dec_r=%u dec_g=%u dec_b=%u dec_a=%u "
                         "dec_dim=%ux%ux%u dec_base=%u dec_mips=%u "
                         "dec_msaa=%u dec_srgb=%u dec_wrap=%u dec_filt=%u "
-                        "dec_red=%u dec_lod=%u/%u dec_tsc_srgb=%u\n",
+                        "dec_red=%u dec_lod=%u/%u dec_tsc_srgb=%u "
+                        "cbuf=%u cbuf_off=%u shift=%u mask=%08x size_shift=%u "
+                        "lit=%08x hprog=%u secondary=%u sec_cbuf=%u "
+                        "sec_off=%u sec_shift=%u sec_mask=%08x tic_idx=%u "
+                        "tsc_idx=%u tic_addr=%016llx\n",
                         n, static_cast<unsigned long long>(launch.program_address),
                         typed_ok ? 1U : 0U, layout_ok ? 1U : 0U,
                         image_current ? 1U : 0U, typed_diag.check,
@@ -2639,7 +2643,21 @@ bool RasterizerVulkan::DispatchNativeCompute(const Tegra::NativeComputeLaunch& l
                         decode_diag.tic_msaa, decode_diag.tic_srgb,
                         decode_diag.tsc_wrap, decode_diag.tsc_filter,
                         decode_diag.tsc_reduction, decode_diag.tsc_min_lod,
-                        decode_diag.tsc_max_lod, decode_diag.tsc_srgb);
+                        decode_diag.tsc_max_lod, decode_diag.tsc_srgb,
+                        typed_diag.desc_cbuf_index,
+                        typed_diag.desc_cbuf_offset,
+                        typed_diag.desc_shift_left,
+                        typed_diag.desc_primary_mask,
+                        typed_diag.desc_size_shift,
+                        typed_diag.desc_literal_bits,
+                        typed_diag.desc_handle_program,
+                        typed_diag.desc_has_secondary,
+                        typed_diag.desc_secondary_cbuf_index,
+                        typed_diag.desc_secondary_cbuf_offset,
+                        typed_diag.desc_secondary_shift_left,
+                        typed_diag.desc_secondary_mask,
+                        typed_diag.tic_index, typed_diag.tsc_index,
+                        static_cast<unsigned long long>(typed_diag.tic_address));
                 }
 #endif
                 return NativeComputeReject(__LINE__);

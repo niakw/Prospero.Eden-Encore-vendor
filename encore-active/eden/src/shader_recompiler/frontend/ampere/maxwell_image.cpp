@@ -125,6 +125,7 @@ MaxwellShaderImage BuildMaxwellShaderImage(
                                            stage_buffer_program);
     image.lowering_status = lowered.status;
     image.failed_native_offset = lowered.failed_native_byte_offset;
+    image.lowering_reason = lowered.reason;
     if (!lowered.Ready()) return image;
 
     // Maxwell 3-instruction groups carry an 8-byte scheduling word before

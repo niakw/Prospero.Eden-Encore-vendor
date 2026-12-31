@@ -4,6 +4,7 @@
 // The result is a read-only guest-code image, not a compiled GPU pipeline.
 #include <optional>
 #include <span>
+#include <string_view>
 #include <vector>
 #include "common/common_types.h"
 #include "shader_recompiler/frontend/ampere/lower_bridge.h"
@@ -21,6 +22,9 @@ struct MaxwellShaderImage {
     MaxwellImageStatus status{MaxwellImageStatus::InvalidHeader};
     LowerBridgeStatus lowering_status{LowerBridgeStatus::InvalidInput};
     u32 failed_native_offset{};
+    // Bounded lowering-failure reason owned by static literals in the
+    // reviewed lowerer. Preserved for capture diagnostics only.
+    std::string_view lowering_reason{};
     u32 consumed_native_bytes{};
     u32 first_instruction_address{0x50};
     u32 instruction_end_address{};

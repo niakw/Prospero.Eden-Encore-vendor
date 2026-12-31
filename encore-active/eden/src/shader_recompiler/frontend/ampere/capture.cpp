@@ -427,9 +427,77 @@ NativeCaptureResult CaptureNativeShader(
                 result.image = BuildMaxwellShaderImage(
                     maxwell_header, source, stage, *plans,
                     code_address_for(native));
-                if (!result.image.Ready() ||
-                    !TranslateCaptureIndirectTargets(
-                        *resolved, result.image, origin)) {
+                CaptureIndirectTranslateDiagnostic translate_diag{};
+                const bool image_ready = result.image.Ready();
+                const bool targets_ready = image_ready &&
+                    TranslateCaptureIndirectTargets(
+                        *resolved, result.image, origin, 0x80, &translate_diag);
+                if (!image_ready || !targets_ready) {
+#ifdef PS5_NATIVE
+                    std::array<u32, 4> failed_words{};
+                    const u32 failed = result.image.failed_native_offset;
+                    if (!image_ready && failed % sizeof(Instruction) == 0 &&
+                        failed / sizeof(Instruction) < native.size()) {
+                        const auto& words = native[failed / sizeof(Instruction)].words;
+                        failed_words = {words[0], words[1], words[2], words[3]};
+                    }
+                    u32 diag_hash = 2166136261U;
+                    const auto mix = [&](u32 value) {
+                        diag_hash ^= value;
+                        diag_hash *= 16777619U;
+                    };
+                    mix(image_ready ? 2U : 1U);
+                    mix(static_cast<u32>(result.image.status));
+                    mix(static_cast<u32>(result.image.lowering_status));
+                    mix(failed);
+                    mix(static_cast<u32>(translate_diag.branch));
+                    mix(static_cast<u32>(translate_diag.entry));
+                    mix(translate_diag.value);
+                    mix(translate_diag.native_offset);
+                    mix(static_cast<u32>(translate_diag.maxwell_offset));
+                    for (const char* p = translate_diag.check; *p; ++p)
+                        mix(static_cast<u8>(*p));
+                    for (const u32 word : failed_words) mix(word);
+                    const int reason_length = static_cast<int>((std::min)(
+                        result.image.lowering_reason.size(), std::size_t{64}));
+                    const char* const reason_data =
+                        reason_length ? result.image.lowering_reason.data() : "";
+                    TraceBrxRejectOnce(
+                        BrxRejectionFingerprint(
+                            native, 4,
+                            static_cast<u32>(resolved->tables.size()),
+                            std::array<u32, 5>{
+                                image_ready ? 2U : 1U,
+                                static_cast<u32>(result.image.status),
+                                static_cast<u32>(result.image.lowering_status),
+                                failed, diag_hash}),
+                        [&](u32 count) {
+                            std::fprintf(stderr,
+                                "EDEN_NS2_BRX_TRANSLATE_REJECT count=%u "
+                                "native=%zu bytes=%u branches=%zu base=0x%llx "
+                                "step=%s check=%s image=%u lowering=%u "
+                                "failed_offset=%u words=%08X,%08X,%08X,%08X "
+                                "branch=%d entry=%d value=0x%08X "
+                                "native_offset=%u maxwell=%u reason=%.*s\n",
+                                count, native.size(),
+                                result.captured_native_bytes,
+                                resolved->tables.size(),
+                                static_cast<unsigned long long>(gpu_base + header_bytes),
+                                image_ready ? "targets" : "image",
+                                image_ready ? translate_diag.check : "lowering",
+                                static_cast<u32>(result.image.status),
+                                static_cast<u32>(result.image.lowering_status),
+                                failed, failed_words[0], failed_words[1],
+                                failed_words[2], failed_words[3],
+                                static_cast<s32>(translate_diag.branch),
+                                static_cast<s32>(translate_diag.entry),
+                                translate_diag.value,
+                                translate_diag.native_offset,
+                                static_cast<u32>(translate_diag.maxwell_offset),
+                                reason_length, reason_data);
+                            std::fflush(stderr);
+                        });
+#endif
                     result.status = NativeCaptureStatus::TranslationFailed;
                     result.image = {};
                     result.failed_lowering_instruction =

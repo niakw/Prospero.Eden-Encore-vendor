@@ -1513,6 +1513,21 @@ struct NativeQmdTypedLayoutDiagnostic {
     u32 tic_height{};
     u32 tic_depth{};
     u32 typed_size{};
+    u32 desc_cbuf_index{~0U};
+    u32 desc_cbuf_offset{};
+    u32 desc_shift_left{};
+    u32 desc_primary_mask{~0U};
+    u32 desc_literal_bits{};
+    u32 desc_size_shift{};
+    u32 desc_handle_program{~0U};
+    u32 desc_has_secondary{};
+    u32 desc_secondary_cbuf_index{};
+    u32 desc_secondary_cbuf_offset{};
+    u32 desc_secondary_shift_left{};
+    u32 desc_secondary_mask{~0U};
+    u32 tic_index{};
+    u32 tsc_index{};
+    u64 tic_address{};
 };
 
 [[nodiscard]] inline bool NativeQmdTypedImageLayoutFirstMismatch(
@@ -1548,6 +1563,21 @@ struct NativeQmdTypedLayoutDiagnostic {
                 diagnostic.kind = static_cast<u32>(kind);
                 diagnostic.record_kind = static_cast<u32>(record.kind);
                 diagnostic.desc_count = desc.count;
+                diagnostic.desc_cbuf_index = desc.cbuf_index;
+                diagnostic.desc_cbuf_offset = desc.cbuf_offset;
+                diagnostic.desc_shift_left = desc.shift_left;
+                diagnostic.desc_primary_mask = desc.primary_mask;
+                diagnostic.desc_literal_bits = desc.literal_bits;
+                diagnostic.desc_size_shift = desc.size_shift;
+                diagnostic.desc_handle_program = desc.handle_program;
+                diagnostic.desc_has_secondary = desc.has_secondary ? 1U : 0U;
+                diagnostic.desc_secondary_cbuf_index = desc.secondary_cbuf_index;
+                diagnostic.desc_secondary_cbuf_offset = desc.secondary_cbuf_offset;
+                diagnostic.desc_secondary_shift_left = desc.secondary_shift_left;
+                diagnostic.desc_secondary_mask = desc.secondary_mask;
+                diagnostic.tic_index = record.tic_index;
+                diagnostic.tsc_index = record.tsc_index;
+                diagnostic.tic_address = record.tic.Address();
                 diagnostic.tic_format = static_cast<u32>(record.tic.format.Value());
                 diagnostic.tic_type =
                     static_cast<u32>(record.tic.texture_type.Value());
