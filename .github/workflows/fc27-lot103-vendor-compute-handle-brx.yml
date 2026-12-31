@@ -1,0 +1,27 @@
+name: fc27-lot103-vendor-compute-handle-brx
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Apply lot103 compute handle and BRX scope vendor payload
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 "https://raw.githubusercontent.com/niakw/ProsperoEden-Encore/0a3528ee3d121e0b9e01f30fbe2f12490ff30a14/tools/diag/fc27_lot103_vendor_compute_handle_brx_fix.patch" -o /tmp/lot103raw.diff
+          sed -i 's/^ diff --git/diff --git/' /tmp/lot103raw.diff
+          cp /tmp/lot103raw.diff /tmp/lot103brx.diff
+          echo "2cbe5a52d1b72e4ecf019b8e8cbd2a51820f58e653ec99b267db5916c7fed88a  /tmp/lot103brx.diff" | sha256sum -c -
+          git apply --check /tmp/lot103brx.diff
+          git apply /tmp/lot103brx.diff
+          git config user.name "Freebuff"
+          git config user.email "noreply@freebuff.com"
+          git add -A
+          git commit -m "Evaluate bindless handle programs for native QMD images and allow scoped BRX" -m "Evaluate compile-time handle programs against the live QMD CBUF in BuildResourcePlan instead of reading the placeholder CBUF[0][0] word, with word_resolved propagation and host tests. Allow BRX synthetic dispatch inside a BSSY/BSYNC scope only when every target stays inside that scope, and treat full-mask WARPSYNC inside a scope as a convergence hint." -m "🤖 Generated with Freebuff" -m "Co-Authored-By: Freebuff <noreply@freebuff.com>"
+          git rm -q .github/workflows/fc27-lot103-vendor-compute-handle-brx.yml
+          git commit -m "Remove temporary lot103 compute handle/BRX vendor workflow" -m "🤖 Generated with Freebuff" -m "Co-Authored-By: Freebuff <noreply@freebuff.com>"
+          git push origin main
