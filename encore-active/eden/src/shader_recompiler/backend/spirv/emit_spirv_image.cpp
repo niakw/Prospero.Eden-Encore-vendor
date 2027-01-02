@@ -146,6 +146,7 @@ public:
         }
         AddOffset(ctx, offset, ImageSampleOffsetAllowed);
         if (has_lod_clamp) {
+            ctx.AddCapability(spv::Capability::MinLod);
             const Id lod_clamp{has_bias ? ctx.OpCompositeExtract(ctx.F32[1], lod, 1) : lod};
             Add(spv::ImageOperandsMask::MinLod, lod_clamp);
         }
@@ -207,6 +208,7 @@ public:
         }
         AddOffset(ctx, offset, ImageGradientOffsetAllowed);
         if (has_lod_clamp) {
+            ctx.AddCapability(spv::Capability::MinLod);
             Add(spv::ImageOperandsMask::MinLod, lod_clamp);
         }
     }
@@ -233,6 +235,7 @@ public:
         Add(spv::ImageOperandsMask::Grad, derivatives_id1, derivatives_id2);
         AddOffset(ctx, offset, ImageGradientOffsetAllowed);
         if (has_lod_clamp) {
+            ctx.AddCapability(spv::Capability::MinLod);
             Add(spv::ImageOperandsMask::MinLod, lod_clamp);
         }
     }
