@@ -2578,7 +2578,7 @@ public:
                     const auto& program =
                         shader_info.handle_programs[desc.handle_program];
                     bool read_failed = false;
-                    bool storage_read = false;
+                    bool storage_rejected = false;
                     const auto evaluated = Shader::EvaluateHandleProgram(
                         program,
                         [&](u32 bank, u32 offset) -> u32 {
@@ -2589,12 +2589,39 @@ public:
                                 return 0U;
                             }
                         },
-                        [&](u32, u32) -> u32 {
-                            storage_read = true;
-                            return 0U;
+                        [&](u32 binding, u32 offset) -> u32 {
+                            if (binding >= result.storage_buffers.size()) {
+                                storage_rejected = true;
+                                return 0U;
+                            }
+                            const auto& storage = result.storage_buffers[binding];
+                            constexpr u64 limit = u64{1} << 49;
+                            constexpr u32 bytes = sizeof(u32);
+                            if (!storage.known_size || storage.bytes == 0 ||
+                                storage.null_record || storage.gpu_address == 0 ||
+                                storage.gpu_address >= limit || (offset & 3U) != 0 ||
+                                offset > storage.bytes ||
+                                storage.bytes - offset < bytes ||
+                                offset > limit - storage.gpu_address ||
+                                bytes > limit - storage.gpu_address - offset) {
+                                storage_rejected = true;
+                                return 0U;
+                            }
+                            u32 word{};
+                            try {
+                                if (!read(context, storage.gpu_address + offset, &word,
+                                          sizeof(word))) {
+                                    read_failed = true;
+                                    return 0U;
+                                }
+                            } catch (const std::exception&) {
+                                read_failed = true;
+                                return 0U;
+                            }
+                            return word;
                         },
                         0U);
-                    if (storage_read)
+                    if (storage_rejected)
                         return image_fail("handle_program_storage");
                     if (read_failed) return image_fail("handle_program_read");
                     if (!evaluated) return image_fail("handle_program_invalid");

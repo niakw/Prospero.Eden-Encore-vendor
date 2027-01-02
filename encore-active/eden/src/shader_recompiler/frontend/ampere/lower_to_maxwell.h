@@ -1703,18 +1703,20 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
             const u32 coordinates = insn.Bits(24, 8), derivatives = insn.Bits(32, 8);
             const u32 dimension = insn.Bits(61, 3), mask = insn.Bits(72, 4);
             const u32 channels = static_cast<u32>(std::popcount(mask)), second_dest = insn.Bits(64, 8);
-            if ((insn.words[2] & ~(0xfffU | (1U << 26))) != 0x001e0000 || insn.Bits(59, 2) ||
+            const bool aoffi = insn.Bits(76, 1) != 0;
+            if ((insn.words[2] & ~(0xfffU | (1U << 12) | (1U << 26))) != 0x001e0000 || insn.Bits(59, 2) ||
                 (dimension != 1 && dimension != 5) || binding >= 18 || offset > 0x1fff ||
                 !mask || dest >= 248 || (channels > 1 && (dest & 1)) ||
                 (channels > 2 ? second_dest >= 248 || (channels == 4 && (second_dest & 1)) : second_dest != 255) ||
-                coordinates >= 248 || derivatives >= 247)
+                coordinates >= 248 || derivatives >= 247 ||
+                (aoffi && coordinates + 2 >= reserved_register))
                 return fail(index, "native gradient texture mode");
             const bool bindless = result.required_texture_buffer != ~0U && result.required_texture_buffer != binding;
             if (!bindless) result.required_texture_buffer = binding;
             if (bindless) {
                 emit(0x4c98000000000000ULL | predicate | 250 | (u64{15} << 39) |
                      (u64{offset} << 20) | (u64{binding} << 34));
-                for (u32 component = 0; component < (dimension == 5 ? 3U : 2U); ++component)
+                for (u32 component = 0; component < (dimension == 5 || aoffi ? 3U : 2U); ++component)
                     emit(0x5c98000000000000ULL | predicate | (251 + component) | (u64{15} << 39) |
                          (u64{coordinates + component} << 20));
             }
@@ -1723,7 +1725,8 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
             emit((bindless ? 0xde40000000000000ULL : 0xde00000000000000ULL) | predicate | output |
                  (u64{bindless ? 250U : coordinates} << 8) | (u64{derivatives} << 20) |
                  (u64{dimension == 5 ? 3U : 2U} << 28) | (u64{mask} << 31) |
-                 (bindless ? 0 : u64{offset} << 36) | (u64{insn.Bits(90, 1)} << 49) | (u64{7} << 51));
+                 (u64{aoffi} << 35) | (bindless ? 0 : u64{offset} << 36) |
+                 (u64{insn.Bits(90, 1)} << 49) | (u64{7} << 51));
             if (split_output) {
                 for (u32 component = 0; component < channels; ++component) {
                     const u32 target = component < 2 ? static_cast<u32>(dest) + component : second_dest + component - 2;
@@ -2850,11 +2853,14 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
                          250 + component);
                 break;
             }
-            if (insn.Bits(59, 1) || !insn.Bits(60, 1) || insn.Bits(61, 3) != 1 ||
-                !mask || insn.Bits(76, 5) || insn.Bits(81, 3) != 7 ||
+            const bool aoffi = insn.Bits(76, 1) != 0;
+            if (insn.Bits(59, 1) || (!insn.Bits(60, 1) && !aoffi) || insn.Bits(61, 3) != 1 ||
+                !mask || insn.Bits(77, 4) || insn.Bits(81, 3) != 7 ||
                 insn.Bits(89, 1) || insn.Bits(91, 1) || binding >= 18 || offset > 0x1fff ||
                 (insn.Bits(24, 8) >= reserved_register && insn.Bits(24, 8) != 255) ||
                 (insn.Bits(32, 8) >= reserved_register && insn.Bits(32, 8) != 255) ||
+                (aoffi && ((insn.Bits(24, 8) & 1) || insn.Bits(24, 8) + 1 >= reserved_register ||
+                           insn.Bits(32, 8) >= reserved_register)) ||
                 dest >= reserved_register || (count > 1 && ((dest & 1) || dest + 1 >= reserved_register)) ||
                 (count > 2 && second >= reserved_register) ||
                 (count == 4 && ((second & 1) || second + 1 >= reserved_register)))
@@ -2864,7 +2870,8 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
             result.required_texture_buffer = binding;
             emit(0xdf00000000000000ULL | predicate | (mask == 15 ? dest : 250) |
                  (u64{insn.Bits(24, 8)} << 8) | (u64{insn.Bits(32, 8)} << 20) |
-                 (u64{mask == 15 ? second : 252} << 28) | (u64{offset} << 36) |
+                 (u64{mask == 15 ? second : 252} << 28) | (u64{aoffi} << 51) |
+                 (u64{offset} << 36) |
                  (u64{insn.Bits(90, 1)} << 49) | (u64{insn.Bits(87, 2)} << 52));
             if (mask != 15) {
                 u32 packed{};
@@ -2883,6 +2890,8 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
             const u32 dimension = insn.Bits(61, 3);
             const bool array = dimension == 5;
             const bool volume = dimension == 2;
+            const bool aoffi = insn.Bits(76, 1) != 0;
+            const bool aoffi_2d = aoffi && dimension == 1 && !array && !volume;
             u32 source_a = insn.Bits(24, 8), source_b = insn.Bits(32, 8);
             const u32 second_dest = insn.Bits(64, 8);
             const bool split = second_dest != 255;
@@ -2894,15 +2903,18 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
             } else {
                 for (u32 i = 0; i < rg_masks.size(); ++i) if (rg_masks[i] == mask) swizzle = i;
             }
-            if (!insn.Bits(60, 1) || (dimension != 0 && dimension != 1 && !array && !volume) ||
-                swizzle == ~0U || insn.Bits(76, 5) ||
+            if ((!insn.Bits(60, 1) && !aoffi_2d) ||
+                (dimension != 0 && dimension != 1 && !array && !volume) ||
+                swizzle == ~0U || insn.Bits(77, 4) || (aoffi && !aoffi_2d) ||
                 insn.Bits(81, 3) != 7 || insn.Bits(87, 3) != 1 ||
                 insn.Bits(59, 1) ||
                 insn.Bits(40, 14) > 0x1fff || insn.Bits(54, 5) >= 18 ||
                 dest == 255 || (mask & (mask - 1) && ((dest & 1) || dest >= 254)) ||
                 (split && mask == 15 && ((second_dest & 1) || second_dest >= 254)) ||
                 (array && ((source_a & 1) || source_a >= 249)) ||
-                (volume && ((source_a & 1) || source_a >= 254))) {
+                (volume && ((source_a & 1) || source_a >= 254)) ||
+                (aoffi_2d && ((source_a & 1) || source_a + 1 >= reserved_register ||
+                              source_b >= reserved_register))) {
                 return fail(index, "native texel fetch mode or descriptor binding");
             }
             const u32 binding = insn.Bits(54, 5);
@@ -2910,13 +2922,20 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
                 const auto copy = [&](u32 target, u32 source) {
                     emit(0x5c98000000000000ULL | predicate | target | (u64{15} << 39) | (u64{source} << 20));
                 };
-                copy(250, source_a);
-                if (array || volume) copy(251, source_a + 1);
-                if (dimension != 0) copy(array || volume ? 252 : 251, source_b);
+                if (aoffi_2d) {
+                    copy(250, source_a);
+                    copy(251, source_a + 1);
+                    copy(254, source_b);
+                } else {
+                    copy(250, source_a);
+                    if (array || volume) copy(251, source_a + 1);
+                    if (dimension != 0) copy(array || volume ? 252 : 251, source_b);
+                }
                 emit(0x4c98000000000000ULL | predicate | 253 | (u64{15} << 39) |
                      (u64{insn.Bits(40, 14)} << 20) | (u64{binding} << 34));
                 emit(0xdd00000000000000ULL | predicate | 250 | (u64{250} << 8) |
-                     (u64{253} << 20) | (u64{array ? 3U : volume ? 4U : dimension == 0 ? 0U : 2U} << 28) |
+                     (u64{253} << 20) | (u64{aoffi_2d ? 1U : 0U} << 35) |
+                     (u64{array ? 3U : volume ? 4U : dimension == 0 ? 0U : 2U} << 28) |
                      (u64{mask} << 31) | (u64{7} << 51) | (u64{insn.Bits(90, 1)} << 49));
                 const u32 count = static_cast<u32>(std::popcount(mask));
                 for (u32 component = 0; component < count; ++component)
@@ -2933,7 +2952,8 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
             emit(0xda00000000000000ULL | predicate | dest | (u64{source_a} << 8) |
                  (u64{source_b} << 20) | (u64{insn.Bits(64, 8)} << 28) |
                  (u64{insn.Bits(40, 14)} << 36) | (u64{insn.Bits(90, 1)} << 49) |
-                 (u64{swizzle} << 50) | (u64{array ? 8U : volume ? 7U : dimension == 0 ? 0U : 2U} << 53));
+                 (u64{swizzle} << 50) |
+                 (u64{aoffi_2d ? 4U : array ? 8U : volume ? 7U : dimension == 0 ? 0U : 2U} << 53));
             break;
         }
         case 0xfae: { // LDGSTS.E.BYPASS.128, completed synchronously with zero fill.
@@ -3299,7 +3319,8 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
                 break;
             }
             const bool aoffi = insn.Bits(76, 1);
-            if (dimension == 1 && (lod == 2 || (lod <= 1 && (mask == 5 || mask == 6 || aoffi)))) {
+            if (dimension == 1 && (!aoffi || insn.Bits(60, 1)) &&
+                (lod == 2 || (lod <= 1 && (mask == 5 || mask == 6 || aoffi)))) {
                 const u32 count = static_cast<u32>(std::popcount(mask)), binding = insn.Bits(54, 5);
                 if (half || depth_compare || !mask || !insn.Bits(60, 1) || insn.Bits(77, 1) || (aoffi && lod > 1) ||
                     insn.Bits(81, 3) != 7 || insn.Bits(59, 1) || insn.Bits(40, 14) > 0x1fff ||

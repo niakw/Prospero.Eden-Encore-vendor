@@ -305,6 +305,24 @@ private:
     spv::ImageOperandsMask mask{};
 };
 
+[[nodiscard]] bool IsDynamicImageOffset(const IR::Value& offset) {
+    if (offset.IsEmpty() || offset.IsImmediate()) {
+        return false;
+    }
+    IR::Inst* const inst{offset.InstRecursive()};
+    if (inst->AreAllArgsImmediates()) {
+        switch (inst->GetOpcode()) {
+        case IR::Opcode::CompositeConstructU32x2:
+        case IR::Opcode::CompositeConstructU32x3:
+        case IR::Opcode::CompositeConstructU32x4:
+            return false;
+        default:
+            break;
+        }
+    }
+    return true;
+}
+
 // For a statically selected descriptor, rejecting a foreign index is
 // mandatory: OpAccessChain on an out-of-range OpTypeArray element is
 // undefined and can sample or write another guest resource. Dynamic
@@ -723,6 +741,146 @@ void AddOffsetToCoordinates(EmitContext& ctx, const IR::TextureInstInfo& info, I
     }
     coords = ctx.OpIAdd(result_type, coords, offset);
 }
+
+// Dynamic AOFFI offsets cannot use SPIR-V's constant-only image offset
+// operand. Apply the signed texel offset to normalized coordinates using the
+// actual mip dimensions instead of silently dropping the guest offset.
+[[nodiscard]] Id ShiftDynamicOffsetCoordinates(EmitContext& ctx,
+                                                const IR::TextureInstInfo& info,
+                                                const IR::Value& index, Id coords,
+                                                const IR::Value& offset, Id lod,
+                                                Id bias_lc, bool implicit_lod,
+                                                bool lod_zero) {
+    u32 dims{};
+    bool arrayed{};
+    switch (info.type) {
+    case TextureType::Color1D:
+        dims = 1;
+        break;
+    case TextureType::ColorArray1D:
+        dims = 1;
+        arrayed = true;
+        break;
+    case TextureType::Color2D:
+    case TextureType::Color2DRect:
+        dims = 2;
+        break;
+    case TextureType::ColorArray2D:
+        dims = 2;
+        arrayed = true;
+        break;
+    case TextureType::Color3D:
+        dims = 3;
+        break;
+    case TextureType::ColorCube:
+    case TextureType::ColorArrayCube:
+        throw LogicError("Dynamic image offset on cube texture unsupported");
+    case TextureType::Buffer:
+        throw LogicError("Dynamic image offset on texel buffer unsupported");
+    }
+    Id spatial_coords{};
+    if (!arrayed) {
+        spatial_coords = coords;
+    } else if (dims == 1) {
+        spatial_coords = ctx.OpCompositeExtract(ctx.F32[1], coords, 0);
+    } else {
+        boost::container::static_vector<Id, 3> spatial;
+        for (u32 i = 0; i < dims; ++i) {
+            spatial.push_back(ctx.OpCompositeExtract(ctx.F32[1], coords, i));
+        }
+        spatial_coords = ctx.OpCompositeConstruct(
+            ctx.F32[dims], std::span{spatial.data(), spatial.size()});
+    }
+    const Id image{TextureImage(ctx, info, index)};
+    Id lod_u{};
+    if (implicit_lod) {
+        const Id sampler{Texture(ctx, info, index)};
+        const Id query{ctx.OpImageQueryLod(ctx.F32[2], sampler, spatial_coords)};
+        Id lod_f{};
+        if (info.has_bias != 0) {
+            const Id bias{info.has_lod_clamp != 0
+                              ? ctx.OpCompositeExtract(ctx.F32[1], bias_lc, 0)
+                              : bias_lc};
+            lod_f = ctx.OpFAdd(ctx.F32[1],
+                               ctx.OpCompositeExtract(ctx.F32[1], query, 1), bias);
+        } else {
+            lod_f = ctx.OpCompositeExtract(ctx.F32[1], query, 0);
+        }
+        const Id levels{ctx.OpImageQueryLevels(ctx.U32[1], image)};
+        const Id max_level{ctx.OpISub(
+            ctx.U32[1], ctx.OpUMax(ctx.U32[1], levels, ctx.Const(1U)), ctx.Const(1U))};
+        const Id max_level_f{ctx.OpConvertUToF(ctx.F32[1], max_level)};
+        lod_f = ctx.OpFMax(ctx.F32[1], lod_f, ctx.f32_zero_value);
+        lod_f = ctx.OpFMin(ctx.F32[1], lod_f, max_level_f);
+        lod_f = ctx.OpFloor(ctx.F32[1], lod_f);
+        lod_u = ctx.OpConvertFToU(ctx.U32[1], lod_f);
+    } else if (lod_zero) {
+        lod_u = ctx.u32_zero_value;
+    } else {
+        const Id levels{ctx.OpImageQueryLevels(ctx.U32[1], image)};
+        const Id max_level{ctx.OpISub(
+            ctx.U32[1], ctx.OpUMax(ctx.U32[1], levels, ctx.Const(1U)), ctx.Const(1U))};
+        const Id max_level_f{ctx.OpConvertUToF(ctx.F32[1], max_level)};
+        Id lod_f{ctx.OpFMax(ctx.F32[1], lod, ctx.f32_zero_value)};
+        lod_f = ctx.OpFMin(ctx.F32[1], lod_f, max_level_f);
+        lod_f = ctx.OpFloor(ctx.F32[1], lod_f);
+        lod_u = ctx.OpConvertFToU(ctx.U32[1], lod_f);
+    }
+    const Id size{ctx.OpImageQuerySizeLod(ctx.U32[dims], image, lod_u)};
+    Id size_f{ctx.OpConvertUToF(ctx.F32[dims], size)};
+    if (dims == 1) {
+        size_f = ctx.OpFMax(ctx.F32[1], size_f, ctx.Const(1.0f));
+    } else {
+        boost::container::static_vector<Id, 3> ones;
+        for (u32 i = 0; i < dims; ++i) {
+            ones.push_back(ctx.Const(1.0f));
+        }
+        size_f = ctx.OpFMax(ctx.F32[dims], size_f,
+                            ctx.ConstantComposite(
+                                ctx.F32[dims], std::span{ones.data(), ones.size()}));
+    }
+    const Id raw_offset{ctx.Def(offset)};
+    const bool scalar_offset{offset.Type() == IR::Type::U32};
+    boost::container::static_vector<Id, 3> delta;
+    for (u32 i = 0; i < dims; ++i) {
+        Id raw{};
+        if (scalar_offset) {
+            if (i != 0) {
+                throw LogicError("Dynamic image offset component missing");
+            }
+            raw = raw_offset;
+        } else {
+            raw = ctx.OpCompositeExtract(ctx.U32[1], raw_offset, i);
+        }
+        delta.push_back(ctx.OpConvertSToF(ctx.F32[1], ctx.OpBitcast(ctx.S32[1], raw)));
+    }
+    const Id delta_f{scalar_offset || dims == 1
+                         ? delta[0]
+                         : ctx.OpCompositeConstruct(
+                               ctx.F32[dims], std::span{delta.data(), delta.size()})};
+    if (dims == 1) {
+        // OpCompositeConstruct cannot build a scalar delta vector.
+        const Id shift{ctx.OpFDiv(ctx.F32[1], delta_f, size_f)};
+        const Id shifted{ctx.OpFAdd(ctx.F32[1], spatial_coords, shift)};
+        if (!arrayed) {
+            return shifted;
+        }
+        return ctx.OpCompositeConstruct(
+            ctx.F32[2], shifted, ctx.OpCompositeExtract(ctx.F32[1], coords, 1));
+    }
+    const Id shift{ctx.OpFDiv(ctx.F32[dims], delta_f, size_f)};
+    const Id shifted{ctx.OpFAdd(ctx.F32[dims], spatial_coords, shift)};
+    if (!arrayed) {
+        return shifted;
+    }
+    boost::container::static_vector<Id, 4> rebuilt;
+    for (u32 i = 0; i < dims; ++i) {
+        rebuilt.push_back(ctx.OpCompositeExtract(ctx.F32[1], shifted, i));
+    }
+    rebuilt.push_back(ctx.OpCompositeExtract(ctx.F32[1], coords, dims));
+    return ctx.OpCompositeConstruct(
+        ctx.F32[dims + 1], std::span{rebuilt.data(), rebuilt.size()});
+}
 } // Anonymous namespace
 
 Id EmitBindlessImageSampleImplicitLod(EmitContext&) {
@@ -826,10 +984,16 @@ Id EmitImageSampleImplicitLod(EmitContext& ctx, IR::Inst* inst, const IR::Value&
     const auto info{inst->Flags<IR::TextureInstInfo>()};
     const bool is_integer{IsTextureInteger(ctx, info)};
     const Id result_type{is_integer ? ctx.U32[4] : ctx.F32[4]};
+    const bool dynamic_offset{IsDynamicImageOffset(offset)};
+    const IR::Value operands_offset{dynamic_offset ? IR::Value{} : offset};
     Id color;
     if (ctx.stage == Stage::Fragment) {
+        if (dynamic_offset) {
+            coords = ShiftDynamicOffsetCoordinates(ctx, info, index, coords, offset, {},
+                                                   bias_lc, true, false);
+        }
         const ImageOperands operands(ctx, info.has_bias != 0, false, info.has_lod_clamp != 0,
-                                     bias_lc, offset);
+                                     bias_lc, operands_offset);
         color = Emit(&EmitContext::OpImageSparseSampleImplicitLod,
                     &EmitContext::OpImageSampleImplicitLod, ctx, inst, result_type,
                     Texture(ctx, info, index), coords, operands.MaskOptional(), operands.Span());
@@ -838,7 +1002,11 @@ Id EmitImageSampleImplicitLod(EmitContext& ctx, IR::Inst* inst, const IR::Value&
         // if the lod was explicitly zero.  This may change on Turing with implicit compute
         // derivatives
         const Id lod{ctx.Const(0.0f)};
-        const ImageOperands operands(ctx, false, true, info.has_lod_clamp != 0, lod, offset);
+        if (dynamic_offset) {
+            coords = ShiftDynamicOffsetCoordinates(ctx, info, index, coords, offset, {},
+                                                   {}, false, true);
+        }
+        const ImageOperands operands(ctx, false, true, info.has_lod_clamp != 0, lod, operands_offset);
         color = Emit(&EmitContext::OpImageSparseSampleExplicitLod,
                     &EmitContext::OpImageSampleExplicitLod, ctx, inst, result_type,
                     Texture(ctx, info, index), coords, operands.Mask(), operands.Span());
@@ -851,7 +1019,13 @@ Id EmitImageSampleExplicitLod(EmitContext& ctx, IR::Inst* inst, const IR::Value&
     const auto info{inst->Flags<IR::TextureInstInfo>()};
     const bool is_integer{IsTextureInteger(ctx, info)};
     const Id result_type{is_integer ? ctx.U32[4] : ctx.F32[4]};
-    const ImageOperands operands(ctx, false, true, false, lod, offset);
+    const bool dynamic_offset{IsDynamicImageOffset(offset)};
+    const IR::Value operands_offset{dynamic_offset ? IR::Value{} : offset};
+    if (dynamic_offset) {
+        coords = ShiftDynamicOffsetCoordinates(ctx, info, index, coords, offset, lod, {},
+                                               false, false);
+    }
+    const ImageOperands operands(ctx, false, true, false, lod, operands_offset);
 
     Id result = Emit(&EmitContext::OpImageSparseSampleExplicitLod,
                      &EmitContext::OpImageSampleExplicitLod, ctx, inst, result_type,
@@ -867,9 +1041,15 @@ Id EmitImageSampleExplicitLod(EmitContext& ctx, IR::Inst* inst, const IR::Value&
 Id EmitImageSampleDrefImplicitLod(EmitContext& ctx, IR::Inst* inst, const IR::Value& index,
                                   Id coords, Id dref, Id bias_lc, const IR::Value& offset) {
     const auto info{inst->Flags<IR::TextureInstInfo>()};
+    const bool dynamic_offset{IsDynamicImageOffset(offset)};
+    const IR::Value operands_offset{dynamic_offset ? IR::Value{} : offset};
     if (ctx.stage == Stage::Fragment) {
+        if (dynamic_offset) {
+            coords = ShiftDynamicOffsetCoordinates(ctx, info, index, coords, offset, {},
+                                                   bias_lc, true, false);
+        }
         const ImageOperands operands(ctx, info.has_bias != 0, false, info.has_lod_clamp != 0,
-                                     bias_lc, offset);
+                                     bias_lc, operands_offset);
         return Emit(&EmitContext::OpImageSparseSampleDrefImplicitLod,
                     &EmitContext::OpImageSampleDrefImplicitLod, ctx, inst, ctx.F32[1],
                     Texture(ctx, info, index), coords, dref, operands.MaskOptional(),
@@ -878,7 +1058,11 @@ Id EmitImageSampleDrefImplicitLod(EmitContext& ctx, IR::Inst* inst, const IR::Va
         // Implicit lods in compute behave on hardware as if sampling from LOD 0.
         // This check is to ensure all drivers behave this way.
         const Id lod{ctx.Const(0.0f)};
-        const ImageOperands operands(ctx, false, true, false, lod, offset);
+        if (dynamic_offset) {
+            coords = ShiftDynamicOffsetCoordinates(ctx, info, index, coords, offset, {},
+                                                   {}, false, true);
+        }
+        const ImageOperands operands(ctx, false, true, false, lod, operands_offset);
         return Emit(&EmitContext::OpImageSparseSampleDrefExplicitLod,
                     &EmitContext::OpImageSampleDrefExplicitLod, ctx, inst, ctx.F32[1],
                     Texture(ctx, info, index), coords, dref, operands.Mask(), operands.Span());
@@ -888,7 +1072,13 @@ Id EmitImageSampleDrefImplicitLod(EmitContext& ctx, IR::Inst* inst, const IR::Va
 Id EmitImageSampleDrefExplicitLod(EmitContext& ctx, IR::Inst* inst, const IR::Value& index,
                                   Id coords, Id dref, Id lod, const IR::Value& offset) {
     const auto info{inst->Flags<IR::TextureInstInfo>()};
-    const ImageOperands operands(ctx, false, true, false, lod, offset);
+    const bool dynamic_offset{IsDynamicImageOffset(offset)};
+    const IR::Value operands_offset{dynamic_offset ? IR::Value{} : offset};
+    if (dynamic_offset) {
+        coords = ShiftDynamicOffsetCoordinates(ctx, info, index, coords, offset, lod, {},
+                                               false, false);
+    }
+    const ImageOperands operands(ctx, false, true, false, lod, operands_offset);
     return Emit(&EmitContext::OpImageSparseSampleDrefExplicitLod,
                 &EmitContext::OpImageSampleDrefExplicitLod, ctx, inst, ctx.F32[1],
                 Texture(ctx, info, index), coords, dref, operands.Mask(), operands.Span());
@@ -1012,11 +1202,20 @@ Id EmitImageGradient(EmitContext& ctx, IR::Inst* inst, const IR::Value& index, I
     const auto info{inst->Flags<IR::TextureInstInfo>()};
     const bool is_integer{IsTextureInteger(ctx, info)};
     const Id result_type{is_integer ? ctx.U32[4] : ctx.F32[4]};
+    const bool dynamic_offset{IsDynamicImageOffset(offset)};
+    if (dynamic_offset) {
+        if (info.num_derivatives == 3) {
+            throw LogicError("Dynamic image offset on 3D gradient unsupported");
+        }
+        coords = ShiftDynamicOffsetCoordinates(ctx, info, index, coords, offset, {},
+                                               {}, false, true);
+    }
+    const IR::Value operands_offset{dynamic_offset ? IR::Value{} : offset};
     const auto operands = info.num_derivatives == 3
                               ? ImageOperands(ctx, info.has_lod_clamp != 0, derivatives,
-                                              ctx.Def(offset), {}, lod_clamp)
+                                              ctx.Def(operands_offset), {}, lod_clamp)
                               : ImageOperands(ctx, info.has_lod_clamp != 0, derivatives,
-                                              info.num_derivatives, offset, lod_clamp);
+                                              info.num_derivatives, operands_offset, lod_clamp);
     const Id color{Emit(&EmitContext::OpImageSparseSampleExplicitLod,
                         &EmitContext::OpImageSampleExplicitLod, ctx, inst, result_type,
                         Texture(ctx, info, index), coords, operands.Mask(), operands.Span())};
